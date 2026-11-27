@@ -96,7 +96,7 @@ internal class PortalCapsuleView(
                     "keyboard" -> changePage(UtilityPage.Keyboard)
                     "controller" -> onToggleController()
                     "game" -> changePage(UtilityPage.Gaming)
-                    "report" -> handoff { onOpen(action) }
+                    "report" -> { app.polarbear.PortalReport.graphicsSnapshot(); handoff { onOpen(action) } }
                     else -> handoff { onOpen(null) }
                 } },
                 onBack = { if (closesToPad) dismiss() else changePage(UtilityPage.Menu) }, onOutside = { dismiss() },

@@ -155,6 +155,11 @@ fn paths() -> Option<&'static Paths> {
     PATHS.get()
 }
 
+/// Where the graphics flight recorders' snapshots go (see `anland::flight`).
+pub fn gfx_dir() -> Option<PathBuf> {
+    paths().and_then(|paths| paths.archive_dir.parent().map(|root| root.join("gfx")))
+}
+
 /// Append a structured host-side event.  The line format is intentionally
 /// plain text with a stable prefix so it remains useful when Android logcat is
 /// unavailable.
@@ -648,6 +653,18 @@ fn device_report() -> String {
     report
 }
 
+/// JNI: the user opened Report from the desktop. Keep both graphics flight
+/// recorders as they are now, before leaving the desktop changes them.
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_PortalReport_nativeGraphicsSnapshot(
+    _env: JNIEnv,
+    _class: JObject,
+) {
+    let _ = std::thread::Builder::new()
+        .name("gfx-snapshot".into())
+        .spawn(|| crate::android::anland::flight::snapshot("report"));
+}
+
 /// JNI: what the report screen shows and fills into the GitHub form. Holds no
 /// logs or identifiers, only what kind of device and build this is. Probes the
 /// GPU and may run the engine's first probe, so never on the main thread.
@@ -710,6 +727,9 @@ fn hardware_codecs(env: &mut JNIEnv, android_app: &AndroidApp) -> Result<String,
 /// files in the guest are never traversed.
 pub fn export_archive(codecs: &str) -> Result<PathBuf, String> {
     let paths = paths().ok_or_else(|| "Diagnostics are not initialized yet".to_string())?;
+    // Both graphics rings as of now: Anland's here, KWin's into the guest
+    // state directory collected below.
+    crate::android::anland::flight::snapshot_and_wait("export", 1500);
     let _ = fs::create_dir_all(&paths.archive_dir);
     let archive = paths
         .archive_dir
@@ -750,6 +770,11 @@ pub fn export_archive(codecs: &str) -> Result<PathBuf, String> {
         &mut total,
     )
     .map_err(|error| error.to_string())?;
+
+    if let Some(gfx) = gfx_dir().filter(|path| path.is_dir()) {
+        add_tree(&mut writer, &gfx, &gfx, "host/gfx", &mut total)
+            .map_err(|error| error.to_string())?;
+    }
 
     use crate::core::runtime::LinuxRuntime;
     let runtime = crate::android::runtime::proot::PRootRuntime::active();

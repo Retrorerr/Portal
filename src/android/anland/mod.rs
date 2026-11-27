@@ -26,6 +26,7 @@
 pub mod anw;
 pub mod broker;
 pub mod consumer;
+pub mod flight;
 pub mod protocol;
 pub mod sys;
 

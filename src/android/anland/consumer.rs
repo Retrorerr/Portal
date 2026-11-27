@@ -2536,6 +2536,7 @@ fn render_loop(inner: Arc<Inner>) {
         if now.wrapping_sub(tuning_read_ns) >= 1_000_000_000 {
             tuning_read_ns = now;
             idle_select_interval_ns = idle_select_ns();
+            super::flight::poll_triggers();
         }
         let since_last = now.wrapping_sub(last_select_ns);
         // Explicit bursts present every tick. Damage-only demand presents
@@ -2634,6 +2635,7 @@ fn render_loop(inner: Arc<Inner>) {
         {
             deferred = true;
             defers += 1;
+            super::flight::record(super::flight::Kind::Deferred, -1, 0, 0, 0);
             if trace_frames {
                 log::info!(
                     "anland.trace defer tick={tick_ready} wake={wake_ready} at={}",
@@ -2729,6 +2731,7 @@ fn render_loop(inner: Arc<Inner>) {
             deferred = true;
             drains += 1;
             frames_since_drain = 0;
+            super::flight::record(super::flight::Kind::Drained, -1, 0, 0, 0);
             if trace_frames {
                 log::info!(
                     "anland.trace drain age={:?} at={}",
@@ -2796,6 +2799,7 @@ fn render_loop(inner: Arc<Inner>) {
                 log::info!("anland.sink unknown-slot cancel-back (SF may have reallocated)");
                 log_unknown_ns = now;
             }
+            super::flight::record(super::flight::Kind::Cancelled, -1, 5, 0, 0);
             unsafe { inner.anw.cancel(window, anb, -1) };
             continue;
         };
@@ -2845,6 +2849,7 @@ fn render_loop(inner: Arc<Inner>) {
             match gen.as_ref() {
                 Some(g) if g.id == cur_gen => {
                     unsafe { *(g.shm_ptr as *mut u32) = idx as u32 };
+                    super::flight::record(super::flight::Kind::Select, idx as i64, 0, 0, 0);
                     // KWin renders all damage scheduled so far into this
                     // frame; hints from here on need the next one.
                     inner.damage_pending.store(false, Ordering::Release);
@@ -2862,6 +2867,7 @@ fn render_loop(inner: Arc<Inner>) {
                         log::info!("anland.sink gen-mismatch cancel-back cur={cur_gen}");
                         log_mismatch_ns = now;
                     }
+                    super::flight::record(super::flight::Kind::Cancelled, idx as i64, 2, 0, 0);
                     unsafe { inner.anw.cancel(window, anb, -1) };
                     continue;
                 }
@@ -2872,6 +2878,7 @@ fn render_loop(inner: Arc<Inner>) {
         drop(composite);
         let rfence = match done {
             RefreshDone::Skipped(skip_fence) => {
+                super::flight::record(super::flight::Kind::Skipped, idx as i64, 0, 0, 0);
                 // KWin had no new scene damage to present, so the slot must not
                 // be queued. If accumulated damage owed by this buffer still
                 // generated GPU writes, pass the completion fence to
@@ -2927,6 +2934,7 @@ fn render_loop(inner: Arc<Inner>) {
                         "anland.render fence lost with no desktop session; buffer cancelled"
                     );
                 }
+                super::flight::record(super::flight::Kind::Cancelled, idx as i64, 3, 0, 0);
                 slot_last_seq.remove(&(anb as usize));
                 unsafe { inner.anw.cancel(window, anb, -1) };
                 continue;
@@ -2937,6 +2945,7 @@ fn render_loop(inner: Arc<Inner>) {
             // A surface suspend may land while a bare/software frame was
             // selected. Return the slot, never queue or mark readiness after
             // the lifecycle has retired this surface generation.
+            super::flight::record(super::flight::Kind::Cancelled, idx as i64, 4, 0, 0);
             slot_last_seq.remove(&(anb as usize));
             unsafe { inner.anw.cancel(window, anb, rfence) };
             break;
@@ -2952,6 +2961,7 @@ fn render_loop(inner: Arc<Inner>) {
             log::info!(
                 "anland.render stale-generation cancel-back frame_sgen={frame_sgen} sgen={cur_sgen}"
             );
+            super::flight::record(super::flight::Kind::Cancelled, idx as i64, 1, 0, 0);
             slot_last_seq.remove(&(anb as usize));
             unsafe { inner.anw.cancel(window, anb, rfence) };
             continue;
@@ -2961,6 +2971,18 @@ fn render_loop(inner: Arc<Inner>) {
         // so LatchPacer observes the actual GPU completion timestamp.
         let gpu_fence_dup = dup_raw_fd(rfence);
         let q = unsafe { inner.anw.queue(window, anb, rfence) };
+        if q == 0 {
+            let t_q_ns = sys::now_ns();
+            super::flight::record(
+                super::flight::Kind::Queued,
+                idx as i64,
+                (t_done_ns.saturating_sub(t_select_ns) / 1000) as i64,
+                i64::from(on_time),
+                (expected_present_ns as i64 - t_q_ns as i64) / 1000,
+            );
+        } else {
+            super::flight::record(super::flight::Kind::QueueFailed, idx as i64, q as i64, 0, 0);
+        }
         if trace_frames {
             let vs = vsync_gate.vsync_ns();
             let rel = |t: u64| (t as i64 - vs as i64) / 1000;

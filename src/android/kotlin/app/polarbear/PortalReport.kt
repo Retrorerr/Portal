@@ -28,6 +28,21 @@ object PortalReport {
 
     @JvmStatic private external fun nativeSummary(): String?
 
+    @JvmStatic private external fun nativeGraphicsSnapshot()
+
+    /**
+     * Keeps Portal's and KWin's graphics flight recorders (the last few seconds of
+     * frames) for the diagnostics export. Call before leaving the desktop to report,
+     * so what the user just saw is still in them. Returns at once.
+     */
+    fun graphicsSnapshot() {
+        try {
+            nativeGraphicsSnapshot()
+        } catch (error: UnsatisfiedLinkError) {
+            Log.w(TAG, "graphics snapshot unavailable", error)
+        }
+    }
+
     /** Everything a report carries about the device. Blocking: off the main thread. */
     fun summary(context: Context): String {
         val native = try {
