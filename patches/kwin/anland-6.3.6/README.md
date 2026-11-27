@@ -11,7 +11,7 @@ directory inside Debian 13 (trixie) on a native ARM64 runner.
 | --- | --- |
 | Debian KWin 6.3.6 | `kwin_6.3.6.orig.tar.xz`, SHA-256 `27f2205f06d58f1d1f480d2a94ae24022c2f95b9c1fdc5a549f8e143713fce12` |
 | lfdevs Debian packaging with the Anland backend | [lfdevs/kwin](https://github.com/lfdevs/kwin) tag `anland-5.13-debian-4_6.3.6-95`, commit `beea4c3d22f08100b1b3acda1bd502e87bb1a347` |
-| Portal patches | `0001-*.patch` to `0013-*.patch` here, appended to the lfdevs quilt series |
+| Portal patches | `0001-*.patch` to `0014-*.patch` here, appended to the lfdevs quilt series |
 
 The lfdevs tag is the source of the `kwin` 4:6.3.6-95 packages installed in
 Portal's guest (lfdevs/anland-termux release 5.13.3, pinned in
@@ -81,6 +81,16 @@ Portal's guest (lfdevs/anland-termux release 5.13.3, pinned in
   damage a client frame earlier. Damage already pending for a surface is not
   propagated again. Backport of lfdevs/kwin 4:6.3.6-96 (upstream Anland
   a6c4291).
+* `0014` keeps a graphics flight recorder: a ring of the last 8192 surface
+  commits (whether the client's GPU had finished the buffer, whether KWin
+  waited for it, the damage) and output frames (the output buffer the
+  consumer selected, the region repainted into it, the new damage, and any
+  applied buffer still unfinished when the frame began). It is written to
+  `/var/lib/localdesktop/session/gfx` when `/tmp/portal-gfx-dump` appears
+  (Portal asks for it on Report, before every diagnostics export, and from
+  `<files>/gfx-snapshot`), and by itself when the per-buffer wait is in place
+  and a frame begins on an unfinished buffer. Portal's own frame ring
+  (`src/android/anland/flight.rs`) uses the same clock.
 
 The library is linked without `-Bsymbolic`, as Debian builds it, which
 `assets/guest-arm64/anland-damage.c` relies on to interpose KWin's repaint

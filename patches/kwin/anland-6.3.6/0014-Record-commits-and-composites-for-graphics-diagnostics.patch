@@ -1,0 +1,476 @@
+From: Retrorerr <116828772+Retrorerr@users.noreply.github.com>
+Subject: [PATCH] Record commits and composites for graphics diagnostics
+
+A fixed ring of the last 8192 surface commits and output frames, kept in
+memory. For each commit it records whether the client's GPU had finished
+the buffer (a poll on its dma-buf), whether KWin waited for it, and the
+damage. For each frame it records the output buffer the consumer selected,
+the region repainted into it and the new damage, and any applied buffer
+still unfinished when the frame began.
+
+The ring is written to /var/lib/localdesktop/session/gfx whenever
+/tmp/portal-gfx-dump appears. With the per-buffer wait in place (no
+ANLAND_SKIP_IMPLICIT_SYNC_WAIT), a frame that begins on an unfinished buffer
+is an anomaly: it is logged every 5 s and the ring is written at most once
+a minute. With the wait skipped that is expected, since Mesa's KGSL winsys
+makes the composite wait for the client's fences, and one summary line a
+minute is logged instead.
+---
+diff --git a/src/wayland/transaction.h b/src/wayland/transaction.h
+--- a/src/wayland/transaction.h
++++ b/src/wayland/transaction.h
+@@ -9,6 +9,7 @@
+ #include "core/graphicsbuffer.h"
+ 
+ #include <QPointer>
++#include <QRegion>
+ 
+ #include <functional>
+ #include <memory>
+@@ -55,6 +56,21 @@
+ };
+ 
+ /**
++ * Portal's graphics flight recorder: a ring of commit and composite events,
++ * written to /var/lib/localdesktop/session/gfx when /tmp/portal-gfx-dump
++ * appears, or by itself when the per-buffer wait is in place and a composite
++ * begins while an applied client buffer is still being rendered. Main thread
++ * only.
++ */
++namespace GfxRecorder
++{
++void noteCommit(SurfaceInterface *surface, GraphicsBuffer *buffer, const QRegion &damage, int waitMode);
++void noteApply(SurfaceInterface *surface, GraphicsBuffer *buffer);
++KWIN_EXPORT void noteCompositeBegin(int index, const QRegion &repaint);
++KWIN_EXPORT void noteCompositeEnd(int index, const QRegion &damage, bool discarded);
++}
++
++/**
+  * The Transaction type provides a way to commit the pending state of one or more surfaces atomically.
+  */
+ class KWIN_EXPORT Transaction
+diff --git a/src/wayland/transaction.cpp b/src/wayland/transaction.cpp
+--- a/src/wayland/transaction.cpp
++++ b/src/wayland/transaction.cpp
+@@ -12,9 +12,364 @@
+ #include "wayland/surface_p.h"
+ #include "wayland/transaction_p.h"
+ 
++#include <QDir>
++#include <QFile>
++#include <QHash>
++#include <QTextStream>
++#include <QTimer>
++
++#include <array>
++#include <sys/stat.h>
++#include <time.h>
++#include <unistd.h>
++
+ namespace KWin
+ {
+ 
++// Graphics flight recorder (Portal). A fixed ring of the last few thousand
++// commit and composite events, kept in memory at the cost of a few syscalls
++// per commit, written out when a sampled buffer was still being rendered by
++// its client or when Portal asks for it (/tmp/portal-gfx-dump). Each line
++// carries CLOCK_MONOTONIC microseconds, the clock Portal's frame ring uses,
++// so the two can be lined up.
++namespace GfxRecorder
++{
++namespace
++{
++
++enum EventType : uint8_t {
++    Commit = 1, // a buffer was committed: ready, wait mode, damage bbox
++    ApplyUnready, // a commit applied before its client's GPU finished
++    CompositeBegin, // a frame began: output buffer index, region repainted
++    SampledUnready, // a frame began while an applied buffer was unfinished
++    ReadyLate, // an unfinished applied buffer became ready
++    CompositeEnd, // a frame ended: new damage, discarded or presented
++};
++
++struct Event {
++    int64_t tUs;
++    uint8_t type;
++    uint8_t flag;
++    uint16_t rects;
++    int32_t pid;
++    uint32_t surface;
++    uint32_t extra;
++    uint64_t ino;
++    int32_t x, y, w, h;
++};
++
++constexpr size_t RingSize = 8192;
++constexpr int64_t AutoDumpCooldownUs = 60'000'000;
++constexpr int64_t StatsIntervalUs = 5'000'000;
++constexpr int64_t SkipModeStatsIntervalUs = 60'000'000;
++constexpr int KeepDumps = 6;
++const char *const DumpRequest = "/tmp/portal-gfx-dump";
++const char *const DumpDone = "/tmp/portal-gfx-dumped";
++const char *const DumpDir = "/var/lib/localdesktop/session/gfx";
++
++struct Unready {
++    QPointer<GraphicsBuffer> buffer;
++    uint32_t surface;
++    int32_t pid;
++    uint64_t ino;
++    int64_t appliedUs;
++    bool sampled;
++};
++
++struct State {
++    std::array<Event, RingSize> ring{};
++    uint64_t total = 0;
++    std::vector<Unready> unready;
++    int64_t lastAutoDumpUs = -AutoDumpCooldownUs;
++    int64_t statsStartUs = 0;
++    uint32_t commits = 0, skippedWaits = 0, unreadyApplied = 0, sampledUnready = 0, frames = 0;
++    uint32_t maxLateUs = 0;
++    QTimer *requestTimer = nullptr;
++};
++
++State &state()
++{
++    static State s;
++    return s;
++}
++
++// With the per-buffer wait skipped (KWin patch 0013), a frame that begins
++// while a client is still rendering is expected: Mesa's KGSL winsys makes
++// the composite wait for the client's fences on the GPU. Only with the wait
++// in place is it an anomaly worth writing out on its own.
++bool waitSkipped()
++{
++    static const bool skipped = qEnvironmentVariableIntValue("ANLAND_SKIP_IMPLICIT_SYNC_WAIT") == 1;
++    return skipped;
++}
++
++int64_t nowUs()
++{
++    timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return int64_t(ts.tv_sec) * 1'000'000 + ts.tv_nsec / 1000;
++}
++
++void push(const Event &event)
++{
++    State &s = state();
++    s.ring[s.total % RingSize] = event;
++    s.total++;
++}
++
++uint32_t surfaceId(const void *surface)
++{
++    const auto v = reinterpret_cast<uintptr_t>(surface);
++    return uint32_t(v ^ (v >> 32));
++}
++
++bool buffersReady(const DmaBufAttributes *attributes)
++{
++    for (int i = 0; i < attributes->planeCount; ++i) {
++        if (!FileDescriptor::isReadable(attributes->fd[i].get())) {
++            return false;
++        }
++    }
++    return true;
++}
++
++uint64_t inodeOf(const DmaBufAttributes *attributes)
++{
++    struct stat st;
++    if (attributes->planeCount > 0 && fstat(attributes->fd[0].get(), &st) == 0) {
++        return uint64_t(st.st_ino);
++    }
++    return 0;
++}
++
++const char *typeName(uint8_t type)
++{
++    switch (type) {
++    case Commit: return "commit";
++    case ApplyUnready: return "apply-unready";
++    case CompositeBegin: return "frame-begin";
++    case SampledUnready: return "SAMPLED-UNREADY";
++    case ReadyLate: return "ready-late";
++    case CompositeEnd: return "frame-end";
++    }
++    return "?";
++}
++
++QString processName(int32_t pid)
++{
++    QFile comm(QStringLiteral("/proc/%1/comm").arg(pid));
++    if (!comm.open(QIODevice::ReadOnly)) {
++        return QStringLiteral("?");
++    }
++    return QString::fromUtf8(comm.readAll()).trimmed();
++}
++
++void ensureRequestTimer();
++
++void dump(const char *reason)
++{
++    State &s = state();
++    const int64_t now = nowUs();
++    QDir().mkpath(QString::fromLatin1(DumpDir));
++    const QString path = QStringLiteral("%1/kwin-%2-%3.txt").arg(QString::fromLatin1(DumpDir)).arg(now / 1000).arg(QString::fromLatin1(reason));
++    QFile file(path);
++    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
++        fprintf(stderr, "portal-gfx: cannot write %s\n", qPrintable(path));
++        return;
++    }
++    QTextStream out(&file);
++    const uint64_t count = std::min<uint64_t>(s.total, RingSize);
++    out << "# Portal KWin graphics flight recorder\n"
++        << "# reason=" << reason << " now_us=" << now << " events=" << count << " total=" << s.total
++        << " ANLAND_SKIP_IMPLICIT_SYNC_WAIT=" << qEnvironmentVariable("ANLAND_SKIP_IMPLICIT_SYNC_WAIT") << "\n"
++        << "# columns: t_us rel_ms type pid surface ino flag extra rects x,y wxh\n"
++        << "#  commit: flag=client GPU done at commit, extra=0 wait skipped / 1 waited / 2 explicit sync, box=damage (buffer px)\n"
++        << "#  apply-unready / SAMPLED-UNREADY / ready-late: extra=us since the commit applied\n"
++        << "#  frame-begin: extra=output buffer index, flag=unfinished applied buffers, box=region repainted\n"
++        << "#  frame-end: extra=output buffer index, flag=1 discarded (nothing new), box=new damage\n";
++    QHash<int32_t, QString> names;
++    for (uint64_t i = s.total - count; i < s.total; ++i) {
++        const Event &e = s.ring[i % RingSize];
++        if (e.pid > 0 && !names.contains(e.pid)) {
++            names.insert(e.pid, processName(e.pid));
++        }
++        out << e.tUs << ' ' << QString::number((e.tUs - now) / 1000.0, 'f', 1) << ' ' << typeName(e.type) << ' '
++            << e.pid << ' ' << Qt::hex << e.surface << ' ' << Qt::dec << e.ino << ' ' << e.flag << ' ' << e.extra << ' '
++            << e.rects << ' ' << e.x << ',' << e.y << ' ' << e.w << 'x' << e.h << '\n';
++    }
++    out << "# processes:";
++    for (auto it = names.cbegin(); it != names.cend(); ++it) {
++        out << ' ' << it.key() << '=' << it.value();
++    }
++    out << '\n';
++    out.flush();
++    file.close();
++
++    QDir dir(QString::fromLatin1(DumpDir));
++    const QStringList dumps = dir.entryList({QStringLiteral("kwin-*.txt")}, QDir::Files, QDir::Name);
++    for (int i = 0; i + KeepDumps < dumps.size(); ++i) {
++        dir.remove(dumps[i]);
++    }
++    QFile done(QString::fromLatin1(DumpDone));
++    if (done.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
++        done.write(path.toUtf8());
++        done.write("\n");
++    }
++    fprintf(stderr, "portal-gfx: wrote %s (%s)\n", qPrintable(path), reason);
++}
++
++void ensureRequestTimer()
++{
++    State &s = state();
++    if (s.requestTimer) {
++        return;
++    }
++    s.requestTimer = new QTimer();
++    s.requestTimer->setInterval(1000);
++    QObject::connect(s.requestTimer, &QTimer::timeout, []() {
++        if (access(DumpRequest, F_OK) == 0) {
++            unlink(DumpRequest);
++            dump("request");
++        }
++    });
++    s.requestTimer->start();
++}
++
++void flushStats(int64_t now)
++{
++    State &s = state();
++    if (s.statsStartUs == 0) {
++        s.statsStartUs = now;
++        return;
++    }
++    if (now - s.statsStartUs < (waitSkipped() ? SkipModeStatsIntervalUs : StatsIntervalUs)) {
++        return;
++    }
++    if (waitSkipped() ? s.commits > 0 : (s.unreadyApplied || s.sampledUnready)) {
++        fprintf(stderr, "portal-gfx: %llds commits=%u skipped_waits=%u unready_at_apply=%u sampled_unready=%u max_sampled_unfinished_us=%u frames=%u\n",
++                (long long)((now - s.statsStartUs) / 1'000'000), s.commits, s.skippedWaits, s.unreadyApplied, s.sampledUnready,
++                s.maxLateUs, s.frames);
++    }
++    s.statsStartUs = now;
++    s.commits = s.skippedWaits = s.unreadyApplied = s.sampledUnready = s.frames = 0;
++    s.maxLateUs = 0;
++}
++
++Event boxEvent(uint8_t type, const QRegion &region)
++{
++    const QRect box = region.boundingRect();
++    Event e{};
++    e.tUs = nowUs();
++    e.type = type;
++    e.rects = uint16_t(std::min<qsizetype>(region.rectCount(), 0xffff));
++    e.x = box.x();
++    e.y = box.y();
++    e.w = box.width();
++    e.h = box.height();
++    return e;
++}
++
++} // namespace
++
++void noteCommit(SurfaceInterface *surface, GraphicsBuffer *buffer, const QRegion &damage, int waitMode)
++{
++    ensureRequestTimer();
++    Event e = boxEvent(Commit, damage);
++    e.pid = surface->client() ? surface->client()->processId() : 0;
++    e.surface = surfaceId(surface);
++    e.extra = uint32_t(waitMode);
++    if (const DmaBufAttributes *attributes = buffer->dmabufAttributes()) {
++        e.flag = buffersReady(attributes);
++        e.ino = inodeOf(attributes);
++    } else {
++        e.flag = 1;
++    }
++    push(e);
++    State &s = state();
++    s.commits++;
++    if (waitMode == 0) {
++        s.skippedWaits++;
++    }
++}
++
++void noteApply(SurfaceInterface *surface, GraphicsBuffer *buffer)
++{
++    const DmaBufAttributes *attributes = buffer->dmabufAttributes();
++    if (!attributes || buffersReady(attributes)) {
++        return;
++    }
++    State &s = state();
++    Event e{};
++    e.tUs = nowUs();
++    e.type = ApplyUnready;
++    e.pid = surface->client() ? surface->client()->processId() : 0;
++    e.surface = surfaceId(surface);
++    e.ino = inodeOf(attributes);
++    push(e);
++    s.unreadyApplied++;
++    if (s.unready.size() < 64) {
++        s.unready.push_back(Unready{buffer, e.surface, e.pid, e.ino, e.tUs, false});
++    }
++}
++
++void noteCompositeBegin(int index, const QRegion &repaint)
++{
++    State &s = state();
++    const int64_t now = nowUs();
++    bool sampledNow = false;
++    uint8_t stillUnready = 0;
++    for (auto it = s.unready.begin(); it != s.unready.end();) {
++        const DmaBufAttributes *attributes = it->buffer ? it->buffer->dmabufAttributes() : nullptr;
++        const uint32_t age = uint32_t(std::min<int64_t>(now - it->appliedUs, UINT32_MAX));
++        Event e{};
++        e.tUs = now;
++        e.pid = it->pid;
++        e.surface = it->surface;
++        e.ino = it->ino;
++        e.extra = age;
++        if (!attributes || buffersReady(attributes) || age > 2'000'000) {
++            e.type = ReadyLate;
++            push(e);
++            if (it->sampled && age <= 2'000'000) {
++                s.maxLateUs = std::max(s.maxLateUs, age);
++            }
++            it = s.unready.erase(it);
++            continue;
++        }
++        e.type = SampledUnready;
++        push(e);
++        s.sampledUnready++;
++        sampledNow = true;
++        stillUnready++;
++        it->sampled = true;
++        ++it;
++    }
++    Event e = boxEvent(CompositeBegin, repaint);
++    e.tUs = now;
++    e.extra = uint32_t(index);
++    e.flag = stillUnready;
++    push(e);
++    s.frames++;
++    flushStats(now);
++    if (sampledNow && !waitSkipped() && now - s.lastAutoDumpUs >= AutoDumpCooldownUs) {
++        s.lastAutoDumpUs = now;
++        QTimer::singleShot(0, []() {
++            dump("sampled-unready");
++        });
++    }
++}
++
++void noteCompositeEnd(int index, const QRegion &damage, bool discarded)
++{
++    Event e = boxEvent(CompositeEnd, damage);
++    e.extra = uint32_t(index);
++    e.flag = discarded;
++    push(e);
++}
++
++} // namespace GfxRecorder
++
++
+ TransactionDmaBufLocker *TransactionDmaBufLocker::get(GraphicsBuffer *buffer)
+ {
+     // The Anland backend composites client buffers through EGL, whose implicit
+@@ -233,6 +588,12 @@
+     });
+ 
+     for (TransactionEntry &entry : m_entries) {
++        if (entry.surface && entry.state->bufferIsSet && entry.state->buffer) {
++            GfxRecorder::noteApply(entry.surface, entry.state->buffer);
++        }
++    }
++
++    for (TransactionEntry &entry : m_entries) {
+         if (entry.surface) {
+             SurfaceInterfacePrivate::get(entry.surface)->applyState(entry.state.get());
+         }
+@@ -287,6 +648,12 @@
+                 }
+             } else if (auto locker = TransactionDmaBufLocker::get(entry.state->buffer)) {
+                 locker->add(this);
++                GfxRecorder::noteCommit(entry.surface, entry.state->buffer, entry.state->bufferDamage, 1);
++            } else {
++                GfxRecorder::noteCommit(entry.surface, entry.state->buffer, entry.state->bufferDamage, 0);
++            }
++            if (entry.state->acquirePoint.timeline) {
++                GfxRecorder::noteCommit(entry.surface, entry.state->buffer, entry.state->bufferDamage, 2);
+             }
+         }
+ 
+diff --git a/src/backends/anland/anland_egl_backend.cpp b/src/backends/anland/anland_egl_backend.cpp
+--- a/src/backends/anland/anland_egl_backend.cpp
++++ b/src/backends/anland/anland_egl_backend.cpp
+@@ -18,6 +18,7 @@
+ #include "opengl/glutils.h"
+ #include "platformsupport/scenes/opengl/basiceglsurfacetexture_wayland.h"
+ #include "utils/filedescriptor.h"
++#include "wayland/transaction.h"
+ 
+ #include <drm_fourcc.h>
+ #include <unistd.h>
+@@ -207,6 +208,8 @@
+                              << m_currentIndex << "of" << m_bufCount;
+     }
+ 
++    GfxRecorder::noteCompositeBegin(m_currentIndex, m_accumDamage[m_currentIndex]);
++
+     return OutputLayerBeginFrameInfo{
+         .renderTarget = *m_renderTargets[m_currentIndex],
+         .repaint = m_accumDamage[m_currentIndex],
+@@ -233,8 +236,10 @@
+         // shows: report this one as skipped rather than present a copy. The
+         // repaint owed by this buffer is done either way.
+         discard_render_fence(m_display);
++        GfxRecorder::noteCompositeEnd(m_currentIndex, damagedDeviceRegion, true);
+         return true;
+     }
++    GfxRecorder::noteCompositeEnd(m_currentIndex, damagedDeviceRegion, false);
+ 
+     // Instead of CPU-blocking on glFinish, create a fence for the just-submitted
+     // GPU work and hand it to the consumer (via the transport). The consumer passes
