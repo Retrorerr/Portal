@@ -106,6 +106,13 @@ fn crash_handler_reports_before_the_programs_own_handler() {
     assert!(CRASH_HANDLER.contains("chained[index] = *action;"));
     assert!(CRASH_HANDLER.contains("*old_action = previous;"));
     assert!(CRASH_HANDLER.contains("LOCALDESKTOP_CRASH_EXE"));
+    // Programs KWin starts inherit the preload but keep their own handlers.
+    assert_eq!(
+        KWIN_WRAPPER
+            .matches("LOCALDESKTOP_CRASH_EXE=/usr/bin/kwin_wayland")
+            .count(),
+        2
+    );
 }
 
 #[test]

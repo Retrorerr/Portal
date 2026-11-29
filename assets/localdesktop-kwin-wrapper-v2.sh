@@ -396,6 +396,10 @@ run_real_kwin() {
         export LD_PRELOAD="$segfault_lib${LD_PRELOAD:+:$LD_PRELOAD}"
         export SEGFAULT_SIGNALS=all
         export LOCALDESKTOP_CRASH_LOG="$trace_file"
+        # Only KWin reports. Everything it starts inherits the preload, and
+        # programs with SIGSEGV handlers of their own (JITs, Wine) must keep
+        # them to themselves.
+        export LOCALDESKTOP_CRASH_EXE=/usr/bin/kwin_wayland
     fi
     # Persist the real KWin stdout/stderr as well as forwarding it to the
     # session. This captures loader, protocol and signal-handler diagnostics
@@ -434,6 +438,7 @@ if [ "${LOCALDESKTOP_GDB_BACKTRACE:-0}" = "1" ] && command -v gdb >/dev/null 2>&
         LD_PRELOAD="$segfault_lib${LD_PRELOAD:+:$LD_PRELOAD}" \
             SEGFAULT_SIGNALS=all \
             LOCALDESKTOP_CRASH_LOG="$trace_file" \
+            LOCALDESKTOP_CRASH_EXE=/usr/bin/kwin_wayland \
             LOCALDESKTOP_ATTEMPT_ID="$attempt_id" \
             gdb --batch --quiet \
             -ex 'set pagination off' \
