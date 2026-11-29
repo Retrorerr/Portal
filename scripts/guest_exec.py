@@ -107,9 +107,22 @@ class Session:
                     break
                 visited.add(parent)
                 parent = table[parent][1]
+        environ = None
+        if not pid:
+            # A shell KCrash restarted after a crash is reparented to init.
+            # run-as can read only Debug's own processes, never Stable's.
+            for candidate, row in table.items():
+                if row[2] == 'plasmashell' and row[1] == '1':
+                    try:
+                        environ = read(f'/proc/{candidate}/environ')
+                    except subprocess.CalledProcessError:
+                        continue
+                    if environ:
+                        pid = candidate
+                        break
         if not pid:
             raise RuntimeError('No live Portal Debug desktop for this launch record; open its desktop first')
-        env = parse_environment(read(f'/proc/{pid}/environ'))
+        env = parse_environment(environ or read(f'/proc/{pid}/environ'))
         # run-as lacks the app's external-storage mount namespace. Borrow
         # the app's already-open O_PATH descriptor rather than dropping its
         # storage bind or changing its permissions. The engine opens this
