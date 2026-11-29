@@ -758,7 +758,13 @@ fn source_routes_only_release_image_and_preserves_session_handoff() {
     let support = include_bytes!("../assets/guest-arm64/localdesktop-crash-handler.so");
     assert_eq!(&support[..4], b"\x7fELF");
     assert_eq!(u16::from_le_bytes([support[18], support[19]]), 183); // AArch64
-    for symbol in [b"fstat\0".as_slice(), b"fstat64\0".as_slice()] {
+    // sigaction is interposed so KCrash's handler runs after the report.
+    for symbol in [
+        b"fstat\0".as_slice(),
+        b"fstat64\0".as_slice(),
+        b"sigaction\0".as_slice(),
+        b"LOCALDESKTOP_CRASH_EXE\0".as_slice(),
+    ] {
         assert!(support.windows(symbol.len()).any(|bytes| bytes == symbol));
     }
     assert!(setup.contains("CRASH_HANDLER_BINARY"));

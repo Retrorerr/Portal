@@ -54,6 +54,7 @@ shell_wait() { for _ in $(seq 40); do qdbus6 org.kde.plasmashell /PlasmaShell >/
 
 # Portal has no systemd: plasmashell runs under localdesktop-plasmashell-supervisor.sh, which respawns
 # it only after a NON-zero exit and stops for good after a clean one (so never kquitapp6 it).
+# After a crash the running shell may be KCrash's restart rather than the supervisor's child.
 # Pause the supervisor, SIGKILL the shell (it can't save over our edits), run "$@", resume:
 # the supervisor sees exit 137 and starts a fresh shell about a second later.
 with_shell_down() {
@@ -64,11 +65,11 @@ with_shell_down() {
   sleep 12   # plasmashell saves applet config on a delayed timer: let the last edits reach disk
   kill -STOP "$sup"
   trap 'kill -CONT '"$sup"' 2>/dev/null' RETURN
-  shells=$(pgrep -x -P "$sup" plasmashell || true)
+  shells=$(pgrep -x plasmashell || true)
   # shellcheck disable=SC2086
   [ -n "$shells" ] && kill -KILL $shells
   for _ in $(seq 20); do
-    pgrep -x -P "$sup" plasmashell | while read -r p; do [ "$(ps -o stat= -p "$p" | cut -c1)" = Z ] || echo "$p"; done | grep -q . || break
+    pgrep -x plasmashell | while read -r p; do [ "$(ps -o stat= -p "$p" | cut -c1)" = Z ] || echo "$p"; done | grep -q . || break
     sleep 0.25
   done
   # a killed shell leaves Panel Colorizer's D-Bus helpers (service.py, gdbus monitors) running: clear them

@@ -5,6 +5,8 @@ const RETRY: &str = include_str!("../assets/localdesktop-retry-plasma.sh");
 const KONSOLE_PROFILE: &str = include_str!("../assets/konsole/LocalDesktop.profile");
 const PROOT_RUNTIME: &str = include_str!("../src/android/runtime/proot.rs");
 const CRASH_HANDLER: &str = include_str!("../assets/localdesktop-crash-handler.c");
+const PLASMASHELL_SUPERVISOR: &str =
+    include_str!("../assets/localdesktop-plasmashell-supervisor.sh");
 const SETUP: &str = include_str!("../src/android/proot/setup.rs");
 const DIAGNOSTICS: &str = include_str!("../src/android/diagnostics.rs");
 const DIAGNOSTICS_DOC: &str = include_str!("../docs/diagnostics-integration.md");
@@ -94,6 +96,30 @@ fn crash_handler_captures_registers_before_unwinding() {
     assert!(CRASH_HANDLER.contains("readlink(\"/proc/self/exe\""));
     assert!(CRASH_HANDLER.contains("sigprocmask(SIG_UNBLOCK"));
     assert!(CRASH_HANDLER.contains("pid="));
+}
+
+#[test]
+fn crash_handler_reports_before_the_programs_own_handler() {
+    // KCrash installs its handler after the preload: it is chained, not lost.
+    assert!(CRASH_HANDLER.contains("int sigaction(int signal_number"));
+    assert!(CRASH_HANDLER.contains("dlsym(RTLD_NEXT, \"sigaction\")"));
+    assert!(CRASH_HANDLER.contains("chained[index] = *action;"));
+    assert!(CRASH_HANDLER.contains("*old_action = previous;"));
+    assert!(CRASH_HANDLER.contains("LOCALDESKTOP_CRASH_EXE"));
+}
+
+#[test]
+fn plasmashell_supervisor_captures_crashes_and_adopts_kcrash_restarts() {
+    assert!(PLASMASHELL_SUPERVISOR.contains("/usr/local/lib/localdesktop-crash-handler.so"));
+    assert!(PLASMASHELL_SUPERVISOR.contains(
+        "LOCALDESKTOP_CRASH_LOG=\"$trace\" LOCALDESKTOP_CRASH_EXE=/usr/bin/plasmashell"
+    ));
+    assert!(PLASMASHELL_SUPERVISOR.contains("plasmashell-backtrace.log"));
+    // A KCrash restart runs outside the loop: watch it, never start a rival
+    // that exits 0 and ends supervision.
+    assert!(PLASMASHELL_SUPERVISOR.contains("pgrep -o -x plasmashell"));
+    assert!(PLASMASHELL_SUPERVISOR
+        .contains("if [ \"$status\" -eq 0 ] && [ -z \"$(running_shell)\" ]; then"));
 }
 
 #[test]

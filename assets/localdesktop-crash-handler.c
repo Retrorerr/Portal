@@ -1,9 +1,18 @@
-// Best-effort in-process crash capture for KWin under Android/PRoot.
+// Best-effort in-process crash capture for KWin and plasmashell under
+// Android's guest engines.
 //
 // Nested gdb can be denied by the host tracer before it sees the guest
 // process. This preload runs inside that process instead, records the fault
 // registers and a glibc backtrace, then re-raises the original signal so the
 // wrapper still observes the real exit status.
+//
+// KDE programs install their own crash handler (KCrash) after this library
+// has loaded, which used to replace this one. sigaction() is interposed so a
+// later handler for a crash signal runs after the report instead: KCrash
+// still restarts the program and starts DrKonqi as before.
+//
+// LOCALDESKTOP_CRASH_EXE names the one program to watch. Other programs that
+// inherit the preload (everything a shell launches) leave it inert.
 #define _GNU_SOURCE
 
 #include <dlfcn.h>
@@ -66,6 +75,22 @@ int fstat64(int fd, struct stat64 *buf) {
 static char crash_path[512] = "/tmp/localdesktop-kwin-backtrace.log";
 static char attempt_id[128] = "unknown";
 static volatile sig_atomic_t handling_crash;
+static volatile sig_atomic_t handlers_active;
+
+static const int crash_signals[] = {SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGFPE};
+#define CRASH_SIGNAL_COUNT (sizeof(crash_signals) / sizeof(crash_signals[0]))
+// The program's own handler for each crash signal, called after the report.
+static struct sigaction chained[CRASH_SIGNAL_COUNT];
+static volatile sig_atomic_t chained_set[CRASH_SIGNAL_COUNT];
+
+static int crash_signal_index(int signal_number) {
+    for (size_t index = 0; index < CRASH_SIGNAL_COUNT; index++) {
+        if (crash_signals[index] == signal_number) {
+            return (int)index;
+        }
+    }
+    return -1;
+}
 
 static void write_all(int fd, const char *text, size_t length) {
     while (length > 0) {
@@ -169,12 +194,42 @@ static void write_start_marker(void) {
     close(fd);
 }
 
+static void write_report(int signal_number, siginfo_t *info, void *raw_context);
+
 static void crash_handler(int signal_number, siginfo_t *info, void *raw_context) {
-    if (handling_crash) {
+    const int saved_errno = errno;
+    const int index = crash_signal_index(signal_number);
+    const int has_chain = index >= 0 && chained_set[index];
+    if (!handling_crash) {
+        handling_crash = 1;
+        write_report(signal_number, info, raw_context);
+    } else if (!has_chain) {
         _exit(128 + signal_number);
     }
-    handling_crash = 1;
 
+    if (has_chain) {
+        // A crash inside the program's handler comes back here too: pass it
+        // on again, so KCrash's own recursion guard sees it.
+        struct sigaction next = chained[index];
+        errno = saved_errno;
+        if (next.sa_flags & SA_SIGINFO) {
+            next.sa_sigaction(signal_number, info, raw_context);
+        } else {
+            next.sa_handler(signal_number);
+        }
+        return;
+    }
+
+    signal(signal_number, SIG_DFL);
+    sigset_t unblock;
+    sigemptyset(&unblock);
+    sigaddset(&unblock, signal_number);
+    sigprocmask(SIG_UNBLOCK, &unblock, NULL);
+    raise(signal_number);
+    _exit(128 + signal_number);
+}
+
+static void write_report(int signal_number, siginfo_t *info, void *raw_context) {
     int fd = open(crash_path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
     if (fd < 0) {
         fd = STDERR_FILENO;
@@ -253,17 +308,94 @@ static void crash_handler(int signal_number, siginfo_t *info, void *raw_context)
     if (fd != STDERR_FILENO) {
         close(fd);
     }
+}
 
-    signal(signal_number, SIG_DFL);
-    sigset_t unblock;
-    sigemptyset(&unblock);
-    sigaddset(&unblock, signal_number);
-    sigprocmask(SIG_UNBLOCK, &unblock, NULL);
-    raise(signal_number);
-    _exit(128 + signal_number);
+typedef int (*sigaction_function)(int, const struct sigaction *, struct sigaction *);
+
+static sigaction_function real_sigaction(void) {
+    static sigaction_function function = NULL;
+    if (function == NULL) {
+        function = (sigaction_function)dlsym(RTLD_NEXT, "sigaction");
+    }
+    return function;
+}
+
+static int installs_function(const struct sigaction *action) {
+    if (action->sa_flags & SA_SIGINFO) {
+        return action->sa_sigaction != NULL && action->sa_sigaction != crash_handler;
+    }
+    return action->sa_handler != SIG_DFL && action->sa_handler != SIG_IGN
+        && action->sa_handler != SIG_ERR;
+}
+
+int sigaction(int signal_number, const struct sigaction *action, struct sigaction *old_action) {
+    sigaction_function real = real_sigaction();
+    if (real == NULL) {
+        errno = ENOSYS;
+        return -1;
+    }
+    const int index = crash_signal_index(signal_number);
+    if (!handlers_active || index < 0) {
+        return real(signal_number, action, old_action);
+    }
+    const int had_chain = chained_set[index];
+    const struct sigaction previous = chained[index];
+    int result;
+    if (action != NULL && installs_function(action)) {
+        // Keep the report in front of the program's handler, with its flags
+        // and mask.
+        struct sigaction wrapped = *action;
+        wrapped.sa_sigaction = crash_handler;
+        wrapped.sa_flags = action->sa_flags | SA_SIGINFO;
+        chained[index] = *action;
+        chained_set[index] = 1;
+        result = real(signal_number, &wrapped, old_action);
+        if (result != 0) {
+            chained[index] = previous;
+            chained_set[index] = had_chain;
+            return result;
+        }
+    } else {
+        // A query, the default, or ignoring the signal: the program takes the
+        // signal back. Restoring this library's own handler drops the chain.
+        if (action != NULL) {
+            chained_set[index] = 0;
+        }
+        result = real(signal_number, action, old_action);
+        if (result != 0 && action != NULL) {
+            chained_set[index] = had_chain;
+            return result;
+        }
+    }
+    // Callers save and restore handlers: report theirs, not the wrapper.
+    if (old_action != NULL && had_chain) {
+        *old_action = previous;
+    }
+    return result;
+}
+
+static int watched_program(void) {
+    const char *wanted = getenv("LOCALDESKTOP_CRASH_EXE");
+    if (wanted == NULL || wanted[0] == '\0') {
+        return 1;
+    }
+    char executable[512];
+    ssize_t length = readlink("/proc/self/exe", executable, sizeof(executable) - 1);
+    if (length <= 0) {
+        return 0;
+    }
+    executable[length] = '\0';
+    const char *wanted_name = strrchr(wanted, '/');
+    wanted_name = wanted_name != NULL ? wanted_name + 1 : wanted;
+    const char *name = strrchr(executable, '/');
+    name = name != NULL ? name + 1 : executable;
+    return strcmp(name, wanted_name) == 0;
 }
 
 __attribute__((constructor)) static void install_handlers(void) {
+    if (!watched_program()) {
+        return;
+    }
     const char *configured_path = getenv("LOCALDESKTOP_CRASH_LOG");
     if (configured_path != NULL && configured_path[0] != '\0') {
         strncpy(crash_path, configured_path, sizeof(crash_path) - 1);
@@ -281,9 +413,12 @@ __attribute__((constructor)) static void install_handlers(void) {
     sigemptyset(&action.sa_mask);
     action.sa_sigaction = crash_handler;
     action.sa_flags = SA_SIGINFO | SA_RESETHAND;
-    sigaction(SIGSEGV, &action, NULL);
-    sigaction(SIGABRT, &action, NULL);
-    sigaction(SIGBUS, &action, NULL);
-    sigaction(SIGILL, &action, NULL);
-    sigaction(SIGFPE, &action, NULL);
+    sigaction_function real = real_sigaction();
+    if (real == NULL) {
+        return;
+    }
+    for (size_t index = 0; index < CRASH_SIGNAL_COUNT; index++) {
+        real(crash_signals[index], &action, NULL);
+    }
+    handlers_active = 1;
 }
