@@ -202,7 +202,11 @@ static void crash_handler(int signal_number, siginfo_t *info, void *raw_context)
     const int has_chain = index >= 0 && chained_set[index];
     if (!handling_crash) {
         handling_crash = 1;
+        // The report runs before KCrash: if it blocks, SIGALRM ends the
+        // process and the supervisor restarts the shell instead.
+        alarm(10);
         write_report(signal_number, info, raw_context);
+        alarm(0);
     } else if (!has_chain) {
         _exit(128 + signal_number);
     }
@@ -393,9 +397,17 @@ static int watched_program(void) {
 }
 
 __attribute__((constructor)) static void install_handlers(void) {
-    if (!watched_program()) {
+    // Resolve now, not on first use: a lazy dlsym after fork in a threaded
+    // program can deadlock, and every program the shell starts inherits the
+    // interposer.
+    sigaction_function real = real_sigaction();
+    if (real == NULL || !watched_program()) {
         return;
     }
+    // glibc loads its unwinder on the first backtrace(); never do that from
+    // inside a crash, where the allocator may be what crashed.
+    void *warm[1];
+    backtrace(warm, 1);
     const char *configured_path = getenv("LOCALDESKTOP_CRASH_LOG");
     if (configured_path != NULL && configured_path[0] != '\0') {
         strncpy(crash_path, configured_path, sizeof(crash_path) - 1);
@@ -413,10 +425,6 @@ __attribute__((constructor)) static void install_handlers(void) {
     sigemptyset(&action.sa_mask);
     action.sa_sigaction = crash_handler;
     action.sa_flags = SA_SIGINFO | SA_RESETHAND;
-    sigaction_function real = real_sigaction();
-    if (real == NULL) {
-        return;
-    }
     for (size_t index = 0; index < CRASH_SIGNAL_COUNT; index++) {
         real(crash_signals[index], &action, NULL);
     }
