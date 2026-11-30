@@ -248,7 +248,7 @@ pub fn sync_firefox_config(fs_root: &Path) {
 /// changes, and the copy of the files it distributes.
 pub fn sync_firefox_prefs_hook(fs_root: &Path) {
     let share = fs_root.join(PREFS_SHARE_DIR);
-    for (path, contents, mode) in [
+    let mut files = vec![
         (share.join("autoconfig.js"), AUTOCONFIG_JS, None),
         (share.join("localdesktop.cfg"), FIREFOX_CFG, None),
         (
@@ -256,8 +256,13 @@ pub fn sync_firefox_prefs_hook(fs_root: &Path) {
             PREFS_HOOK_SCRIPT,
             Some(0o755),
         ),
-        (fs_root.join(DPKG_HOOK_CONF_PATH), DPKG_HOOK_CONF, None),
-    ] {
+    ];
+    // Arch workspaces invoke portal-firefox-prefs from a pacman hook instead
+    // of dpkg; avoid creating an unused /etc/dpkg tree there.
+    if !fs_root.join("usr/bin/pacman").is_file() {
+        files.push((fs_root.join(DPKG_HOOK_CONF_PATH), DPKG_HOOK_CONF, None));
+    }
+    for (path, contents, mode) in files {
         if let Err(error) = write_if_changed(&path, contents, mode) {
             log::warn!(
                 "Firefox preference hook file {} could not be written: {error}",

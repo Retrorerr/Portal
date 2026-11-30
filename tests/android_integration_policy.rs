@@ -39,8 +39,7 @@ const ANLAND_CONSUMER_SOURCE: &str = include_str!("../src/android/anland/consume
 const ANLAND_BROKER_SOURCE: &str = include_str!("../src/android/anland/broker.rs");
 const ANLAND_EVENT_HANDLER_SOURCE: &str =
     include_str!("../src/android/backend/wayland/event_handler.rs");
-const COMPOSE_OVERLAY_RUST_SOURCE: &str =
-    include_str!("../src/android/utils/compose_overlay.rs");
+const COMPOSE_OVERLAY_RUST_SOURCE: &str = include_str!("../src/android/utils/compose_overlay.rs");
 const COMPOSE_OVERLAY_KOTLIN_SOURCE: &str =
     include_str!("../src/android/kotlin/app/polarbear/ComposeOverlay.kt");
 const PORTAL_RETURN_SCREEN_SOURCE: &str =
@@ -62,12 +61,16 @@ use clipboard_policy::{is_valid_clip_text, validate_clip_text, MAX_CLIPBOARD_BYT
 fn optional_libreoffice_has_a_wayland_backend_and_guest_proc_version() {
     let proot = include_str!("../src/android/runtime/proot.rs");
     assert!(ANDROID_SETUP_SOURCE.contains("proc/.version"));
-    assert!(proot.contains("{}/proc/.version\", rootfs_str),\n                Some(\"/proc/version\")"));
+    assert!(
+        proot.contains("{}/proc/.version\", rootfs_str),\n                Some(\"/proc/version\")")
+    );
     // The package list lives in the optional-app allowlist; installs use it verbatim.
     assert!(include_str!("../src/core/install_plan.rs")
         .replace("\r\n", "\n")
-        .contains("\"libreoffice\",
-                \"libreoffice-kf6\","));
+        .contains(
+            "\"libreoffice\",
+                \"libreoffice-kf6\","
+        ));
     assert!(ANDROID_SETUP_SOURCE.contains("!launchers.contains(&\"preferred://filemanager\")"));
 }
 
@@ -105,7 +108,11 @@ fn first_run_panel_shortcuts_are_attempt_proven_before_runtime_commit() {
     let proof = ANDROID_SETUP_SOURCE
         .split("fn verify_initial_preferences_proof(")
         .nth(1)
-        .and_then(|source| source.split("fn wait_for_initial_preferences_proof(").next())
+        .and_then(|source| {
+            source
+                .split("fn wait_for_initial_preferences_proof(")
+                .next()
+        })
         .expect("native proof gate must exist");
     assert!(proof.contains("validate_initial_setup_proof"));
     assert!(INITIAL_SETUP_HELPER_SOURCE.contains("org.kde.plasma.taskmanager"));
@@ -150,18 +157,24 @@ fn first_session_retries_on_compatibility_graphics_before_setup_pauses() {
     let launchers = ANDROID_SETUP_SOURCE
         .split("fn initial_launcher_apps(")
         .nth(1)
-        .and_then(|source| source.split("fn prepare_initial_preferences_handoff(").next())
+        .and_then(|source| {
+            source
+                .split("fn prepare_initial_preferences_handoff(")
+                .next()
+        })
         .expect("first-run launcher selection must exist");
     assert!(launchers.contains("deferred_optional_app_ids()"));
-    assert!(launchers.contains("desktop_file_id()"));
+    assert!(launchers.contains("desktop_file_id_for("));
     let prepare = ANDROID_SETUP_SOURCE
         .split("fn prepare_initial_preferences_handoff(")
         .nth(1)
         .and_then(|source| source.split("fn read_appearance_proof(").next())
         .expect("initial preferences payload must exist");
     assert!(prepare.contains("initial_launcher_apps(root, plan)"));
-    assert!(!prepare.contains("plan
-        .selected_apps()"));
+    assert!(!prepare.contains(
+        "plan
+        .selected_apps()"
+    ));
 }
 
 #[test]
@@ -235,7 +248,10 @@ fn nominal_output_refresh_is_independent_of_physical_vrr() {
         assert!(!src.contains("Settings.Global"));
         assert!(!src.contains("Settings$Global"));
         for write in ["putFloat", "putInt", "putString", "putLong"] {
-            assert!(!src.contains(write), "Portal must not write Android settings");
+            assert!(
+                !src.contains(write),
+                "Portal must not write Android settings"
+            );
         }
     }
     // The periodic poll must never publish physical VRR as a nominal mode.
@@ -580,9 +596,8 @@ fn input_method_bridge_and_fallback_policy() {
     // stays selectable for A/B/recovery. Pinned as the exact
     // default-assignment block (fallbacks elsewhere reuse similar words,
     // so a bare substring would prove nothing).
-    assert!(KWIN_WRAPPER_SOURCE.contains(
-        "kwin_variant=unified\n    if [ -r /var/lib/localdesktop/kwin-variant ]"
-    ));
+    assert!(KWIN_WRAPPER_SOURCE
+        .contains("kwin_variant=unified\n    if [ -r /var/lib/localdesktop/kwin-variant ]"));
     // 2d. --anland is probe-gated: stock distro kwin_wayland exits(1) on
     // unknown options (compositor restart loop), so the flag is only passed
     // when the binary advertises it; env + unified libkwin otherwise.
@@ -658,7 +673,9 @@ fn xwayland_variant_selection_policy() {
     // selection gate (the only check that enforces it) and the asset
     // manifest (transcription slips fail closed here, not on the tablet).
     assert!(ANDROID_SETUP_SOURCE.contains("usr/local/lib/portal-xwayland-default"));
-    assert!(KWIN_WRAPPER_SOURCE.contains("xwayland_cand_dir=/usr/local/lib/portal-xwayland-default"));
+    assert!(
+        KWIN_WRAPPER_SOURCE.contains("xwayland_cand_dir=/usr/local/lib/portal-xwayland-default")
+    );
     {
         let pinned = "f94c8d208efbe2690c21130feda006de9fe54bf673e662ff07629b885a189179";
         assert!(KWIN_WRAPPER_SOURCE.contains(pinned));
@@ -672,9 +689,8 @@ fn xwayland_variant_selection_policy() {
     assert!(ANLAND_ENV_SOURCE.contains("xwayland-variant"));
     // 4. Without the env var (older app) the wrapper default is stock, pinned as the exact assignment block so a
     // bare substring (also used by fallback lines) proves nothing.
-    assert!(KWIN_WRAPPER_SOURCE.contains(
-        "xwayland_variant=stock\n    case \"${LOCALDESKTOP_XWAYLAND_VARIANT:-}\" in"
-    ));
+    assert!(KWIN_WRAPPER_SOURCE
+        .contains("xwayland_variant=stock\n    case \"${LOCALDESKTOP_XWAYLAND_VARIANT:-}\" in"));
     // 5. Every staging failure falls back to stock; stock never touches PATH.
     assert!(KWIN_WRAPPER_SOURCE.contains("status=rejected-bad-sha falling back to stock"));
     assert!(KWIN_WRAPPER_SOURCE.contains("status=incomplete-staging falling back to stock"));
@@ -759,7 +775,9 @@ fn explicit_anland_repair_is_native_and_does_not_reprovision_debian() {
     // A legacy marker may be upgraded after the graphics transaction succeeds;
     // the repair path never marks a modern install incomplete or invalidates
     // its existing completion marker.
-    assert!(repair.contains("initial_classification == crate::core::provisioning::RuntimeClassification::LegacyPortal"));
+    assert!(repair.contains(
+        "initial_classification == crate::core::provisioning::RuntimeClassification::LegacyPortal"
+    ));
     assert!(repair.contains("artifact.mark_installation_complete(root)"));
 }
 
@@ -777,7 +795,10 @@ fn anland_repair_only_refreshes_portal_owned_session_assets() {
         "sync_crash_handler",
         "validate_required_session_files",
     ] {
-        assert!(helper.contains(required), "repair helper missing {required}");
+        assert!(
+            helper.contains(required),
+            "repair helper missing {required}"
+        );
     }
     for forbidden in [
         "sync_debian_package_management",
@@ -911,7 +932,10 @@ fn anland_suspend_retires_only_the_surface_and_preserves_the_guest_session() {
         "surface_epoch.store(0",
         "broker=preserved guest=preserved",
     ] {
-        assert!(suspend.contains(required), "surface suspend missing {required}");
+        assert!(
+            suspend.contains(required),
+            "surface suspend missing {required}"
+        );
     }
 
     let stop = ANLAND_CONSUMER_SOURCE
@@ -1029,9 +1053,8 @@ fn anland_surface_resume_failures_use_committed_runtime_recovery() {
     assert!(resumed.contains("let anland_resume = matches!"));
     assert!(resumed.contains("enter_committed_install_runtime_error"));
     assert!(resumed.contains("Anland could not reattach"));
-    assert!(ANDROID_SETUP_RUN_SOURCE.contains(
-        "Portal is installed, but Wayland lost its renderer. Tap Retry Plasma."
-    ));
+    assert!(ANDROID_SETUP_RUN_SOURCE
+        .contains("Portal is installed, but Wayland lost its renderer. Tap Retry Plasma."));
     // The recovery helper stops/reaps the session and swaps to the recovery
     // screen; it contains no provisioning-marker mutation.
     let recovery = ANDROID_SETUP_RUN_SOURCE
@@ -1108,20 +1131,23 @@ fn return_to_plasma_anland_affordance_is_inline_and_native_state_driven() {
 
 #[test]
 fn return_repair_morph_gates_only_the_shared_reveal_and_reuses_runtime_recovery() {
-    assert!(PORTAL_LAUNCH_TRANSITION_SOURCE.contains(
-        "eligible = resolved && setupReady && desktopReady && !returnRepairBlocked"
-    ));
+    assert!(PORTAL_LAUNCH_TRANSITION_SOURCE
+        .contains("eligible = resolved && setupReady && desktopReady && !returnRepairBlocked"));
     assert!(PORTAL_LAUNCH_TRANSITION_SOURCE.contains("onRepairBlockedChanged"));
     assert!(PORTAL_RETURN_SCREEN_SOURCE.contains("requestAnlandRepairRecovery()"));
     assert!(COMPOSE_OVERLAY_KOTLIN_SOURCE.contains("nativeRequestAnlandRepairRecovery"));
     assert!(COMPOSE_OVERLAY_RUST_SOURCE.contains("take_anland_repair_recovery_request"));
     assert!(ANDROID_SETUP_RUN_SOURCE.contains("handle_anland_repair_recovery_request"));
-    assert!(ANDROID_SETUP_RUN_SOURCE.contains(
-        "Portal is installed, but Anland graphics repair failed. Tap Retry Plasma."
-    ));
+    assert!(ANDROID_SETUP_RUN_SOURCE
+        .contains("Portal is installed, but Anland graphics repair failed. Tap Retry Plasma."));
     // There is one shared PortalRevealVeil: repair does not create a second
     // dismissal/reveal animation or bypass the real desktop-ready latch.
-    assert_eq!(PORTAL_LAUNCH_TRANSITION_SOURCE.matches("PortalRevealVeil(").count(), 1);
+    assert_eq!(
+        PORTAL_LAUNCH_TRANSITION_SOURCE
+            .matches("PortalRevealVeil(")
+            .count(),
+        1
+    );
     assert!(PORTAL_LAUNCH_TRANSITION_SOURCE.contains("desktopReady"));
 }
 

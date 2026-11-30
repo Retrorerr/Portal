@@ -924,6 +924,7 @@ impl PolarBearApp {
         );
         crate::android::workspace_switch::publish();
         crate::android::proot::system_updates::publish_current(&self.frontend.android_app);
+        crate::android::proot::optional_apps::publish_current(&self.frontend.android_app);
         true
     }
 
@@ -1072,7 +1073,7 @@ impl PolarBearApp {
             return false;
         }
         let runtime = crate::android::runtime::proot::PRootRuntime::active();
-        if !crate::core::provisioning::RuntimeArtifact::production()
+        if !crate::core::provisioning::RuntimeArtifact::for_active_workspace()
             .is_bootable(runtime.rootfs_path())
         {
             // The transient handoff is never installation truth. If the
@@ -1191,7 +1192,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
         if let Some(reason) = take_failure() {
             if matches!(&self.backend, PolarBearBackend::Wayland(_)) {
                 let runtime = crate::android::runtime::proot::PRootRuntime::active();
-                if crate::core::provisioning::RuntimeArtifact::production()
+                if crate::core::provisioning::RuntimeArtifact::for_active_workspace()
                     .is_bootable(runtime.rootfs_path())
                 {
                     self.enter_committed_install_runtime_error(reason);
@@ -1277,7 +1278,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
         if let Some(reason) = take_failure() {
             if matches!(&self.backend, PolarBearBackend::Wayland(_)) {
                 let runtime = crate::android::runtime::proot::PRootRuntime::active();
-                if crate::core::provisioning::RuntimeArtifact::production()
+                if crate::core::provisioning::RuntimeArtifact::for_active_workspace()
                     .is_bootable(runtime.rootfs_path())
                 {
                     self.enter_committed_install_runtime_error(reason);

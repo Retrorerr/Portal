@@ -14,7 +14,7 @@ use std::io;
 use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use super::protocol::*;
 use super::sys;
@@ -38,8 +38,13 @@ struct Slot {
     attach_notify: Vec<std::sync::mpsc::Sender<u64>>,
 }
 
+/// How long a producer's request for the generation it already holds waits
+/// for a replacement before that generation is served again.
+const SAME_GENERATION_HOLD: std::time::Duration = std::time::Duration::from_millis(300);
+
 pub struct Broker {
     slot: Arc<Mutex<Slot>>,
+    deposit_ready: Arc<Condvar>,
     socket_path: PathBuf,
 }
 
@@ -51,6 +56,7 @@ impl Broker {
                 deposit: None,
                 attach_notify: Vec::new(),
             })),
+            deposit_ready: Arc::new(Condvar::new()),
             socket_path,
         }
     }
@@ -77,6 +83,7 @@ impl Broker {
     pub fn deposit(&self, deposit: Deposit) {
         if let Ok(mut slot) = self.slot.lock() {
             slot.deposit = Some(deposit);
+            self.deposit_ready.notify_all();
         }
     }
 
@@ -123,7 +130,8 @@ impl Broker {
             match listener.accept() {
                 Ok((stream, _)) => {
                     let broker = self.clone();
-                    std::thread::spawn(move || broker.serve_producer(stream));
+                    let worker_shutdown = shutdown.clone();
+                    std::thread::spawn(move || broker.serve_producer(stream, worker_shutdown));
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     std::thread::sleep(std::time::Duration::from_millis(50));
@@ -134,11 +142,16 @@ impl Broker {
                 }
             }
         }
+        self.deposit_ready.notify_all();
         let _ = std::fs::remove_file(&self.socket_path);
         Ok(())
     }
 
-    fn serve_producer(&self, stream: std::os::unix::net::UnixStream) {
+    fn serve_producer(
+        &self,
+        stream: std::os::unix::net::UnixStream,
+        shutdown: Arc<std::sync::atomic::AtomicBool>,
+    ) {
         use std::os::unix::io::AsRawFd;
         let raw = stream.as_raw_fd();
         // Wrap without owning: the stream owns the fd. ManuallyDrop also
@@ -146,13 +159,17 @@ impl Broker {
         // would be skipped and unwinding would close the fd twice.
         // SAFETY: `stream` outlives the wrapper and keeps `raw` open.
         let fd = std::mem::ManuallyDrop::new(unsafe { OwnedFd::from_raw_fd(raw) });
-        let result = self.handshake_loop(&fd);
+        let result = self.handshake_loop(&fd, &shutdown);
         if let Err(e) = result {
             log::info!("anland.broker producer session ended: {e}");
         }
     }
 
-    fn handshake_loop(&self, fd: &OwnedFd) -> io::Result<()> {
+    fn handshake_loop(
+        &self,
+        fd: &OwnedFd,
+        shutdown: &std::sync::atomic::AtomicBool,
+    ) -> io::Result<()> {
         // First message must be PRODUCER_HELLO (8 bytes, no fds).
         let mut hdr = [0u8; 8];
         sys::recv_all(fd, &mut hdr)?;
@@ -182,6 +199,7 @@ impl Broker {
         sys::send_all(fd, &out)?;
         log::info!("anland.broker producer hello; screen={sw}x{sh} refresh_mhz={sref}");
         // Serve PICKUP_FDS until the producer goes away.
+        let mut last_served_gen: Option<u64> = None;
         loop {
             let mut hdr = [0u8; 8];
             if sys::recv_all(fd, &mut hdr).is_err() {
@@ -191,37 +209,67 @@ impl Broker {
             if msg_type != CTRL_MSG_PICKUP_FDS {
                 continue;
             }
-            self.serve_pickup(fd)?;
+            self.serve_pickup(fd, shutdown, &mut last_served_gen)?;
         }
     }
 
-    fn serve_pickup(&self, fd: &OwnedFd) -> io::Result<()> {
-        let (gen, duped, sw, sh) = {
+    fn serve_pickup(
+        &self,
+        fd: &OwnedFd,
+        shutdown: &std::sync::atomic::AtomicBool,
+        last_served_gen: &mut Option<u64>,
+    ) -> io::Result<()> {
+        let requested = std::time::Instant::now();
+        let (gen, duped, sw, sh) = loop {
+            if shutdown.load(std::sync::atomic::Ordering::Acquire) {
+                return Ok(());
+            }
             let slot = self
                 .slot
                 .lock()
                 .map_err(|_| io::Error::other("broker slot poisoned"))?;
-            let deposit = match slot.deposit.as_ref() {
-                Some(d) => d,
-                None => return Ok(()), // no consumer yet; producer retries in 200ms
-            };
-            let mut duped = [-1 as libc::c_int; HELLO_FD_COUNT];
-            for (i, master) in deposit.fds.iter().enumerate() {
-                let dup = unsafe { libc::dup(master.as_raw_fd()) };
-                if dup < 0 {
-                    for &earlier in &duped[..i] {
-                        unsafe { libc::close(earlier) };
+            // A generation this producer already holds is served again only
+            // once it has outlived a brief hold. A consumer tears down by
+            // withdrawing first, so the hold covers a producer that noticed
+            // the teardown before its replacement was deposited. A producer
+            // that asks again while that consumer stays up (KWin 6.3.6 after
+            // its 100 ms dma-buf read timed out) still gets its fds: the
+            // consumer's BUFS_READY is queued on the shared data socket.
+            let ready = slot.deposit.as_ref().filter(|d| {
+                Some(d.generation) != *last_served_gen
+                    || requested.elapsed() >= SAME_GENERATION_HOLD
+            });
+            if let Some(deposit) = ready {
+                let mut duped = [-1 as libc::c_int; HELLO_FD_COUNT];
+                for (i, master) in deposit.fds.iter().enumerate() {
+                    let dup = unsafe { libc::dup(master.as_raw_fd()) };
+                    if dup < 0 {
+                        for &earlier in &duped[..i] {
+                            unsafe { libc::close(earlier) };
+                        }
+                        return Err(io::Error::last_os_error());
                     }
-                    return Err(io::Error::last_os_error());
+                    duped[i] = dup;
                 }
-                duped[i] = dup;
+                break (
+                    deposit.generation,
+                    duped,
+                    slot.screen.width,
+                    slot.screen.height,
+                );
             }
-            (
-                deposit.generation,
-                duped,
-                slot.screen.width,
-                slot.screen.height,
-            )
+            // Hold the pending PICKUP_FDS until a consumer generation is
+            // deposited (matching the reference anland daemon): newer
+            // libdisplay_producer clients (KWin 6.8+) send PICKUP_FDS once per
+            // fallback episode and poll non-blockingly for FDS_READY, while
+            // older clients (KWin 6.3.6) retry PICKUP_FDS after their read
+            // timeout and are drained cleanly below.
+            let (slot, _) = self
+                .deposit_ready
+                .wait_timeout(slot, std::time::Duration::from_millis(100))
+                .map_err(|_| io::Error::other("broker slot poisoned"))?;
+            drop(slot);
+            drain_pending_pickups(fd)?;
         };
         let hdr = {
             let mut h = [0u8; 8];
@@ -234,6 +282,7 @@ impl Broker {
             unsafe { libc::close(dup) };
         }
         send?;
+        *last_served_gen = Some(gen);
         log::info!("anland.broker FDS_READY generation={gen} screen={sw}x{sh}");
         if let Ok(mut slot) = self.slot.lock() {
             // Drop subscribers whose consumer went away (one per restart).
@@ -243,10 +292,69 @@ impl Broker {
     }
 }
 
+/// Non-blockingly detects peer disconnect and absorbs duplicate `PICKUP_FDS`
+/// retries sent while the broker is waiting for the next consumer deposit.
+fn drain_pending_pickups(fd: &OwnedFd) -> io::Result<()> {
+    loop {
+        let mut pfd = libc::pollfd {
+            fd: fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
+        if rc < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        }
+        if rc == 0 {
+            return Ok(());
+        }
+        if (pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)) != 0
+            && (pfd.revents & libc::POLLIN) == 0
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "producer closed control socket",
+            ));
+        }
+        let mut peek = [0u8; 8];
+        let n = unsafe {
+            libc::recv(
+                fd.as_raw_fd(),
+                peek.as_mut_ptr() as *mut libc::c_void,
+                peek.len(),
+                libc::MSG_PEEK | libc::MSG_DONTWAIT,
+            )
+        };
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "producer closed control socket",
+            ));
+        }
+        if n < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::WouldBlock || err.kind() == io::ErrorKind::Interrupted {
+                return Ok(());
+            }
+            return Err(err);
+        }
+        if (n as usize) < peek.len() {
+            return Ok(());
+        }
+        let mut drained = [0u8; 8];
+        sys::recv_all(fd, &mut drained)?;
+    }
+}
+
 impl Clone for Broker {
     fn clone(&self) -> Self {
         Self {
             slot: self.slot.clone(),
+            deposit_ready: self.deposit_ready.clone(),
             socket_path: self.socket_path.clone(),
         }
     }

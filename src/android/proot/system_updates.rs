@@ -50,8 +50,8 @@ use crate::{
         },
         update_sources::{
             compare_mesa_versions, deb_refresh_needed, mesa_update, parse_http_date, parse_semver,
-            release_summary, AppRelease, CachedUpdateSources, DebStamp, GithubRelease, MesaRelease, UpdatePolicy,
-            CHATGPT_DEB_URL, CHATGPT_STAMP_REL, MESA_RELEASES_API, POLICY_URL,
+            release_summary, AppRelease, CachedUpdateSources, DebStamp, GithubRelease, MesaRelease,
+            UpdatePolicy, CHATGPT_DEB_URL, CHATGPT_STAMP_REL, MESA_RELEASES_API, POLICY_URL,
             SOURCE_CHECK_INTERVAL_SECS,
         },
     },
@@ -260,7 +260,10 @@ fn coordinator() -> &'static Mutex<Coordinator> {
 }
 
 fn runs_started() -> u64 {
-    coordinator().lock().map(|coordinator| coordinator.runs).unwrap_or(0)
+    coordinator()
+        .lock()
+        .map(|coordinator| coordinator.runs)
+        .unwrap_or(0)
 }
 
 /// Serialises every apt run Portal starts (checks, updates, optional apps):
@@ -304,7 +307,9 @@ fn refresh_policy() -> UpdatePolicy {
                 }
                 return policy;
             }
-            None => log::warn!("updates: the fetched update policy is malformed; keeping the last one"),
+            None => {
+                log::warn!("updates: the fetched update policy is malformed; keeping the last one")
+            }
         },
         Err(error) => log::warn!("updates: could not fetch the update policy: {error:#}"),
     }
@@ -315,6 +320,9 @@ fn refresh_policy() -> UpdatePolicy {
 /// away from Debian's archives. Runs on every launch and before every apt
 /// run Portal starts, so a user who deletes or edits the file gets it back.
 pub fn sync_apt_policy(fs_root: &Path) -> anyhow::Result<()> {
+    if !crate::core::config::active_distro().supports_apt_updates() {
+        return Ok(());
+    }
     let path = fs_root.join(APT_PIN_REL);
     let content = apt_pin_content_with_holds(&current_policy().debian_hold);
     if fs::read_to_string(&path).ok().as_deref() == Some(content.as_str()) {
@@ -353,7 +361,11 @@ fn write_host_cache(fs_root: &Path, cache: &CachedUpdateSources) -> anyhow::Resu
 /// Drop cached findings that no longer apply: an app release this build
 /// already is (or no longer updates from), a driver Portal already has (or
 /// must not take), ChatGPT removed since.
-fn still_relevant(mut cache: CachedUpdateSources, installed: Option<&HashMap<String, String>>) -> CachedUpdateSources {
+fn still_relevant(
+    mut cache: CachedUpdateSources,
+    installed: Option<&HashMap<String, String>>,
+) -> CachedUpdateSources {
+    let distro = crate::core::config::active_distro();
     let policy = current_policy();
     if cache.app.as_ref().is_some_and(|app| {
         !app_update::enabled()
@@ -362,15 +374,23 @@ fn still_relevant(mut cache: CachedUpdateSources, installed: Option<&HashMap<Str
     }) {
         cache.app = None;
     }
-    if let Some(driver) = &cache.driver {
+    if !distro.uses_host_mesa_layer() {
+        cache.driver = None;
+    } else if let Some(driver) = &cache.driver {
         let newer = compare_mesa_versions(&driver.version, &mesa_layer::active_pin().version)
             == Some(Ordering::Greater);
         let denied = mesa_layer::denied_versions().contains(&driver.version);
-        if !newer || denied || !policy.allows_mesa(&driver.version) || !crate::android::anland::is_anland_requested() {
+        if !newer
+            || denied
+            || !policy.allows_mesa(&driver.version)
+            || !crate::android::anland::is_anland_requested()
+        {
             cache.driver = None;
         }
     }
-    if installed.is_some_and(|installed| !installed.contains_key("chatgpt")) {
+    if !distro.supports_apt_updates()
+        || installed.is_some_and(|installed| !installed.contains_key("chatgpt"))
+    {
         cache.chatgpt = false;
     }
     cache
@@ -390,18 +410,24 @@ fn ensure_loaded(coordinator: &mut Coordinator, fs_root: &Path) {
         return;
     }
     coordinator.loaded_root = Some(fs_root.to_path_buf());
-    let installed = read_installed(fs_root).ok();
-    let mut updates = match (read_cache(fs_root), installed.as_ref()) {
-        (Some(cache), Some(installed)) => still_pending(&cache.updates, installed),
-        _ => Vec::new(),
+    let distro = crate::core::config::active_distro();
+    let installed = if distro.supports_apt_updates() {
+        read_installed(fs_root).ok()
+    } else {
+        None
+    };
+    let mut updates = if distro.supports_apt_updates() {
+        match (read_cache(fs_root), installed.as_ref()) {
+            (Some(cache), Some(installed)) => still_pending(&cache.updates, installed),
+            _ => Vec::new(),
+        }
+    } else {
+        Vec::new()
     };
     sort_for_display(&mut updates);
-    let host = still_relevant(
-        read_host_cache(fs_root),
-        installed.as_ref(),
-    );
+    let host = still_relevant(read_host_cache(fs_root), installed.as_ref());
     let mut snapshot = UpdateSnapshot {
-        interrupted: fs_root.join(INTERRUPTED_REL).is_file(),
+        interrupted: distro.supports_apt_updates() && fs_root.join(INTERRUPTED_REL).is_file(),
         updates,
         app: host.app,
         driver: host.driver,
@@ -564,7 +590,11 @@ fn check_chatgpt(fs_root: &Path, installed: &HashMap<String, String>) -> anyhow:
 /// reported and the others still count. Returns an error listing the
 /// failed sources, so the caller retries sooner.
 /// Record what a check found and show it, unless the user's update is running.
-fn apply_findings(cache: CachedUpdateSources, fs_root: &Path, runs: u64) -> anyhow::Result<CachedUpdateSources> {
+fn apply_findings(
+    cache: CachedUpdateSources,
+    fs_root: &Path,
+    runs: u64,
+) -> anyhow::Result<CachedUpdateSources> {
     let installed = read_installed(fs_root).ok();
     let cache = still_relevant(cache, installed.as_ref());
     if let Ok(mut coordinator) = coordinator().lock() {
@@ -623,8 +653,13 @@ fn run_check(
         false
     };
 
+    let distro = crate::core::config::active_distro();
     let anland = crate::android::anland::is_anland_requested();
-    if anland && mesa_layer::is_provisioned() && !mesa_layer::trial_pending() {
+    if distro.uses_host_mesa_layer()
+        && anland
+        && mesa_layer::is_provisioned()
+        && !mesa_layer::trial_pending()
+    {
         match update_net::get_json::<Vec<GithubRelease>>(MESA_RELEASES_API) {
             Ok(releases) => {
                 cache.driver = mesa_update(
@@ -636,16 +671,20 @@ fn run_check(
             }
             Err(error) => errors.push(format!("graphics driver: {error:#}")),
         }
-    } else if !anland {
+    } else if !anland || !distro.uses_host_mesa_layer() {
         cache.driver = None;
     }
 
-    match read_installed(fs_root) {
-        Ok(installed) => match check_chatgpt(fs_root, &installed) {
-            Ok(needed) => cache.chatgpt = needed,
-            Err(error) => errors.push(format!("ChatGPT: {error:#}")),
-        },
-        Err(error) => errors.push(format!("{error:#}")),
+    if distro.supports_apt_updates() {
+        match read_installed(fs_root) {
+            Ok(installed) => match check_chatgpt(fs_root, &installed) {
+                Ok(needed) => cache.chatgpt = needed,
+                Err(error) => errors.push(format!("ChatGPT: {error:#}")),
+            },
+            Err(error) => errors.push(format!("{error:#}")),
+        }
+    } else {
+        cache.chatgpt = false;
     }
 
     // Show these now: apt's lists wait for startup to settle and can take
@@ -661,7 +700,8 @@ fn run_check(
     // apt's package lists are tens of megabytes: never on a metered
     // network, and not while an app install owns apt.
     let debian_due = || {
-        check_due(read_cache(fs_root).as_ref(), now_secs())
+        distro.supports_apt_updates()
+            && check_due(read_cache(fs_root).as_ref(), now_secs())
             && !crate::android::proot::optional_apps::is_busy()
     };
     if metered {
@@ -697,7 +737,10 @@ fn run_check(
         &format!(
             "app={} driver={} chatgpt={} errors={}",
             cache.app.as_ref().map_or("-", |app| app.version.as_str()),
-            cache.driver.as_ref().map_or("-", |driver| driver.version.as_str()),
+            cache
+                .driver
+                .as_ref()
+                .map_or("-", |driver| driver.version.as_str()),
             cache.chatgpt,
             errors.len()
         ),
@@ -711,7 +754,10 @@ fn run_check(
     if let (Some(app), false) = (&cache.app, metered) {
         if !app_update::is_downloaded(app) {
             if let Err(error) = app_update::download(app, Duration::from_secs(60), |_, _| {}) {
-                log::warn!("updates: could not download Portal {}: {error:#}", app.version);
+                log::warn!(
+                    "updates: could not download Portal {}: {error:#}",
+                    app.version
+                );
             }
         }
     }
@@ -756,7 +802,7 @@ pub fn schedule_background_check(android_app: &AndroidApp) {
                     desktop_ready = Instant::now();
                     failures = 0;
                 }
-                let ready = crate::core::provisioning::RuntimeArtifact::production()
+                let ready = crate::core::provisioning::RuntimeArtifact::for_active_workspace()
                     .is_bootable(&checked_root)
                     && !workspace_switch::in_progress()
                     && !update_in_progress();
@@ -798,7 +844,7 @@ pub fn begin_update(include_app: bool) -> bool {
         return false;
     }
     let fs_root = root();
-    if !crate::core::provisioning::RuntimeArtifact::production().is_bootable(&fs_root) {
+    if !crate::core::provisioning::RuntimeArtifact::for_active_workspace().is_bootable(&fs_root) {
         log::warn!("Ignoring update: the runtime is not a completed Portal install");
         return false;
     }
@@ -890,7 +936,12 @@ fn set_step(kind: &str, state: StepState, note: String) {
 }
 
 /// Record one step's outcome; failures also go to the run's report.
-fn finish_step(kind: &str, label: &str, result: anyhow::Result<bool>, report: &mut RunReport) -> bool {
+fn finish_step(
+    kind: &str,
+    label: &str,
+    result: anyhow::Result<bool>,
+    report: &mut RunReport,
+) -> bool {
     match result {
         Ok(true) => {
             set_step(kind, StepState::Done, String::new());
@@ -923,7 +974,8 @@ impl Step {
             }
             *last = Instant::now();
         }
-        let overall = self.from + (u32::from(percent.min(100)) * u32::from(self.to - self.from) / 100) as u16;
+        let overall =
+            self.from + (u32::from(percent.min(100)) * u32::from(self.to - self.from) / 100) as u16;
         update_snapshot(|snapshot| {
             snapshot.progress = snapshot.progress.max(overall);
             snapshot.message = message;
@@ -974,8 +1026,14 @@ fn run_update(plan: &Plan, fs_root: &Path) -> RunReport {
     if let Some(driver) = &plan.driver {
         let step = steps.next().expect("a step per planned update");
         set_step("driver", StepState::Active, String::new());
-        let result = mesa_layer::apply_refresh(driver, |percent, message| step.report(percent, message));
-        report.driver_done = finish_step("driver", "Graphics driver", result.map(|()| true), &mut report);
+        let result =
+            mesa_layer::apply_refresh(driver, |percent, message| step.report(percent, message));
+        report.driver_done = finish_step(
+            "driver",
+            "Graphics driver",
+            result.map(|()| true),
+            &mut report,
+        );
     }
     if plan.debian {
         let step = steps.next().expect("a step per planned update");
@@ -1051,7 +1109,10 @@ fn unresolved_libraries(fs_root: &Path) -> anyhow::Result<Vec<String>> {
         None,
         None,
     );
-    anyhow::ensure!(output.status.success(), "could not inspect the desktop's libraries");
+    anyhow::ensure!(
+        output.status.success(),
+        "could not inspect the desktop's libraries"
+    );
     Ok(missing_libraries(&String::from_utf8_lossy(&output.stdout)))
 }
 
@@ -1120,20 +1181,22 @@ fn run_debian(step: &Arc<Step>, fs_root: &Path) -> anyhow::Result<()> {
         ProcessSpec::new(command)
             .with_env("DEBIAN_FRONTEND", "noninteractive")
             .with_env("APT_LISTCHANGES_FRONTEND", "none"),
-        Some(Arc::new(move |line: String| match parse_apt_status(&line) {
-            Some(AptStatus::Error(message)) => {
-                if let Ok(mut error) = callback_error.lock() {
-                    *error = Some(message);
+        Some(Arc::new(move |line: String| {
+            match parse_apt_status(&line) {
+                Some(AptStatus::Error(message)) => {
+                    if let Ok(mut error) = callback_error.lock() {
+                        *error = Some(message);
+                    }
                 }
+                Some(AptStatus::Download(percent)) => callback_step.report(
+                    10 + (percent * 0.35) as u16,
+                    "Downloading updates…".to_owned(),
+                ),
+                Some(AptStatus::Install(percent, message)) => {
+                    callback_step.report(45 + (percent * 0.5) as u16, friendly_status(&message))
+                }
+                None => {}
             }
-            Some(AptStatus::Download(percent)) => callback_step.report(
-                10 + (percent * 0.35) as u16,
-                "Downloading updates…".to_owned(),
-            ),
-            Some(AptStatus::Install(percent, message)) => {
-                callback_step.report(45 + (percent * 0.5) as u16, friendly_status(&message))
-            }
-            None => {}
         })),
         None,
     );

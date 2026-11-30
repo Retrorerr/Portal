@@ -117,7 +117,8 @@ internal fun InstallStatusPanel(
 ) {
     val failed = phase == SetupPhase.Failed
     val ready = phase == SetupPhase.Ready
-    val step = installStep(if (ready) 100 else nativeProgress, message)
+    val distroLabel = app.polarbear.Workspaces.state.value.activeWorkspace()?.distroLabel ?: "Debian"
+    val step = installStep(if (ready) 100 else nativeProgress, message, distroLabel)
     val activeIndex = if (ready) INSTALL_STEP_TITLES.size else step.index
 
     // How long the install took, only when this screen saw all of it: a

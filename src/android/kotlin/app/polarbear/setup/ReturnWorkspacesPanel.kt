@@ -428,7 +428,7 @@ private fun WorkspacesCard(state: Workspaces.State, palette: PortalPalette, onCl
                     palette = palette,
                     onBack = { naming = false },
                     onCreate = { name ->
-                        val refusal = Workspaces.create(context, name, host?.desktopSurface())
+                        val refusal = Workspaces.create(context, name, Workspaces.DISTRO_DEBIAN, host?.desktopSurface())
                         if (refusal == null) created = name.trim()
                         refusal
                     },
@@ -807,17 +807,40 @@ private fun WorkspaceTile(
                     color = palette.textMuted.copy(alpha = 0.6f),
                 )
             }
-            if (running) {
+            if (running || workspace.experimental) {
                 Row(
                     Modifier
                         .align(Alignment.TopStart)
-                        .padding(8.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(Color.Black.copy(alpha = 0.45f))
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                        .padding(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Open", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                    if (running) {
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.Black.copy(alpha = 0.45f))
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                        ) {
+                            Text("Open", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                        }
+                    }
+                    if (workspace.experimental) {
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.Black.copy(alpha = 0.55f))
+                                .border(0.75.dp, palette.accent.copy(alpha = 0.65f), RoundedCornerShape(50))
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                        ) {
+                            Text(
+                                "Arch · Exp",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.accent,
+                            )
+                        }
+                    }
                 }
             }
             HeldBadge({ held.value }, palette, Modifier.align(Alignment.TopEnd).padding(8.dp))

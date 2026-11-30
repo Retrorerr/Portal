@@ -24,6 +24,11 @@ export KDE_FULL_SESSION=true
 export KDE_SESSION_VERSION=6
 export KDE_USE_SYSTEMD=0
 export PLASMA_USE_SYSTEMD=0
+# GLib 2.86+ defaults to GNetworkMonitorSystemd, which reports offline when
+# systemd-networkd is absent (causing Qt's libqglib QNetworkInformation backend
+# and GLib apps to report Disconnected). GNetworkMonitorNetlink reads live
+# kernel routes directly and reports Online=4 to both GLib and Qt 6.
+export GIO_USE_NETWORK_MONITOR="${GIO_USE_NETWORK_MONITOR:-netlink}"
 export QT_WAYLAND_SHELL_INTEGRATION=xdg-shell
 # Shared policy for Qt/X11 editable-focus reporting and native Qt 6 Wayland
 # input. Synced on every launch, so existing installs receive the fix too.
@@ -131,14 +136,21 @@ printf 'stage=backend compositor=kwin_wayland session=plasma-wayland launcher=%s
 # Package versions make a crash archive actionable without dumping the full
 # guest package database. Keep this allowlist limited to the components that
 # own the startup path and record a clear unavailable value on partial images.
-for package in kwin-wayland plasma-workspace plasma-desktop qt6-wayland; do
-    if command -v dpkg-query >/dev/null 2>&1; then
+if command -v dpkg-query >/dev/null 2>&1; then
+    for package in kwin-wayland plasma-workspace plasma-desktop qt6-wayland; do
         version=$(dpkg-query -W "$package" 2>/dev/null || true)
-    else
-        version="unavailable"
-    fi
-    printf 'package %s=%q\n' "$package" "${version:-unavailable}" >> "$session_log"
-done
+        printf 'package %s=%q\n' "$package" "${version:-unavailable}" >> "$session_log"
+    done
+elif command -v pacman >/dev/null 2>&1; then
+    for package in kwin plasma-workspace plasma-desktop qt6-base mesa xorg-xwayland; do
+        version=$(pacman -Q "$package" 2>/dev/null || true)
+        printf 'package %s=%q\n' "$package" "${version:-unavailable}" >> "$session_log"
+    done
+else
+    for package in kwin-wayland plasma-workspace plasma-desktop qt6-wayland; do
+        printf 'package %s=%q\n' "$package" "unavailable" >> "$session_log"
+    done
+fi
 
 # Keep the diagnostic archive useful even if WAYLAND_DEBUG produces a very
 # verbose session. Only the launch-relevant values are persisted.

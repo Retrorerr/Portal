@@ -35,6 +35,15 @@ val INCLUDED_APPS = listOf(
     IncludedApp("systemsettings", "System Settings"),
 )
 
+val ARCH_INCLUDED_APPS = listOf(
+    IncludedApp("konsole", "Konsole terminal"),
+    IncludedApp("dolphin", "Dolphin files"),
+    IncludedApp("ark", "Ark archives"),
+    IncludedApp("kate", "Kate text editor"),
+    IncludedApp("firefox", "Firefox"),
+    IncludedApp("systemsettings", "System Settings"),
+)
+
 /** Every setup icon by app id; fills in once decoded (empty until then). */
 @Composable
 fun rememberAppIcons(ids: List<String>): State<Map<String, ImageBitmap>> {

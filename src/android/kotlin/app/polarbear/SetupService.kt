@@ -175,7 +175,8 @@ class SetupService : Service() {
         private fun friendlyStatus(state: ComposeOverlay.InstallUiState?): String {
             if (state == null) return "Getting ready…"
             if (needsPortalOpen(state)) return "Open Portal to finish setup"
-            return app.polarbear.setup.installStep(state.progress, state.message).detail
+            val distroLabel = Workspaces.state.value.activeWorkspace()?.distroLabel ?: "Debian"
+            return app.polarbear.setup.installStep(state.progress, state.message, distroLabel).detail
         }
 
         private fun buildNotification(context: Context, state: ComposeOverlay.InstallUiState?): Notification {

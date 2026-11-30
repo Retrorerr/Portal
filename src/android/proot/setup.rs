@@ -17,7 +17,7 @@ use crate::{
         config::{rootfs, APP_FILES_ROOT, DESKTOP_USER},
         guest_browser as browser, guest_sudo,
         install_plan::{
-            validate_initial_setup_proof, AppearanceChoice, AppliedAppearance, InstallPlan,
+            validate_initial_setup_proof_for, AppearanceChoice, AppliedAppearance, InstallPlan,
             InstallPlanState, OptionalApp, PersistedInstallPlan, INSTALL_PLAN_FILE,
         },
         provisioning::{InstallOperationState, ProvisioningPhase, ProvisioningSnapshot},
@@ -218,6 +218,7 @@ const PORTAL_SYSTEM_SERVICES: &str = include_str!("../../../assets/portal-system
 /// drops binds of device nodes SELinux hides from stat and gives
 /// `--device=dri` sandboxes the kgsl GPU and DMA heaps.
 const PORTAL_FLATPAK_BWRAP: &str = include_str!("../../../assets/portal-flatpak-bwrap.py");
+const PORTAL_ARCH_DEB_INSTALLER: &str = include_str!("../../../assets/portal-arch-deb-install.py");
 /// One-time first-run Plasma color scheme and KScreen scale applicator. The
 /// autostart entry is inert when native setup has no pending plan or has
 /// already accepted the matching attempt-bound proof.
@@ -464,25 +465,34 @@ impl SetupFailure {
         };
         let action = match kind {
             SetupFailureKind::Network => {
-                "Portal lost its internet connection. Check it and tap Try again."
+                "Portal lost its internet connection. Check it and tap Try again.".to_string()
             }
             SetupFailureKind::Storage => {
-                "Your device is out of space. Free some up and tap Try again."
+                "Your device is out of space. Free some up and tap Try again.".to_string()
             }
-            SetupFailureKind::Verification => "The download was damaged on the way. Tap Try again.",
-            SetupFailureKind::Extraction => "Debian couldn’t be unpacked. Tap Try again.",
+            SetupFailureKind::Verification => {
+                "The download was damaged on the way. Tap Try again.".to_string()
+            }
+            SetupFailureKind::Extraction => format!(
+                "{} couldn’t be unpacked. Tap Try again.",
+                crate::core::config::active_distro().short_name()
+            ),
             SetupFailureKind::Graphics => {
-                "Portal’s graphics drivers couldn’t be set up. Tap Try again."
+                "Portal’s graphics drivers couldn’t be set up. Tap Try again.".to_string()
             }
-            SetupFailureKind::Filesystem => "Portal couldn’t write its setup files. Tap Try again.",
-            SetupFailureKind::Unsupported => "This device can’t run Portal.",
-            SetupFailureKind::Stage => "Portal couldn’t finish setting up. Tap Try again.",
+            SetupFailureKind::Filesystem => {
+                "Portal couldn’t write its setup files. Tap Try again.".to_string()
+            }
+            SetupFailureKind::Unsupported => "This device can’t run Portal.".to_string(),
+            SetupFailureKind::Stage => {
+                "Portal couldn’t finish setting up. Tap Try again.".to_string()
+            }
         };
         Self {
             stage: format!("{index} ({name})"),
             kind,
             diagnostic,
-            user_message: action.to_string(),
+            user_message: action,
         }
     }
 
@@ -754,7 +764,7 @@ fn persist_plan_before_start(
 }
 
 fn mark_active_plan_failed() {
-    let artifact = crate::core::provisioning::RuntimeArtifact::production();
+    let artifact = crate::core::provisioning::RuntimeArtifact::for_active_workspace();
     if artifact.is_bootable(&rootfs()) {
         // The installation marker is the authoritative commit point. A late
         // bookkeeping/setup error must not downgrade a committed runtime or
@@ -882,7 +892,7 @@ pub fn anland_repair_ui_snapshot() -> (AnlandRepairAvailability, ProvisioningSna
         AnlandRepairState::Failed => AnlandRepairAvailability::Failed,
         AnlandRepairState::Complete => AnlandRepairAvailability::Complete,
         AnlandRepairState::Idle => {
-            let artifact = crate::core::provisioning::RuntimeArtifact::production();
+            let artifact = crate::core::provisioning::RuntimeArtifact::for_active_workspace();
             let root = &rootfs();
             let eligible = crate::android::anland::kgsl_available()
                 && artifact.classify_runtime(root).is_trusted_recovery()
@@ -935,7 +945,7 @@ pub fn anland_repair_handoff_active() -> bool {
 }
 
 fn setup_debian_runtime(options: &SetupOptions) -> StageOutput {
-    let artifact = crate::core::provisioning::RuntimeArtifact::production();
+    let artifact = crate::core::provisioning::RuntimeArtifact::for_active_workspace();
     if artifact.is_bootable(&rootfs()) {
         return None;
     }
@@ -1012,34 +1022,87 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
     if !options.install_optional_apps {
         return None;
     }
+    let distro = crate::core::config::active_distro();
+    if !distro.supports_apt_updates() {
+        let aur_marker =
+            crate::core::config::workspace_dir().join(crate::core::workspaces::ARCH_AUR_SETUP_FILE);
+        if aur_marker.is_file() {
+            let (from, to) = stage_span("optional-apps", options);
+            let report = options.progress.clone();
+            let reached = Arc::new(std::sync::atomic::AtomicU16::new(from));
+            let aur_report: super::optional_apps::SetupAppsProgress =
+                Arc::new(move |done, message| {
+                    let progress = from + (f32::from(to - from) * done.clamp(0.0, 1.0)) as u16;
+                    let progress = reached
+                        .fetch_max(progress, std::sync::atomic::Ordering::Relaxed)
+                        .max(progress);
+                    report(ProvisioningSnapshot::update(
+                        ProvisioningPhase::Configuring,
+                        progress,
+                        message,
+                    ));
+                });
+            return Some(thread::spawn(move || -> anyhow::Result<()> {
+                let mut result =
+                    super::optional_apps::install_arch_aur_for_setup(aur_report.clone());
+                if let Err(error) = &result {
+                    log::warn!("Arch AUR setup failed, trying once more: {error:#}");
+                    thread::sleep(Duration::from_secs(3));
+                    result = super::optional_apps::install_arch_aur_for_setup(aur_report);
+                }
+                match result {
+                    Ok(()) => {
+                        let _ = fs::remove_file(&aur_marker);
+                    }
+                    Err(error) => {
+                        log::warn!(
+                            "Arch AUR setup did not finish; user can run `sudo pacman -Syu --needed base-devel git yay` later: {error:#}"
+                        );
+                        let _ = fs::remove_file(&aur_marker);
+                    }
+                }
+                Ok(())
+            }));
+        }
+    }
     let plan = options.install_plan.as_ref()?;
     let selected_apps = plan.selected_apps();
     if selected_apps.is_empty() {
-        return provision_ibus_stage();
+        return if distro.supports_apt_updates() {
+            provision_ibus_stage()
+        } else {
+            None
+        };
     }
     let fs_root = &rootfs();
-    if let Err(error) = validate_optional_app_apt_setup(fs_root) {
-        let detail = format!("{error:#}");
-        return Some(thread::spawn(move || Err(anyhow::anyhow!(detail))));
-    }
-    let installed = match installed_dpkg_packages(fs_root) {
-        Ok(installed) => installed,
-        Err(error) => {
+    let installed = if distro.supports_apt_updates() {
+        if let Err(error) = validate_optional_app_apt_setup(fs_root) {
             let detail = format!("{error:#}");
             return Some(thread::spawn(move || Err(anyhow::anyhow!(detail))));
         }
+        match installed_dpkg_packages(fs_root) {
+            Ok(installed) => installed,
+            Err(error) => {
+                let detail = format!("{error:#}");
+                return Some(thread::spawn(move || Err(anyhow::anyhow!(detail))));
+            }
+        }
+    } else {
+        crate::core::optional_apps::installed_pacman_packages(&fs_root.join("var/lib/pacman/local"))
     };
     let missing = selected_apps
         .iter()
         .copied()
         .filter(|app| {
-            !app.required_packages()
-                .iter()
-                .all(|package| installed.contains(*package))
-                || (*app == OptionalApp::Steam
-                    && !fs_root
-                        .join(crate::core::optional_apps::STEAM_MARKER_REL)
-                        .is_file())
+            crate::core::optional_apps::install_command_for(*app, distro).is_some()
+                && (!app
+                    .required_packages_for(distro)
+                    .iter()
+                    .all(|package| installed.contains(*package))
+                    || (*app == OptionalApp::Steam
+                        && !fs_root
+                            .join(crate::core::optional_apps::STEAM_MARKER_REL)
+                            .is_file()))
         })
         .collect::<Vec<_>>();
     // Official Electron apps ship their own launchers, which need Portal's
@@ -1055,7 +1118,11 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
         clear_deferred_optional_apps();
     }
     if missing.is_empty() && electron_apps.is_empty() {
-        return provision_ibus_stage();
+        return if distro.supports_apt_updates() {
+            provision_ibus_stage()
+        } else {
+            None
+        };
     }
     // The stage owns its slice of the bar; each app moves through it.
     let (from, to) = stage_span("optional-apps", options);
@@ -1491,6 +1558,7 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
         &fs_root.join("usr/local/lib/portal/portal-flatpak-bwrap"),
         PORTAL_FLATPAK_BWRAP,
     );
+    sync_arch_deb_installer(fs_root);
     sync_system_services(fs_root);
     let kwin_script = fs_root.join("usr/share/kwin/scripts/portal-borderless-fullscreen");
     for (name, contents) in KWIN_SCRIPT_BORDERLESS_FULLSCREEN {
@@ -1556,25 +1624,28 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
     ) {
         log::warn!("Wallet unlock autostart not installed: {error}");
     }
-    // Debian Trixie's locked runtime still carries wl-clipboard 2.2.1,
-    // which predates KWin's ext-data-control support. Bundle the matching
-    // ARM64 2.3 clients into /usr/local/bin so the helper is authoritative
-    // across existing and newly provisioned runtime slots.
-    write_guest_binary(&fs_root.join("usr/local/bin/wl-copy"), WL_COPY_BINARY);
-    write_guest_binary(&fs_root.join("usr/local/bin/wl-paste"), WL_PASTE_BINARY);
-    // ABI-matched optional backend, reproduced by build_canberra_backend.py.
-    // libcanberra discovers modules here; no package manager runs at startup.
-    write_guest_binary(
-        &fs_root.join("usr/lib/aarch64-linux-gnu/libcanberra-0.30/libcanberra-pulse.so"),
-        include_bytes!("../../../assets/guest-arm64/libcanberra-pulse.so"),
-    );
-    let canberra_notice = fs_root.join("usr/share/doc/portal-canberra-backend");
-    fs::create_dir_all(&canberra_notice).expect("Failed to create backend license directory");
-    fs::write(
-        canberra_notice.join("copyright"),
-        include_bytes!("../../../assets/guest-arm64/libcanberra-copyright"),
-    )
-    .expect("Failed to install backend license");
+    if crate::core::config::active_distro().uses_apk_binary_overlays() {
+        // Debian Trixie's locked runtime still carries wl-clipboard 2.2.1,
+        // which predates KWin's ext-data-control support. Bundle the matching
+        // ARM64 2.3 clients into /usr/local/bin so the helper is authoritative
+        // across existing and newly provisioned runtime slots. Arch already
+        // ships native wl-clipboard 2.3.0 in /usr/bin.
+        write_guest_binary(&fs_root.join("usr/local/bin/wl-copy"), WL_COPY_BINARY);
+        write_guest_binary(&fs_root.join("usr/local/bin/wl-paste"), WL_PASTE_BINARY);
+        // ABI-matched optional backend, reproduced by build_canberra_backend.py.
+        // libcanberra discovers modules here; no package manager runs at startup.
+        write_guest_binary(
+            &fs_root.join("usr/lib/aarch64-linux-gnu/libcanberra-0.30/libcanberra-pulse.so"),
+            include_bytes!("../../../assets/guest-arm64/libcanberra-pulse.so"),
+        );
+        let canberra_notice = fs_root.join("usr/share/doc/portal-canberra-backend");
+        fs::create_dir_all(&canberra_notice).expect("Failed to create backend license directory");
+        fs::write(
+            canberra_notice.join("copyright"),
+            include_bytes!("../../../assets/guest-arm64/libcanberra-copyright"),
+        )
+        .expect("Failed to install backend license");
+    }
     install_camera_bridge(fs_root);
     sync_qt_anim_rate(fs_root);
     sync_stackclean(fs_root);
@@ -2004,8 +2075,10 @@ pref(\"layers.acceleration.force-enabled\", true);\n";
     if fs::read_to_string(&path).ok().as_deref() != Some(PREFS) {
         if let Err(error) = fs::write(&path, PREFS) {
             log::warn!("Thunderbird defaults could not be installed: {error}");
+            return;
         }
     }
+    let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o644));
 }
 
 fn sync_crash_handler(fs_root: &Path) -> anyhow::Result<()> {
@@ -2045,7 +2118,9 @@ fn sync_anland_required_session_files(fs_root: &Path, ui_scale: i32) -> anyhow::
     sync_portal_runtime_assets(fs_root, ui_scale);
     // Normal launch keeps size-gated overlay checks cheap. An explicit repair
     // is the point where same-size corruption must also be replaced.
-    sync_kwin_anland_overlay_for_repair(fs_root)?;
+    if crate::core::config::active_distro().uses_apk_binary_overlays() {
+        sync_kwin_anland_overlay_for_repair(fs_root)?;
+    }
     let drmshim = fs_root.join("usr/local/lib/portal/drmshim.so");
     if !fs::read(&drmshim)
         .map(|bytes| bytes == DRMSHIM_BINARY)
@@ -2218,20 +2293,30 @@ exec "$@"
     write_executable(&wrapper_path, wrapper);
 }
 
-/// Lets the `sudo` group (the desktop user) administer the system without a
-/// password, as `/etc/sudoers.d/portal-desktop` already does for sudo.
+/// Lets the `sudo` or `wheel` group (the desktop user) administer the system
+/// without a password, as `/etc/sudoers.d/portal-desktop` already does for sudo.
 const POLKIT_ADMIN_RULE: &str =
     "// Managed by Portal: the desktop account has no password, as with sudo.\n\
 polkit.addRule(function(action, subject) {\n    \
-if (subject.isInGroup(\"sudo\"))\n        return polkit.Result.YES;\n});\n";
+if (subject.isInGroup(\"sudo\") || subject.isInGroup(\"wheel\"))\n        \
+return polkit.Result.YES;\n});\n";
 
 /// Flatpak's system helper hands downloads over through revokefs-fuse,
 /// and Android gives apps no /dev/fuse: have it pull them itself.
-const FLATPAK_SYSTEM_HELPER_SERVICE: &str = "[D-BUS Service]\n\
+fn flatpak_system_helper_service(fs_root: &Path) -> String {
+    let helper = if fs_root.join("usr/lib/flatpak-system-helper").is_file() {
+        "/usr/lib/flatpak-system-helper"
+    } else {
+        "/usr/libexec/flatpak-system-helper"
+    };
+    format!(
+        "[D-BUS Service]\n\
 Name=org.freedesktop.Flatpak.SystemHelper\n\
-Exec=/usr/bin/env FLATPAK_DISABLE_REVOKEFS=yes /usr/libexec/flatpak-system-helper\n\
+Exec=/usr/bin/env FLATPAK_DISABLE_REVOKEFS=yes {helper}\n\
 SystemdService=flatpak-system-helper.service\n\
-User=root\n";
+User=root\n"
+    )
+}
 
 /// The system bus and what it starts (polkit, PackageKit, Flatpak's
 /// helper), run by the desktop session's PRoot before the user's session
@@ -2239,6 +2324,17 @@ User=root\n";
 fn setup_system_services(_: &SetupOptions) -> StageOutput {
     sync_system_services(&rootfs());
     None
+}
+
+/// Stage Portal's allowlisted `.deb`->pacman packager for Arch workspaces
+/// (used by optional ChatGPT and Claude installs).
+pub(crate) fn sync_arch_deb_installer(fs_root: &Path) {
+    if !crate::core::config::active_distro().supports_apt_updates() {
+        write_executable(
+            &fs_root.join("usr/local/lib/portal/portal-arch-deb-install.py"),
+            PORTAL_ARCH_DEB_INSTALLER,
+        );
+    }
 }
 
 /// Lets `portal-upower` (started by portal-system-services) own UPower's
@@ -2268,6 +2364,7 @@ fn sync_system_services(fs_root: &Path) {
         &fs_root.join("usr/local/bin/portal-upower"),
         include_str!("../../../assets/portal-upower.py"),
     );
+    let flatpak_service = flatpak_system_helper_service(fs_root);
     for (relative, contents) in [
         (
             "etc/polkit-1/rules.d/49-portal-admin.rules",
@@ -2275,7 +2372,7 @@ fn sync_system_services(fs_root: &Path) {
         ),
         (
             "usr/local/share/dbus-1/system-services/org.freedesktop.Flatpak.SystemHelper.service",
-            FLATPAK_SYSTEM_HELPER_SERVICE,
+            flatpak_service.as_str(),
         ),
         (
             "usr/share/dbus-1/system.d/portal-upower.conf",
@@ -2289,15 +2386,16 @@ fn sync_system_services(fs_root: &Path) {
         ),
     ] {
         let path = fs_root.join(relative);
-        if fs::read_to_string(&path).is_ok_and(|current| current == contents) {
-            continue;
+        if fs::read_to_string(&path).ok().as_deref() != Some(contents) {
+            if let Some(parent) = path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if let Err(error) = fs::write(&path, contents) {
+                log::warn!("{relative} could not be written: {error}");
+                continue;
+            }
         }
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        if let Err(error) = fs::write(&path, contents) {
-            log::warn!("{relative} could not be written: {error}");
-        }
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o644));
     }
 }
 
@@ -2397,7 +2495,9 @@ fn sync_guest_asset(path: &Path, contents: &[u8], mode: u32) -> anyhow::Result<b
         return Ok(false);
     }
 
-    let parent = path.parent().context("Guest asset has no parent directory")?;
+    let parent = path
+        .parent()
+        .context("Guest asset has no parent directory")?;
     fs::create_dir_all(parent)?;
     // Concurrent readers must always see a complete file. In particular,
     // PATH lookup must never skip kwin_wayland while it is being refreshed.
@@ -2440,13 +2540,31 @@ fn write_executable(path: &Path, contents: &str) {
 /// open (recipe: assets/guest-arm64/portal-v4l2-recipe.txt). Optional: a
 /// failure here only costs camera access.
 fn install_camera_bridge(fs_root: &Path) {
+    let portal_v4l2 = fs_root.join("usr/local/lib/portal/portal-v4l2.so");
+    let portal_v4l2_bytes = include_bytes!("../../../assets/guest-arm64/portal-v4l2.so");
+    if !fs::read(&portal_v4l2).is_ok_and(|current| current == portal_v4l2_bytes) {
+        if let Err(error) = write_guest_binary_result(&portal_v4l2, portal_v4l2_bytes.as_slice()) {
+            log::warn!("camera bridge piece portal-v4l2.so not installed: {error:#}");
+        }
+    }
+    if !crate::core::config::active_distro().uses_apk_binary_overlays() {
+        // Arch ships native pipewire-v4l2 and gst-plugin-pipewire under /usr/lib.
+        // Point portal-v4l2.so's fallback path directly at Arch's native libpw-v4l2.so.
+        let arch_pw_v4l2 = "/usr/lib/pipewire-0.3/v4l2/libpw-v4l2.so";
+        if fs_root.join(arch_pw_v4l2.trim_start_matches('/')).is_file() {
+            let link = fs_root.join("usr/local/lib/portal/libpw-v4l2.so");
+            if fs::read_link(&link).ok().as_deref() != Some(Path::new(arch_pw_v4l2)) {
+                let tmp = link.with_extension("so.portal-tmp");
+                let _ = fs::remove_file(&tmp);
+                if symlink(arch_pw_v4l2, &tmp).is_ok() {
+                    let _ = fs::rename(&tmp, &link);
+                }
+            }
+        }
+        return;
+    }
     let dpkg_info = fs_root.join("var/lib/dpkg/info");
-    let pieces: [(&str, Option<&str>, &[u8]); 3] = [
-        (
-            "usr/local/lib/portal/portal-v4l2.so",
-            None,
-            include_bytes!("../../../assets/guest-arm64/portal-v4l2.so"),
-        ),
+    let pieces: [(&str, Option<&str>, &[u8]); 2] = [
         (
             "usr/lib/aarch64-linux-gnu/pipewire-0.3/v4l2/libpw-v4l2.so",
             Some("pipewire-v4l2:arm64.list"),
@@ -2488,11 +2606,13 @@ fn write_guest_binary(path: &Path, contents: &[u8]) {
 }
 
 fn sync_screen_inhibition(fs_root: &Path) {
-    let path = fs_root.join("usr/local/lib/portal/kwin-idle-inhibit.so");
-    let binary = include_bytes!("../../../assets/guest-arm64/kwin-idle-inhibit.so");
-    if !fs::read(&path).is_ok_and(|current| current == binary.as_slice()) {
-        if let Err(error) = write_guest_binary_result(&path, binary.as_slice()) {
-            log::warn!("KWin display inhibition bridge not installed: {error:#}");
+    if crate::core::config::active_distro().uses_apk_binary_overlays() {
+        let path = fs_root.join("usr/local/lib/portal/kwin-idle-inhibit.so");
+        let binary = include_bytes!("../../../assets/guest-arm64/kwin-idle-inhibit.so");
+        if !fs::read(&path).is_ok_and(|current| current == binary.as_slice()) {
+            if let Err(error) = write_guest_binary_result(&path, binary.as_slice()) {
+                log::warn!("KWin display inhibition bridge not installed: {error:#}");
+            }
         }
     }
     write_executable(
@@ -3076,16 +3196,19 @@ fn sync_debian_package_management(fs_root: &Path) {
 }
 
 fn sync_initial_desktop_defaults(fs_root: &Path) {
+    let distro = crate::core::config::active_distro();
     let username = get_application_context().local_config.user.username;
     let home_dir = chroot_home_dir(fs_root, &username);
 
-    // Small, verified Debian tools needed for triggers skipped by image extraction.
-    // Embedded in the APK so the published base image also works after uninstall.
-    tar::Archive::new(std::io::Cursor::new(include_bytes!(
-        "../../../assets/daily-use-tools.tar"
-    )))
-    .unpack(fs_root)
-    .expect("Failed to install desktop cache tools");
+    if distro.supports_apt_updates() {
+        // Small, verified Debian tools needed for triggers skipped by image extraction.
+        // Embedded in the APK so the published base image also works after uninstall.
+        tar::Archive::new(std::io::Cursor::new(include_bytes!(
+            "../../../assets/daily-use-tools.tar"
+        )))
+        .unpack(fs_root)
+        .expect("Failed to install desktop cache tools");
+    }
     browser::sync_firefox_config(fs_root);
     seed_plasma_locale(fs_root);
     // Repair Portal's own launcher to use Debian's installed browser/icon name.
@@ -3099,10 +3222,12 @@ fn sync_initial_desktop_defaults(fs_root: &Path) {
             let _ = fs::set_permissions(&docs_entry, fs::Permissions::from_mode(0o755));
         }
     }
-    if !sync_base_files_defaults(fs_root, &home_dir) {
-        panic!("Debian shell startup defaults could not be repaired; refusing guest launch");
+    if distro.supports_apt_updates() {
+        if !sync_base_files_defaults(fs_root, &home_dir) {
+            panic!("Debian shell startup defaults could not be repaired; refusing guest launch");
+        }
+        sync_debian_package_management(fs_root);
     }
-    sync_debian_package_management(fs_root);
 
     // Configure the stock defaults before the first panel exists. Editing only
     // desktop-appletsrc cannot repair a clean install's initial default value.
@@ -3167,13 +3292,14 @@ fn sync_initial_desktop_defaults(fs_root: &Path) {
             );
         }
     }
+    let lib_dir = distro.lib_dir();
     for plugin in [
-        "usr/lib/aarch64-linux-gnu/qt6/plugins/plasma/kcms/systemsettings/kcm_touchscreen.so",
-        "usr/lib/aarch64-linux-gnu/qt6/plugins/plasma/kcms/systemsettings/kcm_tablet.so",
-        "usr/lib/aarch64-linux-gnu/qt6/plugins/plasma/kcms/systemsettings/kcm_mouse.so",
-        "usr/lib/aarch64-linux-gnu/qt6/plugins/plasma/kcms/systemsettings_qwidgets/kcm_clock.so",
+        "qt6/plugins/plasma/kcms/systemsettings/kcm_touchscreen.so",
+        "qt6/plugins/plasma/kcms/systemsettings/kcm_tablet.so",
+        "qt6/plugins/plasma/kcms/systemsettings/kcm_mouse.so",
+        "qt6/plugins/plasma/kcms/systemsettings_qwidgets/kcm_clock.so",
     ] {
-        let source = fs_root.join(plugin);
+        let source = fs_root.join(lib_dir).join(plugin);
         if source.is_file() {
             let disabled = source.with_extension("so.portal-disabled");
             fs::rename(&source, &disabled)
@@ -3193,7 +3319,8 @@ fn sync_initial_desktop_defaults(fs_root: &Path) {
         );
     }
     let touchpad_plugin = fs_root
-        .join("usr/lib/aarch64-linux-gnu/qt6/plugins/plasma/kcms/systemsettings/kcm_touchpad.so");
+        .join(lib_dir)
+        .join("qt6/plugins/plasma/kcms/systemsettings/kcm_touchpad.so");
     let disabled_touchpad_plugin = touchpad_plugin.with_extension("so.portal-disabled");
     if !touchpad_plugin.exists() && disabled_touchpad_plugin.is_file() {
         fs::rename(&disabled_touchpad_plugin, &touchpad_plugin)
@@ -3260,12 +3387,14 @@ pub fn sync_session_runtime_files(fs_root: &Path, ui_scale: i32) {
     sync_guest_session_directories(fs_root).expect("Failed to create guest session directories");
     // A committed desktop is user-owned. Only the still-uncommitted first-run
     // image may receive defaults, panel migration, or home/config repairs.
-    if !crate::core::provisioning::RuntimeArtifact::production().is_bootable(fs_root) {
+    if !crate::core::provisioning::RuntimeArtifact::for_active_workspace().is_bootable(fs_root) {
         sync_initial_desktop_defaults(fs_root);
     }
     sync_portal_runtime_assets(fs_root, ui_scale);
-    if let Err(error) = super::system_updates::sync_apt_policy(fs_root) {
-        log::error!("Could not pin Portal's platform packages: {error:#}");
+    if crate::core::config::active_distro().supports_apt_updates() {
+        if let Err(error) = super::system_updates::sync_apt_policy(fs_root) {
+            log::error!("Could not pin Portal's platform packages: {error:#}");
+        }
     }
 
     sync_guest_network_config(fs_root);
@@ -3294,25 +3423,29 @@ pub fn try_sync_session_runtime_files(fs_root: &Path, ui_scale: i32) -> anyhow::
 /// private runtime/session directories; Plasma itself is never run as root.
 pub fn prepare_desktop_login(migrate_legacy: bool) -> anyhow::Result<()> {
     super::desktop_account::restore_renamed_login(&rootfs())?;
-    ensure_apt_lock_wait(&rootfs());
-    ensure_desktop_services(&rootfs())?;
-    sync_firefox_esr_diversion(&rootfs());
-    // Mozilla's Firefox and the everyday extras are downloads the desktop
-    // does not need to start: see `spawn_background_installs`.
+    let distro = crate::core::config::active_distro();
     let mode = if migrate_legacy {
         "--migrate"
     } else {
         "--prepare"
     };
-    // The cache script owns its versioned marker. Check it in the same guest
-    // invocation as account preparation so warm logins avoid a second engine start.
-    let command = format!(
-        "/usr/local/bin/localdesktop-system-caches && exec /usr/local/bin/localdesktop-prepare-login {mode}"
-    );
+    let command = if distro.supports_apt_updates() {
+        ensure_apt_lock_wait(&rootfs());
+        ensure_desktop_services(&rootfs())?;
+        sync_firefox_esr_diversion(&rootfs());
+        // The cache script owns its versioned marker. Check it in the same guest
+        // invocation as account preparation so warm logins avoid a second engine start.
+        format!(
+            "/usr/local/bin/localdesktop-system-caches && exec /usr/local/bin/localdesktop-prepare-login {mode}"
+        )
+    } else {
+        format!("exec /usr/local/bin/localdesktop-prepare-login {mode}")
+    };
     let output = PRootRuntime::active().execute(ProcessSpec::new(command), None, None);
     anyhow::ensure!(
         output.status.success(),
-        "Debian desktop cache or account preparation failed: {}",
+        "{} desktop cache or account preparation failed: {}",
+        distro.short_name(),
         String::from_utf8_lossy(&output.stderr)
     );
     let validation = PRootRuntime::active().execute(
@@ -3686,21 +3819,24 @@ pub fn spawn_background_installs() {
     if BACKGROUND_INSTALLS_RUNNING.swap(true, Ordering::AcqRel) {
         return;
     }
-    thread::spawn(|| {
+    let supports_apt = crate::core::config::active_distro().supports_apt_updates();
+    thread::spawn(move || {
         // Let Plasma have the CPU while it starts.
         thread::sleep(Duration::from_secs(20));
         let root = &rootfs();
-        finish_interrupted_package_work(root);
-        repair_package_dependencies(root);
-        // Existing installs also need the IBus repair after an APK upgrade.
-        provision_ibus_packages(root);
-        keep_account_databases_readable();
-        ensure_app_compatibility(root);
-        ensure_desktop_extras(root);
-        keep_account_databases_readable();
-        if sync_firefox_esr_diversion(root) {
-            install_mozilla_firefox(root);
+        if supports_apt {
+            finish_interrupted_package_work(root);
+            repair_package_dependencies(root);
+            // Existing installs also need the IBus repair after an APK upgrade.
+            provision_ibus_packages(root);
             keep_account_databases_readable();
+            ensure_app_compatibility(root);
+            ensure_desktop_extras(root);
+            keep_account_databases_readable();
+            if sync_firefox_esr_diversion(root) {
+                install_mozilla_firefox(root);
+                keep_account_databases_readable();
+            }
         }
         refresh_chromium_entries(root);
         queue_deferred_optional_apps();
@@ -3712,6 +3848,9 @@ pub fn spawn_background_installs() {
 /// user opens is it rather than the image's ESR fallback. Not fatal: offline,
 /// `spawn_background_installs` retries on a later launch.
 fn setup_mozilla_firefox(_: &SetupOptions) -> StageOutput {
+    if !crate::core::config::active_distro().supports_apt_updates() {
+        return None;
+    }
     Some(thread::spawn(|| {
         let root = &rootfs();
         // A resumed setup may follow one stopped inside dpkg.
@@ -3815,6 +3954,7 @@ fn setup_desktop_login(_: &SetupOptions) -> StageOutput {
 }
 
 fn validate_required_session_files(fs_root: &Path) -> anyhow::Result<()> {
+    let distro = crate::core::config::active_distro();
     for relative in [
         "tmp/.X11-unix",
         "tmp/.ICE-unix",
@@ -3826,13 +3966,40 @@ fn validate_required_session_files(fs_root: &Path) -> anyhow::Result<()> {
         "usr/local/bin/start-localdesktop-recovery",
         "usr/local/bin/localdesktop-retry-plasma",
         "usr/local/bin/portal-ime-bridge",
-        "usr/local/bin/wl-copy",
-        "usr/local/bin/wl-paste",
         PIPEWIRE_CLIENT_NO_RT_PATHS[0],
         PIPEWIRE_CLIENT_NO_RT_PATHS[1],
     ] {
         anyhow::ensure!(
             fs_root.join(relative).is_file() || fs_root.join(relative).is_dir(),
+            "Required guest setup path is missing: {relative}"
+        );
+    }
+
+    if !distro.uses_apk_binary_overlays() {
+        for relative in [
+            "usr/bin/wl-copy",
+            "usr/bin/wl-paste",
+            "usr/bin/kwin_wayland",
+            "usr/lib/libkwin.so.6",
+            "usr/bin/Xwayland",
+        ] {
+            anyhow::ensure!(
+                fs_root.join(relative).exists(),
+                "Required native guest binary is missing: {relative}"
+            );
+        }
+        if crate::android::anland::is_anland_requested() {
+            anyhow::ensure!(
+                fs_root.join("usr/local/lib/portal/drmshim.so").is_file(),
+                "Required Anland drmshim is missing"
+            );
+        }
+        return Ok(());
+    }
+
+    for relative in ["usr/local/bin/wl-copy", "usr/local/bin/wl-paste"] {
+        anyhow::ensure!(
+            fs_root.join(relative).is_file(),
             "Required guest setup path is missing: {relative}"
         );
     }
@@ -3876,7 +4043,8 @@ fn validate_required_session_files(fs_root: &Path) -> anyhow::Result<()> {
 }
 
 fn validate_anland_repair_state(fs_root: &Path) -> anyhow::Result<()> {
-    let artifact = crate::core::provisioning::RuntimeArtifact::production();
+    let distro = crate::core::config::active_distro();
+    let artifact = crate::core::provisioning::RuntimeArtifact::for_active_workspace();
     let classification = artifact.classify_runtime(fs_root);
     anyhow::ensure!(
         classification.is_trusted_recovery(),
@@ -3889,19 +4057,23 @@ fn validate_anland_repair_state(fs_root: &Path) -> anyhow::Result<()> {
         ),
         "Anland renderer selection is not active after repair"
     );
-    anyhow::ensure!(
-        super::mesa_layer::is_provisioned(),
-        "Mesa KGSL layer is not provisioned after Anland repair"
-    );
+    if distro.uses_host_mesa_layer() {
+        anyhow::ensure!(
+            super::mesa_layer::is_provisioned(),
+            "Mesa KGSL layer is not provisioned after Anland repair"
+        );
+    }
     crate::android::anland::validate_launch_contract()?;
     validate_required_session_files(fs_root)?;
     validate_firefox_anland_config(fs_root)?;
 
-    let anland_library = fs_root.join("usr/local/lib/portal-anland/libkwin.so.6.3.6");
-    anyhow::ensure!(
-        KWIN_ANLAND_LIBRARY.matches_file(&anland_library),
-        "Anland KWin overlay does not match the pinned Portal asset"
-    );
+    if distro.uses_apk_binary_overlays() {
+        let anland_library = fs_root.join("usr/local/lib/portal-anland/libkwin.so.6.3.6");
+        anyhow::ensure!(
+            KWIN_ANLAND_LIBRARY.matches_file(&anland_library),
+            "Anland KWin overlay does not match the pinned Portal asset"
+        );
+    }
     let drmshim = fs_root.join("usr/local/lib/portal/drmshim.so");
     anyhow::ensure!(
         fs::read(&drmshim)
@@ -3963,6 +4135,24 @@ fn payload_stamp_path(target: &Path) -> PathBuf {
 fn sync_kwin_overlay(fs_root: &Path) {
     let kwin_dir = fs_root.join("usr/local/lib/portal");
     let _ = fs::create_dir_all(&kwin_dir);
+    // Project Anland DRM shim for Anland sessions (see DRMSHIM_BINARY).
+    // Pure libc preload; required on both Debian and Arch.
+    let shim_path = kwin_dir.join("drmshim.so");
+    if !payload_is_current(&shim_path, DRMSHIM_BINARY) {
+        let shim_tmp = shim_path.with_extension("so.tmp");
+        if fs::write(&shim_tmp, DRMSHIM_BINARY).is_ok() {
+            let _ = fs::set_permissions(&shim_tmp, fs::Permissions::from_mode(0o755));
+            if fs::rename(&shim_tmp, &shim_path).is_ok() {
+                mark_payload_current(&shim_path, DRMSHIM_BINARY);
+            }
+        }
+    }
+    if !crate::core::config::active_distro().uses_apk_binary_overlays() {
+        // Arch ships native KWin (with Anland backend, idle-inhibit, damage
+        // hints and touchpad support), native XWayland and native Mesa in its
+        // [portal] pacman repository. Never drop Debian shared objects there.
+        return;
+    }
     let kwin_library = kwin_dir.join("libkwin.so.6.3.6");
     if !payload_is_current(&kwin_library, &KWIN_LIBRARY) {
         let kwin_temporary = kwin_library.with_extension("6.3.6.tmp");
@@ -4004,17 +4194,6 @@ fn sync_kwin_overlay(fs_root: &Path) {
             let _ = fs::set_permissions(&stub_tmp, fs::Permissions::from_mode(0o755));
             if fs::rename(&stub_tmp, &stub_path).is_ok() {
                 mark_payload_current(&stub_path, ANLAND_STUB_BINARY);
-            }
-        }
-    }
-    // Project Anland DRM shim for Anland sessions (see DRMSHIM_BINARY).
-    let shim_path = kwin_dir.join("drmshim.so");
-    if !payload_is_current(&shim_path, DRMSHIM_BINARY) {
-        let shim_tmp = shim_path.with_extension("so.tmp");
-        if fs::write(&shim_tmp, DRMSHIM_BINARY).is_ok() {
-            let _ = fs::set_permissions(&shim_tmp, fs::Permissions::from_mode(0o755));
-            if fs::rename(&shim_tmp, &shim_path).is_ok() {
-                mark_payload_current(&shim_path, DRMSHIM_BINARY);
             }
         }
     }
@@ -4102,6 +4281,9 @@ fn sync_glew_library(fs_root: &Path) {
 /// still has the exact Debian build it was made from. Any other version (an
 /// update, a user rebuild) is left alone.
 pub fn library_overlay_binds(fs_root: &Path) -> Vec<crate::core::runtime::BindMount> {
+    if !crate::core::config::active_distro().uses_apk_binary_overlays() {
+        return Vec::new();
+    }
     use sha2::{Digest, Sha256};
 
     let mut binds = Vec::new();
@@ -4465,6 +4647,9 @@ pub fn sync_guest_ssl_certificates(fs_root: &Path) {
 /// or the background installs, so no apt job here outlives its turn and races
 /// the next one: the provisional first session starts those installs as well.
 fn provision_ibus_packages(fs_root: &Path) {
+    if !crate::core::config::active_distro().supports_apt_updates() {
+        return;
+    }
     const REQUIRED: &[&str] = &[
         "usr/bin/ibus-daemon",
         "usr/bin/ibus",
@@ -4492,8 +4677,10 @@ fn provision_ibus_packages(fs_root: &Path) {
 }
 
 fn setup_mesa_layer(options: &SetupOptions) -> StageOutput {
-    // QPainter sessions must avoid Mesa provisioning entirely.
-    if !crate::android::anland::is_anland_requested() {
+    // QPainter sessions and distros with native KGSL Mesa skip the host layer.
+    if !crate::android::anland::is_anland_requested()
+        || !crate::core::config::active_distro().uses_host_mesa_layer()
+    {
         return None;
     }
     if super::mesa_layer::is_provisioned() {
@@ -4578,7 +4765,10 @@ fn setup_plasma_wayland(options: &SetupOptions) -> StageOutput {
     // setup stage (spawned thread with progress). Never download inline
     // here: Plasma setup only verifies presence and fails closed at GBM
     // setup with a diagnosable log when the layer is absent.
-    if crate::android::anland::is_anland_requested() && !super::mesa_layer::is_provisioned() {
+    if crate::android::anland::is_anland_requested()
+        && crate::core::config::active_distro().uses_host_mesa_layer()
+        && !super::mesa_layer::is_provisioned()
+    {
         log::error!("mesa KGSL layer missing at Plasma setup; Anland GPU boot will fail at GBM setup (will retry on next launch)");
     }
 
@@ -4858,7 +5048,8 @@ fn publish_repair_success(registration: &SetupRegistration) {
 }
 
 fn run_anland_repair_inner(registration: &SetupRegistration) -> anyhow::Result<()> {
-    let artifact = crate::core::provisioning::RuntimeArtifact::production();
+    let distro = crate::core::config::active_distro();
+    let artifact = crate::core::provisioning::RuntimeArtifact::for_active_workspace();
     let root = &rootfs();
     let initial_classification = artifact.classify_runtime(root);
     anyhow::ensure!(
@@ -4888,40 +5079,46 @@ fn run_anland_repair_inner(registration: &SetupRegistration) -> anyhow::Result<(
     );
     crate::android::anland::force_anland_renderer()?;
 
-    publish_repair_snapshot(
-        registration,
-        ProvisioningSnapshot::update(
-            ProvisioningPhase::Configuring,
-            76,
-            "Checking Portal's Mesa/KGSL graphics layer…",
-        ),
-    );
-    if super::mesa_layer::is_provisioned() {
-        diagnostics::host_event("anland-repair", "Mesa KGSL layer already provisioned");
+    if distro.uses_host_mesa_layer() {
         publish_repair_snapshot(
             registration,
             ProvisioningSnapshot::update(
                 ProvisioningPhase::Configuring,
-                82,
-                "Mesa/KGSL layer is already ready.",
+                76,
+                "Checking Portal's Mesa/KGSL graphics layer…",
             ),
         );
-    } else {
-        let progress_registration = registration.clone();
-        super::mesa_layer::provision_with_progress(move |message| {
-            diagnostics::host_event("mesa-provisioning", &message);
-            let display_message = if message.starts_with("Mesa layer unavailable:")
-                || message.to_ascii_lowercase().contains("failed")
-            {
-                "Preparing Portal graphics…".to_string()
-            } else {
-                message
-            };
+        if super::mesa_layer::is_provisioned() {
+            diagnostics::host_event("anland-repair", "Mesa KGSL layer already provisioned");
             publish_repair_snapshot(
-                &progress_registration,
-                ProvisioningSnapshot::update(ProvisioningPhase::Configuring, 82, display_message),
+                registration,
+                ProvisioningSnapshot::update(
+                    ProvisioningPhase::Configuring,
+                    82,
+                    "Mesa/KGSL layer is already ready.",
+                ),
             );
-        })?;
+        } else {
+            let progress_registration = registration.clone();
+            super::mesa_layer::provision_with_progress(move |message| {
+                diagnostics::host_event("mesa-provisioning", &message);
+                let display_message = if message.starts_with("Mesa layer unavailable:")
+                    || message.to_ascii_lowercase().contains("failed")
+                {
+                    "Preparing Portal graphics…".to_string()
+                } else {
+                    message
+                };
+                publish_repair_snapshot(
+                    &progress_registration,
+                    ProvisioningSnapshot::update(
+                        ProvisioningPhase::Configuring,
+                        82,
+                        display_message,
+                    ),
+                );
+            })?;
+        }
     }
 
     publish_repair_snapshot(
@@ -5054,7 +5251,8 @@ fn join_stage(
 }
 
 fn stages() -> Vec<NamedSetupStage> {
-    vec![
+    let distro = crate::core::config::active_distro();
+    let mut list: Vec<NamedSetupStage> = vec![
         ("debian-runtime", Box::new(setup_debian_runtime)),
         ("renderer-mode", Box::new(setup_renderer_mode)),
         ("linux-sysdata", Box::new(simulate_linux_sysdata_stage)),
@@ -5072,7 +5270,17 @@ fn stages() -> Vec<NamedSetupStage> {
         ("mozilla-firefox", Box::new(setup_mozilla_firefox)),
         ("optional-apps", Box::new(setup_optional_apps)),
         ("xkb-symlink", Box::new(fix_xkb_symlink)),
-    ]
+    ];
+    if !distro.uses_host_mesa_layer() {
+        list.retain(|(name, _)| *name != "mesa-kgsl-layer");
+    }
+    if !distro.uses_host_va_layer() {
+        list.retain(|(name, _)| *name != "va-layer");
+    }
+    if !distro.supports_apt_updates() {
+        list.retain(|(name, _)| *name != "mozilla-firefox");
+    }
+    list
 }
 
 fn run_all_stages(
@@ -5168,6 +5376,7 @@ fn finalise_installation(registration: &SetupRegistration) -> Result<(), SetupFa
     let renderer = crate::android::anland::ensure_renderer_mode()
         .map_err(|error| SetupFailure::from_detail(2, "renderer-mode", format!("{error:#}")))?;
     if matches!(renderer, crate::android::anland::RendererKind::Anland)
+        && crate::core::config::active_distro().uses_host_mesa_layer()
         && !super::mesa_layer::is_provisioned()
     {
         return Err(SetupFailure::from_detail(
@@ -5176,7 +5385,7 @@ fn finalise_installation(registration: &SetupRegistration) -> Result<(), SetupFa
             "Mesa KGSL layer is not provisioned after the setup stage",
         ));
     }
-    let artifact = crate::core::provisioning::RuntimeArtifact::production();
+    let artifact = crate::core::provisioning::RuntimeArtifact::for_active_workspace();
     artifact
         .mark_installation_complete(&rootfs())
         .map_err(|error| {
@@ -5260,6 +5469,7 @@ fn initial_appearance_proof_path(root: &Path) -> PathBuf {
 /// to the app manager, or one without its desktop entry, has no launcher to
 /// pin yet and must not hold up the handoff.
 fn initial_launcher_apps(root: &Path, plan: &InstallPlan) -> Vec<OptionalApp> {
+    let distro = crate::core::config::active_distro();
     let deferred = deferred_optional_app_ids();
     let applications = root.join("usr/share/applications");
     plan.selected_apps()
@@ -5268,7 +5478,9 @@ fn initial_launcher_apps(root: &Path, plan: &InstallPlan) -> Vec<OptionalApp> {
         .filter(|app| {
             let skipped = if deferred.iter().any(|id| id == app.id()) {
                 Some("deferred to the app manager")
-            } else if fs::symlink_metadata(applications.join(app.desktop_file_id())).is_err() {
+            } else if fs::symlink_metadata(applications.join(app.desktop_file_id_for(distro)))
+                .is_err()
+            {
                 Some("desktop entry missing")
             } else {
                 None
@@ -5352,7 +5564,14 @@ fn verify_initial_preferences_proof(
     let Some(contents) = read_appearance_proof(&initial_appearance_proof_path(root))? else {
         return Ok(false);
     };
-    validate_initial_setup_proof(&contents, plan, launcher_apps, appearance, attempt_id)?;
+    validate_initial_setup_proof_for(
+        &contents,
+        plan,
+        launcher_apps,
+        appearance,
+        attempt_id,
+        crate::core::config::active_distro(),
+    )?;
     Ok(true)
 }
 
@@ -5609,7 +5828,8 @@ fn can_rerun_in_place(failure: &SetupFailure) -> bool {
             )
     });
     idle && matches!(
-        crate::core::provisioning::RuntimeArtifact::production().classify_runtime(&rootfs()),
+        crate::core::provisioning::RuntimeArtifact::for_active_workspace()
+            .classify_runtime(&rootfs()),
         crate::core::provisioning::RuntimeClassification::Absent
             | crate::core::provisioning::RuntimeClassification::ValidatedImageOnly
     )
@@ -5941,7 +6161,7 @@ pub fn retry_install() -> bool {
     }
     let root = &rootfs();
     let classification =
-        crate::core::provisioning::RuntimeArtifact::production().classify_runtime(root);
+        crate::core::provisioning::RuntimeArtifact::for_active_workspace().classify_runtime(root);
     if !matches!(
         classification,
         crate::core::provisioning::RuntimeClassification::Absent
@@ -5994,7 +6214,7 @@ pub fn repair_enable_anland() -> bool {
             log::warn!("Ignoring Anland repair because native setup registration is unavailable");
             return false;
         };
-        let artifact = crate::core::provisioning::RuntimeArtifact::production();
+        let artifact = crate::core::provisioning::RuntimeArtifact::for_active_workspace();
         let classification = artifact.classify_runtime(&rootfs());
         if !classification.is_trusted_recovery() {
             log::warn!(
@@ -6096,7 +6316,7 @@ pub fn publish_current_install_state(android_app: &AndroidApp) {
 /// Whether the setup worker has finished all guest stages and is waiting for
 /// the provisional Plasma session to prove this exact persisted plan.
 pub fn can_launch_pending_initial_preferences(root: &Path) -> bool {
-    let artifact = crate::core::provisioning::RuntimeArtifact::production();
+    let artifact = crate::core::provisioning::RuntimeArtifact::for_active_workspace();
     if artifact.is_bootable(root)
         || artifact.classify_runtime(root)
             != crate::core::provisioning::RuntimeClassification::ValidatedImageOnly
@@ -6152,7 +6372,7 @@ pub fn build_pending_wayland_backend(android_app: AndroidApp) -> anyhow::Result<
 /// Record a failed provisional Plasma launch and wake the lifecycle owner so
 /// it can stop the temporary guest and return to setup under the same plan.
 pub fn fail_initial_preferences_handoff(reason: &str) -> bool {
-    if crate::core::provisioning::RuntimeArtifact::production().is_bootable(&rootfs()) {
+    if crate::core::provisioning::RuntimeArtifact::for_active_workspace().is_bootable(&rootfs()) {
         return false;
     }
     let reason = reason.chars().take(512).collect::<String>();
@@ -6272,7 +6492,7 @@ fn build_wayland_backend(android_app: AndroidApp) -> anyhow::Result<PolarBearBac
 pub fn build_committed_wayland_backend(
     android_app: AndroidApp,
 ) -> anyhow::Result<PolarBearBackend> {
-    let artifact = crate::core::provisioning::RuntimeArtifact::production();
+    let artifact = crate::core::provisioning::RuntimeArtifact::for_active_workspace();
     anyhow::ensure!(
         artifact.is_bootable(&rootfs()),
         "Committed Portal runtime is no longer bootable"
@@ -6324,7 +6544,7 @@ fn setup_failure_backend(
 }
 
 fn is_truly_fresh_runtime(root: &Path) -> bool {
-    let artifact = crate::core::provisioning::RuntimeArtifact::production();
+    let artifact = crate::core::provisioning::RuntimeArtifact::for_active_workspace();
     if artifact.classify_runtime(root) != crate::core::provisioning::RuntimeClassification::Absent {
         return false;
     }
@@ -6348,6 +6568,7 @@ fn prepare_committed_runtime(registration: &SetupRegistration) -> Result<(), Set
     let renderer = crate::android::anland::ensure_renderer_mode()
         .map_err(|error| SetupFailure::from_detail(2, "renderer-mode", format!("{error:#}")))?;
     if matches!(renderer, crate::android::anland::RendererKind::Anland)
+        && crate::core::config::active_distro().uses_host_mesa_layer()
         && !super::mesa_layer::is_provisioned()
     {
         super::mesa_layer::provision_with_progress(|message| {
@@ -6414,7 +6635,7 @@ pub fn setup_with_completion(
         return PolarBearBackend::Status(StatusBackend::build());
     }
 
-    let artifact = crate::core::provisioning::RuntimeArtifact::production();
+    let artifact = crate::core::provisioning::RuntimeArtifact::for_active_workspace();
     let root = &rootfs();
     let existing_operation = setup_coordinator()
         .lock()

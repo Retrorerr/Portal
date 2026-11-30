@@ -54,6 +54,10 @@ const REGISTRY_VERSION: u32 = 1;
 pub struct Workspace {
     pub id: String,
     pub name: String,
+    /// Guest Linux distribution for this workspace. Registries written before
+    /// multi-distro support omit this field and default to Debian 13.
+    #[serde(default)]
+    pub distro: crate::core::distro::GuestDistro,
     /// Seconds since the Unix epoch; 0 when unknown (the migrated main).
     #[serde(default)]
     pub created_unix: u64,
@@ -170,13 +174,18 @@ const MAIN_INSTALL_ENTRIES: &[&str] = &[
     ROOTFS_DIR,
     // With its resumable `.part` and `.part.offset`.
     "portal-runtime.tar.xz",
+    "portal-arch-runtime.tar.zst",
     "tawcroot",
     ".tawcroot-tmpfs",
     crate::core::install_plan::INSTALL_PLAN_FILE,
     DEFERRED_OPTIONAL_APPS_FILE,
+    ARCH_AUR_SETUP_FILE,
 ];
 /// Optional apps the installer left for the desktop's first start.
 pub const DEFERRED_OPTIONAL_APPS_FILE: &str = "optional-apps-deferred";
+/// One-shot opt-in marker set during Arch setup to install `base-devel`, `git`
+/// and `yay` automatically before the desktop opens.
+pub const ARCH_AUR_SETUP_FILE: &str = "arch-setup-aur-v1";
 /// Where Main's files go while they are deleted, so an interrupted delete
 /// leaves nothing that reads as an install.
 const MAIN_TRASH_DIR: &str = ".deleting-main";
@@ -191,9 +200,13 @@ fn is_main_install_entry(name: &str) -> bool {
 }
 
 /// The production test of a committed install: the runtime's completion
-/// marker over a valid Debian 13 tree.
+/// marker over a valid Debian 13 or Arch Linux ARM tree.
 pub fn system_ready(rootfs: &Path) -> bool {
     crate::core::provisioning::RuntimeArtifact::production().is_bootable(rootfs)
+        || crate::core::provisioning::RuntimeArtifact::for_distro(
+            crate::core::distro::GuestDistro::ArchArm,
+        )
+        .is_bootable(rootfs)
 }
 
 /// Trims a name and folds runs of whitespace into one space, then checks it
@@ -255,6 +268,7 @@ impl Registry {
             workspaces: vec![Workspace {
                 id: MAIN_ID.to_owned(),
                 name: MAIN_NAME.to_owned(),
+                distro: crate::core::distro::GuestDistro::Debian13,
                 created_unix: 0,
                 last_used_unix: 0,
             }],
@@ -370,14 +384,25 @@ impl Registry {
         id
     }
 
-    /// Registers a new workspace. Its files are the caller's to create.
+    /// Registers a new Debian workspace. Its files are the caller's to create.
     pub fn add(&mut self, name: &str, now_unix: u64) -> Result<Workspace, WorkspaceError> {
-        self.add_avoiding(name, now_unix, &|_| false)
+        self.add_with_distro(name, crate::core::distro::GuestDistro::Debian13, now_unix)
     }
 
-    fn add_avoiding(
+    /// Registers a new workspace for `distro`. Its files are the caller's to create.
+    pub fn add_with_distro(
         &mut self,
         name: &str,
+        distro: crate::core::distro::GuestDistro,
+        now_unix: u64,
+    ) -> Result<Workspace, WorkspaceError> {
+        self.add_avoiding_with_distro(name, distro, now_unix, &|_| false)
+    }
+
+    fn add_avoiding_with_distro(
+        &mut self,
+        name: &str,
+        distro: crate::core::distro::GuestDistro,
         now_unix: u64,
         also_taken: &dyn Fn(&str) -> bool,
     ) -> Result<Workspace, WorkspaceError> {
@@ -388,6 +413,7 @@ impl Registry {
         let workspace = Workspace {
             id: self.unique_id(&name, also_taken),
             name,
+            distro,
             created_unix: now_unix,
             last_used_unix: 0,
         };
@@ -402,6 +428,22 @@ impl Registry {
         }
         self.get_mut(id)?.name = name;
         Ok(())
+    }
+
+    /// Changes `id`'s distribution while it is still being set up.
+    pub fn set_distro(
+        &mut self,
+        app_files: &Path,
+        id: &str,
+        distro: crate::core::distro::GuestDistro,
+        system_ready: SystemReady,
+    ) -> Result<Workspace, WorkspaceError> {
+        if is_set_up(app_files, id, system_ready) {
+            return Err(WorkspaceError::AlreadySetUp);
+        }
+        let workspace = self.get_mut(id)?;
+        workspace.distro = distro;
+        Ok(workspace.clone())
     }
 
     /// Unregisters a workspace that is not running, Main included. Deleting
@@ -458,8 +500,8 @@ impl Registry {
         Ok(target.clone())
     }
 
-    /// Registers a new, empty workspace, makes its folder and asks the next
-    /// launch to open it. A folder left behind by an earlier workspace is
+    /// Registers a new, empty Debian workspace, makes its folder and asks the
+    /// next launch to open it. A folder left behind by an earlier workspace is
     /// never reused, so a new workspace is always a clean system.
     pub fn create(
         &mut self,
@@ -467,7 +509,24 @@ impl Registry {
         name: &str,
         now_unix: u64,
     ) -> Result<Workspace, WorkspaceError> {
-        let workspace = self.add_avoiding(name, now_unix, &|id| {
+        self.create_with_distro(
+            app_files,
+            name,
+            crate::core::distro::GuestDistro::Debian13,
+            now_unix,
+        )
+    }
+
+    /// Registers a new, empty workspace for `distro`, makes its folder and
+    /// asks the next launch to open it.
+    pub fn create_with_distro(
+        &mut self,
+        app_files: &Path,
+        name: &str,
+        distro: crate::core::distro::GuestDistro,
+        now_unix: u64,
+    ) -> Result<Workspace, WorkspaceError> {
+        let workspace = self.add_avoiding_with_distro(name, distro, now_unix, &|id| {
             fs::symlink_metadata(workspace_dir(app_files, id)).is_ok()
         })?;
         if fs::create_dir_all(workspace_dir(app_files, &workspace.id)).is_err() {
@@ -580,8 +639,10 @@ impl Registry {
     /// the workspaces were made, so no card moves when another one opens.
     pub fn listing_json(&self, app_files: &Path, system_ready: SystemReady) -> String {
         let workspaces = &self.workspaces;
+        let active_distro = self.active().distro;
         serde_json::json!({
             "active": self.active,
+            "activeDistro": active_distro.id(),
             "openAtLaunch": self.open_at_launch,
             "setupReturn": self.setup_return(app_files, system_ready).map(|workspace| {
                 serde_json::json!({ "id": workspace.id, "name": workspace.name })
@@ -594,6 +655,9 @@ impl Registry {
                 .map(|workspace| serde_json::json!({
                     "id": workspace.id,
                     "name": workspace.name,
+                    "distro": workspace.distro.id(),
+                    "distroLabel": workspace.distro.short_name(),
+                    "experimental": workspace.distro.is_experimental(),
                     "created": workspace.created_unix,
                     "lastUsed": workspace.last_used_unix,
                     "needsSetup": !is_set_up(app_files, &workspace.id, system_ready),
@@ -678,6 +742,9 @@ pub fn now_unix() -> u64 {
 
 /// The workspace directory this process runs; `None` until [`activate`].
 static ACTIVE_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
+/// The guest distribution this process runs; Debian 13 until [`activate`].
+static ACTIVE_DISTRO: RwLock<crate::core::distro::GuestDistro> =
+    RwLock::new(crate::core::distro::GuestDistro::Debian13);
 
 /// The directory of the workspace this process runs. Before [`activate`],
 /// and if it never succeeds, that is `main`: the app files directory, as
@@ -696,6 +763,21 @@ pub fn set_active_dir(dir: PathBuf) {
     *ACTIVE_DIR
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(dir);
+}
+
+/// The distribution of the workspace this process runs.
+pub fn active_distro() -> crate::core::distro::GuestDistro {
+    *ACTIVE_DISTRO
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Points this process at one workspace's distribution. Only call it while no
+/// guest process runs.
+pub fn set_active_distro(distro: crate::core::distro::GuestDistro) {
+    *ACTIVE_DISTRO
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = distro;
 }
 
 /// Serialises registry edits within this process: the veil and the switch
@@ -734,6 +816,7 @@ pub fn switch_to(
         Ok(target)
     })?;
     set_active_dir(workspace_dir(app_files, id));
+    set_active_distro(target.distro);
     Ok(target)
 }
 
@@ -784,14 +867,44 @@ pub fn activate(app_files: &Path, now_unix: u64) -> Workspace {
         }
     }
     set_active_dir(workspace_dir(app_files, &target.id));
+    set_active_distro(target.distro);
     target
 }
 
-/// Registers a new workspace with an empty folder and asks the next launch
-/// to open it, where the first-run installer sets it up.
+/// Registers a new Debian workspace with an empty folder and asks the next
+/// launch to open it, where the first-run installer sets it up.
 pub fn create(app_files: &Path, name: &str, now_unix: u64) -> anyhow::Result<Workspace> {
+    create_with_distro(
+        app_files,
+        name,
+        crate::core::distro::GuestDistro::Debian13,
+        now_unix,
+    )
+}
+
+/// Registers a new workspace for `distro` with an empty folder and asks the
+/// next launch to open it, where the first-run installer sets it up.
+pub fn create_with_distro(
+    app_files: &Path,
+    name: &str,
+    distro: crate::core::distro::GuestDistro,
+    now_unix: u64,
+) -> anyhow::Result<Workspace> {
     let (_, workspace) = edit(app_files, |registry| {
-        registry.create(app_files, name, now_unix)
+        registry.create_with_distro(app_files, name, distro, now_unix)
+    })?;
+    Ok(workspace)
+}
+
+/// Persists a distribution choice for `id` before its setup has finished.
+pub fn set_distro(
+    app_files: &Path,
+    id: &str,
+    distro: crate::core::distro::GuestDistro,
+    system_ready: SystemReady,
+) -> anyhow::Result<Workspace> {
+    let (_, workspace) = edit(app_files, |registry| {
+        registry.set_distro(app_files, id, distro, system_ready)
     })?;
     Ok(workspace)
 }

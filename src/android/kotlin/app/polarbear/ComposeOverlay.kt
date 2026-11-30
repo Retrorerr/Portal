@@ -92,7 +92,7 @@ object ComposeOverlay {
     /** The workspace to open at launch; empty for the last one used. */
     @JvmStatic external fun nativeSetOpenAtLaunch(id: String): Boolean
     /** Make a workspace the next launch opens; null on success, else why not. */
-    @JvmStatic external fun nativeCreateWorkspace(name: String): String?
+    @JvmStatic external fun nativeCreateWorkspace(name: String, distro: String): String?
     /** Have the next launch resume a workspace's install; null on success. */
     @JvmStatic external fun nativeSetUpWorkspace(id: String): String?
     /** Off the main thread: give up the running workspace's setup; null on success. */
@@ -101,6 +101,10 @@ object ComposeOverlay {
     @JvmStatic external fun nativeDeleteWorkspace(id: String): String?
     /** Off the main thread: stop the session before a restart into another workspace. */
     @JvmStatic external fun nativeStopForWorkspaceRestart()
+    /** Change the running workspace's distribution before setup starts; null on success. */
+    @JvmStatic external fun nativeSetActiveWorkspaceDistro(distro: String): String?
+    /** Record whether Arch setup should install AUR tooling (base-devel, git, yay). */
+    @JvmStatic external fun nativeSetArchAurSetup(enabled: Boolean)
 
     /** Native workspace switcher bridge; the state lives in Workspaces. */
     @JvmStatic fun updateWorkspacesState(json: String) {

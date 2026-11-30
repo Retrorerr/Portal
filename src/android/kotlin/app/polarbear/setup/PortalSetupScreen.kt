@@ -159,7 +159,13 @@ fun portalMarkPainter(main: Color, threshold: Color) = rememberVectorPainter(
 )
 
 /** The workspace a setup belongs to, when it is not Portal's first one. */
-internal data class WorkspaceSetup(val name: String, val backName: String)
+internal data class WorkspaceSetup(
+    val name: String,
+    val backName: String,
+    val distro: String = Workspaces.DISTRO_DEBIAN,
+    val distroLabel: String = "Debian",
+    val experimental: Boolean = false,
+)
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -240,11 +246,45 @@ fun PortalSetupScreen(
     // Setting up a new workspace rather than Portal itself: named throughout,
     // and it can be given up for the workspace Portal came from.
     val workspaces by Workspaces.state
+    var previewDistro by rememberSaveable { mutableStateOf(Workspaces.DISTRO_DEBIAN) }
+    var setupArchAur by rememberSaveable { mutableStateOf(false) }
+    val selectedDistro = if (previewOnly) previewDistro else workspaces.activeDistro
+    val isArch = selectedDistro == Workspaces.DISTRO_ARCH
     LaunchedEffect(Unit) { if (!previewOnly) Workspaces.refresh() }
+    LaunchedEffect(selectedDistro) {
+        if (!previewOnly) OptionalAppCatalog.refresh()
+    }
     val workspace = if (previewOnly) {
-        previewWorkspace?.let { WorkspaceSetup(it, "Main") }
+        previewWorkspace?.let {
+            WorkspaceSetup(
+                name = it,
+                backName = "Main",
+                distro = selectedDistro,
+                distroLabel = if (isArch) "Arch" else "Debian",
+                experimental = isArch,
+            )
+        }
     } else {
-        workspaces.setupReturn?.let { back -> workspaces.name(workspaces.active)?.let { WorkspaceSetup(it, back.name) } }
+        workspaces.setupReturn?.let { back ->
+            workspaces.activeWorkspace()?.let { current ->
+                WorkspaceSetup(
+                    name = current.name,
+                    backName = back.name,
+                    distro = current.distro,
+                    distroLabel = current.distroLabel,
+                    experimental = current.experimental,
+                )
+            }
+        }
+    }
+    val selectDistro: (String) -> Unit = { distro ->
+        installSubmissionError = null
+        if (previewOnly) {
+            previewDistro = distro
+        } else {
+            val refusal = Workspaces.setActiveDistro(distro)
+            if (refusal != null) installSubmissionError = refusal
+        }
     }
 
     var stage by rememberSaveable {
@@ -287,13 +327,15 @@ fun PortalSetupScreen(
             installSubmissionError = "Preview only: nothing is installed."
         } else if (phase == SetupPhase.Configure && !beginAccepted) {
             installSubmissionError = null
+            Workspaces.setArchAurSetup(isArch && setupArchAur)
+            val chosenApps = if (isArch) emptySet() else optionalAppIds
             val planResult = runCatching {
                 InstallPlan.fromSelections(
                     appearance = appearance,
                     systemIsDark = androidSystemIsDark(context),
                     interfaceSize = interfaceSize,
                     displayMetrics = currentInstallDisplayMetrics(context),
-                    selectedAppIds = optionalAppIds,
+                    selectedAppIds = chosenApps,
                 )
             }
             val plan = planResult.getOrNull()
@@ -437,6 +479,10 @@ fun PortalSetupScreen(
                                 onContinue = { stage = SetupStage.Apps },
                             )
                             SetupStage.Apps -> stageScope.AppsStage(
+                                selectedDistro = selectedDistro,
+                                onSelectDistro = selectDistro,
+                                setupArchAur = setupArchAur,
+                                onToggleArchAur = { setupArchAur = !setupArchAur },
                                 selectedIds = optionalAppIds,
                                 onToggle = { id ->
                                     optionalAppIds = if (id in optionalAppIds) optionalAppIds - id else optionalAppIds + id

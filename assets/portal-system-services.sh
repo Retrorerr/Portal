@@ -30,32 +30,42 @@ stop() {
 		pkill -x "$daemon" 2>/dev/null
 	done
 	# Its name is longer than the 15 characters pkill -x compares.
-	pkill -f /usr/libexec/flatpak-system-helper 2>/dev/null
+	pkill -f flatpak-system-helper 2>/dev/null
 	pkill -f /usr/local/bin/portal-upower 2>/dev/null
 	rm -f "$pidfile" "$socket"
 }
 
 start() {
 	command -v dbus-daemon >/dev/null || return 0
-	# Users and groups the services run as (messagebus, polkitd, ...);
+	# Users and groups the services run as (messagebus/dbus, polkitd, ...);
 	# the rootfs was unpacked without running their maintainer scripts.
 	command -v systemd-sysusers >/dev/null && systemd-sysusers >/dev/null 2>&1
-	for user in messagebus polkitd; do
+	if getent passwd dbus >/dev/null; then
+		dbus_user=dbus
+	else
+		dbus_user=messagebus
+	fi
+	for user in "$dbus_user" polkitd; do
 		getent passwd "$user" >/dev/null ||
 			useradd --system --user-group --home-dir /nonexistent \
 				--shell /usr/sbin/nologin "$user" 2>/dev/null
 	done
 	# useradd leaves them root-only, and the bus then refuses clients.
 	chmod 0644 /etc/passwd /etc/group
-	helper=/usr/lib/dbus-1.0/dbus-daemon-launch-helper
-	if [ -e "$helper" ] && getent group messagebus >/dev/null; then
-		chown root:messagebus "$helper" && chmod 4754 "$helper"
-	fi
+	for helper in /usr/lib/dbus-1.0/dbus-daemon-launch-helper /usr/lib/dbus-daemon-launch-helper; do
+		if [ -e "$helper" ] && getent group "$dbus_user" >/dev/null; then
+			chown "root:$dbus_user" "$helper" && chmod 4754 "$helper"
+		fi
+	done
+	[ -d /etc/polkit-1/rules.d ] && chmod 0755 /etc/polkit-1/rules.d
+	[ -f /etc/polkit-1/rules.d/49-portal-admin.rules ] && chmod 0644 /etc/polkit-1/rules.d/49-portal-admin.rules
 	if [ -d /usr/local/share/dbus-1/system-services ]; then
 		chmod 0755 /usr/local/share /usr/local/share/dbus-1 /usr/local/share/dbus-1/system-services 2>/dev/null
 		chmod 0644 /usr/local/share/dbus-1/system-services/*.service 2>/dev/null
 	fi
 	[ -f /usr/share/dbus-1/system.d/portal-upower.conf ] && chmod 0644 /usr/share/dbus-1/system.d/portal-upower.conf
+	# Arch's filesystem package relies on systemd-tmpfiles to link /etc/os-release.
+	[ -e /etc/os-release ] || [ ! -e /usr/lib/os-release ] || ln -sf ../usr/lib/os-release /etc/os-release
 	agent=/usr/lib/polkit-1/polkit-agent-helper-1
 	[ -e "$agent" ] && chmod 4755 "$agent"
 	[ -e /usr/bin/pkexec ] && chmod 4755 /usr/bin/pkexec
@@ -239,12 +249,18 @@ refresh_desktop_cache() {
 # fetch, leaving Updates on "Fetching..." for good. A diversion keeps the
 # plugin out across upgrades; fwupd itself stays for anything else.
 divert_fwupd_backend() {
-	for plugin in /usr/lib/*/qt6/plugins/discover/fwupd-backend.so; do
-		[ -e "$plugin" ] || continue
-		[ "$(dpkg-divert --truename "$plugin")" = "$plugin" ] || continue
-		dpkg-divert --local --rename --divert "${plugin%.so}.portal-disabled" \
-			--add "$plugin" >/dev/null 2>&1
-	done
+	if command -v dpkg-divert >/dev/null; then
+		for plugin in /usr/lib/*/qt6/plugins/discover/fwupd-backend.so; do
+			[ -e "$plugin" ] || continue
+			[ "$(dpkg-divert --truename "$plugin")" = "$plugin" ] || continue
+			dpkg-divert --local --rename --divert "${plugin%.so}.portal-disabled" \
+				--add "$plugin" >/dev/null 2>&1
+		done
+	else
+		for plugin in /usr/lib/qt6/plugins/discover/fwupd-backend.so; do
+			[ -e "$plugin" ] && mv -f "$plugin" "${plugin%.so}.portal-disabled" 2>/dev/null
+		done
+	fi
 }
 
 # Whether the real bubblewrap works under this PRoot; the /usr/local/bin
@@ -273,11 +289,13 @@ app_store_marker=/var/lib/localdesktop/app-store-v1
 app_store() {
 	local log=/var/log/portal-app-store.log
 	missing=
-	for package in plasma-discover plasma-discover-backend-flatpak flatpak \
-		packagekit packagekit-tools pkexec appstream; do
-		dpkg-query -W -f='${Status}' "$package" 2>/dev/null |
-			grep -q 'install ok installed' || missing="$missing $package"
-	done
+	if command -v dpkg-query >/dev/null; then
+		for package in plasma-discover plasma-discover-backend-flatpak flatpak \
+			packagekit packagekit-tools pkexec appstream; do
+			dpkg-query -W -f='${Status}' "$package" 2>/dev/null |
+				grep -q 'install ok installed' || missing="$missing $package"
+		done
+	fi
 	{
 		if [ -n "$missing" ]; then
 			export DEBIAN_FRONTEND=noninteractive

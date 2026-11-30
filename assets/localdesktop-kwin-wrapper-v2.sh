@@ -60,8 +60,28 @@ anland_mode=0
 if [ -n "${ANLAND_SOCKET:-}" ]; then
     anland_mode=1
 fi
-printf 'anland_mode=%s socket=%s\n' "$anland_mode" "${ANLAND_SOCKET:-unset}" >> "$log_file"
-if [ "$anland_mode" -eq 0 ]; then
+arch_native=0
+if [ -x /usr/bin/pacman ]; then
+    arch_native=1
+fi
+printf 'anland_mode=%s arch_native=%s socket=%s\n' "$anland_mode" "$arch_native" "${ANLAND_SOCKET:-unset}" >> "$log_file"
+if [ "$arch_native" -eq 1 ]; then
+    # Arch ships Portal's patched KWin (with Anland backend, idle-inhibit,
+    # damage hints, and touchpad fixes) and XWayland natively via [portal].
+    if [ "$anland_mode" -eq 1 ]; then
+        export KWIN_RENDER_NODES="${KWIN_RENDER_NODES:-/dev/dri/renderD128}"
+        if [ -r /usr/local/lib/portal/drmshim.so ]; then
+            case ":${LD_PRELOAD:-}:" in
+                *:/usr/local/lib/portal/drmshim.so:*) ;;
+                *) export LD_PRELOAD="/usr/local/lib/portal/drmshim.so${LD_PRELOAD:+:$LD_PRELOAD}" ;;
+            esac
+            export DRMSHIM_VERBOSE=1
+        fi
+    fi
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum /usr/bin/kwin_wayland /usr/lib/libkwin.so.6 /usr/bin/Xwayland >> "$log_file" 2>/dev/null || true
+    fi
+elif [ "$anland_mode" -eq 0 ]; then
     export LD_LIBRARY_PATH="/usr/local/lib/portal${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     # Project Anland load-time stub (QPainter only): the lfdevs binary needs
     # AnlandBackend at load while the overlay lib has none. Covers normal and
@@ -366,14 +386,16 @@ portal_xinput_probe() {
 }
 
 run_real_kwin() {
-    if [ "$anland_mode" -eq 0 ]; then
-        export LD_LIBRARY_PATH="/usr/local/lib/portal${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    elif [ "${kwin_variant:-unified}" != "stock" ] && [ -n "${kwin_anland_dir:-}" ] \
-        && [ -r "$kwin_anland_dir/libkwin.so.6.3.6" ]; then
-        case "$LD_LIBRARY_PATH" in
-            "$kwin_anland_dir"*) ;;
-            *) export LD_LIBRARY_PATH="$kwin_anland_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
-        esac
+    if [ "$arch_native" -eq 0 ]; then
+        if [ "$anland_mode" -eq 0 ]; then
+            export LD_LIBRARY_PATH="/usr/local/lib/portal${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        elif [ "${kwin_variant:-unified}" != "stock" ] && [ -n "${kwin_anland_dir:-}" ] \
+            && [ -r "$kwin_anland_dir/libkwin.so.6.3.6" ]; then
+            case "$LD_LIBRARY_PATH" in
+                "$kwin_anland_dir"*) ;;
+                *) export LD_LIBRARY_PATH="$kwin_anland_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
+            esac
+        fi
     fi
     export QT_FORCE_STDERR_LOGGING=1
     # Renderer mode (default: hardware accelerated). The emergency software

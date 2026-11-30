@@ -239,13 +239,16 @@ fn prepare_session_runtime() -> Result<(bool, Vec<BindMount>), &'static str> {
     clear_failure_markers();
     // A refreshed graphics driver that keeps failing to draw a desktop is
     // swapped back for the previous one before this session starts.
-    if crate::android::anland::is_anland_requested() {
+    if crate::android::anland::is_anland_requested()
+        && crate::core::config::active_distro().uses_host_mesa_layer()
+    {
         crate::android::proot::mesa_layer::trial_before_launch();
     }
 
     let runtime = crate::android::runtime::proot::PRootRuntime::active();
     let rootfs = runtime.rootfs_path();
-    let committed = crate::core::provisioning::RuntimeArtifact::production().is_bootable(rootfs);
+    let committed =
+        crate::core::provisioning::RuntimeArtifact::for_active_workspace().is_bootable(rootfs);
     let pending_initial_preferences =
         !committed && crate::android::proot::setup::can_launch_pending_initial_preferences(rootfs);
     if !committed && !pending_initial_preferences {

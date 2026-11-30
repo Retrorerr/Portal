@@ -37,6 +37,8 @@ import kotlin.coroutines.resume
 
 object Workspaces {
     private const val TAG = "PortalWorkspaces"
+    const val DISTRO_DEBIAN = "debian-13"
+    const val DISTRO_ARCH = "arch-arm"
     /** Previews are a third of the desktop's size: sharp on a card, small on disk. */
     private const val PREVIEW_DIVISOR = 3
     private const val PREVIEW_QUALITY = 85
@@ -47,13 +49,17 @@ object Workspaces {
         val id: String,
         val name: String,
         val lastUsedUnix: Long,
-        /** Its Debian install hasn't finished; opening it resumes the installer. */
+        /** Its install hasn't finished; opening it resumes the installer. */
         val needsSetup: Boolean = false,
         val createdUnix: Long = 0,
+        val distro: String = DISTRO_DEBIAN,
+        val distroLabel: String = "Debian",
+        val experimental: Boolean = false,
     )
 
     data class State(
         val active: String = "",
+        val activeDistro: String = DISTRO_DEBIAN,
         val openAtLaunch: String? = null,
         val workspaces: List<Workspace> = emptyList(),
         /** The workspace being opened, until its desktop starts. */
@@ -65,6 +71,7 @@ object Workspaces {
         val afterDelete: Workspace? = null,
     ) {
         fun name(id: String?) = workspaces.firstOrNull { it.id == id }?.name
+        fun activeWorkspace() = workspaces.firstOrNull { it.id == active }
     }
 
     val state = mutableStateOf(State())
@@ -92,19 +99,30 @@ object Workspaces {
     private fun parse(json: String): State? = try {
         val root = JSONObject(json)
         val list = root.optJSONArray("workspaces")
+        val workspaces = (0 until (list?.length() ?: 0)).map { index ->
+            val item = list!!.getJSONObject(index)
+            val distro = item.optString("distro", DISTRO_DEBIAN).ifEmpty { DISTRO_DEBIAN }
+            Workspace(
+                id = item.getString("id"),
+                name = item.getString("name"),
+                lastUsedUnix = item.optLong("lastUsed"),
+                needsSetup = item.optBoolean("needsSetup"),
+                createdUnix = item.optLong("created"),
+                distro = distro,
+                distroLabel = item.optString("distroLabel", if (distro == DISTRO_ARCH) "Arch Linux" else "Debian")
+                    .ifEmpty { if (distro == DISTRO_ARCH) "Arch Linux" else "Debian" },
+                experimental = item.optBoolean("experimental", distro == DISTRO_ARCH),
+            )
+        }
+        val active = root.optString("active")
+        val activeDistro = root.optString("activeDistro", "").ifEmpty {
+            workspaces.firstOrNull { it.id == active }?.distro ?: DISTRO_DEBIAN
+        }
         State(
-            active = root.optString("active"),
+            active = active,
+            activeDistro = activeDistro,
             openAtLaunch = root.optString("openAtLaunch").takeIf { !root.isNull("openAtLaunch") && it.isNotEmpty() },
-            workspaces = (0 until (list?.length() ?: 0)).map { index ->
-                val item = list!!.getJSONObject(index)
-                Workspace(
-                    item.getString("id"),
-                    item.getString("name"),
-                    item.optLong("lastUsed"),
-                    item.optBoolean("needsSetup"),
-                    item.optLong("created"),
-                )
-            },
+            workspaces = workspaces,
             switching = root.optString("switching").takeIf { !root.isNull("switching") && it.isNotEmpty() },
             error = root.optString("error").takeIf { !root.isNull("error") && it.isNotEmpty() },
             setupReturn = root.optJSONObject("setupReturn")?.let {
@@ -135,8 +153,10 @@ object Workspaces {
 
     private fun applyState(next: State) {
         val changed = state.value.active != next.active
+        val distroChanged = state.value.activeDistro != next.activeDistro
         state.value = next
         if (changed) FileTransfers.resetWorkspaceBrowser()
+        if (changed || distroChanged) app.polarbear.setup.OptionalAppCatalog.refresh()
     }
 
     /** Read the state now, e.g. when the card opens. Main thread. */
@@ -187,14 +207,18 @@ object Workspaces {
     fun switchPending(): Boolean = returnAfterSwitch.get()
 
     /**
-     * Make a new workspace, a fresh Debian of its own, and restart Portal
-     * into its installer. Null when the restart has begun, else why it
-     * can't. Main thread.
+     * Make a new workspace for [distro], and restart Portal into its installer.
+     * Null when the restart has begun, else why it can't. Main thread.
      */
-    fun create(context: Context, name: String, surface: SurfaceView?): String? {
+    fun create(
+        context: Context,
+        name: String,
+        distro: String = DISTRO_DEBIAN,
+        surface: SurfaceView?,
+    ): String? {
         transferRefusal()?.let { return it }
         val refusal = try {
-            ComposeOverlay.nativeCreateWorkspace(name)
+            ComposeOverlay.nativeCreateWorkspace(name, distro)
         } catch (_: UnsatisfiedLinkError) {
             "Portal couldn't make the workspace."
         }
@@ -342,6 +366,29 @@ object Workspaces {
             ComposeOverlay.nativeSetOpenAtLaunch(id ?: "")
         } catch (_: UnsatisfiedLinkError) {
             Log.e(TAG, "nativeSetOpenAtLaunch unavailable")
+        }
+    }
+
+    /**
+     * Change the active workspace's distribution before its setup begins.
+     * Null on success, else why it was refused. Main thread.
+     */
+    fun setActiveDistro(distro: String): String? {
+        val refusal = try {
+            ComposeOverlay.nativeSetActiveWorkspaceDistro(distro)
+        } catch (_: UnsatisfiedLinkError) {
+            "Portal couldn't change the selected system."
+        }
+        if (refusal == null) refresh()
+        return refusal
+    }
+
+    /** Record whether Arch first-run setup should automatically set up AUR tooling. */
+    fun setArchAurSetup(enabled: Boolean) {
+        try {
+            ComposeOverlay.nativeSetArchAurSetup(enabled)
+        } catch (_: UnsatisfiedLinkError) {
+            Log.e(TAG, "nativeSetArchAurSetup unavailable")
         }
     }
 

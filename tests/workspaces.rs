@@ -740,3 +740,89 @@ fn deleting_the_only_workspace_starts_over_with_nowhere_to_go_back() {
     assert!(dir.is_dir());
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
 }
+
+#[test]
+fn multi_distro_workspaces_persist_and_keep_legacy_registries_on_debian() {
+    use localdesktop::core::distro::GuestDistro;
+    use localdesktop::core::workspaces::{
+        active_distro, create_with_distro, set_active_distro, switch_to,
+    };
+
+    // A registry saved before multi-distro support has no `distro` key and
+    // must deserialize cleanly as Debian 13.
+    let legacy = r#"{
+        "version": 1,
+        "active": "main",
+        "open_at_launch": null,
+        "workspaces": [
+            { "id": "main", "name": "Main", "created_unix": 0, "last_used_unix": 0 }
+        ]
+    }"#;
+    let parsed = Registry::parse(legacy).unwrap();
+    assert_eq!(parsed.active().distro, GuestDistro::Debian13);
+
+    let temp = tempfile::tempdir().unwrap();
+    main_install(temp.path());
+    let arch = create_with_distro(temp.path(), "Arch", GuestDistro::ArchArm, 100).unwrap();
+    assert_eq!(arch.distro, GuestDistro::ArchArm);
+
+    let saved = Registry::read(temp.path()).unwrap();
+    assert_eq!(saved.get(&arch.id).unwrap().distro, GuestDistro::ArchArm);
+    let listing: serde_json::Value =
+        serde_json::from_str(&saved.listing_json(temp.path(), &ready)).unwrap();
+    assert_eq!(listing["activeDistro"], "debian-13");
+    let listed_arch = listing["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == arch.id)
+        .unwrap();
+    assert_eq!(listed_arch["distro"], "arch-arm");
+    assert_eq!(listed_arch["distroLabel"], "Arch");
+    assert_eq!(listed_arch["experimental"], true);
+
+    // Activating the queued Arch workspace switches active_distro() to ArchArm,
+    // and switching back to Main restores Debian13.
+    let opened = activate(temp.path(), 101);
+    assert_eq!(opened.id, arch.id);
+    assert_eq!(active_distro(), GuestDistro::ArchArm);
+
+    mark_ready(temp.path(), &arch.id);
+    let back = switch_to(temp.path(), MAIN_ID, 102, &ready).unwrap();
+    assert_eq!(back.id, MAIN_ID);
+    assert_eq!(active_distro(), GuestDistro::Debian13);
+    set_active_distro(GuestDistro::Debian13);
+}
+
+#[test]
+fn set_distro_updates_before_setup_and_blocks_after_ready() {
+    use localdesktop::core::distro::GuestDistro;
+    use localdesktop::core::workspaces::{create, set_active_distro, set_distro};
+
+    let temp = tempfile::tempdir().unwrap();
+    main_install(temp.path());
+    let fresh = create(temp.path(), "Lab", 100).unwrap();
+    assert_eq!(fresh.distro, GuestDistro::Debian13);
+
+    let switched = set_distro(temp.path(), &fresh.id, GuestDistro::ArchArm, &ready).unwrap();
+    assert_eq!(switched.distro, GuestDistro::ArchArm);
+    assert_eq!(
+        Registry::read(temp.path())
+            .unwrap()
+            .get(&fresh.id)
+            .unwrap()
+            .distro,
+        GuestDistro::ArchArm
+    );
+
+    let reverted = set_distro(temp.path(), &fresh.id, GuestDistro::Debian13, &ready).unwrap();
+    assert_eq!(reverted.distro, GuestDistro::Debian13);
+
+    mark_ready(temp.path(), &fresh.id);
+    let err = set_distro(temp.path(), &fresh.id, GuestDistro::ArchArm, &ready).unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<WorkspaceError>(),
+        Some(&WorkspaceError::AlreadySetUp)
+    );
+    set_active_distro(GuestDistro::Debian13);
+}

@@ -87,9 +87,15 @@ pub fn guest_env() -> Vec<(String, String)> {
     if !wanted() {
         return Vec::new();
     }
+    let drivers_path = if config::active_distro().uses_host_va_layer() {
+        GUEST_LAYER_DIR
+    } else {
+        // Arch ships termuxva_drv_video.so natively in its [portal] mesa package.
+        "/usr/lib/dri"
+    };
     vec![
         ("LIBVA_DRIVER_NAME".into(), "termuxva".into()),
-        ("LIBVA_DRIVERS_PATH".into(), GUEST_LAYER_DIR.into()),
+        ("LIBVA_DRIVERS_PATH".into(), drivers_path.into()),
         ("TERMUX_VA_BRIDGE".into(), "1".into()),
         ("TERMUX_VA_GPU_BACKEND".into(), "kgsl".into()),
         ("TERMUX_VA_SOCKET".into(), GUEST_SOCKET.into()),
@@ -98,7 +104,10 @@ pub fn guest_env() -> Vec<(String, String)> {
 
 /// The VA layer directory, bound over [`GUEST_LAYER_DIR`].
 pub fn session_binds() -> Vec<crate::core::runtime::BindMount> {
-    if !wanted() || fs::create_dir_all(layer_dir()).is_err() {
+    if !config::active_distro().uses_host_va_layer()
+        || !wanted()
+        || fs::create_dir_all(layer_dir()).is_err()
+    {
         return Vec::new();
     }
     vec![crate::core::runtime::BindMount::new(
@@ -142,7 +151,7 @@ pub fn spawn_after_ready() {
         return;
     }
     follow_workspace();
-    if layer_installed() {
+    if !config::active_distro().uses_host_va_layer() || layer_installed() {
         spawn_daemon();
         return;
     }
@@ -155,6 +164,9 @@ pub fn spawn_after_ready() {
 /// Setup stage: install the driver before the desktop first starts. Never
 /// fails setup; the launch path retries.
 pub fn install_for_setup() {
+    if !config::active_distro().uses_host_va_layer() {
+        return;
+    }
     if wanted() && !layer_installed() {
         if let Err(error) = install_layer() {
             log::warn!("[VideoDecode] VA layer install deferred to launch: {error:#}");

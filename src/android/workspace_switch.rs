@@ -366,19 +366,23 @@ fn string_result(env: &mut JNIEnv, refusal: Option<String>) -> jstring {
 }
 
 /// Make a new workspace: an empty folder the next launch opens, where the
-/// first-run installer sets up a fresh Debian of its own.
-fn create(name: &str) -> Option<String> {
+/// first-run installer sets up a fresh system for `distro`.
+fn create(name: &str, distro: crate::core::distro::GuestDistro) -> Option<String> {
     if let Err(reason) = reserve_for_restart("new") {
         return Some(reason);
     }
-    match workspaces::create(app_files(), name, workspaces::now_unix()) {
+    match workspaces::create_with_distro(app_files(), name, distro, workspaces::now_unix()) {
         Ok(workspace) => {
             if let Ok(mut state) = STATE.lock() {
                 state.target = Some(workspace.id.clone());
             }
             crate::android::diagnostics::host_event(
                 "workspace",
-                &format!("create id={}", workspace.id),
+                &format!(
+                    "create id={} distro={}",
+                    workspace.id,
+                    workspace.distro.id()
+                ),
             );
             publish();
             None
@@ -587,6 +591,7 @@ fn delete_open_and_switch(id: &str, next: workspaces::Workspace) -> Option<Strin
                             app_files(),
                             &workspace.id,
                         ));
+                        workspaces::set_active_distro(workspace.distro);
                         crate::android::diagnostics::host_event(
                             "workspace",
                             &format!(
@@ -648,9 +653,13 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeCreateWorkspace(
     mut env: JNIEnv,
     _class: JObject,
     name: JString,
+    distro: JString,
 ) -> jstring {
+    let distro = read_string(&mut env, &distro)
+        .and_then(|value| crate::core::distro::GuestDistro::from_id(&value))
+        .unwrap_or(crate::core::distro::GuestDistro::Debian13);
     let refusal = match read_string(&mut env, &name) {
-        Some(name) => create(&name),
+        Some(name) => create(&name, distro),
         None => Some("Portal couldn't read the name.".into()),
     };
     string_result(&mut env, refusal)
@@ -706,4 +715,67 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeStopForWorkspaceR
     _class: JObject,
 ) {
     stop_for_restart();
+}
+
+/// JNI: change the active workspace's distribution while it is still being
+/// configured (before installation starts). Null on success, else why not.
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetActiveWorkspaceDistro(
+    mut env: JNIEnv,
+    _class: JObject,
+    distro: JString,
+) -> jstring {
+    let refusal = if !crate::android::proot::setup::installation_idle_or_failed() {
+        Some("Wait for setup to stop before changing the system.".into())
+    } else if let Some(distro_id) = read_string(&mut env, &distro) {
+        match crate::core::distro::GuestDistro::from_id(&distro_id) {
+            Some(parsed) => {
+                let active_id = workspaces::Registry::load(app_files()).active;
+                match workspaces::set_distro(
+                    app_files(),
+                    &active_id,
+                    parsed,
+                    &workspaces::system_ready,
+                ) {
+                    Ok(workspace) => {
+                        workspaces::set_active_distro(workspace.distro);
+                        crate::android::diagnostics::host_event(
+                            "workspace",
+                            &format!(
+                                "distro-set id={} distro={}",
+                                workspace.id,
+                                workspace.distro.id()
+                            ),
+                        );
+                        publish();
+                        None
+                    }
+                    Err(error) => Some(refusal(&error, "Portal couldn't change the system.")),
+                }
+            }
+            None => Some("Unknown distribution selected.".into()),
+        }
+    } else {
+        Some("Portal couldn't read the selected system.".into())
+    };
+    string_result(&mut env, refusal)
+}
+
+/// JNI: record whether Arch first-run setup should automatically install AUR
+/// tooling (`base-devel`, `git`, `yay`).
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetArchAurSetup(
+    _env: JNIEnv,
+    _class: JObject,
+    enabled: jboolean,
+) {
+    let marker = config::workspace_dir().join(workspaces::ARCH_AUR_SETUP_FILE);
+    if enabled != 0 {
+        if let Some(parent) = marker.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&marker, "1\n");
+    } else {
+        let _ = std::fs::remove_file(&marker);
+    }
 }

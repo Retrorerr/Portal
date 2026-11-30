@@ -9,6 +9,7 @@ pub mod core {
     pub mod config;
     pub mod coordinate_transform;
     pub mod desktop_account;
+    pub mod distro;
     pub mod drm_nodes;
     pub mod function_keys;
     pub mod guest_browser;

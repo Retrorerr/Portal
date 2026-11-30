@@ -7,7 +7,7 @@ mod runtime;
 
 mod core {
     pub(crate) use super::provisioning;
-    pub(crate) use localdesktop::core::{config, update_sources};
+    pub(crate) use localdesktop::core::{config, distro, update_sources};
 }
 
 #[path = "../src/android/update_net.rs"]
@@ -680,12 +680,7 @@ fn source_routes_only_release_image_and_preserves_session_handoff() {
         .split("mod tests {")
         .next()
         .unwrap_or(config_full);
-    for removed in [
-        "setup_arch_fs",
-        "ARCH_FS_ARCHIVE",
-        "pacman",
-        "install_dependencies",
-    ] {
+    for removed in ["setup_arch_fs", "ARCH_FS_ARCHIVE", "install_dependencies"] {
         assert!(!setup.contains(removed), "{removed} remains in setup");
         assert!(!config.contains(removed), "{removed} remains in defaults");
     }
@@ -748,7 +743,7 @@ fn source_routes_only_release_image_and_preserves_session_handoff() {
     let lifecycle = include_str!("../src/android/app/build.rs");
     assert!(lifecycle.contains("webview_handoff::complete_setup"));
     assert!(include_str!("../src/android/proot/launch.rs")
-        .contains("RuntimeArtifact::production().is_bootable"));
+        .contains("RuntimeArtifact::for_active_workspace().is_bootable"));
     let main = include_str!("../src/android/main.rs");
     assert!(main.contains("\"XKB_CONFIG_ROOT\""));
     assert!(main.contains("config::rootfs().join(\"usr/share/X11/xkb\")"));
@@ -854,8 +849,9 @@ fn plasma_startup_does_not_time_out_while_portal_has_no_window() {
     let launcher = include_str!("../assets/localdesktop-startplasma.sh");
     let host = include_str!("../src/android/proot/launch.rs");
     assert!(launcher.contains("display_paused=\"$state_dir/display-paused\""));
-    assert!(launcher
-        .contains("if [ ! -e \"$display_paused\" ]; then\n        waited=$((waited + 1))"));
+    assert!(
+        launcher.contains("if [ ! -e \"$display_paused\" ]; then\n        waited=$((waited + 1))")
+    );
     assert!(host.contains("var/lib/localdesktop/session/display-paused"));
     let run = include_str!("../src/android/app/run.rs");
     assert!(run.contains("set_display_paused(true)"));

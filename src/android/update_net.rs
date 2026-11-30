@@ -42,7 +42,10 @@ pub fn client() -> anyhow::Result<reqwest::blocking::Client> {
         .map_err(|error| anyhow::Error::new(error).context("could not create an HTTP client"))
 }
 
-fn check_status(response: reqwest::blocking::Response, url: &str) -> anyhow::Result<reqwest::blocking::Response> {
+fn check_status(
+    response: reqwest::blocking::Response,
+    url: &str,
+) -> anyhow::Result<reqwest::blocking::Response> {
     let status = response.status();
     if status.is_success() {
         return Ok(response);
@@ -231,10 +234,11 @@ fn download_once(
 
     if have != download.size {
         // A short body is a dropped connection: keep the part to resume.
-        return Err(anyhow::Error::new(std::io::Error::from(
-            std::io::ErrorKind::UnexpectedEof,
-        ))
-        .context(format!("the download stopped at {have} of {} bytes", download.size)));
+        return Err(
+            anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::UnexpectedEof)).context(
+                format!("the download stopped at {have} of {} bytes", download.size),
+            ),
+        );
     }
     let digest = format!("{:x}", hasher.finalize());
     if digest != download.sha256 {
@@ -270,7 +274,8 @@ pub fn download_verified(
             Ok(()) => return Ok(()),
             Err(error) => tag_network_error(error),
         };
-        if error.downcast_ref::<WaitingForNetwork>().is_some() && started.elapsed() < offline_budget {
+        if error.downcast_ref::<WaitingForNetwork>().is_some() && started.elapsed() < offline_budget
+        {
             offline_waits += 1;
             log::warn!("update download waiting for the network: {error:#}");
             std::thread::sleep(offline_backoff(offline_waits));

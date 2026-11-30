@@ -233,8 +233,14 @@ mod tests {
             144_000
         );
         // Unreadable / "no limit" peaks keep the panel maximum.
-        assert_eq!(select_preferred_refresh_with_peak_millihz(&pad3, None), 144_000);
-        assert_eq!(select_preferred_refresh_with_peak_millihz(&pad3, Some(0)), 144_000);
+        assert_eq!(
+            select_preferred_refresh_with_peak_millihz(&pad3, None),
+            144_000
+        );
+        assert_eq!(
+            select_preferred_refresh_with_peak_millihz(&pad3, Some(0)),
+            144_000
+        );
         // A peak below every mode never invents an unsupported rate.
         assert_eq!(
             select_preferred_refresh_with_peak_millihz(&[90_000, 120_000], Some(60_000)),

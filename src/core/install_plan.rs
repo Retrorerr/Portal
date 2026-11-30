@@ -232,6 +232,27 @@ impl OptionalApp {
         }
     }
 
+    /// Distribution-specific primary package name for this app.
+    pub const fn package_name_for(
+        self,
+        distro: crate::core::distro::GuestDistro,
+    ) -> Option<&'static str> {
+        match distro {
+            crate::core::distro::GuestDistro::Debian13 => self.package_name(),
+            crate::core::distro::GuestDistro::ArchArm => match self {
+                Self::Chatgpt => Some("chatgpt"),
+                Self::Claude => Some("claude-desktop"),
+                Self::Gimp => Some("gimp"),
+                Self::Inkscape => Some("inkscape"),
+                Self::Krita => Some("krita"),
+                Self::Libreoffice => Some("libreoffice-fresh"),
+                Self::Steam => None,
+                Self::Thunderbird => Some("thunderbird"),
+                Self::Vlc => Some("vlc"),
+            },
+        }
+    }
+
     /// Packages required for the selected app to run in Portal's Plasma
     /// Wayland session, not merely for Debian to mark its metapackage installed.
     ///
@@ -290,6 +311,62 @@ impl OptionalApp {
         }
     }
 
+    /// Distribution-specific packages required for this app to run cleanly.
+    pub const fn required_packages_for(
+        self,
+        distro: crate::core::distro::GuestDistro,
+    ) -> &'static [&'static str] {
+        match distro {
+            crate::core::distro::GuestDistro::Debian13 => self.required_packages(),
+            crate::core::distro::GuestDistro::ArchArm => match self {
+                Self::Chatgpt => &["chatgpt", "git", "ripgrep", "python"],
+                Self::Claude => &["claude-desktop", "git", "ripgrep", "python"],
+                Self::Gimp => &["gimp", "ghostscript"],
+                Self::Inkscape => &[
+                    "inkscape",
+                    "python-lxml",
+                    "python-numpy",
+                    "python-cssselect",
+                    "scour",
+                ],
+                Self::Krita => &["krita", "python-pyqt6"],
+                Self::Libreoffice => &[
+                    "libreoffice-fresh",
+                    "ttf-carlito",
+                    "ttf-caladea",
+                    "ttf-liberation",
+                ],
+                Self::Steam => &[
+                    "gtk2",
+                    "openal",
+                    "libnm",
+                    "lsof",
+                    "lsb-release",
+                    "pciutils",
+                    "zenity",
+                    "nss",
+                    "mesa",
+                    "vulkan-icd-loader",
+                    "libxss",
+                    "libva",
+                    "xdg-utils",
+                    "sdl2-compat",
+                    "pipewire-alsa",
+                ],
+                Self::Thunderbird => &["thunderbird"],
+                Self::Vlc => &[
+                    "vlc",
+                    "vlc-plugin-ffmpeg",
+                    "vlc-plugin-freetype",
+                    "vlc-plugin-ass",
+                    "vlc-plugin-aom",
+                    "vlc-plugin-x264",
+                    "vlc-plugin-x265",
+                ],
+            },
+        }
+    }
+
     /// Desktop-entry ID shipped by the corresponding Debian Trixie package.
     /// These IDs are fixed native metadata, never supplied by the UI.
     pub const fn desktop_file_id(self) -> &'static str {
@@ -307,9 +384,27 @@ impl OptionalApp {
         }
     }
 
+    /// Distribution-specific desktop-entry ID shipped by the app's package.
+    pub const fn desktop_file_id_for(
+        self,
+        distro: crate::core::distro::GuestDistro,
+    ) -> &'static str {
+        match (self, distro) {
+            (Self::Thunderbird, crate::core::distro::GuestDistro::ArchArm) => {
+                "org.mozilla.Thunderbird.desktop"
+            }
+            _ => self.desktop_file_id(),
+        }
+    }
+
     /// URL format consumed by Plasma's Task Manager launcher list.
     pub fn plasma_launcher_url(self) -> String {
         format!("applications:{}", self.desktop_file_id())
+    }
+
+    /// Distribution-specific URL consumed by Plasma's Task Manager launcher list.
+    pub fn plasma_launcher_url_for(self, distro: crate::core::distro::GuestDistro) -> String {
+        format!("applications:{}", self.desktop_file_id_for(distro))
     }
 }
 
@@ -401,9 +496,7 @@ impl InstallPlan {
             ),
         }
         anyhow::ensure!(
-            self.selected_app_ids
-                .windows(2)
-                .all(|ids| ids[0] < ids[1]),
+            self.selected_app_ids.windows(2).all(|ids| ids[0] < ids[1]),
             "Install plan app IDs must be strictly sorted and unique"
         );
         Ok(())
@@ -526,6 +619,25 @@ pub fn validate_initial_setup_proof(
     appearance: AppliedAppearance,
     attempt_id: &str,
 ) -> anyhow::Result<(u32, f64)> {
+    validate_initial_setup_proof_for(
+        contents,
+        plan,
+        launcher_apps,
+        appearance,
+        attempt_id,
+        crate::core::distro::GuestDistro::Debian13,
+    )
+}
+
+/// Distribution-aware variant of [`validate_initial_setup_proof`].
+pub fn validate_initial_setup_proof_for(
+    contents: &str,
+    plan: &InstallPlan,
+    launcher_apps: &[OptionalApp],
+    appearance: AppliedAppearance,
+    attempt_id: &str,
+    distro: crate::core::distro::GuestDistro,
+) -> anyhow::Result<(u32, f64)> {
     anyhow::ensure!(
         launcher_apps
             .iter()
@@ -547,7 +659,10 @@ pub fn validate_initial_setup_proof(
     ];
     let mut fields = HashMap::with_capacity(allowed.len());
     for line in contents.lines() {
-        anyhow::ensure!(!line.is_empty(), "Initial setup proof contains a blank line");
+        anyhow::ensure!(
+            !line.is_empty(),
+            "Initial setup proof contains a blank line"
+        );
         let (key, value) = line
             .split_once('=')
             .context("Initial setup proof contains a malformed field")?;
@@ -568,7 +683,10 @@ pub fn validate_initial_setup_proof(
         fields.len() == allowed.len(),
         "Initial setup proof is incomplete"
     );
-    anyhow::ensure!(fields["version"] == "2", "Initial setup proof version is unsupported");
+    anyhow::ensure!(
+        fields["version"] == "2",
+        "Initial setup proof version is unsupported"
+    );
     anyhow::ensure!(
         fields["fingerprint"] == plan.fingerprint()?,
         "Initial setup proof belongs to a different accepted plan"
@@ -601,7 +719,7 @@ pub fn validate_initial_setup_proof(
     let expected_launcher_urls = launcher_apps
         .iter()
         .copied()
-        .map(OptionalApp::plasma_launcher_url)
+        .map(|app| app.plasma_launcher_url_for(distro))
         .collect::<Vec<_>>()
         .join(",");
     anyhow::ensure!(
@@ -636,13 +754,18 @@ pub fn validate_initial_setup_proof(
         "Initial setup proof does not validate the Plasma taskbar launchers"
     );
     anyhow::ensure!(
-        fields["output_id"].bytes().all(|byte| byte.is_ascii_digit()),
+        fields["output_id"]
+            .bytes()
+            .all(|byte| byte.is_ascii_digit()),
         "Initial setup proof output id is not decimal"
     );
     let output_id = fields["output_id"]
         .parse::<u32>()
         .context("Initial setup proof output id is not numeric")?;
-    anyhow::ensure!(output_id > 0, "Initial setup proof output id must be positive");
+    anyhow::ensure!(
+        output_id > 0,
+        "Initial setup proof output id must be positive"
+    );
     let observed_scale = fields["observed_scale"]
         .parse::<f64>()
         .context("Initial setup proof scale is not numeric")?;
@@ -707,10 +830,7 @@ impl PersistedInstallPlan {
         self.resolved_appearance
     }
 
-    pub fn with_resolved_appearance(
-        &self,
-        appearance: AppliedAppearance,
-    ) -> anyhow::Result<Self> {
+    pub fn with_resolved_appearance(&self, appearance: AppliedAppearance) -> anyhow::Result<Self> {
         anyhow::ensure!(
             self.plan.appearance == AppearanceChoice::System,
             "Only a System appearance plan can be resolved at apply time"
@@ -758,8 +878,8 @@ impl PersistedInstallPlan {
             "Persisted install plan exceeds the supported size"
         );
         let contents = String::from_utf8(bytes).context("Persisted install plan is not UTF-8")?;
-        let mut record: Self = serde_json::from_str(&contents)
-            .context("Persisted install plan JSON is invalid")?;
+        let mut record: Self =
+            serde_json::from_str(&contents).context("Persisted install plan JSON is invalid")?;
         record.plan.validate()?;
         // The accepted v1 format predates the separate System resolution
         // field. Explicit appearance plans already contain their final target,
@@ -822,14 +942,17 @@ impl PersistedInstallPlan {
             .parent()
             .context("Persisted install plan has no parent directory")?;
         fs::create_dir_all(parent).context("Could not create install plan directory")?;
-        let bytes = serde_json::to_vec(self).context("Could not serialize persisted install plan")?;
+        let bytes =
+            serde_json::to_vec(self).context("Could not serialize persisted install plan")?;
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
         let temporary = parent.join(format!(
             ".{}-{}-{nonce}.tmp",
-            path.file_name().and_then(|name| name.to_str()).unwrap_or("install-plan"),
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("install-plan"),
             process::id()
         ));
         let write_result = (|| -> anyhow::Result<()> {
@@ -840,7 +963,8 @@ impl PersistedInstallPlan {
                 .context("Could not create staged install plan")?;
             file.write_all(&bytes)
                 .context("Could not write staged install plan")?;
-            file.sync_all().context("Could not sync staged install plan")?;
+            file.sync_all()
+                .context("Could not sync staged install plan")?;
             drop(file);
             if existing.is_some() {
                 fs::rename(&temporary, path).context("Could not replace install plan")?;
@@ -896,11 +1020,7 @@ where
     // writers and recheck the target before the ordinary atomic rename fallback.
     let _commit_guard = INITIAL_PLAN_COMMIT_LOCK
         .lock()
-        .map_err(|_| {
-            io::Error::other(
-                "initial plan commit lock is poisoned",
-            )
-        })?;
+        .map_err(|_| io::Error::other("initial plan commit lock is poisoned"))?;
     match attempt_no_replace(temporary, destination) {
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             match fs::symlink_metadata(destination) {
@@ -930,10 +1050,7 @@ fn commit_initial_plan_without_replacement(temporary: &Path, destination: &Path)
                 io::Error::new(io::ErrorKind::InvalidInput, "staged path contains NUL")
             })?;
             let destination = CString::new(destination.as_os_str().as_bytes()).map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "destination path contains NUL",
-                )
+                io::Error::new(io::ErrorKind::InvalidInput, "destination path contains NUL")
             })?;
             // Use syscall rather than the API-30 bionic wrapper so the native library
             // remains loadable on older Android releases supported by the app. Linux
@@ -1022,7 +1139,11 @@ mod tests {
                 .iter()
                 .map(|app| app.desktop_file_id())
                 .collect::<Vec<_>>(),
-            vec!["gimp.desktop", "libreoffice-startcenter.desktop", "vlc.desktop"]
+            vec![
+                "gimp.desktop",
+                "libreoffice-startcenter.desktop",
+                "vlc.desktop"
+            ]
         );
         assert_eq!(
             plan.selected_apps()
@@ -1068,7 +1189,11 @@ mod tests {
                 "libreoffice-startcenter.desktop",
             ),
             (OptionalApp::Steam, "steam", "portal-steam.desktop"),
-            (OptionalApp::Thunderbird, "thunderbird", "thunderbird.desktop"),
+            (
+                OptionalApp::Thunderbird,
+                "thunderbird",
+                "thunderbird.desktop",
+            ),
             (OptionalApp::Vlc, "vlc", "vlc.desktop"),
         ];
         for (app, id, desktop_file) in apps {
@@ -1101,7 +1226,10 @@ mod tests {
 
     #[test]
     fn catalog_lists_every_app_once_and_matches_the_shared_fixture() {
-        let mut ids = OptionalApp::ALL.iter().map(|app| app.id()).collect::<Vec<_>>();
+        let mut ids = OptionalApp::ALL
+            .iter()
+            .map(|app| app.id())
+            .collect::<Vec<_>>();
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), OptionalApp::ALL.len());
@@ -1129,12 +1257,14 @@ mod tests {
 
     #[test]
     fn steam_is_an_allowlisted_choice_without_a_debian_package() {
-        let plan = InstallPlan::from_json(&VALID_PLAN.replace(
-            "[\"gimp\",\"libreoffice\",\"vlc\"]",
-            "[\"gimp\",\"steam\"]",
-        ))
+        let plan = InstallPlan::from_json(
+            &VALID_PLAN.replace("[\"gimp\",\"libreoffice\",\"vlc\"]", "[\"gimp\",\"steam\"]"),
+        )
         .unwrap();
-        assert_eq!(plan.selected_apps(), &[OptionalApp::Gimp, OptionalApp::Steam]);
+        assert_eq!(
+            plan.selected_apps(),
+            &[OptionalApp::Gimp, OptionalApp::Steam]
+        );
         assert_eq!(plan.selected_packages().collect::<Vec<_>>(), vec!["gimp"]);
     }
 
@@ -1253,10 +1383,7 @@ mod tests {
 
     #[test]
     fn empty_app_plan_still_requires_a_baseline_panel_launcher_proof() {
-        let plan_json = VALID_PLAN.replace(
-            "[\"gimp\",\"libreoffice\",\"vlc\"]",
-            "[]",
-        );
+        let plan_json = VALID_PLAN.replace("[\"gimp\",\"libreoffice\",\"vlc\"]", "[]");
         let plan = InstallPlan::from_json(&plan_json).unwrap();
         let proof = valid_setup_proof(&plan, "55-66", "3");
         assert!(validate_initial_setup_proof(
@@ -1268,16 +1395,14 @@ mod tests {
         )
         .is_ok());
         let missing_widget = proof.replace("widget_ids=3\n", "widget_ids=\n");
-        assert!(
-            validate_initial_setup_proof(
-                &missing_widget,
-                &plan,
-                plan.selected_apps(),
-                AppliedAppearance::Dark,
-                "55-66"
-            )
-            .is_err()
-        );
+        assert!(validate_initial_setup_proof(
+            &missing_widget,
+            &plan,
+            plan.selected_apps(),
+            AppliedAppearance::Dark,
+            "55-66"
+        )
+        .is_err());
     }
 
     #[test]
@@ -1322,18 +1447,31 @@ mod tests {
         for density_dpi in [120, 320, 640] {
             let compact = InstallPlan::from_json(
                 &VALID_PLAN
-                    .replace("\"densityDpi\":320", &format!("\"densityDpi\":{density_dpi}"))
-                    .replace("\"interfaceSize\":\"balanced\"", "\"interfaceSize\":\"compact\""),
+                    .replace(
+                        "\"densityDpi\":320",
+                        &format!("\"densityDpi\":{density_dpi}"),
+                    )
+                    .replace(
+                        "\"interfaceSize\":\"balanced\"",
+                        "\"interfaceSize\":\"compact\"",
+                    ),
             )
             .unwrap();
-            let balanced = InstallPlan::from_json(
-                &VALID_PLAN.replace("\"densityDpi\":320", &format!("\"densityDpi\":{density_dpi}")),
-            )
+            let balanced = InstallPlan::from_json(&VALID_PLAN.replace(
+                "\"densityDpi\":320",
+                &format!("\"densityDpi\":{density_dpi}"),
+            ))
             .unwrap();
             let large = InstallPlan::from_json(
                 &VALID_PLAN
-                    .replace("\"densityDpi\":320", &format!("\"densityDpi\":{density_dpi}"))
-                    .replace("\"interfaceSize\":\"balanced\"", "\"interfaceSize\":\"large\""),
+                    .replace(
+                        "\"densityDpi\":320",
+                        &format!("\"densityDpi\":{density_dpi}"),
+                    )
+                    .replace(
+                        "\"interfaceSize\":\"balanced\"",
+                        "\"interfaceSize\":\"large\"",
+                    ),
             )
             .unwrap();
             assert!(compact.initial_output_scale() < balanced.initial_output_scale());
@@ -1354,10 +1492,16 @@ mod tests {
             for size in ["compact", "balanced", "large"] {
                 let plan = InstallPlan::from_json(
                     &VALID_PLAN
-                        .replace("\"densityDpi\":320", &format!("\"densityDpi\":{density_dpi}"))
+                        .replace(
+                            "\"densityDpi\":320",
+                            &format!("\"densityDpi\":{density_dpi}"),
+                        )
                         .replace("\"logicalWidthPx\":2560", "\"logicalWidthPx\":8192")
                         .replace("\"logicalHeightPx\":1600", "\"logicalHeightPx\":8192")
-                        .replace("\"interfaceSize\":\"balanced\"", &format!("\"interfaceSize\":\"{size}\"")),
+                        .replace(
+                            "\"interfaceSize\":\"balanced\"",
+                            &format!("\"interfaceSize\":\"{size}\""),
+                        ),
                 )
                 .unwrap();
                 let steps = plan.initial_output_scale() * 120.0;
@@ -1407,17 +1551,21 @@ mod tests {
 
     #[test]
     fn rejects_unknown_unsorted_and_inconsistent_choices() {
-        assert!(InstallPlan::from_json(&VALID_PLAN.replace("\"vlc\"]", "\"vlc\",\"kate\"]")).is_err());
-        assert!(InstallPlan::from_json(&VALID_PLAN.replace(
-            "[\"gimp\",\"libreoffice\",\"vlc\"]",
-            "[\"vlc\",\"gimp\"]"
-        ))
-        .is_err());
-        assert!(InstallPlan::from_json(&VALID_PLAN.replace(
-            "\"appearance\":\"system\"",
-            "\"appearance\":\"dark\""
+        assert!(
+            InstallPlan::from_json(&VALID_PLAN.replace("\"vlc\"]", "\"vlc\",\"kate\"]")).is_err()
+        );
+        assert!(InstallPlan::from_json(
+            &VALID_PLAN.replace("[\"gimp\",\"libreoffice\",\"vlc\"]", "[\"vlc\",\"gimp\"]")
         )
-        .replace("\"committedAppearance\":\"dark\"", "\"committedAppearance\":\"light\""))
+        .is_err());
+        assert!(InstallPlan::from_json(
+            &VALID_PLAN
+                .replace("\"appearance\":\"system\"", "\"appearance\":\"dark\"")
+                .replace(
+                    "\"committedAppearance\":\"dark\"",
+                    "\"committedAppearance\":\"light\""
+                )
+        )
         .is_err());
         assert!(InstallPlan::from_json(
             &VALID_PLAN.replace("\"densityDpi\":320", "\"densityDpi\":696")
@@ -1432,7 +1580,10 @@ mod tests {
         let plan = InstallPlan::from_json(VALID_PLAN).unwrap();
         let pending = PersistedInstallPlan::new(InstallPlanState::InProgress, plan).unwrap();
         pending.write_atomic(&path).unwrap();
-        assert_eq!(PersistedInstallPlan::read(&path).unwrap(), Some(pending.clone()));
+        assert_eq!(
+            PersistedInstallPlan::read(&path).unwrap(),
+            Some(pending.clone())
+        );
         let resolved = pending
             .with_resolved_appearance(AppliedAppearance::Light)
             .unwrap();
@@ -1442,7 +1593,10 @@ mod tests {
             pending.plan().fingerprint().unwrap()
         );
         resolved.write_atomic(&path).unwrap();
-        assert_eq!(PersistedInstallPlan::read(&path).unwrap(), Some(resolved.clone()));
+        assert_eq!(
+            PersistedInstallPlan::read(&path).unwrap(),
+            Some(resolved.clone())
+        );
         let failed = resolved.with_state(InstallPlanState::Failed);
         failed.write_atomic(&path).unwrap();
         assert_eq!(PersistedInstallPlan::read(&path).unwrap(), Some(failed));
@@ -1489,17 +1643,14 @@ mod tests {
         fs::write(&temporary, b"new-plan").unwrap();
         fs::write(&destination, b"accepted-plan").unwrap();
 
-        let error = commit_initial_plan_with_permission_fallback(
-            &temporary,
-            &destination,
-            |_, _| {
+        let error =
+            commit_initial_plan_with_permission_fallback(&temporary, &destination, |_, _| {
                 Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     "simulated Android renameat2 denial",
                 ))
-            },
-        )
-        .unwrap_err();
+            })
+            .unwrap_err();
 
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(&destination).unwrap(), b"accepted-plan");
@@ -1520,17 +1671,71 @@ mod tests {
             .write_atomic(&path)
             .unwrap();
 
-        let replacement = InstallPlan::from_json(
-            &VALID_PLAN.replace("\"densityDpi\":320", "\"densityDpi\":321"),
+        let replacement =
+            InstallPlan::from_json(&VALID_PLAN.replace("\"densityDpi\":320", "\"densityDpi\":321"))
+                .unwrap();
+        assert!(
+            PersistedInstallPlan::new(InstallPlanState::InProgress, replacement)
+                .unwrap()
+                .write_atomic(&path)
+                .is_err()
+        );
+        assert!(
+            PersistedInstallPlan::new(InstallPlanState::InProgress, plan)
+                .unwrap()
+                .write_atomic(&path)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn arch_thunderbird_uses_reverse_dns_desktop_entry_in_proofs() {
+        let distro = crate::core::distro::GuestDistro::ArchArm;
+        assert_eq!(
+            OptionalApp::Thunderbird.desktop_file_id_for(distro),
+            "org.mozilla.Thunderbird.desktop"
+        );
+        assert_eq!(
+            OptionalApp::Thunderbird
+                .desktop_file_id_for(crate::core::distro::GuestDistro::Debian13),
+            "thunderbird.desktop"
+        );
+        let plan_json = VALID_PLAN.replace(
+            "\"selectedAppIds\":[\"gimp\",\"libreoffice\",\"vlc\"]",
+            "\"selectedAppIds\":[\"gimp\",\"thunderbird\"]",
+        );
+        let plan = InstallPlan::from_json(&plan_json).unwrap();
+        let proof = format!(
+            "version=2\n\
+             fingerprint={}\n\
+             attempt_id=99-100\n\
+             appearance=dark\n\
+             scale={}\n\
+             app_ids=gimp,thunderbird\n\
+             launcher_urls=applications:gimp.desktop,applications:org.mozilla.Thunderbird.desktop\n\
+             widget_ids=3\n\
+             output_id=1\n\
+             observed_scale={}\n",
+            plan.fingerprint().unwrap(),
+            plan.initial_output_scale_string(),
+            plan.initial_output_scale_string(),
+        );
+        assert!(validate_initial_setup_proof_for(
+            &proof,
+            &plan,
+            plan.selected_apps(),
+            AppliedAppearance::Dark,
+            "99-100",
+            distro,
         )
-        .unwrap();
-        assert!(PersistedInstallPlan::new(InstallPlanState::InProgress, replacement)
-            .unwrap()
-            .write_atomic(&path)
-            .is_err());
-        assert!(PersistedInstallPlan::new(InstallPlanState::InProgress, plan)
-            .unwrap()
-            .write_atomic(&path)
-            .is_err());
+        .is_ok());
+        assert!(validate_initial_setup_proof(
+            &proof,
+            &plan,
+            plan.selected_apps(),
+            AppliedAppearance::Dark,
+            "99-100",
+        )
+        .is_err());
     }
 }

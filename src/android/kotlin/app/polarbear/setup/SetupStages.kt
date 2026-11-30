@@ -20,6 +20,7 @@ import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -30,6 +31,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -72,25 +74,32 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import app.polarbear.Workspaces
+import app.polarbear.setup.components.ARCH_INCLUDED_APPS
 import app.polarbear.setup.components.AppSelectionRow
 import app.polarbear.setup.components.CategoryLabel
 import app.polarbear.setup.components.DesktopPreview
@@ -164,17 +173,21 @@ internal fun StageScope.WelcomeStage(
             StageMark(hero = true)
             Spacer(Modifier.height(if (metrics.short) 14.dp else 22.dp))
             if (workspace != null) {
-                WorkspaceChip(palette)
+                WorkspaceChip(palette, workspace)
                 Spacer(Modifier.height(12.dp))
             }
             StageTitle(
                 title = workspace?.name ?: "Welcome to Portal",
-                body = if (workspace != null) {
-                    "A separate Debian with its own apps, files and settings. " +
-                        "Your other workspaces stay just as you left them."
-                } else {
-                    "A full Linux desktop that runs right on this device: " +
-                        "Debian 13 with KDE Plasma, set up in a few steps."
+                body = when {
+                    workspace != null && workspace.distro == Workspaces.DISTRO_ARCH ->
+                        "An experimental Arch Linux ARM workspace with KDE Plasma 6 and pacman. " +
+                            "Your other workspaces stay just as you left them."
+                    workspace != null ->
+                        "A separate Linux desktop with its own apps, files and settings. " +
+                            "Your other workspaces stay just as you left them."
+                    else ->
+                        "A full Linux desktop that runs right on this device, " +
+                            "with KDE Plasma set up in a few steps."
                 },
                 palette = palette,
                 metrics = metrics,
@@ -399,6 +412,10 @@ internal fun StageScope.LookStage(
 /** What comes with the desktop, what can be added, and the room it all takes. */
 @Composable
 internal fun StageScope.AppsStage(
+    selectedDistro: String,
+    onSelectDistro: (String) -> Unit,
+    setupArchAur: Boolean,
+    onToggleArchAur: () -> Unit,
     selectedIds: Set<String>,
     onToggle: (String) -> Unit,
     capacity: StorageCapacity?,
@@ -407,40 +424,85 @@ internal fun StageScope.AppsStage(
     workspace: WorkspaceSetup?,
     onInstall: () -> Unit,
 ) {
+    val isArch = selectedDistro == Workspaces.DISTRO_ARCH
     StageLayout(
         about = {
             StageMark()
             Spacer(Modifier.height(if (metrics.short) 12.dp else 18.dp))
             StageTitle(
                 title = workspace?.let { "Apps for ${it.name}" } ?: "Choose your apps",
-                body = if (metrics.short) null else "Every desktop comes with Firefox, Files, a terminal and more. Pick any extras you’d like.",
+                body = if (metrics.short) {
+                    null
+                } else if (isArch) {
+                    "Minimal Arch Linux ARM with Konsole, Dolphin, Ark, Kate, Spectacle and Firefox. Install anything else with pacman or the AUR."
+                } else {
+                    "Every desktop comes with Firefox, Files, a terminal and more. Pick any extras you’d like."
+                },
                 palette = palette,
                 metrics = metrics,
             )
             if (metrics.split) {
                 Spacer(Modifier.height(if (metrics.short) 14.dp else metrics.sectionGap))
-                IncludedApps(palette, icons)
+                IncludedApps(palette, icons, arch = isArch)
             }
         },
         choices = {
             if (!metrics.split) {
-                IncludedApps(palette, icons)
+                IncludedApps(palette, icons, arch = isArch)
                 Spacer(Modifier.height(18.dp))
             }
-            SetupSectionLabel(text = "Optional apps", palette = palette)
+            SetupSectionLabel(text = "System", palette = palette)
             Spacer(Modifier.height(9.dp))
-            OptionalApps(selectedIds = selectedIds, onToggle = onToggle, icons = icons, palette = palette)
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = OTHER_APPS_SETUP_NOTE,
-                modifier = Modifier.padding(horizontal = 4.dp),
-                fontSize = 11.sp,
-                lineHeight = 15.sp,
-                color = palette.textMuted,
+            SetupDistroPicker(
+                selectedDistro = selectedDistro,
+                onSelectDistro = onSelectDistro,
+                palette = palette,
             )
+            Spacer(Modifier.height(16.dp))
+            AnimatedContent(
+                targetState = isArch,
+                transitionSpec = { copySwap() },
+                label = "apps stage distro choices",
+            ) { archSelected ->
+                Column(Modifier.fillMaxWidth()) {
+                    if (archSelected) {
+                        SetupSectionLabel(text = "AUR", palette = palette)
+                        Spacer(Modifier.height(9.dp))
+                        ArchAurOptionCard(
+                            checked = setupArchAur,
+                            onToggle = onToggleArchAur,
+                            palette = palette,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = "Install any ARM64 Linux app anytime from Konsole with pacman or yay.",
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            color = palette.textMuted,
+                        )
+                    } else {
+                        SetupSectionLabel(text = "Optional apps", palette = palette)
+                        Spacer(Modifier.height(9.dp))
+                        OptionalApps(selectedIds = selectedIds, onToggle = onToggle, icons = icons, palette = palette)
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = OTHER_APPS_SETUP_NOTE,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            color = palette.textMuted,
+                        )
+                    }
+                }
+            }
         },
         summary = {
-            StorageCapacityBar(capacity = capacity, selectedIds = selectedIds, palette = palette)
+            StorageCapacityBar(
+                capacity = capacity,
+                selectedIds = if (isArch) emptySet() else selectedIds,
+                palette = palette,
+            )
         },
         actions = {
             PrimaryAction(label = "Begin Install", onClick = onInstall)
@@ -846,7 +908,7 @@ private fun StageScope.PrimaryAction(
 
 /** "New workspace", over a workspace's name. */
 @Composable
-private fun WorkspaceChip(palette: PortalPalette) {
+private fun WorkspaceChip(palette: PortalPalette, workspace: WorkspaceSetup) {
     val shape = RoundedCornerShape(50)
     Row(
         modifier = Modifier
@@ -859,7 +921,11 @@ private fun WorkspaceChip(palette: PortalPalette) {
         StackGlyph(palette = palette, busy = false)
         Spacer(Modifier.width(7.dp))
         Text(
-            text = "New workspace",
+            text = if (workspace.experimental) {
+                "New workspace · ${workspace.distroLabel} · Experimental"
+            } else {
+                "New workspace"
+            },
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             color = palette.textPrimary,
@@ -928,7 +994,12 @@ private fun StageScope.LeaveSetup(workspace: WorkspaceSetup, preview: Boolean, o
  * Touching an icon names it in the label for a moment.
  */
 @Composable
-private fun IncludedApps(palette: PortalPalette, icons: Map<String, ImageBitmap>) {
+private fun IncludedApps(
+    palette: PortalPalette,
+    icons: Map<String, ImageBitmap>,
+    arch: Boolean = false,
+) {
+    val included = if (arch) ARCH_INCLUDED_APPS else INCLUDED_APPS
     var named by remember { mutableStateOf<String?>(null) }
     var touches by remember { mutableIntStateOf(0) }
     LaunchedEffect(touches) {
@@ -970,7 +1041,7 @@ private fun IncludedApps(palette: PortalPalette, icons: Map<String, ImageBitmap>
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        INCLUDED_APPS.forEachIndexed { index, app ->
+        included.forEachIndexed { index, app ->
             val icon = icons[app.id]
             // Icons settle in one after another once decoded.
             val shown by animateFloatAsState(
@@ -1014,6 +1085,186 @@ private fun IncludedApps(palette: PortalPalette, icons: Map<String, ImageBitmap>
                                 scaleY = s
                                 translationY = (1f - shown) * 6.dp.toPx() - lifted * 2.dp.toPx()
                             },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Linux distribution selector inside the Apps setup stage. */
+@Composable
+private fun SetupDistroPicker(
+    selectedDistro: String,
+    onSelectDistro: (String) -> Unit,
+    palette: PortalPalette,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        SetupDistroOption(
+            title = "Debian 13",
+            subtitle = "Stable · apt",
+            badge = null,
+            selected = selectedDistro != Workspaces.DISTRO_ARCH,
+            palette = palette,
+            modifier = Modifier.weight(1f),
+            onClick = { onSelectDistro(Workspaces.DISTRO_DEBIAN) },
+        )
+        SetupDistroOption(
+            title = "Arch Linux",
+            subtitle = "Rolling · pacman & AUR",
+            badge = "Experimental",
+            selected = selectedDistro == Workspaces.DISTRO_ARCH,
+            palette = palette,
+            modifier = Modifier.weight(1f),
+            onClick = { onSelectDistro(Workspaces.DISTRO_ARCH) },
+        )
+    }
+}
+
+@Composable
+private fun SetupDistroOption(
+    title: String,
+    subtitle: String,
+    badge: String?,
+    selected: Boolean,
+    palette: PortalPalette,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val fill by animateColorAsState(
+        if (selected) {
+            palette.accent.copy(alpha = if (palette.isDark) 0.14f else 0.11f)
+        } else {
+            palette.trackFill
+        },
+        tween(220),
+        label = "setup distro fill",
+    )
+    val ring by animateColorAsState(
+        if (selected) palette.accent else palette.surfaceBorder,
+        tween(220),
+        label = "setup distro ring",
+    )
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(fill)
+            .border(1.dp, ring, shape)
+            .clickable(role = Role.RadioButton, onClickLabel = title, onClick = onClick)
+            .semantics { this.selected = selected }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = title,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (badge != null) {
+                Text(
+                    text = badge,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (selected) palette.accent else palette.textMuted,
+                    maxLines = 1,
+                )
+            }
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = subtitle,
+            fontSize = 11.sp,
+            color = palette.textMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** Opt-in automatic AUR setup (base-devel, git, yay) for Arch workspaces. */
+@Composable
+private fun ArchAurOptionCard(
+    checked: Boolean,
+    onToggle: () -> Unit,
+    palette: PortalPalette,
+) {
+    val fill by animateColorAsState(
+        if (checked) {
+            palette.accent.copy(alpha = if (palette.isDark) 0.12f else 0.10f)
+        } else {
+            palette.trackFill
+        },
+        tween(220),
+        label = "arch aur fill",
+    )
+    val ring by animateColorAsState(
+        if (checked) palette.accent else palette.surfaceBorder,
+        tween(220),
+        label = "arch aur ring",
+    )
+    val shape = RoundedCornerShape(20.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(fill)
+            .border(1.dp, ring, shape)
+            .clickable(role = Role.Checkbox, onClickLabel = "Set up AUR automatically", onClick = onToggle)
+            .semantics { this.selected = checked }
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Set up AUR automatically",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textPrimary,
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = "Installs base-devel, git and yay so you can install any AUR package right away.",
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                color = palette.textMuted,
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(RoundedCornerShape(7.dp))
+                .background(if (checked) palette.accent else Color.Transparent)
+                .border(1.5.dp, if (checked) palette.accent else palette.surfaceBorder, RoundedCornerShape(7.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (checked) {
+                Canvas(Modifier.size(12.dp)) {
+                    val stroke = 2.dp.toPx()
+                    val ink = PortalColors.Charcoal
+                    drawLine(
+                        ink,
+                        Offset(size.width * 0.16f, size.height * 0.54f),
+                        Offset(size.width * 0.42f, size.height * 0.80f),
+                        stroke,
+                        StrokeCap.Round,
+                    )
+                    drawLine(
+                        ink,
+                        Offset(size.width * 0.42f, size.height * 0.80f),
+                        Offset(size.width * 0.86f, size.height * 0.24f),
+                        stroke,
+                        StrokeCap.Round,
                     )
                 }
             }

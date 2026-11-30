@@ -71,10 +71,29 @@ fn without_kgsl(kind: RendererKind) -> RendererKind {
     kind
 }
 
-/// App-private flag file selecting the renderer (content `anland`).
+/// Workspace-scoped flag file selecting the renderer (content `anland`).
 pub fn mode_flag_path() -> std::path::PathBuf {
-    std::path::Path::new(crate::core::config::APP_FILES_ROOT)
+    crate::core::config::workspace_dir()
         .join(crate::core::renderer_policy::RENDERER_MODE_FILE)
+}
+
+/// Workspaces used to share Main's flag. One without a flag of its own keeps
+/// that shared choice: a missing flag on a completed runtime would otherwise
+/// read as the legacy QPainter fallback and silently change its renderer.
+fn inherit_shared_renderer_mode() {
+    let path = mode_flag_path();
+    let shared = std::path::Path::new(crate::core::config::APP_FILES_ROOT)
+        .join(crate::core::renderer_policy::RENDERER_MODE_FILE);
+    if path == shared || std::fs::symlink_metadata(&path).is_ok() {
+        return;
+    }
+    let Ok(contents) = std::fs::read(&shared) else {
+        return;
+    };
+    match crate::core::provisioning::write_atomic(&path, &contents) {
+        Ok(()) => log::info!("renderer-mode inherited from Main for this workspace"),
+        Err(error) => log::warn!("renderer-mode could not be inherited from Main: {error:#}"),
+    }
 }
 
 /// Resolve the active renderer. Missing state defaults to Anland only for
@@ -83,7 +102,8 @@ pub fn mode_flag_path() -> std::path::PathBuf {
 /// [`ensure_renderer_mode`] to make that choice durable before the completion
 /// marker is committed.
 pub fn active_renderer() -> RendererKind {
-    let artifact = crate::core::provisioning::RuntimeArtifact::production();
+    inherit_shared_renderer_mode();
+    let artifact = crate::core::provisioning::RuntimeArtifact::for_active_workspace();
     let runtime = artifact.classify_runtime(&crate::core::config::rootfs());
     let kind = match crate::core::renderer_policy::resolve_renderer_mode(&mode_flag_path(), runtime)
     {
@@ -112,7 +132,8 @@ pub fn active_renderer() -> RendererKind {
 /// values and malformed legacy values, are preserved; only missing state is
 /// initialized according to the runtime's Portal classification.
 pub fn ensure_renderer_mode() -> anyhow::Result<RendererKind> {
-    let artifact = crate::core::provisioning::RuntimeArtifact::production();
+    inherit_shared_renderer_mode();
+    let artifact = crate::core::provisioning::RuntimeArtifact::for_active_workspace();
     let runtime = artifact.classify_runtime(&crate::core::config::rootfs());
     let selection = crate::core::renderer_policy::ensure_renderer_mode(&mode_flag_path(), runtime)?;
     Ok(without_kgsl(match selection {
@@ -197,7 +218,7 @@ pub fn guest_socket_path() -> &'static str {
 /// - `MOZ_ENABLE_WAYLAND=1`: native Wayland backend for Firefox and
 ///   Thunderbird (per-launch overrides can still force X11 for A/B tests).
 pub fn guest_mesa_env() -> Vec<(String, String)> {
-    vec![
+    let mut env = vec![
         ("MESA_LOADER_DRIVER_OVERRIDE".into(), "kgsl".into()),
         ("GALLIUM_DRIVER".into(), "freedreno".into()),
         ("FD_FORCE_KGSL".into(), "1".into()),
@@ -301,7 +322,13 @@ pub fn guest_mesa_env() -> Vec<(String, String)> {
         // message class (performance/other included), making Mesa format and
         // deliver driver chatter through KWin's callback on the compositing
         // hot path. KWin still receives GL errors without it.
-    ]
+    ];
+    if !crate::core::config::active_distro().uses_host_mesa_layer() {
+        // Native Arch KWin 6.8+ opens the fake DRM render node via drmshim.so
+        // when explicitly directed to /dev/dri/renderD128.
+        env.push(("KWIN_RENDER_NODES".into(), "/dev/dri/renderD128".into()));
+    }
+    env
 }
 
 /// Validate the host-side Anland launch contract without probing or starting
@@ -330,34 +357,49 @@ pub fn validate_launch_contract() -> anyhow::Result<()> {
         );
     }
 
-    let binds = session_binds();
-    anyhow::ensure!(
-        binds.iter().any(|bind| {
-            bind.guest_path
-                .to_str()
-                .is_some_and(|path| path.starts_with("/usr/lib/aarch64-linux-gnu/libgallium-"))
-        }),
-        "Anland Mesa bind is missing for the gallium core"
-    );
-    for guest_path in [
-        "/usr/lib/aarch64-linux-gnu/dri",
-        "/usr/lib/aarch64-linux-gnu/gbm",
-        "/usr/lib/aarch64-linux-gnu/libvulkan_freedreno.so",
-        "/usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0.0.0",
-        "/usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0",
-        "/usr/lib/aarch64-linux-gnu/libGLX_mesa.so.0.0.0",
-        "/usr/lib/aarch64-linux-gnu/libGLX_mesa.so.0",
-        "/usr/lib/aarch64-linux-gnu/libgbm.so.1.0.0",
-        "/usr/lib/aarch64-linux-gnu/libgbm.so.1",
-        "/usr/share/vulkan/icd.d",
-        "/usr/share/drirc.d",
-    ] {
+    if crate::core::config::active_distro().uses_host_mesa_layer() {
+        let binds = session_binds();
         anyhow::ensure!(
-            binds
-                .iter()
-                .any(|bind| bind.guest_path == std::path::Path::new(guest_path)),
-            "Anland Mesa bind is missing for {guest_path}"
+            binds.iter().any(|bind| {
+                bind.guest_path
+                    .to_str()
+                    .is_some_and(|path| path.starts_with("/usr/lib/aarch64-linux-gnu/libgallium-"))
+            }),
+            "Anland Mesa bind is missing for the gallium core"
         );
+        for guest_path in [
+            "/usr/lib/aarch64-linux-gnu/dri",
+            "/usr/lib/aarch64-linux-gnu/gbm",
+            "/usr/lib/aarch64-linux-gnu/libvulkan_freedreno.so",
+            "/usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0.0.0",
+            "/usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0",
+            "/usr/lib/aarch64-linux-gnu/libGLX_mesa.so.0.0.0",
+            "/usr/lib/aarch64-linux-gnu/libGLX_mesa.so.0",
+            "/usr/lib/aarch64-linux-gnu/libgbm.so.1.0.0",
+            "/usr/lib/aarch64-linux-gnu/libgbm.so.1",
+            "/usr/share/vulkan/icd.d",
+            "/usr/share/drirc.d",
+        ] {
+            anyhow::ensure!(
+                binds
+                    .iter()
+                    .any(|bind| bind.guest_path == std::path::Path::new(guest_path)),
+                "Anland Mesa bind is missing for {guest_path}"
+            );
+        }
+    } else {
+        let rootfs = crate::core::config::rootfs();
+        for rel in [
+            "usr/lib/libEGL_mesa.so.0",
+            "usr/lib/libGLX_mesa.so.0",
+            "usr/lib/libgbm.so.1",
+            "usr/lib/libvulkan_freedreno.so",
+        ] {
+            anyhow::ensure!(
+                rootfs.join(rel).exists(),
+                "Arch native KGSL Mesa library is missing from rootfs: /{rel}"
+            );
+        }
     }
     Ok(())
 }
@@ -435,71 +477,73 @@ pub fn xwayland_variant() -> XwaylandVariant {
 pub fn session_binds() -> Vec<crate::core::runtime::BindMount> {
     use crate::core::runtime::BindMount;
     let files = std::path::Path::new(crate::core::config::APP_FILES_ROOT);
-    let mesa = files.join("mesa-kgsl-layer");
     let mut binds = vec![BindMount::new(files.join("anland"), "/tmp/anland")];
-    // Mesa overlay: lfdevs Mesa (kgsl winsys) over stock paths. Each entry
-    // is skipped when the layer file is absent so QPainter sessions and
-    // layer-less installs are unaffected (KWin then cannot do GPU and the
-    // session fails closed instead of silently falling back).
-    let lib = mesa.join("usr/lib/aarch64-linux-gnu");
-    let share = mesa.join("usr/share");
-    // The gallium core is named after its Mesa version, which changes when
-    // Portal refreshes the layer; its drivers link it by that name.
-    let gallium = crate::core::mesa_layer::gallium_library(&mesa)
-        .unwrap_or_else(|_| "libgallium-26.3.0-devel.so".to_owned());
-    let gallium_guest = format!("/usr/lib/aarch64-linux-gnu/{gallium}");
-    let pairs = [
-        (lib.join("dri"), "/usr/lib/aarch64-linux-gnu/dri"),
-        (lib.join(&gallium), gallium_guest.as_str()),
-        (
-            lib.join("libvulkan_freedreno.so"),
-            "/usr/lib/aarch64-linux-gnu/libvulkan_freedreno.so",
-        ),
-        (
-            lib.join("libEGL_mesa.so.0.0.0"),
-            "/usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0.0.0",
-        ),
-        // Matched GLX dispatch for X11 clients: stock glvnd libGL stays,
-        // but it must load the layer's libGLX_mesa (26.3) so the DRI driver
-        // (layer kgsl_dri 26.3) matches its loader. Without this, GLX falls
-        // back to llvmpipe (proven via glxinfo on :1).
-        (
-            lib.join("libGLX_mesa.so.0.0.0"),
-            "/usr/lib/aarch64-linux-gnu/libGLX_mesa.so.0.0.0",
-        ),
-        (
-            lib.join("libgbm.so.1.0.0"),
-            "/usr/lib/aarch64-linux-gnu/libgbm.so.1.0.0",
-        ),
-        // SONAME entries: the loader resolves DT_NEEDED by SONAME, so the
-        // real-name files above are dead weight unless these names resolve
-        // to the layer too (otherwise stock libgbm/EGL/GLX silently win and
-        // the layer never engages; proven via LD_DEBUG).
-        (
-            lib.join("libgbm.so.1"),
-            "/usr/lib/aarch64-linux-gnu/libgbm.so.1",
-        ),
-        (
-            lib.join("libEGL_mesa.so.0"),
-            "/usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0",
-        ),
-        (
-            lib.join("libGLX_mesa.so.0"),
-            "/usr/lib/aarch64-linux-gnu/libGLX_mesa.so.0",
-        ),
-        (lib.join("gbm"), "/usr/lib/aarch64-linux-gnu/gbm"),
-        (share.join("vulkan/icd.d"), "/usr/share/vulkan/icd.d"),
-        (share.join("drirc.d"), "/usr/share/drirc.d"),
-    ];
-    let turnip = files.join(crate::android::proot::setup::TURNIP_FILE);
-    for (host, guest) in pairs {
-        if guest == "/usr/lib/aarch64-linux-gnu/libvulkan_freedreno.so"
-            && host.exists()
-            && turnip.exists()
-        {
-            binds.push(BindMount::new(turnip.clone(), guest));
-        } else if host.exists() {
-            binds.push(BindMount::new(host, guest));
+    if crate::core::config::active_distro().uses_host_mesa_layer() {
+        let mesa = files.join("mesa-kgsl-layer");
+        // Mesa overlay: lfdevs Mesa (kgsl winsys) over stock paths. Each entry
+        // is skipped when the layer file is absent so QPainter sessions and
+        // layer-less installs are unaffected (KWin then cannot do GPU and the
+        // session fails closed instead of silently falling back).
+        let lib = mesa.join("usr/lib/aarch64-linux-gnu");
+        let share = mesa.join("usr/share");
+        // The gallium core is named after its Mesa version, which changes when
+        // Portal refreshes the layer; its drivers link it by that name.
+        let gallium = crate::core::mesa_layer::gallium_library(&mesa)
+            .unwrap_or_else(|_| "libgallium-26.3.0-devel.so".to_owned());
+        let gallium_guest = format!("/usr/lib/aarch64-linux-gnu/{gallium}");
+        let pairs = [
+            (lib.join("dri"), "/usr/lib/aarch64-linux-gnu/dri"),
+            (lib.join(&gallium), gallium_guest.as_str()),
+            (
+                lib.join("libvulkan_freedreno.so"),
+                "/usr/lib/aarch64-linux-gnu/libvulkan_freedreno.so",
+            ),
+            (
+                lib.join("libEGL_mesa.so.0.0.0"),
+                "/usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0.0.0",
+            ),
+            // Matched GLX dispatch for X11 clients: stock glvnd libGL stays,
+            // but it must load the layer's libGLX_mesa (26.3) so the DRI driver
+            // (layer kgsl_dri 26.3) matches its loader. Without this, GLX falls
+            // back to llvmpipe (proven via glxinfo on :1).
+            (
+                lib.join("libGLX_mesa.so.0.0.0"),
+                "/usr/lib/aarch64-linux-gnu/libGLX_mesa.so.0.0.0",
+            ),
+            (
+                lib.join("libgbm.so.1.0.0"),
+                "/usr/lib/aarch64-linux-gnu/libgbm.so.1.0.0",
+            ),
+            // SONAME entries: the loader resolves DT_NEEDED by SONAME, so the
+            // real-name files above are dead weight unless these names resolve
+            // to the layer too (otherwise stock libgbm/EGL/GLX silently win and
+            // the layer never engages; proven via LD_DEBUG).
+            (
+                lib.join("libgbm.so.1"),
+                "/usr/lib/aarch64-linux-gnu/libgbm.so.1",
+            ),
+            (
+                lib.join("libEGL_mesa.so.0"),
+                "/usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0",
+            ),
+            (
+                lib.join("libGLX_mesa.so.0"),
+                "/usr/lib/aarch64-linux-gnu/libGLX_mesa.so.0",
+            ),
+            (lib.join("gbm"), "/usr/lib/aarch64-linux-gnu/gbm"),
+            (share.join("vulkan/icd.d"), "/usr/share/vulkan/icd.d"),
+            (share.join("drirc.d"), "/usr/share/drirc.d"),
+        ];
+        let turnip = files.join(crate::android::proot::setup::TURNIP_FILE);
+        for (host, guest) in pairs {
+            if guest == "/usr/lib/aarch64-linux-gnu/libvulkan_freedreno.so"
+                && host.exists()
+                && turnip.exists()
+            {
+                binds.push(BindMount::new(turnip.clone(), guest));
+            } else if host.exists() {
+                binds.push(BindMount::new(host, guest));
+            }
         }
     }
     binds.extend(fake_drm_binds(files));

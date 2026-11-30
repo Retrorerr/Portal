@@ -97,7 +97,8 @@ private const val SETUP_GB = MINIMAL_INSTALLED_MB / 1000f
 /**
  * The new-workspace page. [names] are the workspaces there are; [created]
  * is the name of the one just made, while Portal restarts into it.
- * [onCreate] makes the workspace: null once Portal is restarting, else why not.
+ * [onCreate] makes the workspace for that name: null once Portal is
+ * restarting, else why not.
  */
 @Composable
 internal fun NewWorkspaceSheet(
@@ -155,14 +156,14 @@ internal fun NewWorkspaceSheet(
             val scroll = rememberScrollState()
             Column(Modifier.weight(1f, fill = false).veilScrollRegion(scroll).verticalScroll(scroll)) {
                 Text(
-                    text = "Its own Debian, with its own apps, files and settings, kept apart from the rest.",
+                    text = "Its own desktop, with its own apps, files and settings, kept apart from the rest.",
                     modifier = Modifier.padding(start = 4.dp, top = 4.dp, end = 4.dp),
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
                     fontWeight = FontWeight.Medium,
                     color = palette.textMuted,
                 )
-                Spacer(Modifier.height(gap))
+                Spacer(Modifier.height(if (compact) 10.dp else 16.dp))
                 // Settled once the workspace is made.
                 val settled by animateFloatAsState(if (created == null) 1f else 0.5f, tween(320), label = "name settled")
                 Column(Modifier.padding(horizontal = 4.dp).graphicsLayer { alpha = settled }) {

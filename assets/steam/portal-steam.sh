@@ -90,6 +90,7 @@ fi
 # output and the ~660 MB first-run update runs with no window at all.
 portal_lib="$HOME/.steam/portal-lib"
 glx=/usr/lib/aarch64-linux-gnu/libGLX.so.0
+[ -e "$glx" ] || glx=/usr/lib/libGLX.so.0
 if [ -e "$glx" ] && [ "$(readlink "$portal_lib/libGLX.so")" != "$glx" ]; then
     mkdir -p "$portal_lib" && ln -sfn "$glx" "$portal_lib/libGLX.so"
 fi

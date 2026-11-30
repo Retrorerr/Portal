@@ -68,6 +68,11 @@ APP_DESKTOP_FILES = {
     "thunderbird": "thunderbird.desktop",
     "vlc": "vlc.desktop",
 }
+# Alternate desktop-entry IDs shipped by non-Debian distributions (e.g. Arch).
+APP_DESKTOP_FILE_ALTERNATIVES = {
+    "thunderbird": ("org.mozilla.Thunderbird.desktop",),
+}
+APPLICATIONS_DIR = Path("/usr/share/applications")
 TASK_MANAGER_TYPES = ("org.kde.plasma.taskmanager", "org.kde.plasma.icontasks")
 # When a first-run applet has never saved its StringList, Plasma scripting
 # returns the supplied fallback rather than the KConfig schema default. These
@@ -153,11 +158,20 @@ def parse_app_ids(encoded):
     return app_ids
 
 
-def launcher_urls(app_ids):
+def resolve_desktop_file(app_id):
     try:
-        return [f"applications:{APP_DESKTOP_FILES[app_id]}" for app_id in app_ids]
+        default = APP_DESKTOP_FILES[app_id]
     except KeyError as error:
         raise ApplyError("initial setup plan contains an unknown app ID") from error
+    if not (APPLICATIONS_DIR / default).exists():
+        for alt in APP_DESKTOP_FILE_ALTERNATIVES.get(app_id, ()):
+            if (APPLICATIONS_DIR / alt).exists():
+                return alt
+    return default
+
+
+def launcher_urls(app_ids):
+    return [f"applications:{resolve_desktop_file(app_id)}" for app_id in app_ids]
 
 
 def merge_launcher_urls(existing, additions):

@@ -22,13 +22,13 @@ data class InstallStep(
     val detail: String get() = figure?.let { "$label · $it" } ?: "$label…"
 }
 
-private val DOWNLOADED = Regex("""Downloading Debian runtime: (\d+) / (\d+) MiB""")
-private val EXTRACTED = Regex("""Extracting Debian runtime: (\d+) entries""")
+private val DOWNLOADED = Regex("""Downloading (.+?) runtime: (\d+) / (\d+) MiB""")
+private val EXTRACTED = Regex("""Extracting (.+?) runtime: (\d+) entries""")
 private val STAGE = Regex("""(?:Configuring Portal \(|Portal setup stage complete: )([a-z0-9-]+)""")
 private val APP = Regex("""Installing optional app (\d+) of (\d+): (.+) \((downloading|installing)\)""")
 private val STEAM_CLIENT = Regex("""Downloading Steam client(?:: (\d+) / (\d+) MB)?""")
 
-fun installStep(progress: Int, message: String): InstallStep {
+fun installStep(progress: Int, message: String, distroLabel: String = "Debian"): InstallStep {
     val index = when {
         progress < 45 -> 0
         progress < 70 -> 1
@@ -42,12 +42,13 @@ fun installStep(progress: Int, message: String): InstallStep {
         return InstallStep(index, "Something went wrong, trying again")
     }
     DOWNLOADED.find(message)?.let { match ->
-        val (done, total) = match.destructured
-        return InstallStep(index, "Downloading Debian", "${mb(done)} of ${mb(total)} MB")
+        val (distro, done, total) = match.destructured
+        return InstallStep(index, "Downloading $distro", "${mb(done)} of ${mb(total)} MB")
     }
     EXTRACTED.find(message)?.let { match ->
-        val count = match.groupValues[1].toIntOrNull() ?: 0
-        return InstallStep(index, "Unpacking Debian", "${"%,d".format(count)} files")
+        val distro = match.groupValues[1]
+        val count = match.groupValues[2].toIntOrNull() ?: 0
+        return InstallStep(index, "Unpacking $distro", "${"%,d".format(count)} files")
     }
     // Optional apps, one at a time: "Downloading GIMP · 3 of 9".
     APP.find(message)?.let { match ->
@@ -60,12 +61,15 @@ fun installStep(progress: Int, message: String): InstallStep {
         val figure = if ((total.toLongOrNull() ?: 0L) > 0L) "$done of $total MB" else null
         return InstallStep(index, "Downloading Steam", figure)
     }
+    if (message.startsWith("Setting up AUR")) {
+        return InstallStep(index, "Setting up AUR")
+    }
     if (message.startsWith("Installing optional apps")) {
         return InstallStep(index, "Getting your apps ready")
     }
     val label = when (index) {
-        0 -> "Downloading Debian"
-        1 -> if (progress < 52) "Checking the download" else "Unpacking Debian"
+        0 -> "Downloading $distroLabel"
+        1 -> if (progress < 52) "Checking the download" else "Unpacking $distroLabel"
         2 -> when (STAGE.find(message)?.groupValues?.get(1)) {
             "mesa-kgsl-layer", "flatpak-gl", "va-layer" -> "Setting up graphics"
             "desktop-login" -> "Preparing your account"

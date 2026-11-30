@@ -385,8 +385,13 @@ private fun AppsCard(
                     )
                 }
             }
+            val activeDistro = app.polarbear.Workspaces.state.value.activeDistro
             Text(
-                text = OTHER_APPS_DESKTOP_NOTE,
+                text = if (activeDistro == app.polarbear.Workspaces.DISTRO_ARCH) {
+                    "Just a few picks. Any app or game built for ARM64 Linux works too, from pacman or the AUR."
+                } else {
+                    OTHER_APPS_DESKTOP_NOTE
+                },
                 modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 4.dp),
                 fontSize = 11.sp,
                 lineHeight = 15.sp,

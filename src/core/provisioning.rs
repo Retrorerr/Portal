@@ -281,35 +281,34 @@ impl RuntimeArtifact {
             .expect("Invalid release runtime manifest")
     }
 
+    pub fn for_distro(distro: crate::core::distro::GuestDistro) -> Self {
+        match distro {
+            crate::core::distro::GuestDistro::Debian13 => Self::production(),
+            crate::core::distro::GuestDistro::ArchArm => {
+                serde_json::from_str(include_str!("../../assets/arch-runtime.json"))
+                    .expect("Invalid Arch release runtime manifest")
+            }
+        }
+    }
+
+    pub fn for_active_workspace() -> Self {
+        Self::for_distro(crate::core::config::active_distro())
+    }
+
+    pub fn distro(&self) -> crate::core::distro::GuestDistro {
+        if self.version.starts_with("arch-") {
+            crate::core::distro::GuestDistro::ArchArm
+        } else {
+            crate::core::distro::GuestDistro::Debian13
+        }
+    }
+
     fn identity(&self) -> String {
         format!("{}\n{}\n", self.version, self.sha256)
     }
 
-    fn validate_debian_layout(root: &Path) -> anyhow::Result<()> {
-        let os = fs::read_to_string(root.join("usr/lib/os-release"))?;
-        anyhow::ensure!(
-            os.lines().any(|l| l == "ID=debian")
-                && os
-                    .lines()
-                    .any(|l| l == "VERSION_ID=\"13\"" || l == "VERSION_ID=13"),
-            "Expected Debian 13"
-        );
-        for path in [
-            "usr/bin/dpkg",
-            "usr/bin/apt",
-            "usr/bin/bash",
-            "usr/bin/kwin_wayland",
-            "usr/bin/plasmashell",
-            "usr/bin/python3",
-            "var/lib/dpkg/status",
-        ] {
-            anyhow::ensure!(root.join(path).is_file(), "Runtime missing {path}");
-        }
-        anyhow::ensure!(
-            !root.join("usr/bin/pacman").exists(),
-            "Unexpected package manager in runtime"
-        );
-        Ok(())
+    fn validate_layout(&self, root: &Path) -> anyhow::Result<()> {
+        self.distro().validate_layout(root)
     }
 
     /// Validate an extracted archive against this exact release artifact.
@@ -318,7 +317,7 @@ impl RuntimeArtifact {
             fs::read_to_string(root.join(IMAGE_MARKER))?.trim() == self.version,
             "Runtime artifact version mismatch"
         );
-        Self::validate_debian_layout(root)
+        self.validate_layout(root)
     }
 
     fn read_completion_marker(
@@ -358,10 +357,12 @@ impl RuntimeArtifact {
     }
 
     fn is_legacy_runtime(&self, root: &Path) -> bool {
-        matches!(
-            Self::read_completion_marker(root),
-            Ok((_, _, CompletionMarkerKind::Legacy))
-        ) && Self::validate_debian_layout(root).is_ok()
+        self.distro() == crate::core::distro::GuestDistro::Debian13
+            && matches!(
+                Self::read_completion_marker(root),
+                Ok((_, _, CompletionMarkerKind::Legacy))
+            )
+            && self.validate_layout(root).is_ok()
     }
 
     /// Older Portal releases used a two-line completion marker. Treat a
@@ -371,12 +372,12 @@ impl RuntimeArtifact {
         self.is_legacy_runtime(root)
     }
 
-    /// Validate a persistent Debian 13 runtime whose required setup stages
-    /// have completed. The marker's third line is the durable distinction
+    /// Validate a persistent runtime whose required setup stages have
+    /// completed. The marker's third line is the durable distinction
     /// between a usable Portal installation and an old/image-only marker.
     pub fn validate_compatible(&self, root: &Path) -> anyhow::Result<()> {
         Self::validate_installation_marker(root)?;
-        Self::validate_debian_layout(root)
+        self.validate_layout(root)
     }
 
     pub fn is_bootable(&self, root: &Path) -> bool {
@@ -386,12 +387,14 @@ impl RuntimeArtifact {
     /// Whether this exact artifact is fully extracted and safe to promote.
     /// This does not mean that Portal setup is complete.
     pub fn is_image_ready(&self, root: &Path) -> bool {
-        fs::read_to_string(root.join(IMAGE_READY_MARKER)).ok().as_deref()
+        fs::read_to_string(root.join(IMAGE_READY_MARKER))
+            .ok()
+            .as_deref()
             == Some(self.identity().as_str())
             && self.validate_image(root).is_ok()
     }
 
-    /// Classify a runtime without inferring Portal ownership from Debian
+    /// Classify a runtime without inferring Portal ownership from distro
     /// binaries alone.  The exact image marker is sufficient for disposable
     /// installation state; a completion marker is required for a trusted
     /// recovery root.
@@ -408,7 +411,7 @@ impl RuntimeArtifact {
         if self.is_image_ready(root) {
             return RuntimeClassification::ValidatedImageOnly;
         }
-        if Self::validate_debian_layout(root).is_ok() {
+        if self.validate_layout(root).is_ok() {
             RuntimeClassification::Unknown
         } else {
             RuntimeClassification::Invalid
@@ -471,11 +474,12 @@ impl RuntimeArtifact {
         let mut tar = tar::Archive::new(reader);
         let mut count = 0u64;
         let mut last = Instant::now();
+        let distro = self.distro().short_name();
         for entry in tar.entries()? {
             anyhow::ensure!(entry?.unpack_in(staging)?, "Unsafe runtime archive path");
             count += 1;
             if last.elapsed() >= Duration::from_secs(1) {
-                report(format!("Extracting Debian runtime: {count} entries"));
+                report(format!("Extracting {distro} runtime: {count} entries"));
                 last = Instant::now();
             }
         }
@@ -582,9 +586,10 @@ impl RuntimeArtifact {
         // A marked-but-corrupt runtime may contain user packages/configuration.
         // Never silently replace it. An unmarked/invalid image can be safely
         // replaced only after a fresh staging tree validates.
+        let distro = self.distro().short_name();
         if fs::symlink_metadata(root.join(READY_MARKER)).is_ok() {
             anyhow::bail!(
-                "Existing Debian runtime is marked complete but failed validation; refusing to replace user data"
+                "Existing {distro} runtime is marked complete but failed validation; refusing to replace user data"
             );
         }
 
@@ -592,7 +597,7 @@ impl RuntimeArtifact {
             &report,
             ProvisioningPhase::Preparing,
             0,
-            "Preparing Portal's Debian runtime…",
+            format!("Preparing Portal's {distro} runtime…"),
         );
 
         let staging = base.join("runtime-B.staging");
@@ -618,7 +623,7 @@ impl RuntimeArtifact {
                 &report,
                 ProvisioningPhase::Promoting,
                 68,
-                "Recovering the validated Debian runtime…",
+                format!("Recovering the validated {distro} runtime…"),
             );
             self.promote_staging(base, &root, &staging)?;
             if let Err(error) = remove_path_synced(&base.join("portal-runtime.tar.xz")) {
@@ -628,7 +633,7 @@ impl RuntimeArtifact {
                 &report,
                 ProvisioningPhase::Configuring,
                 70,
-                "Debian runtime committed; configuring Portal…",
+                format!("{distro} runtime committed; configuring Portal…"),
             );
             return Ok(());
         }
@@ -715,7 +720,7 @@ impl RuntimeArtifact {
                             &report,
                             ProvisioningPhase::Extracting,
                             55,
-                            format!("Extracting Debian runtime: {count} entries"),
+                            format!("Extracting {distro} runtime: {count} entries"),
                         );
                     })
                 });
@@ -726,7 +731,7 @@ impl RuntimeArtifact {
                         &report,
                         ProvisioningPhase::Extracting,
                         52,
-                        "Extracting the validated Debian runtime…",
+                        format!("Extracting the validated {distro} runtime…"),
                     );
                     let extract_report = |message: String| {
                         self.emit(&report, ProvisioningPhase::Extracting, 55, message);
@@ -737,7 +742,7 @@ impl RuntimeArtifact {
                     &report,
                     ProvisioningPhase::Promoting,
                     68,
-                    "Validating and committing the Debian runtime…",
+                    format!("Validating and committing the {distro} runtime…"),
                 );
                 self.promote_staging(base, &root, &staging)?;
                 // The archive is disposable only after the live image has
@@ -750,7 +755,7 @@ impl RuntimeArtifact {
                     &report,
                     ProvisioningPhase::Configuring,
                     70,
-                    "Debian runtime committed; configuring Portal…",
+                    format!("{distro} runtime committed; configuring Portal…"),
                 );
                 Ok(())
             })();
@@ -765,7 +770,9 @@ impl RuntimeArtifact {
             };
             if error.downcast_ref::<WaitingForNetwork>().is_some() {
                 offline_waits += 1;
-                log::warn!("Debian runtime download lost its connection: {error:#}; waiting to resume");
+                log::warn!(
+                    "Debian runtime download lost its connection: {error:#}; waiting to resume"
+                );
                 self.emit(
                     &report,
                     ProvisioningPhase::Downloading,
@@ -864,9 +871,7 @@ impl RuntimeArtifact {
     ) -> Option<&'static str> {
         match (classification, previous) {
             (RuntimeClassification::ValidatedImageOnly, false) => Some(IMAGE_ONLY_RUNTIME_PREFIX),
-            (RuntimeClassification::ValidatedImageOnly, true) => {
-                Some(IMAGE_ONLY_PREVIOUS_PREFIX)
-            }
+            (RuntimeClassification::ValidatedImageOnly, true) => Some(IMAGE_ONLY_PREVIOUS_PREFIX),
             (RuntimeClassification::Unknown, false) => Some(UNKNOWN_RUNTIME_PREFIX),
             (RuntimeClassification::Unknown, true) => Some(UNKNOWN_PREVIOUS_PREFIX),
             (RuntimeClassification::Invalid, false) => Some(INVALID_RUNTIME_PREFIX),
@@ -931,21 +936,13 @@ impl RuntimeArtifact {
 
         let mut previous_classification = self.classify_runtime(&previous);
         if path_exists(&previous) && !previous_classification.is_trusted_recovery() {
-            Self::quarantine_untrusted_runtime(
-                base,
-                &previous,
-                previous_classification,
-                true,
-            )?;
+            Self::quarantine_untrusted_runtime(base, &previous, previous_classification, true)?;
             previous_classification = RuntimeClassification::Absent;
         }
 
         let valid_pending = pending
             .iter()
-            .find(|path| {
-                self.classify_runtime(path.as_path())
-                    .is_trusted_recovery()
-            })
+            .find(|path| self.classify_runtime(path.as_path()).is_trusted_recovery())
             .cloned();
         let mut restored_pending = false;
         if !previous_classification.is_trusted_recovery() {
@@ -1024,12 +1021,7 @@ impl RuntimeArtifact {
         // backup.
         let previous_classification = self.classify_runtime(&previous);
         if path_exists(&previous) && !previous_classification.is_trusted_recovery() {
-            Self::quarantine_untrusted_runtime(
-                base,
-                &previous,
-                previous_classification,
-                true,
-            )?;
+            Self::quarantine_untrusted_runtime(base, &previous, previous_classification, true)?;
         }
 
         let current_classification = self.classify_runtime(root);
@@ -1069,12 +1061,7 @@ impl RuntimeArtifact {
                 // a non-bootable quarantine name because they may contain
                 // user data; disposable image/invalid debris is cleaned only
                 // after a safe replacement exists.
-                Self::quarantine_untrusted_runtime(
-                    base,
-                    root,
-                    current_classification,
-                    false,
-                )?;
+                Self::quarantine_untrusted_runtime(base, root, current_classification, false)?;
             }
             RuntimeClassification::Absent => {}
         }
@@ -1153,11 +1140,12 @@ impl RuntimeArtifact {
         checkpoint: &Path,
         report: &impl Fn(ProvisioningSnapshot),
     ) -> anyhow::Result<()> {
+        let distro = self.distro().short_name();
         self.emit(
             report,
             ProvisioningPhase::Downloading,
             self.download_progress(partial),
-            "Downloading Debian runtime…",
+            format!("Downloading {distro} runtime…"),
         );
         let mut actual_length = regular_file_length(partial).unwrap_or(0);
         if path_exists(partial) && regular_file_length(partial).is_none() {
@@ -1265,7 +1253,7 @@ impl RuntimeArtifact {
                     ProvisioningPhase::Downloading,
                     progress,
                     format!(
-                        "Downloading Debian runtime: {} / {} MiB",
+                        "Downloading {distro} runtime: {} / {} MiB",
                         downloaded / 1048576,
                         self.compressed_bytes / 1048576
                     ),
@@ -1294,11 +1282,12 @@ impl RuntimeArtifact {
         checkpoint: &Path,
         report: &impl Fn(ProvisioningSnapshot),
     ) -> anyhow::Result<()> {
+        let distro = self.distro().short_name();
         self.emit(
             report,
             ProvisioningPhase::Downloading,
             45,
-            "Debian runtime download complete; checking it…",
+            format!("{distro} runtime download complete; checking it…"),
         );
         if let Err(error) = self.verify(partial) {
             let _ = remove_path_synced(partial);
@@ -1742,11 +1731,7 @@ pub(crate) fn write_atomic(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
     write_atomic_with(path, contents, replace_atomic)
 }
 
-fn write_atomic_with<F>(
-    path: &Path,
-    contents: &[u8],
-    replace: F,
-) -> anyhow::Result<()>
+fn write_atomic_with<F>(path: &Path, contents: &[u8], replace: F) -> anyhow::Result<()>
 where
     F: FnOnce(&Path, &Path) -> io::Result<()>,
 {
@@ -1810,7 +1795,8 @@ mod tests {
             header.set_size(value.len() as u64);
             header.set_mode(0o755);
             header.set_cksum();
-            tar.append_data(&mut header, path, value.as_bytes()).unwrap();
+            tar.append_data(&mut header, path, value.as_bytes())
+                .unwrap();
         }
         tar.into_inner().unwrap().finish().unwrap();
         let bytes = fs::read(&archive).unwrap();
@@ -1939,7 +1925,9 @@ mod tests {
 
         write_atomic(&marker, new).unwrap();
         assert_eq!(fs::read(&marker).unwrap(), new);
-        assert!(!path_exists(&temp.path().join(".portal-runtime-complete.tmp")));
+        assert!(!path_exists(
+            &temp.path().join(".portal-runtime-complete.tmp")
+        ));
     }
 
     #[cfg(not(windows))]
@@ -2042,7 +2030,9 @@ mod tests {
         fs::write(previous.join("previous-only"), "proven-good").unwrap();
         extract_image(&artifact, &archive, &staging);
 
-        artifact.promote_staging(temp.path(), &root, &staging).unwrap();
+        artifact
+            .promote_staging(temp.path(), &root, &staging)
+            .unwrap();
 
         assert!(artifact.is_image_ready(&root));
         assert_eq!(
@@ -2088,7 +2078,9 @@ mod tests {
         fs::write(previous.join("modern-recovery"), "keep modern recovery").unwrap();
         extract_image(&artifact, &archive, &staging);
 
-        artifact.promote_staging(temp.path(), &root, &staging).unwrap();
+        artifact
+            .promote_staging(temp.path(), &root, &staging)
+            .unwrap();
 
         assert!(artifact.is_image_ready(&root));
         assert!(artifact.is_bootable(&previous));
@@ -2130,7 +2122,9 @@ mod tests {
         fs::write(previous.join("previous-only"), "proven-good").unwrap();
         extract_image(&artifact, &archive, &staging);
 
-        artifact.promote_staging(temp.path(), &root, &staging).unwrap();
+        artifact
+            .promote_staging(temp.path(), &root, &staging)
+            .unwrap();
 
         assert!(artifact.is_image_ready(&root));
         assert!(artifact.is_bootable(&previous));
@@ -2160,7 +2154,9 @@ mod tests {
         fs::write(pending.join("pending-only"), "proven-pending").unwrap();
         extract_image(&artifact, &archive, &staging);
 
-        artifact.promote_staging(temp.path(), &root, &staging).unwrap();
+        artifact
+            .promote_staging(temp.path(), &root, &staging)
+            .unwrap();
 
         assert!(artifact.is_image_ready(&root));
         assert!(artifact.is_bootable(&previous));
@@ -2189,7 +2185,9 @@ mod tests {
         fs::write(previous.join("previous-only"), "known-good").unwrap();
         extract_image(&artifact, &archive, &staging);
 
-        artifact.promote_staging(temp.path(), &root, &staging).unwrap();
+        artifact
+            .promote_staging(temp.path(), &root, &staging)
+            .unwrap();
 
         assert!(artifact.is_image_ready(&root));
         assert!(artifact.is_bootable(&previous));
@@ -2198,13 +2196,11 @@ mod tests {
             "known-good"
         );
         assert!(!root.join("untrusted-current").exists());
-        assert!(!fs::read_dir(temp.path())
+        assert!(!fs::read_dir(temp.path()).unwrap().any(|entry| entry
             .unwrap()
-            .any(|entry| entry
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with(INVALID_RUNTIME_PREFIX)));
+            .file_name()
+            .to_string_lossy()
+            .starts_with(INVALID_RUNTIME_PREFIX)));
     }
 
     #[test]
@@ -2221,7 +2217,9 @@ mod tests {
         fs::write(previous.join("previous-only"), "previous").unwrap();
         extract_image(&artifact, &archive, &staging);
 
-        artifact.promote_staging(temp.path(), &root, &staging).unwrap();
+        artifact
+            .promote_staging(temp.path(), &root, &staging)
+            .unwrap();
 
         assert!(artifact.is_image_ready(&root));
         assert!(artifact.is_bootable(&previous));
@@ -2249,7 +2247,9 @@ mod tests {
             fs::rename(&previous, pending_name(temp.path())).unwrap();
             extract_image(&artifact, &archive, &staging);
 
-            artifact.promote_staging(temp.path(), &root, &staging).unwrap();
+            artifact
+                .promote_staging(temp.path(), &root, &staging)
+                .unwrap();
             assert!(artifact.is_image_ready(&root));
             assert!(artifact.is_bootable(&previous));
             assert!(path_exists(&pending_name(temp.path())));
@@ -2271,7 +2271,9 @@ mod tests {
             extract_image(&artifact, &archive, &staging);
             // The current root is valid, the old valid backup is pending, and
             // the next promotion must keep both until the staged image lands.
-            artifact.promote_staging(temp.path(), &root, &staging).unwrap();
+            artifact
+                .promote_staging(temp.path(), &root, &staging)
+                .unwrap();
             assert!(artifact.is_image_ready(&root));
             assert!(artifact.is_bootable(&previous));
             assert!(path_exists(&pending));
@@ -2298,7 +2300,9 @@ mod tests {
             // This is the next-launch recovery path: provision checks the
             // pending rotation before accepting the image-ready live root.
             artifact
-                .provision(temp.path(), |_| panic!("committed staging must not download"))
+                .provision(temp.path(), |_| {
+                    panic!("committed staging must not download")
+                })
                 .unwrap();
             assert!(artifact.is_image_ready(&root));
             assert!(artifact.is_bootable(&previous));

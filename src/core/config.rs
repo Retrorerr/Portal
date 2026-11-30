@@ -23,7 +23,12 @@ pub fn workspace_dir() -> std::path::PathBuf {
     crate::core::workspaces::active_dir(std::path::Path::new(APP_FILES_ROOT))
 }
 
-/// The Debian rootfs of the workspace this process runs.
+/// The distribution of the workspace this process runs.
+pub fn active_distro() -> crate::core::distro::GuestDistro {
+    crate::core::workspaces::active_distro()
+}
+
+/// The rootfs of the workspace this process runs.
 pub fn rootfs() -> std::path::PathBuf {
     workspace_dir().join(crate::core::workspaces::ROOTFS_DIR)
 }
@@ -35,8 +40,14 @@ pub fn rootfs() -> std::path::PathBuf {
 /// (`/data/user/0` links to `/data/data`). A secondary user, work profile or
 /// Private Space gets `/data/user/<id>/<package>/files` instead and cannot
 /// reach the fixed paths. `files_dir` is Android's `Context.getFilesDir()`.
-pub fn runs_in_primary_profile(files_dir: &std::path::Path, app_files_root: &std::path::Path) -> bool {
-    match (fs::canonicalize(files_dir), fs::canonicalize(app_files_root)) {
+pub fn runs_in_primary_profile(
+    files_dir: &std::path::Path,
+    app_files_root: &std::path::Path,
+) -> bool {
+    match (
+        fs::canonicalize(files_dir),
+        fs::canonicalize(app_files_root),
+    ) {
         (Ok(actual), Ok(expected)) => actual == expected,
         // The fixed root is unreadable from another profile. Without a
         // canonical path, only an exact match counts.
@@ -97,7 +108,18 @@ pub struct CommandConfig {
 }
 
 fn default_check() -> String {
-    "dpkg-query -W plasma-desktop kwin-wayland kscreen dolphin konsole".to_string()
+    default_check_for(active_distro())
+}
+
+pub fn default_check_for(distro: crate::core::distro::GuestDistro) -> String {
+    match distro {
+        crate::core::distro::GuestDistro::Debian13 => {
+            "dpkg-query -W plasma-desktop kwin-wayland kscreen dolphin konsole".to_string()
+        }
+        crate::core::distro::GuestDistro::ArchArm => {
+            "pacman -Q plasma-desktop kwin kscreen dolphin konsole".to_string()
+        }
+    }
 }
 
 fn default_install() -> String {
@@ -204,7 +226,7 @@ pub fn parse_config(full_config_path: String) -> LocalConfig {
         return config;
     }
     // Config malformed, use the default config and the user can modify it again
-    
+
     LocalConfig::default()
 }
 
@@ -221,8 +243,11 @@ mod tests {
         let data = root.path().join("data/data/app/files");
         fs::create_dir_all(&data).unwrap();
         fs::create_dir_all(root.path().join("data/user")).unwrap();
-        std::os::unix::fs::symlink(root.path().join("data/data"), root.path().join("data/user/0"))
-            .unwrap();
+        std::os::unix::fs::symlink(
+            root.path().join("data/data"),
+            root.path().join("data/user/0"),
+        )
+        .unwrap();
         assert!(runs_in_primary_profile(
             &root.path().join("data/user/0/app/files"),
             &data
