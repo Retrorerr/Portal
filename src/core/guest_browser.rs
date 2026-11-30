@@ -259,7 +259,7 @@ pub fn sync_firefox_prefs_hook(fs_root: &Path) {
     ];
     // Arch workspaces invoke portal-firefox-prefs from a pacman hook instead
     // of dpkg; avoid creating an unused /etc/dpkg tree there.
-    if !fs_root.join("usr/bin/pacman").is_file() {
+    if !super::distro::os_release_is_arch(fs_root) {
         files.push((fs_root.join(DPKG_HOOK_CONF_PATH), DPKG_HOOK_CONF, None));
     }
     for (path, contents, mode) in files {

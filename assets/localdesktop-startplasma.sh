@@ -136,14 +136,15 @@ printf 'stage=backend compositor=kwin_wayland session=plasma-wayland launcher=%s
 # Package versions make a crash archive actionable without dumping the full
 # guest package database. Keep this allowlist limited to the components that
 # own the startup path and record a clear unavailable value on partial images.
-if command -v dpkg-query >/dev/null 2>&1; then
-    for package in kwin-wayland plasma-workspace plasma-desktop qt6-wayland; do
-        version=$(dpkg-query -W "$package" 2>/dev/null || true)
-        printf 'package %s=%q\n' "$package" "${version:-unavailable}" >> "$session_log"
-    done
-elif command -v pacman >/dev/null 2>&1; then
+if grep -qsE '^ID="?(arch|archarm)"?$' /usr/lib/os-release /etc/os-release \
+    && command -v pacman >/dev/null 2>&1; then
     for package in kwin plasma-workspace plasma-desktop qt6-base mesa xorg-xwayland; do
         version=$(pacman -Q "$package" 2>/dev/null || true)
+        printf 'package %s=%q\n' "$package" "${version:-unavailable}" >> "$session_log"
+    done
+elif command -v dpkg-query >/dev/null 2>&1; then
+    for package in kwin-wayland plasma-workspace plasma-desktop qt6-wayland; do
+        version=$(dpkg-query -W "$package" 2>/dev/null || true)
         printf 'package %s=%q\n' "$package" "${version:-unavailable}" >> "$session_log"
     done
 else

@@ -139,16 +139,30 @@ fn validate_debian_layout(root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whether `root`'s os-release names Arch Linux (ARM). This, not which
+/// package managers exist, tells the distributions apart: Arch packages
+/// `dpkg` and Debian packages `pacman`.
+pub fn os_release_is_arch(root: &Path) -> bool {
+    read_os_release(root).is_ok_and(|os| is_arch_os_release(&os))
+}
+
+fn read_os_release(root: &Path) -> std::io::Result<String> {
+    fs::read_to_string(root.join("usr/lib/os-release"))
+        .or_else(|_| fs::read_to_string(root.join("etc/os-release")))
+}
+
+fn is_arch_os_release(os: &str) -> bool {
+    os.lines().any(|l| {
+        matches!(
+            l,
+            "ID=archarm" | "ID=arch" | "ID=\"archarm\"" | "ID=\"arch\""
+        )
+    })
+}
+
 fn validate_arch_layout(root: &Path) -> anyhow::Result<()> {
-    let os = fs::read_to_string(root.join("usr/lib/os-release"))
-        .or_else(|_| fs::read_to_string(root.join("etc/os-release")))?;
-    anyhow::ensure!(
-        os.lines().any(|l| l == "ID=archarm"
-            || l == "ID=arch"
-            || l == "ID=\"archarm\""
-            || l == "ID=\"arch\""),
-        "Expected Arch Linux ARM"
-    );
+    let os = read_os_release(root)?;
+    anyhow::ensure!(is_arch_os_release(&os), "Expected Arch Linux ARM");
     for path in [
         "usr/bin/pacman",
         "usr/bin/bash",
@@ -250,6 +264,8 @@ mod tests {
         fs::write(debian.join("var/lib/dpkg/status"), b"").unwrap();
         assert!(GuestDistro::Debian13.validate_layout(debian).is_ok());
         assert!(GuestDistro::ArchArm.validate_layout(debian).is_err());
+        assert!(!os_release_is_arch(debian));
+        assert!(os_release_is_arch(arch));
         assert_eq!(
             GuestDistro::detect_rootfs(debian),
             Some(GuestDistro::Debian13)

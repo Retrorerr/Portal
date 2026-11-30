@@ -7,6 +7,8 @@
 //! run wherever the tests do on Linux.
 #![allow(dead_code)]
 
+#[path = "../src/core/distro.rs"]
+mod distro;
 #[path = "../src/core/guest_browser.rs"]
 mod guest_browser;
 #[path = "../src/core/guest_sudo.rs"]
@@ -234,8 +236,13 @@ fn a_missing_shadow_file_is_created_with_locked_entries() {
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert!(report.changed.contains(&"shadow"));
     let shadow = read(dir.path(), "etc/shadow");
-    assert!(shadow.starts_with("root:*:") && shadow.contains("\ndesktop:*:"), "{shadow}");
-    assert!(!guest_sudo::sync_sudo_access(dir.path()).changed.contains(&"shadow"));
+    assert!(
+        shadow.starts_with("root:*:") && shadow.contains("\ndesktop:*:"),
+        "{shadow}"
+    );
+    assert!(!guest_sudo::sync_sudo_access(dir.path())
+        .changed
+        .contains(&"shadow"));
 }
 
 #[test]
@@ -527,6 +534,37 @@ fn a_dangling_absolute_symlink_launcher_counts_as_installed() {
 // ------------------------------------------------------------ dpkg hook ----
 
 #[test]
+fn the_dpkg_hook_follows_os_release_not_an_installed_pacman() {
+    // Debian packages pacman (pacman-package-manager); its dpkg still needs the hook.
+    let debian = tempfile::tempdir().unwrap();
+    fs::create_dir_all(debian.path().join("usr/lib")).unwrap();
+    fs::create_dir_all(debian.path().join("usr/bin")).unwrap();
+    fs::write(debian.path().join("usr/lib/os-release"), "ID=debian\n").unwrap();
+    fs::write(debian.path().join("usr/bin/pacman"), b"").unwrap();
+    guest_browser::sync_firefox_prefs_hook(debian.path());
+    assert!(debian
+        .path()
+        .join(guest_browser::DPKG_HOOK_CONF_PATH)
+        .is_file());
+
+    // Arch runs the hook from pacman, even with dpkg installed.
+    let arch = tempfile::tempdir().unwrap();
+    fs::create_dir_all(arch.path().join("usr/lib")).unwrap();
+    fs::create_dir_all(arch.path().join("usr/bin")).unwrap();
+    fs::write(arch.path().join("usr/lib/os-release"), "ID=archarm\n").unwrap();
+    fs::write(arch.path().join("usr/bin/dpkg"), b"").unwrap();
+    guest_browser::sync_firefox_prefs_hook(arch.path());
+    assert!(!arch
+        .path()
+        .join(guest_browser::DPKG_HOOK_CONF_PATH)
+        .exists());
+    assert!(arch
+        .path()
+        .join(guest_browser::PREFS_HOOK_SCRIPT_PATH)
+        .is_file());
+}
+
+#[test]
 fn the_dpkg_hook_files_are_installed_and_named_the_way_dpkg_reads_them() {
     let dir = tempfile::tempdir().unwrap();
     guest_browser::sync_firefox_prefs_hook(dir.path());
@@ -675,7 +713,11 @@ fn the_hook_script_never_fails_even_with_nothing_to_do() {
 #[test]
 fn firefoxs_userapp_default_is_pointed_back_at_its_packaged_entry() {
     let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), "usr/share/applications/firefox.desktop", "[Desktop Entry]\n");
+    write(
+        dir.path(),
+        "usr/share/applications/firefox.desktop",
+        "[Desktop Entry]\n",
+    );
     write(
         dir.path(),
         "home/desktop/.local/share/applications/userapp-Firefox-FVUIW3.desktop",
@@ -717,38 +759,77 @@ fn a_userapp_for_a_firefox_without_a_packaged_entry_is_left_alone() {
 fn an_xdg_firefox_profile_root_moves_to_mozilla_and_stale_locks_go() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    write(root, "home/desktop/.config/mozilla/firefox/profiles.ini", "[Profile0]\nPath=a.default\n");
-    write(root, "home/desktop/.config/mozilla/firefox/a.default/prefs.js", "user_pref(\"x\", 1);\n");
+    write(
+        root,
+        "home/desktop/.config/mozilla/firefox/profiles.ini",
+        "[Profile0]\nPath=a.default\n",
+    );
+    write(
+        root,
+        "home/desktop/.config/mozilla/firefox/a.default/prefs.js",
+        "user_pref(\"x\", 1);\n",
+    );
     std::os::unix::fs::symlink(
         "127.0.0.1:+1875",
         root.join("home/desktop/.config/mozilla/firefox/a.default/lock"),
     )
     .unwrap();
     write(root, "home/desktop/.thunderbird/b.default-esr/prefs.js", "");
-    std::os::unix::fs::symlink("127.0.0.1:+42", root.join("home/desktop/.thunderbird/b.default-esr/lock")).unwrap();
-    std::os::unix::fs::symlink("elsewhere", root.join("home/desktop/.thunderbird/b.default-esr/other")).unwrap();
+    std::os::unix::fs::symlink(
+        "127.0.0.1:+42",
+        root.join("home/desktop/.thunderbird/b.default-esr/lock"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        "elsewhere",
+        root.join("home/desktop/.thunderbird/b.default-esr/other"),
+    )
+    .unwrap();
 
     guest_browser::repair_mozilla_profiles(root);
 
     let legacy = root.join("home/desktop/.mozilla/firefox");
-    assert_eq!(read(root, "home/desktop/.mozilla/firefox/a.default/prefs.js"), "user_pref(\"x\", 1);\n");
+    assert_eq!(
+        read(root, "home/desktop/.mozilla/firefox/a.default/prefs.js"),
+        "user_pref(\"x\", 1);\n"
+    );
     assert!(legacy.join("profiles.ini").is_file());
     assert!(legacy.join("a.default/lock").symlink_metadata().is_err());
-    assert!(root.join("home/desktop/.thunderbird/b.default-esr/lock").symlink_metadata().is_err());
-    assert!(root.join("home/desktop/.thunderbird/b.default-esr/other").symlink_metadata().is_ok());
+    assert!(root
+        .join("home/desktop/.thunderbird/b.default-esr/lock")
+        .symlink_metadata()
+        .is_err());
+    assert!(root
+        .join("home/desktop/.thunderbird/b.default-esr/other")
+        .symlink_metadata()
+        .is_ok());
 }
 
 #[test]
 fn existing_mozilla_profiles_are_never_replaced_by_xdg_ones() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    write(root, "home/desktop/.mozilla/firefox/profiles.ini", "legacy\n");
-    write(root, "home/desktop/.config/mozilla/firefox/profiles.ini", "xdg\n");
+    write(
+        root,
+        "home/desktop/.mozilla/firefox/profiles.ini",
+        "legacy\n",
+    );
+    write(
+        root,
+        "home/desktop/.config/mozilla/firefox/profiles.ini",
+        "xdg\n",
+    );
 
     guest_browser::repair_mozilla_profiles(root);
 
-    assert_eq!(read(root, "home/desktop/.mozilla/firefox/profiles.ini"), "legacy\n");
-    assert_eq!(read(root, "home/desktop/.config/mozilla/firefox/profiles.ini"), "xdg\n");
+    assert_eq!(
+        read(root, "home/desktop/.mozilla/firefox/profiles.ini"),
+        "legacy\n"
+    );
+    assert_eq!(
+        read(root, "home/desktop/.config/mozilla/firefox/profiles.ini"),
+        "xdg\n"
+    );
 }
 
 #[test]
@@ -773,7 +854,11 @@ fn every_gecko_profile_gets_portals_prefs_and_keeps_the_users_own() {
         "home/desktop/.mozilla/firefox/profiles.ini",
         "[Profile0]\nIsRelative=1\nPath=x.default\n\n[Profile1]\nIsRelative=0\nPath=/elsewhere\n",
     );
-    write(root, "home/desktop/.mozilla/firefox/x.default/user.js", "user_pref(\"a.b\", 1);\n");
+    write(
+        root,
+        "home/desktop/.mozilla/firefox/x.default/user.js",
+        "user_pref(\"a.b\", 1);\n",
+    );
 
     guest_browser::sync_gecko_profiles(root);
     guest_browser::sync_gecko_profiles(root);

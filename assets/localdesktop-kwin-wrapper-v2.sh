@@ -61,7 +61,9 @@ if [ -n "${ANLAND_SOCKET:-}" ]; then
     anland_mode=1
 fi
 arch_native=0
-if [ -x /usr/bin/pacman ]; then
+# os-release names the distribution; pacman alone does not (Debian packages
+# it as pacman-package-manager, Arch packages dpkg).
+if grep -qsE '^ID="?(arch|archarm)"?$' /usr/lib/os-release /etc/os-release; then
     arch_native=1
 fi
 printf 'anland_mode=%s arch_native=%s socket=%s\n' "$anland_mode" "$arch_native" "${ANLAND_SOCKET:-unset}" >> "$log_file"

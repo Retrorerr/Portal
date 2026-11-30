@@ -15,6 +15,11 @@ pidfile=/run/dbus/pid
 socket=/run/dbus/system_bus_socket
 log=/var/log/portal-system-services.log
 
+# os-release names the distribution; dpkg alone does not (Arch packages it).
+arch_guest() {
+	grep -qsE '^ID="?(arch|archarm)"?$' /usr/lib/os-release /etc/os-release
+}
+
 stop() {
 	# Guest PIDs are Android PIDs and wrap quickly. A pidfile left by an
 	# earlier app process can name an unrelated process of Portal's UID,
@@ -249,7 +254,7 @@ refresh_desktop_cache() {
 # fetch, leaving Updates on "Fetching..." for good. A diversion keeps the
 # plugin out across upgrades; fwupd itself stays for anything else.
 divert_fwupd_backend() {
-	if command -v dpkg-divert >/dev/null; then
+	if ! arch_guest && command -v dpkg-divert >/dev/null; then
 		for plugin in /usr/lib/*/qt6/plugins/discover/fwupd-backend.so; do
 			[ -e "$plugin" ] || continue
 			[ "$(dpkg-divert --truename "$plugin")" = "$plugin" ] || continue
@@ -289,7 +294,7 @@ app_store_marker=/var/lib/localdesktop/app-store-v1
 app_store() {
 	local log=/var/log/portal-app-store.log
 	missing=
-	if command -v dpkg-query >/dev/null; then
+	if ! arch_guest && command -v dpkg-query >/dev/null; then
 		for package in plasma-discover plasma-discover-backend-flatpak flatpak \
 			packagekit packagekit-tools pkexec appstream; do
 			dpkg-query -W -f='${Status}' "$package" 2>/dev/null |
