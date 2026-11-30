@@ -94,7 +94,9 @@ impl GuestDistro {
     }
 
     /// Validate that `root` has the expected OS identity and core executables
-    /// for this distribution, and does not contain a conflicting package manager.
+    /// for this distribution. The other distribution's package manager may be
+    /// present: both are ordinary packages there (Arch `dpkg`, Debian
+    /// `pacman-package-manager`), and installing one must not unboot a desktop.
     pub fn validate_layout(self, root: &Path) -> anyhow::Result<()> {
         match self {
             Self::Debian13 => validate_debian_layout(root),
@@ -134,10 +136,6 @@ fn validate_debian_layout(root: &Path) -> anyhow::Result<()> {
     ] {
         anyhow::ensure!(root.join(path).is_file(), "Runtime missing {path}");
     }
-    anyhow::ensure!(
-        !root.join("usr/bin/pacman").exists(),
-        "Unexpected package manager in runtime"
-    );
     Ok(())
 }
 
@@ -164,10 +162,6 @@ fn validate_arch_layout(root: &Path) -> anyhow::Result<()> {
     anyhow::ensure!(
         root.join("var/lib/pacman/local").is_dir(),
         "Runtime missing var/lib/pacman/local"
-    );
-    anyhow::ensure!(
-        !root.join("usr/bin/dpkg").exists(),
-        "Unexpected package manager in runtime"
     );
     Ok(())
 }
@@ -225,10 +219,41 @@ mod tests {
         assert!(GuestDistro::Debian13.validate_layout(arch).is_err());
         assert_eq!(GuestDistro::detect_rootfs(arch), Some(GuestDistro::ArchArm));
 
-        // Adding dpkg breaks Arch layout validation.
+        // Arch packages dpkg; installing it keeps the workspace bootable
+        // and still Arch, because os-release names the distribution.
         fs::write(arch.join("usr/bin/dpkg"), b"").unwrap();
-        assert!(GuestDistro::ArchArm.validate_layout(arch).is_err());
-        assert_eq!(GuestDistro::detect_rootfs(arch), None);
+        assert!(GuestDistro::ArchArm.validate_layout(arch).is_ok());
+        assert_eq!(GuestDistro::detect_rootfs(arch), Some(GuestDistro::ArchArm));
+
+        // Likewise Debian's pacman-package-manager on a Debian runtime.
+        let debian_dir = tempdir().unwrap();
+        let debian = debian_dir.path();
+        fs::create_dir_all(debian.join("usr/lib")).unwrap();
+        fs::create_dir_all(debian.join("usr/bin")).unwrap();
+        fs::create_dir_all(debian.join("var/lib/dpkg")).unwrap();
+        fs::write(
+            debian.join("usr/lib/os-release"),
+            "ID=debian\nVERSION_ID=\"13\"\n",
+        )
+        .unwrap();
+        for bin in [
+            "dpkg",
+            "apt",
+            "bash",
+            "kwin_wayland",
+            "plasmashell",
+            "python3",
+            "pacman",
+        ] {
+            fs::write(debian.join("usr/bin").join(bin), b"").unwrap();
+        }
+        fs::write(debian.join("var/lib/dpkg/status"), b"").unwrap();
+        assert!(GuestDistro::Debian13.validate_layout(debian).is_ok());
+        assert!(GuestDistro::ArchArm.validate_layout(debian).is_err());
+        assert_eq!(
+            GuestDistro::detect_rootfs(debian),
+            Some(GuestDistro::Debian13)
+        );
     }
 
     #[test]
