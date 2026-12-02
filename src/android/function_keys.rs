@@ -2,17 +2,15 @@
 //! Android input route, and the on-screen strip that shows it
 //! (`FunctionKeyStrip.kt`).
 
-use crate::core::function_keys::{
-    self, chord_modifiers, function_number, layer_held, FunctionKeys as Layer,
-};
+use crate::core::function_keys::{self, function_number, layer_held, FunctionKeys as Layer};
 use jni::{
     objects::{GlobalRef, JClass, JObject, JValue},
     sys::jint,
     JNIEnv, JavaVM,
 };
 use std::sync::{
-    atomic::{AtomicU32, Ordering},
-    Mutex, OnceLock,
+    atomic::{AtomicBool, AtomicU32, Ordering},
+    OnceLock,
 };
 use winit::event::ElementState;
 
@@ -73,10 +71,9 @@ mod strip {
     use super::*;
 
     static BRIDGE: OnceLock<(JavaVM, GlobalRef)> = OnceLock::new();
-    /// What the strip last showed: `HELD` plus the chord's other modifiers.
-    /// Only changes and F key presses cross to Kotlin, not every key.
-    static SHOWN: Mutex<u32> = Mutex::new(0);
-    const HELD: u32 = 1 << 31;
+    /// Whether the strip shows. Only that changing and F key transitions
+    /// cross to Kotlin, not every key.
+    static SHOWN: AtomicBool = AtomicBool::new(false);
 
     pub fn attach(env: &mut JNIEnv, class: &JClass) {
         if BRIDGE.get().is_some() {
@@ -91,41 +88,24 @@ mod strip {
     /// is held and lights the F key the guest just got.
     pub fn note(layer: u32, meta_state: u32, out: Option<u32>, pressed: bool) {
         let held = layer != 0 && layer_held(layer, meta_state);
-        let state = if held {
-            HELD | chord_modifiers(layer, meta_state)
-        } else {
-            0
-        };
         let key = out.filter(|_| held).and_then(function_number);
-        let Ok(mut shown) = SHOWN.lock() else {
-            return;
-        };
-        if *shown == state && key.is_none() {
-            return;
+        if SHOWN.swap(held, Ordering::Relaxed) != held || key.is_some() {
+            update(held, key.unwrap_or(0), pressed);
         }
-        *shown = state;
-        drop(shown);
-        update(layer, state, key.unwrap_or(0), pressed);
     }
 
     /// The strip was hidden from Kotlin: show it again on the next hold.
     pub fn forget() {
-        if let Ok(mut shown) = SHOWN.lock() {
-            *shown = 0;
-        }
+        SHOWN.store(false, Ordering::Relaxed);
     }
 
     pub fn hide() {
-        let Ok(mut shown) = SHOWN.lock() else {
-            return;
-        };
-        if std::mem::take(&mut *shown) != 0 {
-            drop(shown);
-            update(0, 0, 0, false);
+        if SHOWN.swap(false, Ordering::Relaxed) {
+            update(false, 0, false);
         }
     }
 
-    fn update(layer: u32, state: u32, key: u32, down: bool) {
+    fn update(held: bool, key: u32, down: bool) {
         let Some((vm, class)) = BRIDGE.get() else {
             return;
         };
@@ -137,13 +117,11 @@ mod strip {
             .call_static_method(
                 class,
                 "update",
-                "(IZIZI)V",
+                "(ZIZ)V",
                 &[
-                    JValue::Int(layer as i32),
-                    JValue::Bool(u8::from(state & HELD != 0)),
+                    JValue::Bool(u8::from(held)),
                     JValue::Int(key as i32),
                     JValue::Bool(u8::from(down)),
-                    JValue::Int((state & !HELD) as i32),
                 ],
             )
             .is_err()

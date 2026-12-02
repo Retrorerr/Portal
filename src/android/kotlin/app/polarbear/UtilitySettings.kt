@@ -42,9 +42,8 @@ import app.polarbear.setup.components.SlidingSegmentedControl
 internal val UtilitySettingsWidth = 440.dp
 
 /**
- * The key held for F1–F12 on the number row (function_keys.rs): a modifier
- * Android reports as held on every key event. Caps Lock and Search can't be
- * one (see function_keys.rs); an earlier choice of either reads as Off.
+ * The key held for F1–F12 on the number row (function_keys.rs): an Alt key,
+ * which every keyboard has. An earlier Search or Caps Lock choice reads as Off.
  */
 internal enum class FunctionKeyModifier(val label: String, val evdevCode: Int) {
     Off("Off", 0),

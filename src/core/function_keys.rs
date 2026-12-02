@@ -9,9 +9,9 @@
 //! and turned digits into F keys until something reset it. Android computes the
 //! meta state from the keyboard itself, before any of that filtering.
 //!
-//! Search (Meta) can't be a layer key on OxygenOS: its tablet-keyboard shortcut
-//! handler takes every Search+key chord before apps and accessibility services.
-//! Caps Lock can't either: Android knows whether it is locked, not held.
+//! Only the Alt keys are offered: every keyboard has them. Search is missing
+//! from many keyboards (and OxygenOS takes Search+key chords before apps and
+//! accessibility services see them); Caps Lock has no held state in Android.
 
 pub const KEY_LEFTALT: u32 = 56;
 pub const KEY_RIGHTALT: u32 = 100;
@@ -20,12 +20,8 @@ pub const KEY_RIGHTALT: u32 = 100;
 pub const LAYER_KEYS: [u32; 2] = [KEY_RIGHTALT, KEY_LEFTALT];
 
 /// `android.view.KeyEvent` meta state bits.
-pub const META_SHIFT_ON: u32 = 0x1;
-pub const META_ALT_ON: u32 = 0x2;
 pub const META_ALT_LEFT_ON: u32 = 0x10;
 pub const META_ALT_RIGHT_ON: u32 = 0x20;
-pub const META_CTRL_ON: u32 = 0x1000;
-pub const META_META_ON: u32 = 0x10000;
 
 /// Evdev codes of F1…F12 (F11 and F12 are not contiguous with F1…F10).
 pub const FUNCTION_SCANCODES: [u32; 12] = [59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 87, 88];
@@ -59,17 +55,6 @@ pub fn layer_held(layer: u32, meta_state: u32) -> bool {
 /// Whether `code` is the selected layer key.
 fn is_layer_key(layer: u32, code: u32) -> bool {
     layer != 0 && code == layer
-}
-
-/// The other modifiers held with a chord, for the on-screen strip: the layer
-/// key's own bit is left out, so Right Alt as the layer doesn't read as "Alt".
-pub fn chord_modifiers(layer: u32, meta_state: u32) -> u32 {
-    let mut held = meta_state & (META_SHIFT_ON | META_CTRL_ON | META_META_ON);
-    let alt = META_ALT_LEFT_ON | META_ALT_RIGHT_ON;
-    if meta_state & alt & !layer_mask(layer) != 0 {
-        held |= META_ALT_ON;
-    }
-    held
 }
 
 /// The F key number (1…12) for an evdev code, if it is one.
@@ -167,6 +152,7 @@ mod tests {
     const KEY_F1: u32 = 59;
     const KEY_F12: u32 = 88;
     const KEY_LEFTSHIFT: u32 = 42;
+    const META_SHIFT_ON: u32 = 0x1;
 
     fn held(layer: u32) -> u32 {
         layer_mask(layer)
@@ -305,21 +291,6 @@ mod tests {
         keys.translate(KEY_RIGHTALT, KEY_EQUAL, true, meta);
         assert_eq!(keys.release(), vec![KEY_LEFTALT, KEY_F12]);
         assert_eq!(keys.translate(KEY_RIGHTALT, KEY_1, true, 0), Some(KEY_1));
-    }
-
-    #[test]
-    fn chord_modifiers_leave_out_the_layer_key() {
-        let both_alts = META_ALT_LEFT_ON | META_ALT_RIGHT_ON | META_ALT_ON;
-        assert_eq!(
-            chord_modifiers(KEY_RIGHTALT, META_ALT_RIGHT_ON | META_ALT_ON),
-            0
-        );
-        assert_eq!(chord_modifiers(KEY_RIGHTALT, both_alts), META_ALT_ON);
-        assert_eq!(
-            chord_modifiers(KEY_LEFTALT, META_ALT_LEFT_ON | META_CTRL_ON | META_SHIFT_ON),
-            META_CTRL_ON | META_SHIFT_ON
-        );
-        assert_eq!(chord_modifiers(KEY_RIGHTALT, META_META_ON), META_META_ON);
     }
 
     #[test]
