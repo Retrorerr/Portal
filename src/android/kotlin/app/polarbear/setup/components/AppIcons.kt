@@ -40,6 +40,7 @@ val ARCH_INCLUDED_APPS = listOf(
     IncludedApp("dolphin", "Dolphin files"),
     IncludedApp("ark", "Ark archives"),
     IncludedApp("kate", "Kate text editor"),
+    IncludedApp("spectacle", "Spectacle screenshots"),
     IncludedApp("firefox", "Firefox"),
     IncludedApp("systemsettings", "System Settings"),
 )

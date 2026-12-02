@@ -96,6 +96,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import app.polarbear.ComposeOverlay
 import app.polarbear.Workspaces
+import app.polarbear.setup.components.ARCH_INCLUDED_APPS
 import app.polarbear.setup.components.INCLUDED_APPS
 import app.polarbear.setup.components.LocalPortalVeil
 import app.polarbear.setup.components.PlasmaFrostBackdrop
@@ -501,7 +502,7 @@ fun PortalSetupScreen(
                                 message = nativeInstallState.message,
                                 errorMessage = installSubmissionError
                                     ?: nativeInstallState.error?.takeIf { it.isNotBlank() },
-                                summary = acceptedPlan?.let(::planSummary),
+                                summary = acceptedPlan?.let { planSummary(it, archAur = if (isArch) setupArchAur else null) },
                                 startedAt = installStartedAt,
                                 desktopReady = desktopReady || scriptedDesktopReady,
                                 checklist = checklistApplies,
@@ -736,15 +737,20 @@ private suspend fun playScriptedInstall(
     state(100, "Portal is ready", complete = true)
 }
 
-/** What the user picked, echoed under the install progress. */
-private fun planSummary(plan: InstallPlan): String {
+/**
+ * What the user picked, echoed under the install progress. Arch has no extra
+ * apps to pick; `archAur` says whether the AUR is being set up instead.
+ */
+private fun planSummary(plan: InstallPlan, archAur: Boolean? = null): String {
     val appearance = when (plan.appearance) {
         AppearanceMode.System -> "Match Android"
         AppearanceMode.Dark -> "Dark"
         AppearanceMode.Light -> "Light"
     }
     val apps = plan.selectedAppIds.size
-    val extras = when (apps) {
+    val extras = if (archAur != null) {
+        if (archAur) "AUR with yay" else "pacman only"
+    } else when (apps) {
         0 -> "no extra apps"
         1 -> "1 extra app"
         else -> "$apps extra apps"
@@ -753,7 +759,8 @@ private fun planSummary(plan: InstallPlan): String {
 }
 
 // A getter: the optional part comes from the native catalog.
-internal val APP_ICON_IDS: List<String> get() = INCLUDED_APPS.map { it.id } + OPTIONAL_APPS.map { it.id }
+internal val APP_ICON_IDS: List<String> get() =
+    (INCLUDED_APPS.map { it.id } + ARCH_INCLUDED_APPS.map { it.id } + OPTIONAL_APPS.map { it.id }).distinct()
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 private val NoOverlayClip = object : SharedTransitionScope.OverlayClip {
