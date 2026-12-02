@@ -805,7 +805,8 @@ long tawcroot_path_bind_host(const char *src_host, const char *target,
 	return tawcroot_path_add_bind(src_host, scratch->buf[2], read_only);
 }
 
-long tawcroot_path_bind_set_ro(const char *target, int read_only)
+long tawcroot_path_bind_set_ro(const char *target, int read_only,
+			       int recursive)
 {
 	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
 	int is_dir;
@@ -813,12 +814,17 @@ long tawcroot_path_bind_set_ro(const char *target, int read_only)
 			      scratch->buf[2], &is_dir);
 	if (e < 0) return 0;
 	const char *dst = scratch->buf[2] + 1;
-	if (!*dst) { tawcroot_root_ro = read_only; return 0; }
+	size_t n = tawc_strlen(dst);
+	if (!n) tawcroot_root_ro = read_only;
 	for (size_t i = tawcroot_n_binds; i-- > 0;) {
 		struct tawcroot_bind *b = &tawcroot_binds[i];
-		if (b->active && !b->pinned && tawc_streq(b->dst, dst)) {
+		if (!b->active || b->pinned) continue;
+		if (n && tawc_streq(b->dst, dst)) {
 			b->read_only = read_only;
-			break;
+			if (!recursive) break;
+		} else if (recursive && (!n || dst_below(b->dst, dst, n))) {
+			/* mount_setattr(AT_RECURSIVE): the submounts too. */
+			b->read_only = read_only;
 		}
 	}
 	return 0;

@@ -223,7 +223,8 @@ void tawcroot_pseudo_root_adopt(int fd);
 /* mount(2) emulation, process-local: no kernel mount or namespace is
  * created. bind_guest binds a guest source (recursive: its submounts
  * too); bind_host a host path (procfs, tmpfs dirs). A new mount covers
- * the binds at or below its target. bind_set_ro is a bind remount;
+ * the binds at or below its target. bind_set_ro is a bind remount
+ * (recursive: mount_setattr's AT_RECURSIVE, the binds below too);
  * unmount deactivates the bind at `dst` (no leading '/'), detach also
  * those below. bind_unlink_guard moves an unlinked bind source aside
  * (1 = done; the caller skips its unlink). */
@@ -231,7 +232,8 @@ long tawcroot_path_bind_guest(const char *source, const char *target,
 			      int recursive);
 long tawcroot_path_bind_host(const char *src_host, const char *target,
 			     int read_only);
-long tawcroot_path_bind_set_ro(const char *target, int read_only);
+long tawcroot_path_bind_set_ro(const char *target, int read_only,
+			       int recursive);
 void tawcroot_path_unmount(const char *dst, int detach);
 int  tawcroot_path_bind_unlink_guard(int dirfd, const char *name);
 
