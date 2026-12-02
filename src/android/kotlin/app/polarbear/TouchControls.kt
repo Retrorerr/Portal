@@ -684,7 +684,7 @@ object TouchControls {
     fun dispatchUtilityKey(event: KeyEvent): Boolean {
         if (!SessionControls.isUtilityVisible()) return false
         if (SessionControls.desktopKeyboardVisible && event.keyCode != KeyEvent.KEYCODE_BACK) return false
-        if (event.keyCode in setOf(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_POWER)) return false
+        if (HardwareKeys.staysWithAndroid(event.keyCode)) return false
         if (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_ESCAPE) {
             if (event.action == KeyEvent.ACTION_UP) closeUtilityMenu()
         } else handle?.dispatchKeyEvent(event)

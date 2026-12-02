@@ -87,6 +87,7 @@ pub fn android_keycode_to_scancode(key_code: u32) -> Option<u32> {
         115 => 58,                  // CAPS_LOCK
         117 => 125,                 // META_LEFT
         118 => 126,                 // META_RIGHT
+        119 => 464,                 // FUNCTION (Fn)
         122 => 102,                 // MOVE_HOME
         123 => 107,                 // MOVE_END
         124 => 110,                 // INSERT

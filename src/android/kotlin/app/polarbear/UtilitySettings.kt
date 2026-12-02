@@ -41,12 +41,15 @@ import app.polarbear.setup.components.SlidingSegmentedControl
 
 internal val UtilitySettingsWidth = 440.dp
 
+/**
+ * The key held for F1–F12 on the number row (function_keys.rs): a modifier
+ * Android reports as held on every key event. Caps Lock and Search can't be
+ * one (see function_keys.rs); an earlier choice of either reads as Off.
+ */
 internal enum class FunctionKeyModifier(val label: String, val evdevCode: Int) {
     Off("Off", 0),
     RightAlt("Right Alt", 100),
     LeftAlt("Left Alt", 56),
-    CapsLock("Caps", 58),
-    Search("Search", 125),
 }
 
 @Composable
@@ -91,9 +94,14 @@ internal fun PortalSettingsContent(
                 onChange = host::setPortalKeyboardEnabled,
             )
             SettingsDivider(palette)
+            val modifier = host.functionKeyModifier
             SettingsRowText(
                 title = "Physical function keys",
-                subtitle = "Hold with 1–0, minus or equals for F1–F12. The key does nothing else while chosen.",
+                subtitle = if (modifier == FunctionKeyModifier.Off) {
+                    "Hold an Alt key with 1–0, minus or equals for F1–F12."
+                } else {
+                    "Hold ${modifier.label} with 1–0, minus or equals for F1–F12. A strip shows the F keys while you hold it."
+                },
                 palette = palette,
                 modifier = Modifier.padding(top = 10.dp, bottom = 8.dp),
             )

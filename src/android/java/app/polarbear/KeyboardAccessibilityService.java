@@ -96,6 +96,8 @@ public class KeyboardAccessibilityService extends AccessibilityService {
     @Override
     protected boolean onKeyEvent(KeyEvent event) {
         if (DisplaySetup.blocksInput()) return super.onKeyEvent(event);
+        // Volume, brightness and the like stay Android's on every route.
+        if (HardwareKeys.staysWithAndroid(event.getKeyCode())) return super.onKeyEvent(event);
         // A desktop on another display holding the mouse through this service
         // also holds the keyboard; nothing else is focused for it.
         if (TabletGrab.isRouted()) return TabletGrab.routeKey(event) || super.onKeyEvent(event);
@@ -114,6 +116,7 @@ public class KeyboardAccessibilityService extends AccessibilityService {
                 event.getAction(),
                 event.getKeyCode(),
                 event.getScanCode(),
+                event.getMetaState(),
                 event.getEventTime())
             || super.onKeyEvent(event);
     }
@@ -145,6 +148,7 @@ public class KeyboardAccessibilityService extends AccessibilityService {
         int action,
         int keyCode,
         int scanCode,
+        int metaState,
         long eventTime
     );
 }

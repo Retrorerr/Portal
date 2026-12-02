@@ -269,7 +269,7 @@ class DesktopControlActivity : ComponentActivity() {
         @JvmStatic external fun nativeControlWheel(horizontal: Float, vertical: Float, timeNs: Long)
         @JvmStatic external fun nativeControlFingerScroll(horizontal: Float, vertical: Float, finished: Boolean, timeNs: Long)
         @JvmStatic external fun nativeControlPinch(phase: Int, scale: Float, timeNs: Long)
-        @JvmStatic external fun nativeControlKey(code: Int, scan: Int, pressed: Boolean)
+        @JvmStatic external fun nativeControlKey(code: Int, scan: Int, metaState: Int, pressed: Boolean)
     }
 }
 

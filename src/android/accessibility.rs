@@ -81,6 +81,14 @@ const ACTION_UP: jint = 1;
 const KEYCODE_VOLUME_UP: jint = 24;
 const KEYCODE_VOLUME_DOWN: jint = 25;
 const KEYCODE_POWER: jint = 26;
+const KEYCODE_VOLUME_MUTE: jint = 164;
+const KEYCODE_BRIGHTNESS_DOWN: jint = 220;
+const KEYCODE_BRIGHTNESS_UP: jint = 221;
+const KEYCODE_SLEEP: jint = 223;
+const KEYCODE_WAKEUP: jint = 224;
+const KEYCODE_KEYBOARD_BACKLIGHT_DOWN: jint = 305;
+const KEYCODE_KEYBOARD_BACKLIGHT_UP: jint = 306;
+const KEYCODE_KEYBOARD_BACKLIGHT_TOGGLE: jint = 307;
 const KEYCODE_BACK: jint = 4;
 const EVDEV_KEY_ESC: u32 = 1;
 
@@ -110,7 +118,7 @@ pub fn set_runtime_active(active: bool) {
     if !active {
         bridge.pending_events.clear();
         bridge.held_keys.clear();
-        bridge.function_keys = FunctionKeys::default();
+        let _ = bridge.function_keys.release();
         bridge.virtual_keys.clear();
         bridge.anland_keys = None;
     }
@@ -186,7 +194,10 @@ pub fn release_service_keys() {
     let mut bridge = bridge().lock().expect("accessibility bridge");
     let held: Vec<_> = bridge.held_keys.drain().collect();
     for (_, raw) in held {
-        if let Some(scancode) = bridge.function_keys.translate(raw, ElementState::Released) {
+        if let Some(scancode) = bridge
+            .function_keys
+            .translate(raw, ElementState::Released, 0)
+        {
             if let Some(sink) = bridge.anland_keys.as_ref() {
                 sink.send_key(scancode, false);
             } else {
@@ -258,14 +269,33 @@ fn set_service_connected(connected: bool) {
     log::info!("Accessibility keyboard service connected={connected}");
 }
 
+/// Keys that control the device rather than the desktop stay with Android on
+/// every route (`HardwareKeys.kt` filters them before this): Portal's sound
+/// plays through Android's volume, and the guest has no screen backlight.
 fn should_ignore_keycode(key_code: jint) -> bool {
     matches!(
         key_code,
-        KEYCODE_VOLUME_UP | KEYCODE_VOLUME_DOWN | KEYCODE_POWER
+        KEYCODE_VOLUME_UP
+            | KEYCODE_VOLUME_DOWN
+            | KEYCODE_POWER
+            | KEYCODE_VOLUME_MUTE
+            | KEYCODE_BRIGHTNESS_DOWN
+            | KEYCODE_BRIGHTNESS_UP
+            | KEYCODE_SLEEP
+            | KEYCODE_WAKEUP
+            | KEYCODE_KEYBOARD_BACKLIGHT_DOWN
+            | KEYCODE_KEYBOARD_BACKLIGHT_UP
+            | KEYCODE_KEYBOARD_BACKLIGHT_TOGGLE
     )
 }
 
-fn enqueue_key_event(action: jint, key_code: jint, scan_code: jint, event_time_ms: jlong) -> bool {
+fn enqueue_key_event(
+    action: jint,
+    key_code: jint,
+    scan_code: jint,
+    meta_state: u32,
+    event_time_ms: jlong,
+) -> bool {
     if should_ignore_keycode(key_code) || crate::android::utils::compose_overlay::input_is_blocked()
     {
         return false;
@@ -327,7 +357,7 @@ fn enqueue_key_event(action: jint, key_code: jint, scan_code: jint, event_time_m
     } else {
         scancode
     };
-    let Some(scancode) = bridge.function_keys.translate(scancode, state) else {
+    let Some(scancode) = bridge.function_keys.translate(scancode, state, meta_state) else {
         return true;
     };
 
@@ -371,9 +401,16 @@ pub extern "system" fn Java_app_polarbear_KeyboardAccessibilityService_nativeOnK
     action: jint,
     key_code: jint,
     scan_code: jint,
+    meta_state: jint,
     event_time_ms: jlong,
 ) -> jboolean {
-    if enqueue_key_event(action, key_code, scan_code, event_time_ms) {
+    if enqueue_key_event(
+        action,
+        key_code,
+        scan_code,
+        meta_state as u32,
+        event_time_ms,
+    ) {
         JNI_TRUE
     } else {
         JNI_FALSE

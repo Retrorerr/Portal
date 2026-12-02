@@ -149,6 +149,7 @@ open class PortalActivity : GameActivity() {
             it.evdevCode == savedModifier
         } ?: FunctionKeyModifier.Off
         nativeSetFunctionKeyModifier(functionKeyModifier.evdevCode)
+        FunctionKeyStrip.attach(this)
         lowLatencyAudio = runCatching { audioOutputFile().readText().trim() == "low-latency" }.getOrDefault(false)
         screenInhibition.start()
         AndroidBattery.start(this)
@@ -169,9 +170,11 @@ open class PortalActivity : GameActivity() {
     }
 
     // Controller keys and sticks go to the guest's evdev pads before the view tree.
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+    // Volume, brightness and the like return unhandled, so Android's own
+    // handling (the window's volume keys, the system's brightness) takes them.
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean = !HardwareKeys.staysWithAndroid(event.keyCode) && (
         DisplaySetup.dispatchKey(event) || SessionControls.onShortcut(event) || SessionControls.onBackKey(event) || TouchControls.dispatchUtilityKey(event) || dispatchMouseSideButton(event) || TouchControls.onBackKey(event) || GamepadBridge.dispatchKey(event) ||
-            super.dispatchKeyEvent(event)
+            super.dispatchKeyEvent(event))
 
     /**
      * Android sends a mouse's side buttons as Back/Forward keys rather than
@@ -353,7 +356,10 @@ open class PortalActivity : GameActivity() {
             // if the guest still holds its pointer lock.
             if (DisplaySetup.blocksInput()) overlayInputChanged() else applyPointerCapture()
             SessionControls.focused()
-        } else TouchControls.cancelInput()
+        } else {
+            TouchControls.cancelInput()
+            FunctionKeyStrip.hide()
+        }
     }
 
     /**
@@ -395,6 +401,9 @@ open class PortalActivity : GameActivity() {
     private val capturedPointer = CapturedDesktopPointer(::nativeCapturedMotion, ::nativeCapturedButton, ::nativeCapturedWheel)
 
     internal fun moveLockedDesktopPointer(dx: Float, dy: Float) = nativeCapturedMotion(dx, dy)
+
+    /** Where the function-key strip shows: on the monitor while the desktop is presented there. */
+    internal fun keyStripHost(): ViewGroup = presentation?.window?.decorView as? ViewGroup ?: overlayHost()
 
     /** The view the desktop is drawn in: on a presented monitor, or this activity's own. */
     internal fun desktopSurface(): SurfaceView? = presentation?.desktopView ?: mSurfaceView

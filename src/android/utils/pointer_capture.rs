@@ -310,6 +310,7 @@ pub extern "system" fn Java_app_polarbear_DesktopControlActivity_nativeControlKe
     _class: JClass,
     keycode: jint,
     scan_code: jint,
+    meta_state: jint,
     pressed: jboolean,
 ) {
     let scancode = android_keycode_to_scancode(keycode.max(0) as u32)
@@ -320,9 +321,12 @@ pub extern "system" fn Java_app_polarbear_DesktopControlActivity_nativeControlKe
     } else {
         ElementState::Released
     };
-    if let Some(scancode) =
-        scancode.and_then(|code| CAPTURED_FUNCTION_KEYS.lock().ok()?.translate(code, state))
-    {
+    if let Some(scancode) = scancode.and_then(|code| {
+        CAPTURED_FUNCTION_KEYS
+            .lock()
+            .ok()?
+            .translate(code, state, meta_state as u32)
+    }) {
         queue(AppUserEvent::DesktopKey { scancode, down });
     }
 }

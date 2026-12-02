@@ -263,7 +263,9 @@ On Snapdragon (Adreno) devices, Linux apps decode video in hardware through Andr
 
 Android may intercept desktop shortcuts before they reach Linux. If keys such as `Ctrl+C`, `Ctrl+V`, or `Alt+Tab` do not arrive in Plasma, enable Portal under **Android Settings → Accessibility → Downloaded apps**. The service forwards physical key events and does not inspect window content.
 
-For a physical keyboard without function keys, open Portal's **Settings → Physical function keys** and choose a key: **Right Alt**, **Left Alt**, **Caps** (Caps Lock) or **Search**. Hold it with `1` through `0`, `-` or `=` to send F1 through F12; Shift, Ctrl and the other Alt key combine as usual, so Shift+F5 or Alt+F4 work. The chosen key does nothing else while it is selected, so pick one you can spare. Android may keep the Search key for itself unless Portal's accessibility service is on.
+For a physical keyboard without function keys, open Portal's **Settings → Physical function keys** and choose **Right Alt** or **Left Alt**. Hold it with `1` through `0`, `-` or `=` to send F1 through F12; Shift, Ctrl and the other Alt key combine as usual, so Shift+F5 or Alt+F4 work. While you hold the key, a strip at the bottom of the desktop shows F1–F12 over the number row and lights the F key the desktop gets; it disappears when you let go. The chosen key does nothing else while it is selected, so pick the one you can spare. This works with or without Portal's accessibility service. Search can't be used: Android takes every Search+key combination for its own shortcuts before Portal sees it.
+
+Keys that control the tablet itself (volume, mute, screen and keyboard brightness, power) always stay with Android, whether or not Portal's accessibility service is on.
 
 When no external keyboard, mouse, or touchpad is connected, Portal can present Plasma in tablet mode and allow Android's software keyboard. Attaching desktop input switches the session back to desktop behaviour.
 

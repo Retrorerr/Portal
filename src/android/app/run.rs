@@ -1521,7 +1521,13 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
             let keyboard_scancode = match &event {
                 WindowEvent::KeyboardInput { event, .. } if !event.repeat => {
                     crate::android::backend::wayland::keymap::key_event_to_scancode(event)
-                        .and_then(|code| backend.function_keys.translate(code, event.state))
+                        .and_then(|code| {
+                            backend.function_keys.translate(
+                                code,
+                                event.state,
+                                event.android_meta_state(),
+                            )
+                        })
                 }
                 _ => None,
             };

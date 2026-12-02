@@ -538,10 +538,7 @@ internal class DesktopControlView(
 
     /** Sends a key to the desktop; false leaves it to Android (power and volume). */
     private fun grabKey(event: KeyEvent): Boolean {
-        when (event.keyCode) {
-            KeyEvent.KEYCODE_POWER, KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN,
-            KeyEvent.KEYCODE_VOLUME_MUTE -> return false
-        }
+        if (HardwareKeys.staysWithAndroid(event.keyCode)) return false
         val down = when (event.action) {
             KeyEvent.ACTION_DOWN -> true
             KeyEvent.ACTION_UP -> false
@@ -555,7 +552,7 @@ internal class DesktopControlView(
         if (down) {
             // Plasma repeats held keys itself.
             if (event.repeatCount > 0 || !heldKeys.add(key)) return true
-            DesktopControlActivity.nativeControlKey(key.first, key.second, true)
+            DesktopControlActivity.nativeControlKey(key.first, key.second, event.metaState, true)
             // A bare Ctrl+Alt tap releases control; Ctrl+Alt+T and the like
             // still reach Plasma because their third key disarms it.
             releaseChord = heldKeys.all { isCtrl(it.first) || isAlt(it.first) } &&
@@ -565,7 +562,7 @@ internal class DesktopControlView(
                 handBack("Ctrl+Alt")
                 return true
             }
-            if (heldKeys.remove(key)) DesktopControlActivity.nativeControlKey(key.first, key.second, false)
+            if (heldKeys.remove(key)) DesktopControlActivity.nativeControlKey(key.first, key.second, event.metaState, false)
             if (heldKeys.isEmpty()) releaseChord = false
         }
         return true
@@ -695,7 +692,7 @@ internal class DesktopControlView(
             routedPointer?.reset()
         }
         pointer.reset()
-        for ((code, scan) in heldKeys) DesktopControlActivity.nativeControlKey(code, scan, false)
+        for ((code, scan) in heldKeys) DesktopControlActivity.nativeControlKey(code, scan, 0, false)
         for (code in heldButtons) DesktopControlActivity.nativeControlButton(code, false, 0L)
         heldKeys.clear()
         heldButtons.clear()
