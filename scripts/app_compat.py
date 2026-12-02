@@ -44,6 +44,15 @@ PROBE_PACKAGES = ['python3-dbus', 'python3-websocket', 'python3-pyqt5', 'python3
                   'mesa-utils', 'vulkan-tools', 'python3-uno', 'time',
                   'python3-pyside6.qtwidgets', 'python3-pyside6.qtquick',
                   'libgtk2.0-0t64', 'libsdl2-2.0-0', 'default-jre', 'x11-utils', 'gcc', 'libc6-dev', 'libvulkan-dev', 'ffmpeg']
+# The same probe dependencies in an Arch Linux ARM workspace.
+ARCH_PROBE_PACKAGES = ['python-dbus', 'python-websocket-client', 'python-pyqt5', 'qt5-declarative', 'python-pyqt6',
+                       'qt6-declarative', 'python-gobject', 'gtk3', 'gtk4', 'tk', 'python-wxpython',
+                       'mesa-utils', 'vulkan-tools', 'libreoffice-fresh', 'time', 'pyside6',
+                       'gtk2', 'sdl2-compat', 'jre-openjdk', 'xorg-xdpyinfo', 'xorg-xprop', 'xorg-xwininfo',
+                       'xorg-xev', 'gcc', 'vulkan-headers', 'ffmpeg']
+ARCH_GUEST = "grep -qsE '^ID=\"?(arch|archarm)\"?$' /usr/lib/os-release /etc/os-release"
+DEBIAN_INVENTORY = "dpkg-query -W -f '${Package} ${Version} ${Architecture} ${db:Status-Status}\\n' | grep -E '^(libqt[56]|qtwayland|qt[56]-|libgtk|libreoffice|flatpak |box64 |wine|openjdk|chromium|ffmpeg |libavcodec|libva|mesa-|vulkan-|libegl|libgl|libsdl|libpyside|python3-(pyqt|pyside|gi|tk|wx))'"
+ARCH_INVENTORY = "pacman -Q | grep -E '^(qt[56]-|gtk[234]? |libreoffice|flatpak |box64 |wine|jre|jdk|chromium|ffmpeg |libva|mesa|vulkan-|libglvnd|sdl|pyside|python-(pyqt|gobject|wxpython)|tk |kwin |xorg-xwayland )'"
 
 
 def desktop_visibility(raw):
@@ -329,7 +338,7 @@ def main():
     parser.add_argument('--seconds', type=float, default=4)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--library-path', help='Optional isolated source-fix comparison; never changes the session')
-    parser.add_argument('--install-probes', action='store_true', help='Install optional Debian GUI test dependencies')
+    parser.add_argument('--install-probes', action='store_true', help='Install optional GUI test dependencies (apt on Debian, pacman on Arch)')
     parser.add_argument('--fixtures', type=Path, help='Directory from build_compat_fixtures.py; verifies its SHA256 manifest')
     parser.add_argument('--launcher', type=Path, help='Stage a candidate portable launcher instead of testing installed portal-run')
     parser.add_argument('--electron-runtime', default='electron', help='Independently installed Electron runtime for an owned rendering/input fixture')
@@ -377,9 +386,11 @@ def run_suite(args, session, selected, overrides):
         (args.output / 'desktop-before.png').write_bytes(screenshot.stdout)
         if args.record or args.suite in ('visual', 'replay'):
             crop = recording_geometry(screenshot.stdout, visibility['surface_bounds'])
-    inventory = session.run("dpkg-query -W -f '${Package} ${Version} ${Architecture} ${db:Status-Status}\\n' | grep -E '^(libqt[56]|qtwayland|qt[56]-|libgtk|libreoffice|flatpak |box64 |wine|openjdk|chromium|ffmpeg |libavcodec|libva|mesa-|vulkan-|libegl|libgl|libsdl|libpyside|python3-(pyqt|pyside|gi|tk|wx))'; printf '\\n--- graphics/session ---\\n'; kscreen-doctor -o; printf '\\n--- installed Flatpaks ---\\n'; flatpak list --columns=application,arch,branch,runtime", capture_output=True, text=True)
+    arch = session.run(ARCH_GUEST, capture_output=True).returncode == 0
+    inventory = session.run((ARCH_INVENTORY if arch else DEBIAN_INVENTORY) + "; printf '\\n--- graphics/session ---\\n'; kscreen-doctor -o; printf '\\n--- installed Flatpaks ---\\n'; flatpak list --columns=application,arch,branch,runtime", capture_output=True, text=True)
     (args.output / 'inventory.txt').write_text(inventory.stdout + inventory.stderr, encoding='utf-8')
     report = dict(version=2, serial=session.serial, package=PACKAGE, apk_sha256=installed_apk(session), engine=session.record['engine'],
+                  distro='arch-arm' if arch else 'debian-13',
                   rootfs=session.record['rootfs'], user=session.environment['USER'],
                   session={k: v for k, v in session.environment.items() if k.startswith(('QT_', 'GTK_', 'GDK_', 'QSG_', 'LIBVA_', 'TERMUX_VA_', 'MESA_', 'GALLIUM_', 'VK_', 'EGL_', 'LIBGL_', 'SDL_', 'BOX64_', 'FEX_', 'FD_', 'TURNIP_', 'FLATPAK_'))
                            or k in ('DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS')},
@@ -403,9 +414,14 @@ def run_suite(args, session, selected, overrides):
     if args.suite == 'inventory':
         return 0
     if args.install_probes:
-        result = session.run('apt-get update && apt-get install -y --no-remove --no-install-recommends ' + ' '.join(PROBE_PACKAGES),
-                             root=True, timeout=1800, capture_output=True, text=True,
-                             environment={'DEBIAN_FRONTEND': 'noninteractive'})
+        if arch:
+            # A full upgrade with the install, never a partial one.
+            result = session.run('pacman -Syu --noconfirm --needed ' + ' '.join(ARCH_PROBE_PACKAGES),
+                                 root=True, timeout=1800, capture_output=True, text=True)
+        else:
+            result = session.run('apt-get update && apt-get install -y --no-remove --no-install-recommends ' + ' '.join(PROBE_PACKAGES),
+                                 root=True, timeout=1800, capture_output=True, text=True,
+                                 environment={'DEBIAN_FRONTEND': 'noninteractive'})
         (args.output / 'install.log').write_text(result.stdout + result.stderr)
         if result.returncode:
             raise RuntimeError('Probe dependencies could not be installed; see install.log')
