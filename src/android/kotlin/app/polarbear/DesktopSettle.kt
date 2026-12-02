@@ -13,8 +13,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.PixelCopy
-import android.view.View
-import app.polarbear.setup.components.findDesktopSurface
+import android.view.SurfaceView
 
 internal object DesktopSettle {
     private const val TAG = "PortalDesktopSettle"
@@ -35,15 +34,14 @@ internal object DesktopSettle {
     private var watching = false
 
     /**
-     * Run [settled] once the desktop under [root] has settled, including a
+     * Run [settled] once the desktop on [surface] has settled, including a
      * panel on each of [panelEdges] ("top", "bottom", "left", "right"). A
      * watch already running is kept, and [cancel] drops it. Main thread.
      */
-    fun watch(root: View?, panelEdges: Set<String>, settled: () -> Unit) {
+    fun watch(surface: SurfaceView?, panelEdges: Set<String>, settled: () -> Unit) {
         if (watching) return
         watching = true
         val mine = ++generation
-        val surface = root?.let(::findDesktopSurface)
         val started = SystemClock.uptimeMillis()
         val sample = Bitmap.createBitmap(SAMPLE_W, SAMPLE_H, Bitmap.Config.ARGB_8888)
         val pixels = IntArray(SAMPLE_W * SAMPLE_H)

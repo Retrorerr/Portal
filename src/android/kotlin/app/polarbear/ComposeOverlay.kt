@@ -365,7 +365,9 @@ object ComposeOverlay {
                 } catch (_: UnsatisfiedLinkError) {
                     emptySet()
                 }
-                DesktopSettle.watch(composeView?.rootView, panels) {
+                // The surface the desktop draws on: the monitor's while it is
+                // presented there, not this screen's empty one.
+                DesktopSettle.watch((composeView?.context as? PortalActivity)?.desktopSurface(), panels) {
                     if (!desktopReadyLatched.get()) return@watch
                     desktopSettled = true
                     desktopReadyState.value = true

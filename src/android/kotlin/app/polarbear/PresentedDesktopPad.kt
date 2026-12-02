@@ -256,11 +256,13 @@ internal class PresentedDesktopPad(
                 }
                 // Once the pad has arrived, a connected mouse or touchpad goes to the
                 // desktop as if Use mouse had been tapped, and again whenever Portal
-                // comes back in front, until it is handed back here.
+                // comes back in front or the desktop takes input again (a Portal
+                // screen covered it), until it is handed back here.
                 LaunchedEffect(Unit) {
                     snapshotFlow {
                         val take = mouseWanted && pointerConnected && focused && rise.value > 0f && !leaving &&
                             !SessionControls.utilityOpen.value && !DisplaySetup.isShowing() &&
+                            SessionControls.desktopTakesInput.value &&
                             !grab.grabbed && !grab.asksAboutTouch
                         // The accessibility service connecting (just switched on in the
                         // monitor setup) is another chance, after a pointer-capture try failed.

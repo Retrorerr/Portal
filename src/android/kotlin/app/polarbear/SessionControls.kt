@@ -100,6 +100,17 @@ object SessionControls {
     internal fun blocksDesktopInput(): Boolean =
         DisplaySetup.blocksInput() || ComposeOverlay.isShowing() || utilityVisible
 
+    /**
+     * UI thread, for Compose: the desktop is ready and nothing of Portal's
+     * covers it, so it can take a mouse. The touchpad page hands a connected
+     * mouse back when this turns true, however long a Portal screen (a
+     * workspace switch, an update) kept it away.
+     */
+    internal val desktopTakesInput = mutableStateOf(false)
+    private fun refreshDesktopTakesInput() {
+        desktopTakesInput.value = ComposeOverlay.desktopIsReady() && !blocksDesktopInput()
+    }
+
     /** [isUtilityVisible] for Compose: the phone's touchpad page steps aside while a capsule page is open. */
     internal val utilityOpen = mutableStateOf(false)
     /**
@@ -133,8 +144,10 @@ object SessionControls {
     internal fun displaySetupChanged() {
         backCallback?.isEnabled = DisplaySetup.isShowing() || utilityVisible || ComposeOverlay.controlsVisible()
         activity.get()?.overlayInputChanged()
+        refreshDesktopTakesInput()
     }
     fun desktopReadyChanged(ready: Boolean) {
+        refreshDesktopTakesInput()
         if (ready) activity.get()?.let(::finishPendingFiles)
     }
     fun focused() { activity.get()?.let(::finishPendingFiles) }
