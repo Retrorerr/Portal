@@ -11,7 +11,7 @@
 //! Requests come from the Anland event thread, so the JNI call runs on a
 //! dedicated worker, like `display_mode_request`.
 
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::{mpsc, LazyLock, Mutex, OnceLock};
 
 use jni::objects::{JClass, JObject, JValue};
 use jni::sys::{_jobject, jboolean, jfloat, jint, jlong};
@@ -24,6 +24,7 @@ use winit::platform::android::activity::AndroidApp;
 
 use crate::android::accessibility::{event_loop_proxy, AppUserEvent};
 use crate::android::anland::AnlandPointerSink;
+use crate::android::function_keys::FunctionKeys;
 use crate::core::android_input::android_keycode_to_scancode;
 
 fn app_slot() -> &'static Mutex<Option<AndroidApp>> {
@@ -40,6 +41,7 @@ fn sink_slot() -> &'static Mutex<Option<AnlandPointerSink>> {
 /// scale, so scaling them up first gives games one logical px per count, as
 /// on a desktop. Read when capture starts.
 static GAIN: Mutex<f32> = Mutex::new(1.0);
+static CAPTURED_FUNCTION_KEYS: LazyLock<Mutex<FunctionKeys>> = LazyLock::new(Default::default);
 
 fn worker() -> Option<&'static Mutex<mpsc::Sender<bool>>> {
     static WORKER: OnceLock<Option<Mutex<mpsc::Sender<bool>>>> = OnceLock::new();
@@ -312,10 +314,15 @@ pub extern "system" fn Java_app_polarbear_DesktopControlActivity_nativeControlKe
 ) {
     let scancode = android_keycode_to_scancode(keycode.max(0) as u32)
         .or_else(|| (1..=0x2ff).contains(&scan_code).then_some(scan_code as u32));
-    if let Some(scancode) = scancode {
-        queue(AppUserEvent::DesktopKey {
-            scancode,
-            down: pressed != 0,
-        });
+    let down = pressed != 0;
+    let state = if down {
+        ElementState::Pressed
+    } else {
+        ElementState::Released
+    };
+    if let Some(scancode) =
+        scancode.and_then(|code| CAPTURED_FUNCTION_KEYS.lock().ok()?.translate(code, state))
+    {
+        queue(AppUserEvent::DesktopKey { scancode, down });
     }
 }

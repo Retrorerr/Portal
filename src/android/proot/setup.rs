@@ -6208,6 +6208,7 @@ fn build_wayland_backend(android_app: AndroidApp) -> anyhow::Result<PolarBearBac
         ),
         physical_refresh_millihz: active_refresh_millihz(&android_app),
         pressed_keys: std::collections::HashSet::new(),
+        function_keys: Default::default(),
         button_tracker: crate::core::pointer_buttons::PointerButtonTracker::new(),
         suppressed_touch_ids: std::collections::HashSet::new(),
         last_plasma_poll_ms: None,

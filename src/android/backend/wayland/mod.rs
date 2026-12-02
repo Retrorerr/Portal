@@ -113,6 +113,7 @@ pub struct WaylandBackend {
     pub frame_rate_requested: bool,
     /// Currently pressed evdev physical scancodes.
     pub pressed_keys: HashSet<u32>,
+    pub function_keys: crate::android::function_keys::FunctionKeys,
     /// Guest-side mouse button policy: presses in letterbox borders are
     /// suppressed, releases for forwarded presses always land (no stuck
     /// buttons across resizes/drags).
@@ -256,6 +257,12 @@ impl WaylandBackend {
 
     /// Let an Android overlay take input without disturbing presentation.
     pub fn release_guest_input(&mut self) {
+        let anland_keys = self.anland.as_ref().map(|session| session.key_sink());
+        for code in self.function_keys.release() {
+            if let Some(keys) = &anland_keys {
+                keys.send_key(code, false);
+            }
+        }
         if self.native_touch_active {
             let touch = self.compositor.touch.clone();
             touch.cancel(&mut self.compositor.state);

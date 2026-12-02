@@ -90,7 +90,9 @@ pub fn android_keycode_to_scancode(key_code: u32) -> Option<u32> {
         122 => 102,                 // MOVE_HOME
         123 => 107,                 // MOVE_END
         124 => 110,                 // INSERT
-        131..=142 => key_code - 72, // F1..F12 -> 59..70
+        131..=140 => key_code - 72, // F1..F10 -> 59..68
+        141 => 87,                  // F11
+        142 => 88,                  // F12
         _ => return None,
     };
     Some(scan_code)
@@ -214,6 +216,8 @@ mod tests {
         assert_eq!(android_keycode_to_scancode(29), Some(30));
         assert_eq!(android_keycode_to_scancode(67), Some(14));
         assert_eq!(android_keycode_to_scancode(131), Some(59));
+        assert_eq!(android_keycode_to_scancode(141), Some(87));
+        assert_eq!(android_keycode_to_scancode(142), Some(88));
         assert_eq!(android_keycode_to_scancode(999), None);
     }
 

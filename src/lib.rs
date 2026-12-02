@@ -8,6 +8,7 @@ pub mod core {
     pub mod config;
     pub mod coordinate_transform;
     pub mod drm_nodes;
+    pub mod function_keys;
     pub mod guest_browser;
     pub mod guest_compat;
     pub mod guest_procfs;
@@ -49,6 +50,7 @@ pub mod android {
     pub mod clipboard_broker;
     pub mod diagnostics;
     pub mod file_transfer;
+    pub mod function_keys;
     pub mod gamepad;
     pub mod guest_procfs;
     pub mod ime;

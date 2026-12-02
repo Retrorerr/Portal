@@ -483,6 +483,7 @@ fn forward_anland_input(
     backend: &crate::android::backend::wayland::WaylandBackend,
     event: &WindowEvent,
     time_ns: i64,
+    keyboard_scancode: Option<u32>,
 ) {
     use crate::android::anland::protocol::InputEvent as AnlandInput;
     let Some(session) = backend.anland.as_ref() else {
@@ -633,25 +634,9 @@ fn forward_anland_input(
             }
         }
         WindowEvent::KeyboardInput { event, .. } => {
-            if event.state == ElementState::Pressed && event.repeat {
-                // Wayland clients repeat held keys themselves (KWin's
-                // repeat_info), so Android's repeats would be extra presses.
-                // The Smithay path drops them the same way.
-                return;
+            if let Some(scancode) = keyboard_scancode {
+                anland_key(session, scancode, event.state == ElementState::Pressed);
             }
-            let Some(scancode) =
-                crate::android::backend::wayland::keymap::key_event_to_scancode(event)
-            else {
-                return;
-            };
-            let action = match event.state {
-                ElementState::Pressed => crate::android::anland::protocol::INPUT_ACTION_DOWN,
-                ElementState::Released => crate::android::anland::protocol::INPUT_ACTION_UP,
-            };
-            // Keystrokes stay out of info logs: debug builds persist those to
-            // the exportable diagnostics host.log.
-            log::trace!("anland.input key action={action} scancode={scancode}");
-            session.send_input(&AnlandInput::key(action, scancode as i32));
         }
         _ => {}
     }
@@ -1349,13 +1334,13 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
             let event = pointer.window_event();
             if let Some(session) = backend.anland.as_ref() {
                 if session.surface_active() {
-                    forward_anland_input(backend, &event, time_ns);
+                    forward_anland_input(backend, &event, time_ns, None);
                     session.flush_input();
                 } else {
                     note_projected_drop("no live desktop surface");
                 }
             } else if backend.graphic_renderer.is_some() {
-                let event = centralize(event, backend);
+                let event = centralize(event, backend, None);
                 handle(event, backend, event_loop);
             }
             return;
@@ -1531,6 +1516,15 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
                 return;
             }
 
+            // Resolve each physical key once for both renderer paths. Wayland clients
+            // repeat held keys, so drop Android's repeated presses here.
+            let keyboard_scancode = match &event {
+                WindowEvent::KeyboardInput { event, .. } if !event.repeat => {
+                    crate::android::backend::wayland::keymap::key_event_to_scancode(event)
+                        .and_then(|code| backend.function_keys.translate(code, event.state))
+                }
+                _ => None,
+            };
             // Project Anland: mirror raw input to the GPU producer. The
             // Smithay handlers below stay warm (state machines, gesture
             // tracking) but render nothing while their renderer is None.
@@ -1538,6 +1532,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
                 backend,
                 &event,
                 winit::platform::android::input_event_time_ns(),
+                keyboard_scancode,
             );
 
             match &event {
@@ -1599,7 +1594,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
             }
 
             // Map raw events to our own events
-            let event = centralize(event, backend);
+            let event = centralize(event, backend, keyboard_scancode);
 
             // Handle the centralized events
             handle(event, backend, event_loop);

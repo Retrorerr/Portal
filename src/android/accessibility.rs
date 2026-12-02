@@ -1,9 +1,10 @@
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Mutex, OnceLock},
 };
 
 use crate::android::anland::AnlandKeySink;
+use crate::android::function_keys::FunctionKeys;
 use crate::android::utils::pointer_capture::ProjectedPointer;
 use crate::core::android_input::android_keycode_to_scancode;
 use jni::{
@@ -62,7 +63,8 @@ struct AccessibilityBridgeState {
     window_unfocused: bool,
     /// Android key codes whose press went to the guest. Their release is
     /// still forwarded after focus moves, so no guest key is left held down.
-    held_keys: HashSet<jint>,
+    held_keys: HashMap<jint, u32>,
+    function_keys: FunctionKeys,
     virtual_keys: HashSet<u32>,
     /// GPU (Anland) sessions take keys straight from the service's binder
     /// thread; KWin is fed by the session, not by Smithay's keyboard.
@@ -108,6 +110,7 @@ pub fn set_runtime_active(active: bool) {
     if !active {
         bridge.pending_events.clear();
         bridge.held_keys.clear();
+        bridge.function_keys = FunctionKeys::default();
         bridge.virtual_keys.clear();
         bridge.anland_keys = None;
     }
@@ -182,8 +185,8 @@ pub extern "system" fn Java_app_polarbear_SessionControls_nativeDesktopKey(
 pub fn release_service_keys() {
     let mut bridge = bridge().lock().expect("accessibility bridge");
     let held: Vec<_> = bridge.held_keys.drain().collect();
-    for key in held {
-        if let Some(scancode) = android_keycode_to_scancode(key.max(0) as u32) {
+    for (_, raw) in held {
+        if let Some(scancode) = bridge.function_keys.translate(raw, ElementState::Released) {
             if let Some(sink) = bridge.anland_keys.as_ref() {
                 sink.send_key(scancode, false);
             } else {
@@ -242,6 +245,12 @@ pub fn drain_pending_events() -> Vec<AccessibilityKeyEvent> {
 }
 
 fn set_service_connected(connected: bool) {
+    if !connected {
+        release_service_keys();
+        if let Some(proxy) = event_loop_proxy() {
+            let _ = proxy.send_event(AppUserEvent::AccessibilityInputReady);
+        }
+    }
     let mut bridge = bridge()
         .lock()
         .expect("Failed to lock accessibility bridge");
@@ -300,18 +309,27 @@ fn enqueue_key_event(action: jint, key_code: jint, scan_code: jint, event_time_m
     if !bridge.runtime_active {
         return false;
     }
-    if state == ElementState::Pressed {
+    let scancode = if state == ElementState::Pressed {
         if bridge.window_unfocused {
             return false;
         }
-        if !bridge.held_keys.insert(key_code) {
+        if bridge.held_keys.contains_key(&key_code) {
             // Android auto-repeat. Wayland clients repeat held keys
             // themselves, so consume it without forwarding.
             return true;
         }
-    } else if !bridge.held_keys.remove(&key_code) && bridge.window_unfocused {
+        bridge.held_keys.insert(key_code, scancode);
+        scancode
+    } else if let Some(held) = bridge.held_keys.remove(&key_code) {
+        held
+    } else if bridge.window_unfocused {
         return false;
-    }
+    } else {
+        scancode
+    };
+    let Some(scancode) = bridge.function_keys.translate(scancode, state) else {
+        return true;
+    };
 
     if let Some(sink) = bridge.anland_keys.clone() {
         drop(bridge);

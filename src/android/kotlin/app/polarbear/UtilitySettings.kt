@@ -37,8 +37,17 @@ import app.polarbear.setup.PortalPalette
 import app.polarbear.setup.components.PortalGlyph
 import app.polarbear.setup.components.PortalIcon
 import app.polarbear.setup.components.PortalSwitch
+import app.polarbear.setup.components.SlidingSegmentedControl
 
 internal val UtilitySettingsWidth = 440.dp
+
+internal enum class FunctionKeyModifier(val label: String, val evdevCode: Int) {
+    Off("Off", 0),
+    RightAlt("Right Alt", 100),
+    LeftAlt("Left Alt", 56),
+    CapsLock("Caps", 58),
+    Search("Search", 125),
+}
 
 @Composable
 internal fun PortalSettingsContent(
@@ -80,6 +89,23 @@ internal fun PortalSettingsContent(
                 checked = host.usePortalKeyboard,
                 palette = palette,
                 onChange = host::setPortalKeyboardEnabled,
+            )
+            SettingsDivider(palette)
+            SettingsRowText(
+                title = "Physical function keys",
+                subtitle = "Hold with 1–0, minus or equals for F1–F12. The key does nothing else while chosen.",
+                palette = palette,
+                modifier = Modifier.padding(top = 10.dp, bottom = 8.dp),
+            )
+            SlidingSegmentedControl(
+                options = FunctionKeyModifier.entries,
+                selected = host.functionKeyModifier,
+                onSelect = host::selectFunctionKeyModifier,
+                label = { it.label },
+                palette = palette,
+                modifier = Modifier.padding(bottom = 10.dp),
+                height = 40.dp,
+                enabled = LocalUtilityContentActive.current,
             )
             SettingsDivider(palette)
             SettingsToggle(

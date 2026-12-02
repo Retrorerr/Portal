@@ -144,6 +144,11 @@ open class PortalActivity : GameActivity() {
         useAndroidScreenTimeout = preferences.getBoolean(PREF_USE_ANDROID_SCREEN_TIMEOUT, true)
         usePortalKeyboard = preferences.getBoolean(PREF_USE_PORTAL_KEYBOARD, false)
         SessionControls.replaceAndroidKeyboard = usePortalKeyboard
+        val savedModifier = preferences.getInt(PREF_FUNCTION_KEY_MODIFIER, 0)
+        functionKeyModifier = FunctionKeyModifier.entries.firstOrNull {
+            it.evdevCode == savedModifier
+        } ?: FunctionKeyModifier.Off
+        nativeSetFunctionKeyModifier(functionKeyModifier.evdevCode)
         lowLatencyAudio = runCatching { audioOutputFile().readText().trim() == "low-latency" }.getOrDefault(false)
         screenInhibition.start()
         applyScreenTimeout()
@@ -632,6 +637,15 @@ open class PortalActivity : GameActivity() {
         SessionControls.replaceAndroidKeyboard = enabled
     }
 
+    internal var functionKeyModifier by mutableStateOf(FunctionKeyModifier.Off)
+        private set
+
+    internal fun selectFunctionKeyModifier(modifier: FunctionKeyModifier) {
+        functionKeyModifier = modifier
+        getPreferences(MODE_PRIVATE).edit().putInt(PREF_FUNCTION_KEY_MODIFIER, modifier.evdevCode).apply()
+        nativeSetFunctionKeyModifier(modifier.evdevCode)
+    }
+
     // The native audio supervisor reads this file when it starts the output.
     private fun audioOutputFile() = File(filesDir, "audio-output")
 
@@ -989,6 +1003,7 @@ open class PortalActivity : GameActivity() {
         private const val PREF_HIDE_ANDROID_CURSOR = "hide_android_cursor"
         private const val PREF_USE_ANDROID_SCREEN_TIMEOUT = "use_android_screen_timeout"
         private const val PREF_USE_PORTAL_KEYBOARD = "use_portal_keyboard"
+        private const val PREF_FUNCTION_KEY_MODIFIER = "function_key_modifier"
         private const val EXTRA_DEBUG_DISPLAY = "portal_display"
         private const val EXTRA_DEBUG_DISPLAY_SLOW = "portal_display_slow"
         private const val EXTRA_DEBUG_DISPLAY_SETUP = "portal_display_setup"
@@ -1000,6 +1015,7 @@ open class PortalActivity : GameActivity() {
         private val processHostsActivity = AtomicBoolean(false)
 
         @JvmStatic private external fun nativeAudioOutputChanged()
+        @JvmStatic private external fun nativeSetFunctionKeyModifier(code: Int)
         @JvmStatic private external fun nativeCapturedMotion(dx: Float, dy: Float)
         // Also carries mouse side buttons, captured or not.
         @JvmStatic private external fun nativeCapturedButton(code: Int, pressed: Boolean)
