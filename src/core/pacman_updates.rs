@@ -235,6 +235,33 @@ pub fn installed_versions(root: &Path) -> std::io::Result<HashMap<String, String
     Ok(installed)
 }
 
+/// The package name of a local database entry (`name-pkgver-pkgrel`; a
+/// version and release never contain `-`).
+pub fn entry_package_name(entry: &str) -> Option<&str> {
+    let mut parts = entry.rsplitn(3, '-');
+    let (_release, _version, name) = (parts.next()?, parts.next()?, parts.next()?);
+    (!name.is_empty()).then_some(name)
+}
+
+/// Local database entries an interrupted transaction left half-written
+/// (no `desc`). pacman refuses every transaction while one exists, so they
+/// are dropped and their packages reinstalled over whatever files landed.
+pub fn broken_local_entries(root: &Path) -> Vec<(String, std::path::PathBuf)> {
+    let Ok(entries) = fs::read_dir(root.join(LOCAL_DB_REL)) else {
+        return Vec::new();
+    };
+    let mut broken: Vec<(String, std::path::PathBuf)> = entries
+        .flatten()
+        .filter(|entry| entry.path().is_dir() && !entry.path().join("desc").is_file())
+        .filter_map(|entry| {
+            let dir = entry.file_name().to_string_lossy().into_owned();
+            Some((entry_package_name(&dir)?.to_owned(), entry.path()))
+        })
+        .collect();
+    broken.sort();
+    broken
+}
+
 /// Turns pacman's line output during `-Syu --noconfirm --noprogressbar`
 /// into progress for one update step (0–95; the rest is verification).
 ///

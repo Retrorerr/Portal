@@ -483,7 +483,10 @@ fn ensure_loaded(coordinator: &mut Coordinator, fs_root: &Path) {
     sort_for_display(&mut updates);
     let host = still_relevant(read_host_cache(fs_root), installed.as_ref());
     let mut snapshot = UpdateSnapshot {
-        interrupted: has_system_packages() && fs_root.join(INTERRUPTED_REL).is_file(),
+        interrupted: has_system_packages()
+            && (fs_root.join(INTERRUPTED_REL).is_file()
+                || (crate::core::config::active_distro().supports_pacman_updates()
+                    && !pacman_updates::broken_local_entries(fs_root).is_empty())),
         updates,
         app: host.app,
         driver: host.driver,
@@ -658,14 +661,29 @@ fn check_arch(fs_root: &Path) -> anyhow::Result<()> {
     )
     .context("refreshing pacman's package lists failed")?;
     let installed = read_installed(fs_root)?;
-    let mut updates = match arch_plan(fs_root, true)? {
-        Ok(plan) => pending_from_plan(&plan, &installed),
-        Err(held) => {
-            // Offer nothing: the run would stop at the same point. Updates
-            // show again once `[portal]` publishes the rebuild.
-            log::info!("updates: Arch upgrade held: {held}");
-            diagnostics::host_event("updates-held", &held);
-            Vec::new()
+    let broken = pacman_updates::broken_local_entries(fs_root);
+    let mut updates = if !broken.is_empty() {
+        // pacman cannot plan anything until these are repaired, which the
+        // offered "Finish the last update" does.
+        log::warn!(
+            "updates: half-installed Arch packages need repair: {}",
+            broken
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        Vec::new()
+    } else {
+        match arch_plan(fs_root, true)? {
+            Ok(plan) => pending_from_plan(&plan, &installed),
+            Err(held) => {
+                // Offer nothing: the run would stop at the same point. Updates
+                // show again once `[portal]` publishes the rebuild.
+                log::info!("updates: Arch upgrade held: {held}");
+                diagnostics::host_event("updates-held", &held);
+                Vec::new()
+            }
         }
     };
     if root() != fs_root || workspace_switch::in_progress() {
@@ -1514,7 +1532,24 @@ fn run_arch(step: &Arc<Step>, fs_root: &Path) -> anyhow::Result<()> {
     // Plasma is stopped, so no pacman of the user's can still be running.
     clear_stale_pacman_lock(fs_root)?;
     let baseline = unresolved_libraries(fs_root)?;
-    let resume = interrupted_targets(fs_root);
+    let mut resume = interrupted_targets(fs_root);
+    // Half-written database entries stop every transaction. Record their
+    // packages first, then drop the entries; the upgrade reinstalls them.
+    let broken = pacman_updates::broken_local_entries(fs_root);
+    if !broken.is_empty() {
+        resume.extend(broken.iter().map(|(name, _)| name.clone()));
+        resume.sort_unstable();
+        resume.dedup();
+        write_atomic(
+            &fs_root.join(INTERRUPTED_REL),
+            (resume.join("\n") + "\n").as_bytes(),
+        )?;
+        for (name, entry) in &broken {
+            log::warn!("updates: repairing half-installed {name}");
+            fs::remove_dir_all(entry)
+                .with_context(|| format!("could not remove {}", entry.display()))?;
+        }
+    }
     step.report(2, "Refreshing package lists…".to_owned());
     guest(
         fs_root,
@@ -1583,9 +1618,11 @@ fn run_arch(step: &Arc<Step>, fs_root: &Path) -> anyhow::Result<()> {
     let upgrade = if resume.is_empty() {
         "-Su".to_owned()
     } else {
-        // Finish the interrupted run: its packages may be half-unpacked or
-        // missing from the database, which a plain upgrade cannot repair.
-        format!("-Su --needed --overwrite '*' {}", resume.join(" "))
+        // Finish the interrupted run by reinstalling its packages: pacman
+        // records a package before its files are all unpacked, so one cut
+        // short reads as up to date (no `--needed`), and its stray files
+        // belong to no package (`--overwrite`). They are still in the cache.
+        format!("-Su --overwrite '*' {}", resume.join(" "))
     };
     pacman_transaction(fs_root, step, plan.len().max(resume.len()), &upgrade).map_err(
         |(error, conflict)| {

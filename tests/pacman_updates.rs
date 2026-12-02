@@ -2,9 +2,9 @@
 //! Fixtures are pacman 7.1's output captured in an Arch workspace.
 
 use localdesktop::core::pacman_updates::{
-    held_summary, installed_versions, is_file_conflict, parse_desc, parse_plan, pending_from_plan,
-    plan_failure, plan_updates_keyring, plan_violations, PacmanProgress, PlannedPackage,
-    PLATFORM_PACKAGES,
+    broken_local_entries, entry_package_name, held_summary, installed_versions, is_file_conflict,
+    parse_desc, parse_plan, pending_from_plan, plan_failure, plan_updates_keyring, plan_violations,
+    PacmanProgress, PlannedPackage, PLATFORM_PACKAGES,
 };
 use std::{collections::HashMap, fs};
 
@@ -138,6 +138,27 @@ fn local_database_versions() {
     let installed = installed_versions(root.path()).unwrap();
     assert_eq!(installed.len(), 2);
     assert_eq!(installed["qt6-base"], "6.12.1-1");
+    assert!(broken_local_entries(root.path()).is_empty());
+
+    // An upgrade cut short: the entry exists, its desc does not.
+    fs::create_dir_all(local.join("portal-test-pkg-4.0-1")).unwrap();
+    fs::write(
+        local.join("portal-test-pkg-4.0-1").join("files"),
+        "%FILES%\n",
+    )
+    .unwrap();
+    let broken = broken_local_entries(root.path());
+    assert_eq!(broken.len(), 1);
+    assert_eq!(broken[0].0, "portal-test-pkg");
+    assert!(broken[0].1.ends_with("portal-test-pkg-4.0-1"));
+}
+
+#[test]
+fn entry_names_drop_version_and_release() {
+    assert_eq!(entry_package_name("kwin-6.8.3-3.1"), Some("kwin"));
+    assert_eq!(entry_package_name("qt6-base-6.12.1-1"), Some("qt6-base"));
+    assert_eq!(entry_package_name("mesa-1:27.0.0-93.1"), Some("mesa"));
+    assert_eq!(entry_package_name("noversion"), None);
 }
 
 #[test]
