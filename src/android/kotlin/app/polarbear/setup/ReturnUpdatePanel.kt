@@ -1174,14 +1174,18 @@ private fun UpdateFailed(
             .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 14.dp),
     ) {
         Text(
-            text = "Updates didn't finish",
+            text = if (steps != null) "Updates didn't finish" else "Updates didn't start",
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
             color = palette.textPrimary,
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "Plasma is back. Whatever finished stays installed; the rest was left as it was.",
+            text = if (steps != null) {
+                "Plasma is back. Whatever finished stays installed; the rest was left as it was."
+            } else {
+                "Nothing was changed."
+            },
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             color = palette.textMuted,
