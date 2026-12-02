@@ -21,7 +21,7 @@ When setup completes, Portal starts KDE Plasma 6 on its native Wayland composito
 
 Portal's return screen, and the veil you can recall over the running desktop, show what is waiting:
 
-- **Updates** covers Portal itself, its graphics driver layer, ChatGPT and Debian packages. Tap the capsule to see the list, then **Update**. The first time Portal updates itself, Android asks you to let Portal install apps; after that, Android asks to install the new version and closes Portal to finish. Nothing appears when everything is current.
+- **Updates** covers Portal itself, its graphics driver layer, ChatGPT and the workspace's Debian or Arch packages. Tap the capsule to see the list, then **Update**. The first time Portal updates itself, Android asks you to let Portal install apps; after that, Android asks to install the new version and closes Portal to finish. Nothing appears when everything is current.
 - **Apps** lists the optional apps from setup, such as Steam. Add or remove any of them at any time; installs carry on beside the running desktop.
 
 Portal 2.4.x predates the updater, so install the current version once by hand from the [latest release](https://github.com/Retrorerr/Portal/releases/latest). Later versions arrive in the app.
@@ -36,6 +36,7 @@ A workspace is a separate Debian install with its own home folder, apps and desk
 - Tap a workspace's name to rename it.
 - To delete a workspace, touch and hold it, then tap **Delete** in the strip under the workspaces. Its apps, files and settings are removed for good. Any workspace can be deleted, Main included; Portal's own settings stay. Deleting the one that is open closes it and switches to the workspace you used most recently. Deleting your only workspace starts setup from the beginning.
 - **When Portal starts** chooses whether Portal opens the last workspace used or always the same one.
+- A new workspace can run **Arch Linux** instead of Debian (experimental): choose it on the setup screen's Apps step. Arch starts minimal, with Konsole, Dolphin, Ark, Kate, Spectacle and Firefox. Tick **Set up AUR automatically** to have `base-devel`, `git` and `yay` installed too. See [Arch Linux workspaces](#arch-linux-workspaces).
 
 ## Transferring files
 
@@ -218,6 +219,21 @@ Search available packages with `apt search <name>`. Graphical applications appea
 Third-party repositories and `.deb` files work too, for example `sudo apt install ./package-arm64.deb` or a vendor's APT repository. Only arm64 packages run.
 
 Portal keeps its own KWin and Xwayland builds pinned so a package upgrade cannot replace them with stock Debian ones; everything else upgrades normally.
+
+### Arch Linux workspaces
+
+An Arch workspace is Arch Linux ARM with the usual tools. `sudo` works without a password, and Arch instructions apply as written:
+
+```bash
+sudo pacman -Syu htop
+yay -S cbonsai
+```
+
+- **Updates.** Portal checks for Arch updates in the background and lists them under **Updates**. **Update** closes Plasma, runs one full `pacman -Syu` and opens Plasma again. `sudo pacman -Syu` in Konsole works just as well. Avoid `pacman -Sy` on its own: refreshing the package lists without upgrading leaves a partial upgrade that can break the next install.
+- **The AUR.** Use `yay -S <package>`, or `git clone https://aur.archlinux.org/<package>.git`, then `makepkg -si` in that folder for a PKGBUILD that lists a dependency yay cannot find. Only `aarch64` and `any` packages run. An AUR package that ships x86_64 programs builds but fails with "Exec format error".
+- **Portal's packages.** KWin, Mesa and Xwayland come from Portal's own `[portal]` repository, which `/etc/pacman.conf` lists first so that Arch's builds never replace them. Keep it first. Portal's KWin is built for one exact Qt version. When Arch Linux ARM moves to a new Qt, pacman refuses the upgrade with a message like `breaks dependency 'qt6-base=6.12.1' required by kwin` until Portal publishes a KWin for the new Qt, usually within hours. Nothing is broken meanwhile: Portal holds the update back and offers it once it can install. Don't force it with `--overwrite`, and don't remove `kwin`.
+- **Interrupted updates.** If pacman is stopped part-way (Android closed Portal, or the desktop restarted), Portal removes pacman's leftover lock the next time the desktop starts. An interrupted **Update** shows as **Finish the last update** and repairs the half-installed packages. For one you ran in Konsole, run `sudo pacman -Syu` again.
+- **Fonts.** For Chinese, Japanese and Korean text, install `noto-fonts-cjk`.
 
 ### Portable applications
 
