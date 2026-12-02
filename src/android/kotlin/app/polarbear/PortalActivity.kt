@@ -151,6 +151,7 @@ open class PortalActivity : GameActivity() {
         nativeSetFunctionKeyModifier(functionKeyModifier.evdevCode)
         lowLatencyAudio = runCatching { audioOutputFile().readText().trim() == "low-latency" }.getOrDefault(false)
         screenInhibition.start()
+        AndroidBattery.start(this)
         applyScreenTimeout()
         applyDesktopPointerIcon()
         ComposeOverlay.attachContext(this)

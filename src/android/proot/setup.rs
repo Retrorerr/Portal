@@ -2241,11 +2241,29 @@ fn setup_system_services(_: &SetupOptions) -> StageOutput {
     None
 }
 
+/// Lets `portal-upower` (started by portal-system-services) own UPower's
+/// name on the system bus. An installed upower package ships the same rules.
+const PORTAL_UPOWER_BUS_POLICY: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <policy user="root">
+    <allow own="org.freedesktop.UPower"/>
+  </policy>
+  <policy context="default">
+    <allow send_destination="org.freedesktop.UPower"/>
+  </policy>
+</busconfig>
+"#;
+
 /// Also run at every session start, like `sync_bwrap_shim`.
 fn sync_system_services(fs_root: &Path) {
     write_executable(
         &fs_root.join("usr/local/sbin/portal-system-services"),
         PORTAL_SYSTEM_SERVICES,
+    );
+    write_executable(
+        &fs_root.join("usr/local/bin/portal-upower"),
+        include_str!("../../../assets/portal-upower.py"),
     );
     for (relative, contents) in [
         (
@@ -2255,6 +2273,10 @@ fn sync_system_services(fs_root: &Path) {
         (
             "usr/local/share/dbus-1/system-services/org.freedesktop.Flatpak.SystemHelper.service",
             FLATPAK_SYSTEM_HELPER_SERVICE,
+        ),
+        (
+            "usr/share/dbus-1/system.d/portal-upower.conf",
+            PORTAL_UPOWER_BUS_POLICY,
         ),
     ] {
         let path = fs_root.join(relative);

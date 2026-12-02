@@ -10,9 +10,6 @@ package app.polarbear.setup
 // state is only whether the card is open and the install-permission detour.
 
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
-import android.os.BatteryManager
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
@@ -94,6 +91,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import app.polarbear.AndroidBattery
 import app.polarbear.AppUpdateInstaller
 import app.polarbear.ComposeOverlay
 import app.polarbear.setup.components.PortalEmphasized
@@ -122,16 +120,8 @@ private enum class UpdatePanelPhase { Hidden, Offer, Details, Permission, Runnin
 
 /** Whether the battery is too low, unplugged, to start a system update. */
 private fun batteryTooLow(context: Context): Boolean {
-    val battery = try {
-        context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-    } catch (_: Exception) {
-        null
-    } ?: return false
-    val level = battery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
-    val scale = battery.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
-    val plugged = battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
-    if (level < 0 || scale <= 0) return false
-    return !plugged && level * 100 / scale < MIN_BATTERY_PERCENT
+    val battery = AndroidBattery.read(context) ?: return false
+    return !battery.plugged && battery.percent < MIN_BATTERY_PERCENT
 }
 
 @Composable

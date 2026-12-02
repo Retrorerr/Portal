@@ -31,6 +31,7 @@ stop() {
 	done
 	# Its name is longer than the 15 characters pkill -x compares.
 	pkill -f /usr/libexec/flatpak-system-helper 2>/dev/null
+	pkill -f /usr/local/bin/portal-upower 2>/dev/null
 	rm -f "$pidfile" "$socket"
 }
 
@@ -68,6 +69,7 @@ start() {
 		sleep 0.1
 		i=$((i + 1))
 	done
+	start_upower
 	probe_bwrap
 	refresh_ld_cache
 	refresh_desktop_cache
@@ -79,6 +81,13 @@ start() {
 		[ -e "$app_store_marker" ] || (app_store)
 		flatpak_gl_portal
 	} >/dev/null 2>&1 </dev/null &
+}
+
+# The Android battery for Plasma (portal-upower), started before anything
+# could D-Bus-activate an installed upowerd, which would find no battery.
+start_upower() {
+	[ -x /usr/local/bin/portal-upower ] && command -v python3 >/dev/null || return 0
+	/usr/local/bin/portal-upower </dev/null >/dev/null 2>>"$log" &
 }
 
 # The session's Mesa variables name drivers only Portal's own Mesa has;

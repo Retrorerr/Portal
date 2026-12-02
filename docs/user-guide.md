@@ -299,6 +299,12 @@ Open the floating pill and tap **Report**, or use **Report this on GitHub** on t
 
 The device details are shown before you continue: Portal version, device model, chipset, Android and kernel versions, memory, GPU, renderer, guest engine, driver versions and the video codecs the chip has in hardware. They contain no serial numbers, account names or logs.
 
+## Battery and system resources
+
+Plasma's battery indicator shows the Android battery's charge and whether it is charging. Portal publishes it as a UPower service, so other Linux apps that read the battery see it too.
+
+`free`, htop and System Monitor show the whole Android device's RAM and swap, since Portal shares Android's kernel. The swap is Android's compressed memory for every app, not only Portal's.
+
 ## Diagnostics and recovery
 
 Portal signs in to Linux as the user `desktop`, so renaming that user in System Settings → Users has no effect: the next time Portal starts, it renames the user back to `desktop`, keeping the home folder and every file. Changing only the full name there is fine.
