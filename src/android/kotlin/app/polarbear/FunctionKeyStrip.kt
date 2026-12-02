@@ -49,7 +49,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.savedstate.findViewTreeSavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import app.polarbear.setup.AppearanceMode
 import app.polarbear.setup.PortalPalette
@@ -118,10 +120,12 @@ internal object FunctionKeyStrip {
         val parent = activity.keyStripHost()
         if (view?.parent === parent) return
         view?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        // Compose looks the lifecycle up from the window's root, and a
+        // Presentation is a plain Dialog without one: lend it the activity's.
+        val root = parent.rootView
+        if (root.findViewTreeLifecycleOwner() == null) root.setViewTreeLifecycleOwner(activity)
+        if (root.findViewTreeSavedStateRegistryOwner() == null) root.setViewTreeSavedStateRegistryOwner(activity)
         val strip = ComposeView(parent.context).apply {
-            // A Presentation's window has no lifecycle of its own.
-            setViewTreeLifecycleOwner(activity)
-            setViewTreeSavedStateRegistryOwner(activity)
             isFocusable = false
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             setContent { PortalTheme { Strip() } }
