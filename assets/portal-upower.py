@@ -96,7 +96,51 @@ def battery_icon(percentage, state):
     return f"battery-{level}{'-charging' if state in (STATE_CHARGING, STATE_PENDING_CHARGE) else ''}-symbolic"
 
 
-def device_properties(values):
+class DischargeRate:
+    """Time to empty from how fast the charge has been falling.
+
+    Android tells apps neither the discharge current reliably nor a time
+    estimate, so this measures it the way a person would: the time between
+    whole-percent drops since the device was unplugged. Until two drops have
+    been seen it reports 0, which UPower clients show as "estimating".
+    """
+
+    WINDOW_SECONDS = 30 * 60
+
+    def __init__(self):
+        self.drops = []  # (monotonic seconds, percentage) at each observed drop
+        self.last = None
+
+    def update(self, values):
+        now = time.monotonic()
+        percentage = number(values, "percentage", -1.0)
+        discharging = values.get("present") == "1" and values.get("state") == str(STATE_DISCHARGING)
+        if not discharging:
+            self.drops.clear()
+            self.last = None
+            return 0
+        if self.last is not None and percentage < self.last:
+            # A jump of several points within minutes is a recalibration or a
+            # resumed reading, not consumption: measure again from here.
+            if self.last - percentage > 5 and (not self.drops or now - self.drops[-1][0] < 300):
+                self.drops.clear()
+            self.drops.append((now, percentage))
+            # Keep recent drops, but always the two needed for a rate.
+            while len(self.drops) > 2 and now - self.drops[0][0] > self.WINDOW_SECONDS:
+                self.drops.pop(0)
+        elif self.last is not None and percentage > self.last:
+            self.drops.clear()
+        self.last = percentage
+        if len(self.drops) < 2:
+            return 0
+        (start, first), (end, latest) = self.drops[0], self.drops[-1]
+        if end - start < 60 or first <= latest:
+            return 0
+        per_second = (first - latest) / (end - start)
+        return max(0, int(latest / per_second - (now - end)))
+
+
+def device_properties(values, time_to_empty=0):
     """UPower Device properties for the battery, line power and display device."""
     present = values.get("present") == "1"
     online = values.get("online") == "1"
@@ -127,9 +171,12 @@ def device_properties(values):
     if present:
         battery.update({
             "NativePath": "android-battery", "Model": "Android battery", "Voltage": number(values, "voltage"),
-            "TimeToFull": int(number(values, "time_to_full")), "Percentage": percentage,
+            "TimeToFull": int(number(values, "time_to_full")), "Percentage": percentage, "TimeToEmpty": time_to_empty,
             "Temperature": number(values, "temperature"), "IsPresent": True, "State": state,
-            "IsRechargeable": True, "Technology": TECHNOLOGY.get(values.get("technology", "").lower(), 0),
+            # Android does not tell apps how worn the battery is. upowerd reports
+            # 100 when it cannot tell either; 0 would read as a dead battery.
+            "IsRechargeable": True, "Capacity": 100.0,
+            "Technology": TECHNOLOGY.get(values.get("technology", "").lower(), 0),
             "WarningLevel": warning, "IconName": battery_icon(percentage, state),
         })
     line_power = dict(common, NativePath="android-charger", Model="Android charger",
@@ -146,7 +193,12 @@ class Service:
         self.GLib = GLib
         self.interfaces = interfaces
         self.registrations = {}
-        self.present, self.online, self.devices = device_properties(read_reading())
+        self.discharge = DischargeRate()
+        self.present, self.online, self.devices = self.read()
+
+    def read(self):
+        values = read_reading()
+        return device_properties(values, self.discharge.update(values))
 
     def variant(self, kind, value):
         return self.GLib.Variant(kind, value)
@@ -213,7 +265,7 @@ class Service:
 
     def reload(self):
         old_present, old_online, old_devices = self.present, self.online, self.devices
-        self.present, self.online, self.devices = device_properties(read_reading())
+        self.present, self.online, self.devices = self.read()
         if self.present and not old_present:
             self.register(BATTERY_PATH, "org.freedesktop.UPower.Device")
             self.bus.emit_signal(None, UPOWER_PATH, BUS_NAME, "DeviceAdded", self.variant("(o)", (BATTERY_PATH,)))

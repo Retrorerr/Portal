@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Display inhibition for Portal's Plasma session, which runs without PowerDevil."""
+"""Display inhibition and battery time for Portal's Plasma session, which runs without PowerDevil."""
 
 import itertools
 import os
@@ -27,6 +27,12 @@ INTROSPECTION = f"""<node>
             <arg type="s" direction="in"/><arg type="u" direction="out"/>
         </method>
         <method name="ReleaseInhibition"><arg type="u" direction="in"/></method>
+    </interface>
+    <interface name="{POWER_MANAGEMENT}">
+        <method name="batteryRemainingTime"><arg type="t" direction="out"/></method>
+        <method name="smoothedBatteryRemainingTime"><arg type="t" direction="out"/></method>
+        <signal name="batteryRemainingTimeChanged"><arg type="t"/></signal>
+        <signal name="smoothedBatteryRemainingTimeChanged"><arg type="t"/></signal>
     </interface>
 </node>"""
 
@@ -65,6 +71,52 @@ class Inhibitions:
         if self.connection is not None and not any(display for _, display in self.requests.values()):
             self.connection.close()
             self.connection = None
+
+
+class RemainingTime:
+    """PowerDevil's battery time for Plasma's battery applet, from UPower.
+
+    PowerDevil does not run in Portal's session; without this the applet
+    shows "Estimating…" for as long as the battery discharges.
+    """
+
+    UPOWER = "org.freedesktop.UPower"
+    DISPLAY = "/org/freedesktop/UPower/devices/DisplayDevice"
+
+    def __init__(self, session, Gio, GLib):
+        self.session = session
+        self.Gio = Gio
+        self.GLib = GLib
+        self.msec = 0
+        try:
+            self.system = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        except GLib.Error:
+            self.system = None
+            return
+        self.system.signal_subscribe(self.UPOWER, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                                     self.DISPLAY, None, Gio.DBusSignalFlags.NONE, lambda *_: self.refresh())
+        self.refresh()
+
+    def refresh(self):
+        try:
+            reply = self.system.call_sync(self.UPOWER, self.DISPLAY, "org.freedesktop.DBus.Properties", "GetAll",
+                                          self.GLib.Variant("(s)", ("org.freedesktop.UPower.Device",)), None,
+                                          self.Gio.DBusCallFlags.NONE, 2000, None)
+            device = reply.unpack()[0]
+        except self.GLib.Error:
+            device = {}
+        state = device.get("State", 0)
+        # PowerDevil's convention: time to empty while discharging, to full while charging.
+        seconds = device.get("TimeToEmpty", 0) if state == 2 else device.get("TimeToFull", 0) if state == 1 else 0
+        msec = max(0, int(seconds)) * 1000
+        if msec != self.msec:
+            self.msec = msec
+            for signal in ("batteryRemainingTimeChanged", "smoothedBatteryRemainingTimeChanged"):
+                self.session.emit_signal(None, "/org/kde/Solid/PowerManagement", POWER_MANAGEMENT, signal,
+                                         self.GLib.Variant("(t)", (msec,)))
+
+    def method_call(self, connection, sender, path, interface, method, args, invocation):
+        invocation.return_value(self.GLib.Variant("(t)", (self.msec,)))
 
 
 def main():
@@ -110,6 +162,9 @@ def main():
     bus.register_object("/org/kde/Solid/PowerManagement/PolicyAgent", interfaces.lookup_interface(POLICY_AGENT),
                         method_call, None, None)
     bus.signal_subscribe(BUS_NAME, BUS_NAME, "NameOwnerChanged", BUS_PATH, None, Gio.DBusSignalFlags.NONE, owner_changed)
+    remaining = RemainingTime(bus, Gio, GLib)
+    bus.register_object("/org/kde/Solid/PowerManagement", interfaces.lookup_interface(POWER_MANAGEMENT),
+                        remaining.method_call, None, None)
     for name in (SCREENSAVER, POWER_MANAGEMENT, POLICY_AGENT):
         request_name(name)
     GLib.MainLoop().run()

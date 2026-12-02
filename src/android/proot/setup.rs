@@ -2255,6 +2255,9 @@ const PORTAL_UPOWER_BUS_POLICY: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedes
 </busconfig>
 "#;
 
+const PORTAL_UPOWER_ACTIVATION: &str =
+    "[D-BUS Service]\nName=org.freedesktop.UPower\nExec=/usr/local/bin/portal-upower\nUser=root\n";
+
 /// Also run at every session start, like `sync_bwrap_shim`.
 fn sync_system_services(fs_root: &Path) {
     write_executable(
@@ -2277,6 +2280,12 @@ fn sync_system_services(fs_root: &Path) {
         (
             "usr/share/dbus-1/system.d/portal-upower.conf",
             PORTAL_UPOWER_BUS_POLICY,
+        ),
+        // Takes precedence over an installed upower package's activation
+        // file, so the bus never starts upowerd, which finds no battery here.
+        (
+            "usr/local/share/dbus-1/system-services/org.freedesktop.UPower.service",
+            PORTAL_UPOWER_ACTIVATION,
         ),
     ] {
         let path = fs_root.join(relative);

@@ -51,6 +51,11 @@ start() {
 	if [ -e "$helper" ] && getent group messagebus >/dev/null; then
 		chown root:messagebus "$helper" && chmod 4754 "$helper"
 	fi
+	if [ -d /usr/local/share/dbus-1/system-services ]; then
+		chmod 0755 /usr/local/share /usr/local/share/dbus-1 /usr/local/share/dbus-1/system-services 2>/dev/null
+		chmod 0644 /usr/local/share/dbus-1/system-services/*.service 2>/dev/null
+	fi
+	[ -f /usr/share/dbus-1/system.d/portal-upower.conf ] && chmod 0644 /usr/share/dbus-1/system.d/portal-upower.conf
 	agent=/usr/lib/polkit-1/polkit-agent-helper-1
 	[ -e "$agent" ] && chmod 4755 "$agent"
 	[ -e /usr/bin/pkexec ] && chmod 4755 /usr/bin/pkexec
