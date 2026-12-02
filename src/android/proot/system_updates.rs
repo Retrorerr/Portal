@@ -25,6 +25,13 @@
 //! whether it succeeded or not: each step leaves a usable system, and
 //! `dpkg --configure -a` finishes interrupted Debian work next time. A Portal
 //! update runs last, because Android ends the process to replace the app.
+//!
+//! An Arch workspace takes the same path with pacman in place of apt
+//! (`crate::core::pacman_updates`): the check plans a full `pacman -Syu`
+//! from private sync databases, an upgrade pacman cannot resolve (one that
+//! waits for a `[portal]` rebuild) is held rather than offered, and the run
+//! is one full upgrade with the same free-space, library and interruption
+//! guards.
 
 use crate::{
     android::{
@@ -39,6 +46,11 @@ use crate::{
     core::{
         config::{rootfs, APP_FILES_ROOT, VERSION},
         install_plan::OptionalApp,
+        pacman_updates::{
+            self, check_plan_command, check_refresh_command, held_summary, is_file_conflict,
+            parse_plan, pending_from_plan, plan_failure, plan_updates_keyring, PacmanProgress,
+            PlannedPackage, CHECK_DB_GUEST, LIVE_LOCK_REL, PLAN_FORMAT,
+        },
         provisioning::write_atomic,
         runtime::{LinuxRuntime, ProcessSpec},
         system_updates::{
@@ -333,9 +345,58 @@ pub fn sync_apt_policy(fs_root: &Path) -> anyhow::Result<()> {
 }
 
 fn read_installed(fs_root: &Path) -> anyhow::Result<HashMap<String, String>> {
+    if crate::core::config::active_distro().supports_pacman_updates() {
+        return pacman_updates::installed_versions(fs_root)
+            .context("could not read pacman's package database");
+    }
     let status = fs::read_to_string(fs_root.join("var/lib/dpkg/status"))
         .context("could not read the Debian package status")?;
     Ok(installed_versions(&status))
+}
+
+/// Whether Portal checks and installs this workspace's distribution packages.
+fn has_system_packages() -> bool {
+    let distro = crate::core::config::active_distro();
+    distro.supports_apt_updates() || distro.supports_pacman_updates()
+}
+
+/// Whether a `pacman` process is running in the guest. Guest processes are
+/// Portal's own, so the host can read them. Under PRoot the kernel's name is
+/// the loader's, so the program name in argv counts too.
+fn pacman_running() -> bool {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return false;
+    };
+    let is_pacman = |name: &[u8]| name.rsplit(|&b| b == b'/').next() == Some(b"pacman");
+    entries.flatten().any(|entry| {
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+        {
+            return false;
+        }
+        fs::read(entry.path().join("comm")).is_ok_and(|comm| is_pacman(comm.trim_ascii_end()))
+            || fs::read(entry.path().join("cmdline"))
+                .is_ok_and(|cmdline| cmdline.split(|&b| b == 0).take(2).any(&is_pacman))
+    })
+}
+
+/// pacman's lock outlives a pacman that was killed (with the session, or by
+/// Android), and then every later pacman refuses to start. Clear it when no
+/// pacman runs; fail while one does, so a transaction is never cut short.
+pub fn clear_stale_pacman_lock(fs_root: &Path) -> anyhow::Result<()> {
+    let lock = fs_root.join(LIVE_LOCK_REL);
+    if !lock.exists() {
+        return Ok(());
+    }
+    anyhow::ensure!(
+        !pacman_running(),
+        "pacman is already running in this workspace; let it finish, then try again"
+    );
+    log::info!("updates: removing a stale pacman lock");
+    fs::remove_file(&lock).with_context(|| format!("could not remove {}", lock.display()))
 }
 
 fn read_cache(fs_root: &Path) -> Option<UpdateCache> {
@@ -410,24 +471,19 @@ fn ensure_loaded(coordinator: &mut Coordinator, fs_root: &Path) {
         return;
     }
     coordinator.loaded_root = Some(fs_root.to_path_buf());
-    let distro = crate::core::config::active_distro();
-    let installed = if distro.supports_apt_updates() {
+    let installed = if has_system_packages() {
         read_installed(fs_root).ok()
     } else {
         None
     };
-    let mut updates = if distro.supports_apt_updates() {
-        match (read_cache(fs_root), installed.as_ref()) {
-            (Some(cache), Some(installed)) => still_pending(&cache.updates, installed),
-            _ => Vec::new(),
-        }
-    } else {
-        Vec::new()
+    let mut updates = match (read_cache(fs_root), installed.as_ref()) {
+        (Some(cache), Some(installed)) => still_pending(&cache.updates, installed),
+        _ => Vec::new(),
     };
     sort_for_display(&mut updates);
     let host = still_relevant(read_host_cache(fs_root), installed.as_ref());
     let mut snapshot = UpdateSnapshot {
-        interrupted: distro.supports_apt_updates() && fs_root.join(INTERRUPTED_REL).is_file(),
+        interrupted: has_system_packages() && fs_root.join(INTERRUPTED_REL).is_file(),
         updates,
         app: host.app,
         driver: host.driver,
@@ -548,6 +604,76 @@ fn check_debian(fs_root: &Path) -> anyhow::Result<()> {
     write_cache(fs_root, &updates)?;
     sort_for_display(&mut updates);
     log::info!("updates: {} Debian updates available", updates.len());
+    if let Ok(mut coordinator) = coordinator().lock() {
+        if root() == fs_root && coordinator.snapshot.status != UpdateStatus::Running {
+            ensure_loaded(&mut coordinator, fs_root);
+            coordinator.snapshot.updates = updates;
+        }
+    }
+    Ok(())
+}
+
+/// What a full upgrade would do, from the private sync databases (`check`)
+/// or the live ones. Err carries why pacman could not plan it: the upgrade
+/// is held, and installing it would fail the same way.
+fn arch_plan(fs_root: &Path, check: bool) -> anyhow::Result<Result<Vec<PlannedPackage>, String>> {
+    let command = if check {
+        check_plan_command()
+    } else {
+        format!("pacman -Sup --noprogressbar --print-format '{PLAN_FORMAT}'")
+    };
+    let output = PRootRuntime::new(fs_root).execute(ProcessSpec::new(command), None, None);
+    if output.status.success() {
+        return Ok(Ok(parse_plan(&String::from_utf8_lossy(&output.stdout))));
+    }
+    // pacman prints `error:` on stderr but the `::` detail on stdout.
+    let printed = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let failure = plan_failure(&printed);
+    anyhow::ensure!(
+        !failure.is_empty(),
+        "pacman could not plan the upgrade (status {:?})",
+        output.status.code()
+    );
+    Ok(Err(held_summary(&failure)))
+}
+
+/// Refresh private copies of pacman's sync databases and record what a full
+/// upgrade would install. The live databases stay as they are, so the
+/// user's next `pacman -S` is never a partial upgrade.
+fn check_arch(fs_root: &Path) -> anyhow::Result<()> {
+    let _apt = apt_lock();
+    if root() != fs_root || workspace_switch::in_progress() || update_in_progress() {
+        return Ok(());
+    }
+    guest(
+        fs_root,
+        &format!(
+            "nice -n 10 sh -c '{}'",
+            check_refresh_command().replace('\'', "'\\''")
+        ),
+    )
+    .context("refreshing pacman's package lists failed")?;
+    let installed = read_installed(fs_root)?;
+    let mut updates = match arch_plan(fs_root, true)? {
+        Ok(plan) => pending_from_plan(&plan, &installed),
+        Err(held) => {
+            // Offer nothing: the run would stop at the same point. Updates
+            // show again once `[portal]` publishes the rebuild.
+            log::info!("updates: Arch upgrade held: {held}");
+            diagnostics::host_event("updates-held", &held);
+            Vec::new()
+        }
+    };
+    if root() != fs_root || workspace_switch::in_progress() {
+        return Ok(());
+    }
+    write_cache(fs_root, &updates)?;
+    sort_for_display(&mut updates);
+    log::info!("updates: {} Arch updates available", updates.len());
     if let Ok(mut coordinator) = coordinator().lock() {
         if root() == fs_root && coordinator.snapshot.status != UpdateStatus::Running {
             ensure_loaded(&mut coordinator, fs_root);
@@ -699,20 +825,28 @@ fn run_check(
 
     // apt's package lists are tens of megabytes: never on a metered
     // network, and not while an app install owns apt.
-    let debian_due = || {
-        distro.supports_apt_updates()
+    let system_due = || {
+        has_system_packages()
             && check_due(read_cache(fs_root).as_ref(), now_secs())
             && !crate::android::proot::optional_apps::is_busy()
     };
     if metered {
-        log::info!("updates: skipping Debian's package lists on a metered network");
-    } else if debian_due() {
+        log::info!(
+            "updates: skipping {}'s package lists on a metered network",
+            distro.short_name()
+        );
+    } else if system_due() {
         while still_current() && desktop_ready.elapsed() < APT_REFRESH_DELAY {
             thread::park_timeout(APT_REFRESH_DELAY.saturating_sub(desktop_ready.elapsed()));
         }
-        if debian_due() && still_current() {
-            if let Err(error) = check_debian(fs_root) {
-                errors.push(format!("Debian: {error:#}"));
+        if system_due() && still_current() {
+            let result = if distro.supports_pacman_updates() {
+                check_arch(fs_root)
+            } else {
+                check_debian(fs_root)
+            };
+            if let Err(error) = result {
+                errors.push(format!("{}: {error:#}", distro.short_name()));
             }
         }
     }
@@ -857,6 +991,10 @@ pub fn begin_update(include_app: bool) -> bool {
         log::warn!("Ignoring update while an app is being installed or removed");
         return false;
     }
+    // Stopping Plasma would cut the user's own pacman transaction short.
+    let pacman_busy = crate::core::config::active_distro().supports_pacman_updates()
+        && fs_root.join(LIVE_LOCK_REL).exists()
+        && pacman_running();
     let plan = {
         let Ok(mut coordinator) = coordinator().lock() else {
             return false;
@@ -868,6 +1006,17 @@ pub fn begin_update(include_app: bool) -> bool {
             UpdateStatus::None | UpdateStatus::Complete => return false,
         }
         if coordinator.result.is_some() {
+            return false;
+        }
+        if pacman_busy {
+            log::warn!("Ignoring update while pacman runs in the workspace");
+            let snapshot = &mut coordinator.snapshot;
+            snapshot.status = UpdateStatus::Failed;
+            snapshot.message =
+                "pacman is running in this workspace. Let it finish, then try again.".to_owned();
+            snapshot.steps.clear();
+            drop(coordinator);
+            publish();
             return false;
         }
         let snapshot = &coordinator.snapshot;
@@ -915,7 +1064,9 @@ fn plan_items(plan: &Plan) -> Vec<RunStep> {
         steps.push(step("driver", "Graphics driver".to_owned()));
     }
     if plan.debian {
-        steps.push(step("debian", "Debian packages".to_owned()));
+        // The kind stays `debian` for the UI; the title names the system.
+        let distro = crate::core::config::active_distro();
+        steps.push(step("debian", format!("{} packages", distro.short_name())));
     }
     if plan.chatgpt {
         steps.push(step("chatgpt", "ChatGPT".to_owned()));
@@ -1038,8 +1189,18 @@ fn run_update(plan: &Plan, fs_root: &Path) -> RunReport {
     if plan.debian {
         let step = steps.next().expect("a step per planned update");
         set_step("debian", StepState::Active, String::new());
-        let result = run_debian(&step, fs_root);
-        report.debian_done = finish_step("debian", "Debian", result.map(|()| true), &mut report);
+        let distro = crate::core::config::active_distro();
+        let result = if distro.supports_pacman_updates() {
+            run_arch(&step, fs_root)
+        } else {
+            run_debian(&step, fs_root)
+        };
+        report.debian_done = finish_step(
+            "debian",
+            distro.short_name(),
+            result.map(|()| true),
+            &mut report,
+        );
     }
     if plan.chatgpt {
         let step = steps.next().expect("a step per planned update");
@@ -1250,6 +1411,231 @@ fn run_debian(step: &Arc<Step>, fs_root: &Path) -> anyhow::Result<()> {
         Err(error) => log::warn!("system-updates: post-update check failed: {error:#}"),
     }
     step.report(100, "Debian updates installed".to_owned());
+    Ok(())
+}
+
+/// Packages an interrupted Arch upgrade was installing, recorded in the
+/// interruption marker before the transaction starts.
+fn interrupted_targets(fs_root: &Path) -> Vec<String> {
+    fs::read_to_string(fs_root.join(INTERRUPTED_REL))
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|name| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"@._+-".contains(&b))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Every package name the check's sync databases offer.
+fn available_packages(fs_root: &Path) -> anyhow::Result<std::collections::HashSet<String>> {
+    let output = PRootRuntime::new(fs_root).execute(
+        ProcessSpec::new(format!("pacman -Slq --dbpath {CHECK_DB_GUEST}")),
+        None,
+        None,
+    );
+    anyhow::ensure!(
+        output.status.success(),
+        "could not list the repositories' packages: {}",
+        log_tail(&output.stderr)
+    );
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .collect())
+}
+
+/// Run one pacman transaction, its output both in the log and parsed for
+/// progress. Err carries pacman's last error and whether it was about files
+/// an earlier, interrupted transaction left behind.
+fn pacman_transaction(
+    fs_root: &Path,
+    step: &Arc<Step>,
+    total: usize,
+    arguments: &str,
+) -> Result<(), (String, bool)> {
+    let status_file = "/var/lib/localdesktop/pacman-status";
+    let command = format!(
+        "umask 022; rm -f {status_file}; \
+         {{ pacman {arguments} --noconfirm --noprogressbar 2>&1; echo $? >{status_file}; }} \
+         | tee -a {LOG_GUEST_PATH}; exit \"$(cat {status_file} 2>/dev/null || echo 1)\""
+    );
+    let progress = Arc::new(Mutex::new(PacmanProgress::new(total)));
+    let conflict = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let output = PRootRuntime::new(fs_root).execute(
+        ProcessSpec::new(command),
+        Some(Arc::new({
+            let progress = progress.clone();
+            let conflict = conflict.clone();
+            let step = step.clone();
+            move |line: String| {
+                if is_file_conflict(&line) {
+                    conflict.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                let update = progress.lock().ok().and_then(|mut p| p.feed(&line));
+                if let Some((percent, message)) = update {
+                    step.report(percent, message);
+                }
+            }
+        })),
+        None,
+    );
+    if output.status.success() {
+        return Ok(());
+    }
+    let detail = progress
+        .lock()
+        .ok()
+        .and_then(|progress| progress.last_error().map(str::to_owned))
+        .unwrap_or_else(|| format!("pacman exited with status {:?}", output.status.code()));
+    Err((detail, conflict.load(std::sync::atomic::Ordering::Relaxed)))
+}
+
+/// One full `pacman -Syu`. The plan comes from the check's private
+/// databases first, so an upgrade that cannot resolve (one waiting for a
+/// `[portal]` rebuild) stops before the live databases or any package
+/// change. A keyring update goes first in its own transaction.
+fn run_arch(step: &Arc<Step>, fs_root: &Path) -> anyhow::Result<()> {
+    let _apt = apt_lock();
+    if let Some(free) = free_bytes(fs_root) {
+        anyhow::ensure!(
+            free >= MIN_FREE_BYTES,
+            "only {} MB of storage is free; Arch updates need {} MB",
+            free >> 20,
+            MIN_FREE_BYTES >> 20
+        );
+    }
+    trim_log(fs_root);
+    // Plasma is stopped, so no pacman of the user's can still be running.
+    clear_stale_pacman_lock(fs_root)?;
+    let baseline = unresolved_libraries(fs_root)?;
+    let resume = interrupted_targets(fs_root);
+    step.report(2, "Refreshing package lists…".to_owned());
+    guest(
+        fs_root,
+        &format!(
+            "echo \"== Portal system update $(date -Is) ==\"; sh -c '{}'",
+            check_refresh_command().replace('\'', "'\\''")
+        ),
+    )
+    .context("refreshing pacman's package lists failed")?;
+    let plan = arch_plan(fs_root, true)?
+        .map_err(|held| anyhow::anyhow!("{held}; nothing was installed"))?;
+    // Packages the interrupted run had that the repositories since dropped
+    // cannot be reinstalled; asking for them would fail every retry.
+    let resume = if resume.is_empty() {
+        resume
+    } else {
+        let available = available_packages(fs_root)?;
+        resume
+            .into_iter()
+            .filter(|name| available.contains(name))
+            .collect()
+    };
+    let violations = pacman_updates::plan_violations(&plan);
+    anyhow::ensure!(
+        violations.is_empty(),
+        "Portal refused this upgrade because it {}; nothing was installed",
+        violations.join(", ")
+    );
+    if plan.is_empty() && resume.is_empty() {
+        let _ = fs::remove_file(fs_root.join(INTERRUPTED_REL));
+        write_cache(fs_root, &[])?;
+        if let Ok(mut coordinator) = coordinator().lock() {
+            coordinator.snapshot.updates.clear();
+        }
+        step.report(100, "Arch is up to date".to_owned());
+        return Ok(());
+    }
+
+    // Recorded before anything changes: if this run is cut short, the next
+    // one reinstalls these over whatever half-written files remain.
+    let mut targets: Vec<String> = plan.iter().map(|package| package.name.clone()).collect();
+    targets.extend(resume.iter().cloned());
+    targets.sort_unstable();
+    targets.dedup();
+    write_atomic(
+        &fs_root.join(INTERRUPTED_REL),
+        (targets.join("\n") + "\n").as_bytes(),
+    )?;
+
+    // The live databases take the checked copies, so the transaction is
+    // exactly the plan checked above (and nothing is downloaded twice).
+    guest(
+        fs_root,
+        &format!(
+            "for db in {CHECK_DB_GUEST}/sync/*.db {CHECK_DB_GUEST}/sync/*.db.sig; do \
+                 [ -e \"$db\" ] && cp -p \"$db\" /var/lib/pacman/sync/ ; \
+             done; true"
+        ),
+    )
+    .context("could not update pacman's package lists")?;
+    if let Some(keyring) = plan_updates_keyring(&plan) {
+        step.report(8, "Updating the signing keys…".to_owned());
+        pacman_transaction(fs_root, step, 1, &format!("-S --needed {keyring}"))
+            .map_err(|(error, _)| anyhow::anyhow!("{error}; see {LOG_GUEST_PATH}"))?;
+    }
+    let upgrade = if resume.is_empty() {
+        "-Su".to_owned()
+    } else {
+        // Finish the interrupted run: its packages may be half-unpacked or
+        // missing from the database, which a plain upgrade cannot repair.
+        format!("-Su --needed --overwrite '*' {}", resume.join(" "))
+    };
+    pacman_transaction(fs_root, step, plan.len().max(resume.len()), &upgrade).map_err(
+        |(error, conflict)| {
+            if conflict {
+                anyhow::anyhow!(
+                    "{error}: files in the way belong to no package; see {LOG_GUEST_PATH}"
+                )
+            } else {
+                anyhow::anyhow!("{error}; see {LOG_GUEST_PATH}")
+            }
+        },
+    )?;
+
+    step.report(96, "Checking Portal's desktop…".to_owned());
+    anyhow::ensure!(
+        fs_root.join("usr/bin/kwin_wayland").is_file(),
+        "kwin_wayland is missing after the update"
+    );
+    let _ = fs::remove_file(fs_root.join(INTERRUPTED_REL));
+    let broken: Vec<String> = unresolved_libraries(fs_root)?
+        .into_iter()
+        .filter(|line| !baseline.contains(line))
+        .collect();
+    if !broken.is_empty() {
+        diagnostics::host_event("system-update-broken-libraries", &broken.join(" | "));
+        anyhow::bail!(
+            "after the update the desktop cannot load: {}; see {LOG_GUEST_PATH}",
+            broken.join("; ")
+        );
+    }
+    // Downloaded packages are no use once installed (as with apt-get clean).
+    let _ = guest(
+        fs_root,
+        "find /var/cache/pacman/pkg -maxdepth 1 -type f -name '*.pkg.tar*' -delete",
+    );
+    // The check's databases now trail the live ones; plan from those.
+    let installed = read_installed(fs_root).unwrap_or_default();
+    let remaining = match arch_plan(fs_root, false) {
+        Ok(Ok(plan)) => pending_from_plan(&plan, &installed),
+        _ => Vec::new(),
+    };
+    if let Err(error) = write_cache(fs_root, &remaining) {
+        log::warn!("system-updates: could not record the remaining updates: {error:#}");
+    }
+    if let Ok(mut coordinator) = coordinator().lock() {
+        let mut remaining = remaining;
+        sort_for_display(&mut remaining);
+        coordinator.snapshot.updates = remaining;
+    }
+    step.report(100, "Arch updates installed".to_owned());
     Ok(())
 }
 

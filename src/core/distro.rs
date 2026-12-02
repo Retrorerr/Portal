@@ -93,6 +93,11 @@ impl GuestDistro {
         matches!(self, Self::Debian13)
     }
 
+    /// Whether Portal checks and runs full `pacman -Syu` upgrades.
+    pub const fn supports_pacman_updates(self) -> bool {
+        matches!(self, Self::ArchArm)
+    }
+
     /// Validate that `root` has the expected OS identity and core executables
     /// for this distribution. The other distribution's package manager may be
     /// present: both are ordinary packages there (Arch `dpkg`, Debian
@@ -286,6 +291,8 @@ mod tests {
         assert!(!GuestDistro::ArchArm.uses_host_va_layer());
         assert!(!GuestDistro::ArchArm.uses_apk_binary_overlays());
         assert!(!GuestDistro::ArchArm.supports_apt_updates());
+        assert!(GuestDistro::ArchArm.supports_pacman_updates());
+        assert!(!GuestDistro::Debian13.supports_pacman_updates());
         assert_eq!(GuestDistro::ArchArm.lib_dir(), "usr/lib");
     }
 }

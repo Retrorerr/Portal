@@ -325,11 +325,20 @@ private fun updateCountText(state: ComposeOverlay.SystemUpdateUiState): String {
     }
 }
 
+private fun activeIsArch(): Boolean =
+    app.polarbear.Workspaces.state.value.activeWorkspace()?.distro == app.polarbear.Workspaces.DISTRO_ARCH
+
+/** The workspace's distribution as its update rows name it. */
+private fun systemName(): String = if (activeIsArch()) "Arch" else "Debian"
+
+private fun systemRelease(): String = if (activeIsArch()) "Arch Linux ARM" else "Debian 13"
+
+/** The system packages' line: the workspace's Debian or Arch packages. */
 private fun debianSummary(state: ComposeOverlay.SystemUpdateUiState): String {
     val other = state.total - state.security
     return when {
         state.total == 0 -> "An earlier update stopped before it finished."
-        state.security == 0 -> "${state.total} ${if (state.total == 1) "package" else "packages"} from Debian 13"
+        state.security == 0 -> "${state.total} ${if (state.total == 1) "package" else "packages"} from ${systemRelease()}"
         other == 0 -> "${state.security} security ${if (state.security == 1) "fix" else "fixes"}"
         else -> "${state.security} security ${if (state.security == 1) "fix" else "fixes"} · $other other"
     }
@@ -457,7 +466,7 @@ private fun UpdateDetails(
         Text(
             text = when {
                 state.count == 0 -> "Finish the last update"
-                onlyDebian -> "Debian updates"
+                onlyDebian -> "${systemName()} updates"
                 state.count == 1 -> "Update available"
                 else -> "Updates"
             },
@@ -485,7 +494,7 @@ private fun UpdateDetails(
             }
             if (state.debian) {
                 StaggeredRow(row++) {
-                    SourceRow("debian", "Debian packages", debianSummary(state), palette, icons)
+                    SourceRow("debian", "${systemName()} packages", debianSummary(state), palette, icons)
                 }
                 Column(Modifier.padding(start = IconTile + IconGap)) {
                     PackagePreview(state, palette, rows = PREVIEW_ROWS_WITH_COMPONENTS, firstIndex = row)

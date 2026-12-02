@@ -3396,6 +3396,13 @@ pub fn sync_session_runtime_files(fs_root: &Path, ui_scale: i32) {
             log::error!("Could not pin Portal's platform packages: {error:#}");
         }
     }
+    // A pacman killed with the last session (or by Android) leaves its lock,
+    // and then every pacman in Konsole refuses to start.
+    if crate::core::config::active_distro().supports_pacman_updates() {
+        if let Err(error) = super::system_updates::clear_stale_pacman_lock(fs_root) {
+            log::warn!("Left pacman's lock in place: {error:#}");
+        }
+    }
 
     sync_guest_network_config(fs_root);
     sync_android_timezone(fs_root);
