@@ -149,6 +149,9 @@ object RecoveryScreen {
             )
             container = frame
             composeView = view
+            // A launch can fail before the launch overlay draws its first frame;
+            // without this the system splash would stay over this screen.
+            ComposeOverlay.releaseSystemSplash()
             Log.i(TAG, "recovery screen shown kind=$kind")
         }
     }

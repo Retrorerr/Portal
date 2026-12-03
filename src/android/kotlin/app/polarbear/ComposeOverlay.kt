@@ -334,6 +334,9 @@ object ComposeOverlay {
         }
     }
 
+    /** Another Portal screen (the recovery screen) owns the next frame: release the splash. */
+    internal fun releaseSystemSplash() = markFirstFrameReady()
+
     private fun markFirstFrameReady() {
         if (firstFrameReady.compareAndSet(false, true)) {
             Log.i(TAG, "first app frame drawn; releasing system splash")
