@@ -279,6 +279,7 @@ fn prepare_session_runtime() -> Result<(bool, Vec<BindMount>), &'static str> {
         );
     }
     clear_stale_guest_tmp(rootfs);
+    crate::android::backend::wayland::output_state::republish_guest_output_state(rootfs);
     crate::android::ime::start_ime_fifo_listener(rootfs);
     Ok((
         committed,

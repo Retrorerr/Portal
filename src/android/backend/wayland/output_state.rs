@@ -10,9 +10,35 @@ pub fn write_guest_output_state(width: i32, height: i32, scale: i32, density_dpi
     if width <= 0 || height <= 0 || scale <= 0 || density_dpi <= 0 {
         return;
     }
-
+    if let Ok(mut last) = LAST_OUTPUT_STATE.lock() {
+        *last = Some((width, height, scale, density_dpi));
+    }
     let runtime = crate::android::runtime::proot::PRootRuntime::active();
-    let path = runtime.rootfs_path().join("tmp/localdesktop-output");
+    write_output_state_file(runtime.rootfs_path(), width, height, scale, density_dpi);
+}
+
+/// The last window geometry Portal published, for workspaces opened later in this process.
+static LAST_OUTPUT_STATE: std::sync::Mutex<Option<(i32, i32, i32, i32)>> =
+    std::sync::Mutex::new(None);
+
+/// Give a workspace whose session is starting the current window geometry. A workspace
+/// switch keeps the same window, so no resize rewrites the file, and without it the new
+/// workspace's scale helper would keep the scale of whatever screen it last ran on.
+pub fn republish_guest_output_state(rootfs: &std::path::Path) {
+    let last = LAST_OUTPUT_STATE.lock().ok().and_then(|last| *last);
+    if let Some((width, height, scale, density_dpi)) = last {
+        write_output_state_file(rootfs, width, height, scale, density_dpi);
+    }
+}
+
+fn write_output_state_file(
+    rootfs: &std::path::Path,
+    width: i32,
+    height: i32,
+    scale: i32,
+    density_dpi: i32,
+) {
+    let path = rootfs.join("tmp/localdesktop-output");
     let content = format!(
         "LOCALDESKTOP_OUTPUT_MODE={width}x{height}\nLOCALDESKTOP_OUTPUT_SCALE={scale}\n\
          LOCALDESKTOP_OUTPUT_DENSITY={density_dpi}\n"
