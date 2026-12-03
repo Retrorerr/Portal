@@ -7,6 +7,7 @@ pub mod core {
     pub mod clipboard_sync;
     pub mod config;
     pub mod coordinate_transform;
+    pub mod desktop_account;
     pub mod drm_nodes;
     pub mod function_keys;
     pub mod guest_browser;
@@ -72,6 +73,7 @@ pub mod android {
         pub mod wayland;
     }
     pub mod proot {
+        pub mod desktop_account;
         pub mod launch;
         pub mod mesa_layer;
         pub mod optional_apps;

@@ -341,7 +341,7 @@ pub fn launch() {
         if let Err(error) = crate::android::proot::setup::prepare_desktop_login(committed) {
             log::error!("Refusing graphical launch: {error:#}");
             report_failure(format!(
-                "Portal could not prepare the persistent Debian desktop user: {error:#}"
+                "Portal could not prepare the Linux desktop user: {error:#}"
             ));
             return;
         }

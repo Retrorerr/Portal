@@ -3262,6 +3262,7 @@ pub fn try_sync_session_runtime_files(fs_root: &Path, ui_scale: i32) -> anyhow::
 /// account validation, one-time non-destructive root-profile import, and
 /// private runtime/session directories; Plasma itself is never run as root.
 pub fn prepare_desktop_login(migrate_legacy: bool) -> anyhow::Result<()> {
+    super::desktop_account::restore_renamed_login(&rootfs())?;
     ensure_apt_lock_wait(&rootfs());
     ensure_desktop_services(&rootfs())?;
     sync_firefox_esr_diversion(&rootfs());

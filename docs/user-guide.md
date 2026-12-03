@@ -301,6 +301,8 @@ The device details are shown before you continue: Portal version, device model, 
 
 ## Diagnostics and recovery
 
+Portal signs in to Linux as the user `desktop`, so renaming that user in System Settings → Users has no effect: the next time Portal starts, it renames the user back to `desktop`, keeping the home folder and every file. Changing only the full name there is fine.
+
 Use Portal's diagnostics export before reinstalling, through **Save logs** in **Report** or **Export diagnostics** on the recovery screen. The zip is saved to `Download/Portal` and holds the device details, Portal's host logs, setup state and guest state directory. Unrelated personal files are not included, and binary files are left out.
 
 Reports are meant to be posted publicly, so Portal removes file paths, web addresses (other than its own download sources), email addresses, IP and MAC addresses from the logs where it can spot them. Apps can print anything, though, so look the logs over before attaching them.
