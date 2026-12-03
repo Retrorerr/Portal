@@ -71,10 +71,26 @@ fn without_kgsl(kind: RendererKind) -> RendererKind {
     kind
 }
 
+/// A distribution whose KWin has no QPainter compositor (Arch) never starts
+/// a desktop on the QPainter renderer, so a stored QPainter choice (inherited
+/// from Main, malformed, or a legacy default) resolves to Anland wherever
+/// Anland can run. The stored choice is left as it is, as with
+/// [`without_kgsl`].
+fn for_distro(kind: RendererKind) -> RendererKind {
+    let distro = crate::core::config::active_distro();
+    if kind == RendererKind::Smithay && !distro.has_qpainter_compositor() && kgsl_available() {
+        log::info!(
+            "anland.renderer=anland-gpu ({} has no QPainter compositor)",
+            distro.display_name()
+        );
+        return RendererKind::Anland;
+    }
+    kind
+}
+
 /// Workspace-scoped flag file selecting the renderer (content `anland`).
 pub fn mode_flag_path() -> std::path::PathBuf {
-    crate::core::config::workspace_dir()
-        .join(crate::core::renderer_policy::RENDERER_MODE_FILE)
+    crate::core::config::workspace_dir().join(crate::core::renderer_policy::RENDERER_MODE_FILE)
 }
 
 /// Workspaces used to share Main's flag. One without a flag of its own keeps
@@ -124,7 +140,7 @@ pub fn active_renderer() -> RendererKind {
             log::info!("anland.renderer=smithay-qpainter (explicit/legacy-safe fallback)");
         }
     }
-    without_kgsl(kind)
+    without_kgsl(for_distro(kind))
 }
 
 /// Initialize or validate the durable renderer selection used by setup and
@@ -136,10 +152,10 @@ pub fn ensure_renderer_mode() -> anyhow::Result<RendererKind> {
     let artifact = crate::core::provisioning::RuntimeArtifact::for_active_workspace();
     let runtime = artifact.classify_runtime(&crate::core::config::rootfs());
     let selection = crate::core::renderer_policy::ensure_renderer_mode(&mode_flag_path(), runtime)?;
-    Ok(without_kgsl(match selection {
+    Ok(without_kgsl(for_distro(match selection {
         crate::core::renderer_policy::RendererSelection::Anland => RendererKind::Anland,
         crate::core::renderer_policy::RendererSelection::QPainter => RendererKind::Smithay,
-    }))
+    })))
 }
 
 /// Explicit repair action: select Anland even when an existing Portal install

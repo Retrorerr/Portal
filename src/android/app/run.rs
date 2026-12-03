@@ -1139,6 +1139,14 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
         if self.handle_initial_preferences_failure() {
             return;
         }
+        // Nothing can be set up or started here: show why instead of the setup intro.
+        if matches!(
+            &self.backend,
+            PolarBearBackend::Status(backend) if matches!(backend.error, ErrorVariant::Unsupported(_))
+        ) {
+            self.show_status();
+            return;
+        }
         // On the first process resume, show the Compose veil,
         // then immediately continue the normal native resume path underneath it.
         // The Activity is never recreated; later resumes use the same paths below.

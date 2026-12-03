@@ -5724,9 +5724,10 @@ const PROVISIONAL_RETIRE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// After a failed accelerated first session: stop it, select QPainter and
 /// re-arm the accepted plan for one more try. False when that does not
-/// apply: no session was started, it already ran on QPainter, or the failed
-/// one would not stop. The Return screen offers acceleration again later,
-/// so the fallback is never silent.
+/// apply: no session was started, it already ran on QPainter, the
+/// distribution's KWin has no QPainter compositor, or the failed one would
+/// not stop. The Return screen offers acceleration again later, so the
+/// fallback is never silent.
 fn prepare_compatibility_renderer_retry(
     registration: &SetupRegistration,
     plan: &InstallPlan,
@@ -5738,7 +5739,9 @@ fn prepare_compatibility_renderer_retry(
             InitialPreferencesHandoff::Launched(_) | InitialPreferencesHandoff::Failed(_)
         )
     });
+    // A KWin without QPainter (Arch) would only fail again there.
     if !started
+        || !crate::core::config::active_distro().has_qpainter_compositor()
         || crate::android::anland::active_renderer() != crate::android::anland::RendererKind::Anland
     {
         return false;
@@ -6704,6 +6707,15 @@ pub fn setup_with_completion(
     };
 
     if artifact.is_bootable(root) || artifact.is_legacy_complete(root) {
+        // Permanent: an installed Arch workspace has no desktop without the GPU
+        // renderer, so say so instead of offering a Retry that can't succeed.
+        if let Some(reason) = crate::core::config::active_distro()
+            .unavailable_reason(crate::android::anland::kgsl_available())
+        {
+            log::error!("Installed workspace can't start on this device: {reason}");
+            diagnostics::host_event("setup-unsupported", reason);
+            return PolarBearBackend::Status(StatusBackend::unsupported(android_app, reason));
+        }
         if let Some(record) = persisted_plan.as_ref() {
             if record.state() == InstallPlanState::InProgress {
                 // The installation marker is the durable commit point. This

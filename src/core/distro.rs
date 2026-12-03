@@ -98,6 +98,24 @@ impl GuestDistro {
         matches!(self, Self::ArchArm)
     }
 
+    /// Whether this distribution's KWin composites with QPainter, which
+    /// Portal's fallback renderer (Smithay, for GPUs without KGSL) needs.
+    /// Debian runs Portal's KWin 6.3 overlay; KWin 6.8 in Arch composites
+    /// with OpenGL only, so an Arch desktop needs Anland.
+    pub const fn has_qpainter_compositor(self) -> bool {
+        matches!(self, Self::Debian13)
+    }
+
+    /// Why this device can't run the distribution's desktop, if it can't.
+    /// `kgsl` is whether the device has the Adreno KGSL GPU Anland drives.
+    pub const fn unavailable_reason(self, kgsl: bool) -> Option<&'static str> {
+        if kgsl || self.has_qpainter_compositor() {
+            None
+        } else {
+            Some("Arch Linux needs a Snapdragon (Adreno) GPU, which this device doesn't have.")
+        }
+    }
+
     /// Validate that `root` has the expected OS identity and core executables
     /// for this distribution. The other distribution's package manager may be
     /// present: both are ordinary packages there (Arch `dpkg`, Debian
@@ -294,5 +312,17 @@ mod tests {
         assert!(GuestDistro::ArchArm.supports_pacman_updates());
         assert!(!GuestDistro::Debian13.supports_pacman_updates());
         assert_eq!(GuestDistro::ArchArm.lib_dir(), "usr/lib");
+    }
+
+    #[test]
+    fn arch_needs_the_gpu_renderer() {
+        assert!(GuestDistro::Debian13.has_qpainter_compositor());
+        assert!(!GuestDistro::ArchArm.has_qpainter_compositor());
+        assert_eq!(GuestDistro::Debian13.unavailable_reason(false), None);
+        assert_eq!(GuestDistro::Debian13.unavailable_reason(true), None);
+        assert_eq!(GuestDistro::ArchArm.unavailable_reason(true), None);
+        assert!(GuestDistro::ArchArm
+            .unavailable_reason(false)
+            .is_some_and(|reason| reason.contains("Adreno")));
     }
 }

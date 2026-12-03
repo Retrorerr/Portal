@@ -69,6 +69,8 @@ object Workspaces {
         val setupReturn: Workspace? = null,
         /** Where Portal goes if the open one is deleted; null when it is the only one. */
         val afterDelete: Workspace? = null,
+        /** Distributions this device can't run, by id, with why (Arch without an Adreno GPU). */
+        val unavailableDistros: Map<String, String> = emptyMap(),
     ) {
         fun name(id: String?) = workspaces.firstOrNull { it.id == id }?.name
         fun activeWorkspace() = workspaces.firstOrNull { it.id == active }
@@ -131,6 +133,9 @@ object Workspaces {
             afterDelete = root.optJSONObject("afterDelete")?.let {
                 Workspace(it.getString("id"), it.getString("name"), 0)
             },
+            unavailableDistros = root.optJSONObject("unavailableDistros")?.let { reasons ->
+                reasons.keys().asSequence().associateWith { reasons.optString(it) }
+            } ?: emptyMap(),
         )
     } catch (e: Exception) {
         Log.e(TAG, "unreadable workspace state", e)

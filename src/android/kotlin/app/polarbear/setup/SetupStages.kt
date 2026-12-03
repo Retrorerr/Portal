@@ -72,6 +72,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -1099,6 +1100,8 @@ private fun SetupDistroPicker(
     onSelectDistro: (String) -> Unit,
     palette: PortalPalette,
 ) {
+    // Arch's KWin needs Anland, so a device without an Adreno GPU can't run it.
+    val archUnavailable = Workspaces.state.value.unavailableDistros[Workspaces.DISTRO_ARCH]
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1114,11 +1117,12 @@ private fun SetupDistroPicker(
         )
         SetupDistroOption(
             title = "Arch Linux",
-            subtitle = "Rolling · pacman & AUR",
+            subtitle = if (archUnavailable != null) "Needs a Snapdragon GPU" else "Rolling · pacman & AUR",
             badge = "Experimental",
             selected = selectedDistro == Workspaces.DISTRO_ARCH,
             palette = palette,
             modifier = Modifier.weight(1f),
+            enabled = archUnavailable == null,
             onClick = { onSelectDistro(Workspaces.DISTRO_ARCH) },
         )
     }
@@ -1132,6 +1136,7 @@ private fun SetupDistroOption(
     selected: Boolean,
     palette: PortalPalette,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val fill by animateColorAsState(
@@ -1151,10 +1156,11 @@ private fun SetupDistroOption(
     val shape = RoundedCornerShape(18.dp)
     Column(
         modifier = modifier
+            .alpha(if (enabled) 1f else 0.5f)
             .clip(shape)
             .background(fill)
             .border(1.dp, ring, shape)
-            .clickable(role = Role.RadioButton, onClickLabel = title, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.RadioButton, onClickLabel = title, onClick = onClick)
             .semantics { this.selected = selected }
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {

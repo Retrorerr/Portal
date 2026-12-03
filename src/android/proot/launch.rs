@@ -339,6 +339,18 @@ pub fn launch() {
                 return;
             }
         };
+        // A KWin without QPainter (Arch) on the QPainter renderer never shows
+        // a desktop; say why instead of waiting on one.
+        let distro = crate::core::config::active_distro();
+        if !crate::android::anland::is_anland_requested() {
+            if let Some(reason) =
+                distro.unavailable_reason(crate::android::anland::kgsl_available())
+            {
+                log::error!("Refusing graphical launch: {reason}");
+                report_failure(reason);
+                return;
+            }
+        }
         guard.failure_monitor = Some(spawn_failure_monitor(thread_cancel.clone()));
         diagnostics::host_event("desktop-launch", "starting configured Plasma session");
 

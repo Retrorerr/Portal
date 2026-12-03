@@ -215,6 +215,18 @@ fn state_json() -> String {
         listing["switching"] = serde_json::json!(state.target);
         listing["error"] = serde_json::json!(state.error);
     }
+    // The setup picker's distributions this device can't run, with why.
+    listing["unavailableDistros"] = [
+        crate::core::distro::GuestDistro::Debian13,
+        crate::core::distro::GuestDistro::ArchArm,
+    ]
+    .into_iter()
+    .filter_map(|distro| {
+        distro_unavailable(distro)
+            .map(|reason| (distro.id().to_owned(), serde_json::Value::from(reason)))
+    })
+    .collect::<serde_json::Map<_, _>>()
+    .into();
     listing.to_string()
 }
 
@@ -367,7 +379,15 @@ fn string_result(env: &mut JNIEnv, refusal: Option<String>) -> jstring {
 
 /// Make a new workspace: an empty folder the next launch opens, where the
 /// first-run installer sets up a fresh system for `distro`.
+/// Why this device can't run `distro`'s desktop, if it can't.
+fn distro_unavailable(distro: crate::core::distro::GuestDistro) -> Option<&'static str> {
+    distro.unavailable_reason(crate::android::anland::kgsl_available())
+}
+
 fn create(name: &str, distro: crate::core::distro::GuestDistro) -> Option<String> {
+    if let Some(reason) = distro_unavailable(distro) {
+        return Some(reason.into());
+    }
     if let Err(reason) = reserve_for_restart("new") {
         return Some(reason);
     }
@@ -729,6 +749,9 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetActiveWorkspac
         Some("Wait for setup to stop before changing the system.".into())
     } else if let Some(distro_id) = read_string(&mut env, &distro) {
         match crate::core::distro::GuestDistro::from_id(&distro_id) {
+            Some(parsed) if distro_unavailable(parsed).is_some() => {
+                distro_unavailable(parsed).map(str::to_owned)
+            }
             Some(parsed) => {
                 let active_id = workspaces::Registry::load(app_files()).active;
                 match workspaces::set_distro(
