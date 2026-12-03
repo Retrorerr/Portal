@@ -42,6 +42,9 @@ pub struct ProcessSpec {
     /// and PackageKit through it) as root before switching to `user`, and
     /// stop them when the command exits. For the desktop session only.
     pub system_services: bool,
+    /// Record each stdout line in the guest log. Off for commands whose
+    /// stdout is data to parse (a package list), not something to read later.
+    pub log_stdout: bool,
 }
 
 impl ProcessSpec {
@@ -52,7 +55,14 @@ impl ProcessSpec {
             env: HashMap::new(),
             extra_binds: Vec::new(),
             system_services: false,
+            log_stdout: true,
         }
+    }
+
+    /// Keep stdout out of the guest log; it is still captured and returned.
+    pub fn without_stdout_log(mut self) -> Self {
+        self.log_stdout = false;
+        self
     }
 
     pub fn with_user(mut self, user: impl Into<String>) -> Self {

@@ -1284,7 +1284,8 @@ fn unresolved_libraries(fs_root: &Path) -> anyhow::Result<Vec<String>> {
         .collect::<Vec<_>>()
         .join("; ");
     let output = PRootRuntime::new(fs_root).execute(
-        ProcessSpec::new(format!("{{ {script} ; }} 2>&1; true")),
+        // Every resolved library is a line; the missing ones reach the caller.
+        ProcessSpec::new(format!("{{ {script} ; }} 2>&1; true")).without_stdout_log(),
         None,
         None,
     );
@@ -1452,7 +1453,7 @@ fn interrupted_targets(fs_root: &Path) -> Vec<String> {
 /// Every package name the check's sync databases offer.
 fn available_packages(fs_root: &Path) -> anyhow::Result<std::collections::HashSet<String>> {
     let output = PRootRuntime::new(fs_root).execute(
-        ProcessSpec::new(format!("pacman -Slq --dbpath {CHECK_DB_GUEST}")),
+        ProcessSpec::new(format!("pacman -Slq --dbpath {CHECK_DB_GUEST}")).without_stdout_log(),
         None,
         None,
     );

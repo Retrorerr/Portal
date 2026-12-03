@@ -296,6 +296,7 @@ fn drain_stream<R>(
     command: String,
     user: String,
     stream: &'static str,
+    log_lines: bool,
     callback: Option<LogCallback>,
     stop: Arc<ReaderStop>,
 ) -> Vec<u8>
@@ -334,7 +335,7 @@ where
             }
         };
         if let Some(text) = output.finish_line() {
-            if !file_transfer {
+            if !file_transfer && log_lines {
                 diagnostics::guest_process_line(&command, &user, stream, &text);
             }
             if stream == "stderr" && !text.is_empty() {
@@ -459,6 +460,7 @@ impl PRootRuntime {
     ) -> Output {
         let context = get_application_context();
         let user = spec.user.as_deref().unwrap_or("root");
+        let log_stdout = spec.log_stdout;
         let command = spec.command;
         let user = user.to_string();
         let guest_home = if user == "root" {
@@ -781,6 +783,7 @@ impl PRootRuntime {
                 stdout_command,
                 stdout_user,
                 "stdout",
+                log_stdout,
                 stdout_callback,
                 stdout_stop,
             )
@@ -795,6 +798,7 @@ impl PRootRuntime {
                 stderr_command,
                 stderr_user,
                 "stderr",
+                true,
                 progress,
                 stderr_stop,
             )
