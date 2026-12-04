@@ -85,6 +85,24 @@ class AnlandFrameBenchTests(unittest.TestCase):
         self.assertEqual(store[12000], (6000, 12000, 9000))
         self.assertEqual(len(store), 3)
 
+    def test_history_lost_between_polls_is_not_a_frame_gap(self):
+        p = 6_944_444
+        first = [(t - 9_000_000, t, t - 6_000_000) for t in (1_000_000_000 + i * p for i in range(5))]
+        # The next poll starts 21 frames later: the history wrapped in between.
+        later = [(t - 9_000_000, t, t - 6_000_000) for t in (1_000_000_000 + i * p for i in range(25, 30))]
+        store, lost = {}, []
+        bench.merge_latency_rows(store, first, lost_spans=lost)
+        bench.merge_latency_rows(store, later, lost_spans=lost)
+        self.assertEqual(lost, [(first[-1][1], later[0][1])])
+        # An overlapping poll loses nothing.
+        bench.merge_latency_rows(store, later[2:], lost_spans=lost)
+        self.assertEqual(len(lost), 1)
+        res = bench.analyze_frames(list(store.values()), active_period_ns=p, lost_spans=lost)
+        self.assertEqual(res["missed_refresh_frames"], 0)
+        self.assertEqual(res["total_intervals"], 8)
+        self.assertEqual(res["lost_history_spans"], 1)
+        self.assertAlmostEqual(res["lost_history_ms"], 21 * p / 1e6, places=0)
+
     def test_choose_active_period_ignores_post_idle_50hz_drop(self):
         p144 = 6_944_444
         p50 = 20_000_000

@@ -6,7 +6,7 @@ Uses SurfaceFlinger's per-layer latency history (`dumpsys SurfaceFlinger --laten
   col1 = actualPresentTime  (HWC present fence signal CLOCK_MONOTONIC ns)
   col2 = frameReadyTime     (GPU acquire fence signal CLOCK_MONOTONIC ns)
 
-Polls `--latency` continuously during the run so SurfaceFlinger's 128-frame ring
+Polls `--latency` continuously during the run so SurfaceFlinger's ~62-frame ring
 buffer does not drop early frames at 120/144 Hz, tracks the active refresh period
 while frames are landing (avoiding post-idle 50 Hz drop corruption), validates
 each timestamp column before computing latencies, and samples `dumpsys battery`
@@ -94,11 +94,21 @@ def parse_latency_dump(text):
     }
 
 
-def merge_latency_rows(store, rows, min_present_ns=0):
+def merge_latency_rows(store, rows, min_present_ns=0, lost_spans=None):
     """Merge polled `(desired, present, ready)` rows into `store` keyed by `present_ns`.
 
-    Returns the number of newly added presented frames.
+    SurfaceFlinger keeps only the last ~62 presented frames per layer (about
+    430 ms at 144 Hz). When a poll no longer contains the newest frame already
+    stored, the frames between the two were lost by the poller, not dropped
+    on screen: that span goes to `lost_spans` and is left out of the interval
+    statistics. Returns the number of newly added presented frames.
     """
+    presented = [row[1] for row in rows if row[1] > min_present_ns]
+    if lost_spans is not None and store and presented:
+        newest_stored = max(store)
+        oldest_polled = min(presented)
+        if oldest_polled > newest_stored:
+            lost_spans.append((newest_stored, oldest_polled))
     added = 0
     for desired_ns, present_ns, ready_ns in rows:
         if present_ns <= min_present_ns:
@@ -192,10 +202,15 @@ def choose_active_period_ns(observed_periods_ns, present_timestamps_ns):
     return best
 
 
-def analyze_frames(rows, active_period_ns, target_hz=None):
-    """Compute interval, missed-refresh, presentation latency, and GPU completion stats."""
+def analyze_frames(rows, active_period_ns, target_hz=None, lost_spans=()):
+    """Compute interval, missed-refresh, presentation latency, and GPU completion stats.
+
+    Intervals across a `lost_spans` entry (history the poller missed) are not
+    frame intervals and are skipped.
+    """
     ordered = sorted(rows, key=lambda r: r[1])
     presents = [r[1] for r in ordered]
+    lost = set(lost_spans)
 
     ref_period_ns = (
         round(1e9 / target_hz)
@@ -203,7 +218,7 @@ def analyze_frames(rows, active_period_ns, target_hz=None):
         else (active_period_ns if active_period_ns > 0 else 0)
     )
 
-    dt_ns = [b - a for a, b in zip(presents, presents[1:]) if b > a]
+    dt_ns = [b - a for a, b in zip(presents, presents[1:]) if b > a and (a, b) not in lost]
     dt_ms = [dt / 1e6 for dt in dt_ns]
 
     effective_fps = 0.0
@@ -286,6 +301,8 @@ def analyze_frames(rows, active_period_ns, target_hz=None):
         "excluded_desired_rows": excluded_desired_rows,
         "excluded_ready_rows": excluded_ready_rows,
         "late_gpu_frames": late_gpu_frames,
+        "lost_history_spans": len(lost),
+        "lost_history_ms": round(sum(b - a for a, b in lost) / 1e6, 1),
     }
 
 
@@ -431,8 +448,8 @@ def main():
     parser.add_argument(
         "--poll-ms",
         type=int,
-        default=250,
-        help="SurfaceFlinger --latency polling interval in ms (prevents 128-frame overflow)",
+        default=120,
+        help="SurfaceFlinger --latency polling interval in ms (its history holds ~62 frames)",
     )
     parser.add_argument(
         "--settle-ms",
@@ -483,6 +500,7 @@ def main():
     diag_totals = collections.Counter()
     stop_event = threading.Event()
     poll_errors = []
+    lost_spans = []
 
     def sample_battery_once():
         try:
@@ -497,35 +515,52 @@ def main():
             period_ns, rows, diag = parse_latency_dump(dump)
             if period_ns > 0:
                 all_periods_ns.append(period_ns)
-            added = merge_latency_rows(samples_store, rows, min_present_ns=min_present_ns)
+            added = merge_latency_rows(
+                samples_store, rows, min_present_ns=min_present_ns, lost_spans=lost_spans
+            )
             if period_ns > 0 and (added > 0 or rows):
                 active_periods_ns.append(period_ns)
             for k, v in diag.items():
                 diag_totals[k] += v
             if capture_mode:
-                sf_mode_text = adb_shell(
-                    args.serial, "dumpsys SurfaceFlinger | grep -m 2 'activeMode='"
-                )
-                mode = parse_display_mode(sf_mode_text)
-                if mode:
-                    display_modes.append(mode)
+                capture_display_mode()
         except subprocess.CalledProcessError as exc:
             poll_errors.append(f"latency: {exc}")
+
+    def capture_display_mode():
+        try:
+            sf_mode_text = adb_shell(
+                args.serial, "dumpsys SurfaceFlinger | grep -m 2 'activeMode='"
+            )
+        except subprocess.CalledProcessError as exc:
+            poll_errors.append(f"mode: {exc}")
+            return
+        mode = parse_display_mode(sf_mode_text)
+        if mode:
+            display_modes.append(mode)
 
     sample_battery_once()
 
     def poller():
         interval_s = max(0.05, args.poll_ms / 1000.0)
-        tick = 0
         while not stop_event.wait(interval_s):
+            poll_once()
+
+    def sampler():
+        # The full SurfaceFlinger and battery dumps take hundreds of ms; on the
+        # latency thread they let the ~62-frame history wrap between polls.
+        tick = 0
+        while not stop_event.wait(0.4):
             tick += 1
-            # Capture activeMode and battery periodically during the workload.
-            poll_once(capture_mode=(tick == 2 or tick % 8 == 0))
-            if tick % 4 == 0:
+            if tick == 1 or tick % 4 == 0:
+                capture_display_mode()
+            if tick % 2 == 0:
                 sample_battery_once()
 
     thread = threading.Thread(target=poller, daemon=True)
     thread.start()
+    sampler_thread = threading.Thread(target=sampler, daemon=True)
+    sampler_thread.start()
 
     try:
         if args.mode == "drag":
@@ -544,6 +579,7 @@ def main():
             time.sleep(args.settle_ms / 1000.0)
         stop_event.set()
         thread.join(timeout=5.0)
+        sampler_thread.join(timeout=5.0)
         poll_once(capture_mode=not display_modes)
         sample_battery_once()
 
@@ -554,7 +590,9 @@ def main():
     presents = [r[1] for r in rows]
     period_pool = active_periods_ns if active_periods_ns else all_periods_ns
     active_period_ns = choose_active_period_ns(period_pool, presents)
-    analysis = analyze_frames(rows, active_period_ns, target_hz=args.target_hz)
+    analysis = analyze_frames(
+        rows, active_period_ns, target_hz=args.target_hz, lost_spans=lost_spans
+    )
     power = summarize_power(power_samples)
 
     logcat_info = None
@@ -615,6 +653,11 @@ def main():
             f"timestamp audit: excluded_desired={analysis['excluded_desired_rows']}, "
             f"excluded_ready={analysis['excluded_ready_rows']}, "
             f"late_gpu={analysis['late_gpu_frames']}"
+        )
+    if analysis["lost_history_spans"]:
+        print(
+            f"lost history: {analysis['lost_history_spans']} poll gaps, "
+            f"{analysis['lost_history_ms']} ms not measured (raise polling rate)"
         )
     if power:
         p_parts = [f"state={power['battery_state']}"]
