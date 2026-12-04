@@ -29,6 +29,8 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.CompositionLocalProvider
+import app.polarbear.setup.components.quietSemanticsHost
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -214,60 +216,64 @@ fun PortalLaunchTransition(
             .then(if (active) Modifier.drawWithContent { } else Modifier)
     }
 
-    PortalRevealVeil(
-        eligible = resolved && setupReady && desktopReady && !returnRepairBlocked,
-        modifier = Modifier
-            .fillMaxSize()
-            .onGloballyPositioned { rootBounds = it.boundsInRoot() }
-            .then(guard),
-        onCommitted = onRevealCommitted,
-        onFinished = onRevealFinished,
-        enterFromAbove = sessionControls,
-        hintPaused = app.polarbear.ComposeOverlay.activePanel != null,
-        dismissSignal = dismissSignal,
-    ) {
-        // Keep this call at the same composition slot before/during/after intro:
-        // no second screen, second fade, duplicated state or persistent capture.
-        Box(Modifier.fillMaxSize().then(treatment)) {
-            if (isReturn && gateNeeded) {
-                AnimatedContent(
-                    targetState = !gateCleared,
-                    transitionSpec = {
-                        fadeIn(tween(720, delayMillis = 320, easing = PortalEmphasizedDecelerate))
-                            .togetherWith(fadeOut(tween(420, easing = PortalEmphasizedAccelerate)))
-                    },
-                    label = "launch gate",
-                ) { gated ->
-                    if (gated) {
-                        PortalPrepareGate(
-                            launchMarkModifier = launchMarkModifier,
-                            onCleared = { gateCleared = true },
-                        )
-                    } else {
-                        PortalReturnScreen(
-                            launchMarkModifier = launchMarkModifier,
-                            onReturnReady = { setupReady = true },
-                            onRepairBlockedChanged = { returnRepairBlocked = it },
-                        )
+    val semanticsQuiet = remember { app.polarbear.setup.components.SemanticsQuiet() }
+    CompositionLocalProvider(app.polarbear.setup.components.LocalSemanticsQuiet provides semanticsQuiet) {
+        PortalRevealVeil(
+            eligible = resolved && setupReady && desktopReady && !returnRepairBlocked,
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { rootBounds = it.boundsInRoot() }
+                .then(guard)
+                .quietSemanticsHost(semanticsQuiet),
+            onCommitted = onRevealCommitted,
+            onFinished = onRevealFinished,
+            enterFromAbove = sessionControls,
+            hintPaused = app.polarbear.ComposeOverlay.activePanel != null,
+            dismissSignal = dismissSignal,
+        ) {
+            // Keep this call at the same composition slot before/during/after intro:
+            // no second screen, second fade, duplicated state or persistent capture.
+            Box(Modifier.fillMaxSize().then(treatment)) {
+                if (isReturn && gateNeeded) {
+                    AnimatedContent(
+                        targetState = !gateCleared,
+                        transitionSpec = {
+                            fadeIn(tween(720, delayMillis = 320, easing = PortalEmphasizedDecelerate))
+                                .togetherWith(fadeOut(tween(420, easing = PortalEmphasizedAccelerate)))
+                        },
+                        label = "launch gate",
+                    ) { gated ->
+                        if (gated) {
+                            PortalPrepareGate(
+                                launchMarkModifier = launchMarkModifier,
+                                onCleared = { gateCleared = true },
+                            )
+                        } else {
+                            PortalReturnScreen(
+                                launchMarkModifier = launchMarkModifier,
+                                onReturnReady = { setupReady = true },
+                                onRepairBlockedChanged = { returnRepairBlocked = it },
+                            )
+                        }
                     }
+                } else if (isReturn) {
+                    PortalReturnScreen(
+                        launchMarkModifier = launchMarkModifier,
+                        sessionControls = sessionControls,
+                        onReturnReady = { setupReady = true },
+                        onRepairBlockedChanged = { returnRepairBlocked = it },
+                    )
+                } else {
+                    PortalSetupScreen(
+                        desktopReady = desktopReady,
+                        onSetupReady = { setupReady = true },
+                        launchMarkModifier = launchMarkModifier,
+                    )
                 }
-            } else if (isReturn) {
-                PortalReturnScreen(
-                    launchMarkModifier = launchMarkModifier,
-                    sessionControls = sessionControls,
-                    onReturnReady = { setupReady = true },
-                    onRepairBlockedChanged = { returnRepairBlocked = it },
-                )
-            } else {
-                PortalSetupScreen(
-                    desktopReady = desktopReady,
-                    onSetupReady = { setupReady = true },
-                    launchMarkModifier = launchMarkModifier,
-                )
             }
-        }
-        if (active) {
-            TravellingPortalMark({ rootBounds }, { destinationBounds }) { clock.value }
+            if (active) {
+                TravellingPortalMark({ rootBounds }, { destinationBounds }) { clock.value }
+            }
         }
     }
 }

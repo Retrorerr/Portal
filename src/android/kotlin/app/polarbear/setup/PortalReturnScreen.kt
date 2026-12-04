@@ -78,6 +78,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.runtime.SideEffect
+import app.polarbear.setup.components.quietSemanticsWhileScrolling
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -446,7 +447,7 @@ internal fun Modifier.veilScrollRegion(state: ScrollState): Modifier {
         if (scrollable && known != null) veil.gestureExclusions[key] = known
         else veil.gestureExclusions.remove(key)
     }
-    return onGloballyPositioned {
+    return quietSemanticsWhileScrolling(state).onGloballyPositioned {
         val inRoot = it.boundsInRoot()
         bounds[0] = inRoot
         if (scrollable) veil.gestureExclusions[key] = inRoot
@@ -490,7 +491,7 @@ internal fun Modifier.veilLazyScrollRegion(state: LazyListState): Modifier {
         if (scrollable && known != null) veil.gestureExclusions[key] = known
         else veil.gestureExclusions.remove(key)
     }
-    return onGloballyPositioned {
+    return quietSemanticsWhileScrolling(state).onGloballyPositioned {
         val inRoot = it.boundsInRoot()
         bounds[0] = inRoot
         if (scrollable) veil.gestureExclusions[key] = inRoot
