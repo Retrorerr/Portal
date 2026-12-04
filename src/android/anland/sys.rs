@@ -1093,6 +1093,29 @@ pub fn awaiting_input_batch(last_flush_ns: u64, vsync_ns: u64, period_ns: u64) -
         && last_flush_ns >= vsync_ns.saturating_sub(period_ns.saturating_mul(3) / 2)
 }
 
+/// Minimum spacing of damage-driven selects while nobody interacts, on a
+/// panel refreshing every `period_ns`. Browsers playing video repaint on every
+/// frame callback, so presenting every vsync of a 144 Hz panel runs them at
+/// 144 fps for a 24 or 60 fps video. Skipping vsyncs only helps while the rate
+/// left over still shows 60 fps evenly: on a multiple of 60 Hz the selects keep
+/// a 60 Hz grid (every 2nd vsync at 120 Hz); any other rate presents every
+/// vsync, since 72 fps at 144 Hz shows one frame of a 60 fps video twice in
+/// every six.
+pub fn idle_select_interval_ns(period_ns: u64) -> u64 {
+    if period_ns == 0 {
+        return 0;
+    }
+    let refresh_hz = 1e9 / period_ns as f64;
+    let per_60 = (refresh_hz / 60.0).round();
+    let vsyncs = if per_60 >= 2.0 && (refresh_hz - per_60 * 60.0).abs() < 1.0 {
+        per_60 as u64
+    } else {
+        1
+    };
+    // Half a period of slack, so tick jitter never skips one more vsync.
+    (vsyncs - 1) * period_ns + period_ns / 2
+}
+
 /// The vsync a frame selected at `now_ns` starts from: the latest one the
 /// pump reported, or the next one once it is due within `due_ns`. A slot's
 /// release fence can hold the render thread until the next hardware vsync,
@@ -1839,6 +1862,26 @@ pub fn wait_fence(fence_fd: &OwnedFd, timeout_ms: i32) -> io::Result<()> {
 #[cfg(test)]
 mod pacing_tests {
     use super::*;
+
+    #[test]
+    fn idle_selects_keep_an_even_60_hz_grid_or_every_vsync() {
+        // Every vsync passes when the interval is under one period.
+        let selects_every = |hz: f64| {
+            let period = (1e9 / hz) as u64;
+            let interval = idle_select_interval_ns(period);
+            (1..=8).find(|n| n * period >= interval).unwrap()
+        };
+        assert_eq!(selects_every(120.0), 2);
+        assert_eq!(selects_every(119.88), 2);
+        assert_eq!(selects_every(240.0), 4);
+        assert_eq!(selects_every(180.0), 3);
+        assert_eq!(selects_every(144.0), 1);
+        assert_eq!(selects_every(165.0), 1);
+        assert_eq!(selects_every(90.0), 1);
+        assert_eq!(selects_every(60.0), 1);
+        assert_eq!(selects_every(50.0), 1);
+        assert_eq!(idle_select_interval_ns(0), 0);
+    }
 
     #[test]
     fn external_clock_follows_the_mode_and_sleeps_without_damage() {

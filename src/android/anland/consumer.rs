@@ -97,12 +97,6 @@ const CONTENT_REFRESH_HOLD_NS: u64 = 500_000_000;
 /// damage may request the high-refresh mode). Outlasts `INPUT_BURST_MS` so
 /// kinetic scrolling and fling tails keep the full rate.
 const INTERACTIVE_HOLD_NS: u64 = 3_000_000_000;
-/// Minimum spacing of damage-driven selects while nobody interacts: every
-/// 2nd vsync at 144 Hz (72 fps) and 120 Hz (60 fps), every vsync at 90 Hz and
-/// below. Browsers playing video pace to frame callbacks and repaint on every
-/// presented frame, so a panel pinned at 144 Hz (OxygenOS game mode) ran
-/// Firefox, KWin and SurfaceFlinger at 144 fps for a 24 fps video.
-const IDLE_SELECT_INTERVAL_NS: u64 = 10_000_000;
 
 /// Latest gamepad input (monotonic ns) and whether any pad is held off
 /// neutral. Pads reach the guest through their own evdev ptys, not through
@@ -2329,12 +2323,11 @@ fn render_loop(inner: Arc<Inner>) {
     };
     let input_wait_ns =
         tuning_value("input_wait_us").map_or(INPUT_BATCH_WAIT_NS, |us| us.max(0) as u64 * 1000);
-    // `idle_select_us` in anland-tuning overrides `IDLE_SELECT_INTERVAL_NS`;
-    // re-read once a second so an A/B needs no restart.
-    let idle_select_ns = || {
-        tuning_value("idle_select_us").map_or(IDLE_SELECT_INTERVAL_NS, |us| us.max(0) as u64 * 1000)
-    };
-    let mut idle_select_interval_ns = idle_select_ns();
+    // `idle_select_us` in anland-tuning overrides the panel-rate grid of
+    // `sys::idle_select_interval_ns`; re-read once a second so an A/B needs no
+    // restart.
+    let idle_select_override = || tuning_value("idle_select_us").map(|us| us.max(0) as u64 * 1000);
+    let mut idle_select_override_ns = idle_select_override();
     let mut tuning_read_ns = sys::now_ns();
     // `trace=1` in anland-tuning logs each frame's timeline.
     let trace_frames = tuning_value("trace").is_some_and(|v| v != 0);
@@ -2538,14 +2531,16 @@ fn render_loop(inner: Arc<Inner>) {
         }
         if now.wrapping_sub(tuning_read_ns) >= 1_000_000_000 {
             tuning_read_ns = now;
-            idle_select_interval_ns = idle_select_ns();
+            idle_select_override_ns = idle_select_override();
             super::flight::poll_triggers();
         }
         let since_last = now.wrapping_sub(last_select_ns);
         // Explicit bursts present every tick. Damage-only demand presents
         // one frame per hint (a 24 fps player got ~89 identical frames/s at
-        // 144 Hz), at most every `IDLE_SELECT_INTERVAL_NS` while nobody
-        // interacts.
+        // 144 Hz), on an even 60 Hz grid where the panel rate has one while
+        // nobody interacts.
+        let idle_select_interval_ns =
+            idle_select_override_ns.unwrap_or_else(|| sys::idle_select_interval_ns(period_ns));
         let paced = inner.full_rate_until_ns.load(Ordering::Acquire) > now
             || (inner.damage_pending.load(Ordering::Acquire)
                 && (external_display
