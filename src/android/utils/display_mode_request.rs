@@ -100,6 +100,18 @@ pub fn target_millihz() -> Option<u32> {
     Some(TARGET_MILLIHZ.load(Ordering::Acquire)).filter(|millihz| *millihz > 0)
 }
 
+/// The rate of the latest peak (interactive) request only.
+static PEAK_MILLIHZ: AtomicU32 = AtomicU32::new(0);
+
+/// The peak refresh rate as of the latest peak request. KWin's output rate
+/// follows this, not [`target_millihz`]: that one also moves between the
+/// peak and content rates whenever input starts or stops over playing
+/// content, and each change rebuilds KWin's output mode, which every client
+/// then has to handle mid-animation.
+pub fn peak_target_millihz() -> Option<u32> {
+    Some(PEAK_MILLIHZ.load(Ordering::Acquire)).filter(|millihz| *millihz > 0)
+}
+
 fn app_slot() -> &'static Mutex<Option<AndroidApp>> {
     static APP: Mutex<Option<AndroidApp>> = Mutex::new(None);
     &APP
@@ -137,6 +149,7 @@ pub fn attach(android_app: &AndroidApp) {
     REQUESTED.store(UNKNOWN, Ordering::Release);
     SURFACE_VOTE.store(UNKNOWN, Ordering::Release);
     TARGET_MILLIHZ.store(0, Ordering::Release);
+    PEAK_MILLIHZ.store(0, Ordering::Release);
 }
 
 /// Request a display mode for the desktop. Cheap and non-blocking; repeated
@@ -182,6 +195,9 @@ fn apply(refresh: Refresh) {
                     Ok(millihz) if millihz > 0 => {
                         changed =
                             TARGET_MILLIHZ.swap(millihz as u32, Ordering::AcqRel) != millihz as u32;
+                        if refresh == Refresh::Peak {
+                            PEAK_MILLIHZ.store(millihz as u32, Ordering::Release);
+                        }
                     }
                     Ok(_) => {}
                     Err(error) => {

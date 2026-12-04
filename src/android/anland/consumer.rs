@@ -2155,9 +2155,12 @@ fn follow_transform_hint(inner: &Arc<Inner>, now: u64) {
 /// Follow a peak-refresh setting changed while the session runs: adopt the
 /// display-mode target re-resolved at the latest high-refresh request as the
 /// advertised output rate, for new producers (broker screen info) and for the
-/// connected KWin (DISPLAY_REFRESH). Render thread only.
+/// connected KWin (DISPLAY_REFRESH). Only the peak target counts: the content
+/// mode's even-cadence rate comes and goes with input over a playing video,
+/// and KWin rebuilds its output mode on every DISPLAY_REFRESH. Render thread
+/// only.
 fn follow_refresh_target(inner: &Arc<Inner>, vsync: &sys::VsyncGate, external_display: bool) {
-    let Some(target) = crate::android::utils::display_mode_request::target_millihz() else {
+    let Some(target) = crate::android::utils::display_mode_request::peak_target_millihz() else {
         return;
     };
     let current = inner.refresh_mhz.load(Ordering::Acquire);
