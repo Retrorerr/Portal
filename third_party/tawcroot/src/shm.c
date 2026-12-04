@@ -158,7 +158,8 @@ static long reopen_for_guest(struct tawcroot_shm_entry *e, int flags)
 			if (fd >= 0) return fd;
 		}
 	}
-	return tawcroot_fd_dup_zone(e->fd, (flags & O_CLOEXEC) ? 1 : 0);
+	return tawc_fcntl(e->fd,
+			  (flags & O_CLOEXEC) ? F_DUPFD_CLOEXEC : F_DUPFD, 0);
 }
 
 /* Publish through fdtab's one entry point (it owns the memory ordering

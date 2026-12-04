@@ -427,12 +427,13 @@ static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	 * translator returns -ENOENT, matching what a host with no
 	 * /dev/shm dir would do. */
 
-	/* Narrower-mode reopen of our own memfd via /proc/self/fd/<n>:
-	 * SELinux denies it; see the retry below. Parsed before
-	 * translation reuses the scratch. */
+	/* Reopen of our own memfd via /proc/self/fd/<n> (any access mode,
+	 * including through a /proc dirfd or bwrap's /oldroot/proc):
+	 * Android SELinux denies `open` on memfds; see the retry below.
+	 * Parsed before translation reuses the scratch. */
 	int self_fd = -1;
-	if ((flags & O_ACCMODE) != O_RDWR && tawc_starts_with(path, "/proc/"))
-		self_fd = tawcroot_proc_self_fd_num(path);
+	if (!(flags & O_PATH) && tawc_starts_with(pc, "/proc/"))
+		self_fd = tawcroot_proc_self_fd_num(pc);
 
 	struct fs_path t;
 	long e = translate_local(scratch, 0, dirfd, openat_mode(flags),

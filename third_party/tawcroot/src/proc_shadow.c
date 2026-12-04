@@ -9,6 +9,7 @@
 #include "id_beacon.h"
 #include "identity.h"
 #include "io.h"
+#include "linkstore.h"
 #include "loader_map.h"
 #include "namespace.h"
 #include "path.h"
@@ -468,21 +469,88 @@ static long read_all_growable(int fd, long *region, size_t *cap)
 	return (long)len;
 }
 
-/* Create a CLOEXEC memfd preloaded with `len` bytes and rewound to
- * offset 0. Returns the fd or -errno. */
-static long memfd_from_bytes(const char *name, const char *bytes, size_t len)
+static long write_all(int fd, const char *bytes, size_t len)
 {
-	long memfd = tawc_memfd_create(name, 1U /*MFD_CLOEXEC*/);
-	if (memfd < 0) return memfd;
 	size_t written = 0;
 	while (written < len) {
-		long w = tawc_write((int)memfd, bytes + written,
-				    len - written);
-		if (w <= 0) {
-			tawc_close((int)memfd);
-			return w < 0 ? w : TAWC_EFAULT;
-		}
+		long w = tawc_write(fd, bytes + written, len - written);
+		if (w <= 0) return w < 0 ? w : TAWC_EFAULT;
 		written += (size_t)w;
+	}
+	return 0;
+}
+
+static long reopen_ro_cloexec(int fd)
+{
+	char link[32];
+	long n = tawc_proc_fd_path(link, sizeof link, fd, 0);
+	if (n < 0) return n;
+	return tawc_openat(AT_FDCWD, link, O_RDONLY | O_CLOEXEC, 0);
+}
+
+/* File-backed O_RDONLY fallback for proc shadows when Android SELinux
+ * denies `open` on memfds via /proc/self/fd/<fd>. An unnamed O_TMPFILE
+ * on app storage carries app_data_file, which untrusted_app can reopen
+ * O_RDONLY (same backing shm.c uses); if O_TMPFILE or /proc/self/fd
+ * reopen is unavailable, fall back to a private name unlinked right
+ * after opening O_RDONLY by name. */
+static long tmpfile_ro_from_bytes(const char *bytes, size_t len)
+{
+	long sd = tawcroot_linkstore_tmp_dirfd();
+	long tf = TAWC_ENOENT;
+	if (sd >= 0)
+		tf = tawc_openat((int)sd, ".",
+				 TAWC_O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
+	if (tf < 0 && tawcroot_rootfs_fd >= 0)
+		tf = tawc_openat(tawcroot_rootfs_fd, ".",
+				 TAWC_O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
+	if (tf >= 0) {
+		long e = write_all((int)tf, bytes, len);
+		long ro = e < 0 ? e : reopen_ro_cloexec((int)tf);
+		tawc_close((int)tf);
+		if (ro >= 0) return ro;
+	}
+
+	long dir = sd >= 0 ? sd : tawcroot_rootfs_fd;
+	if (dir < 0) return TAWC_ENOENT;
+
+	static unsigned seq;
+	unsigned id = __atomic_add_fetch(&seq, 1, __ATOMIC_RELAXED);
+	char name[48];
+	size_t pos = 0;
+	if (tawc_str_append(name, sizeof name, &pos, ".tawc-proc-") ||
+	    tawc_str_append_dec(name, sizeof name, &pos, tawc_getpid()) ||
+	    tawc_str_append(name, sizeof name, &pos, "-") ||
+	    tawc_str_append_dec(name, sizeof name, &pos, (long)id))
+		return TAWC_ENAMETOOLONG;
+
+	long wfd = tawc_openat((int)dir, name,
+			       O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	if (wfd < 0) return wfd;
+	long e = write_all((int)wfd, bytes, len);
+	long ro = e < 0 ? e
+			: tawc_openat((int)dir, name, O_RDONLY | O_CLOEXEC, 0);
+	(void)TAWC_RAW(TAWC_SYS_unlinkat, dir, (long)name, 0, 0, 0, 0);
+	tawc_close((int)wfd);
+	return ro;
+}
+
+static int g_memfd_ro_reopen_denied;
+
+/* Create a CLOEXEC O_RDONLY fd preloaded with `len` bytes at offset 0.
+ * Returns the fd or -errno. */
+static long memfd_from_bytes(const char *name, const char *bytes, size_t len)
+{
+	if (__atomic_load_n(&g_memfd_ro_reopen_denied, __ATOMIC_RELAXED)) {
+		long ro = tmpfile_ro_from_bytes(bytes, len);
+		if (ro >= 0) return ro;
+	}
+	long memfd = tawc_memfd_create(name, 1U /*MFD_CLOEXEC*/);
+	if (memfd < 0) return memfd;
+	long e = write_all((int)memfd, bytes, len);
+	if (e < 0) {
+		tawc_close((int)memfd);
+		return e;
 	}
 	long sk = tawc_lseek((int)memfd, 0, 0 /*SEEK_SET*/);
 	if (sk < 0) {
@@ -491,19 +559,24 @@ static long memfd_from_bytes(const char *name, const char *bytes, size_t len)
 	}
 	/* Hand out an O_RDONLY description, as a real procfs open would:
 	 * consumers check F_GETFL (Chromium's mojo ReadOnlyFile CHECKs it
-	 * for the /proc/<pid>/status it passes to renderers). */
-	char link[32] = "/proc/self/fd/";
-	size_t n = 14;
-	char digits[12];
-	size_t d = 0;
-	unsigned long v = (unsigned long)memfd;
-	do { digits[d++] = (char)('0' + v % 10); v /= 10; } while (v);
-	while (d) link[n++] = digits[--d];
-	link[n] = 0;
-	long ro = tawc_openat(AT_FDCWD, link, O_RDONLY | O_CLOEXEC, 0);
-	if (ro < 0) return memfd;
-	tawc_close((int)memfd);
-	return ro;
+	 * for the /proc/<pid>/status it passes to renderers). When Android
+	 * SELinux denies reopening our memfd via /proc/self/fd, fall back
+	 * to an app-storage file reopened O_RDONLY instead of returning the
+	 * writable memfd. */
+	long ro = reopen_ro_cloexec((int)memfd);
+	if (ro >= 0) {
+		tawc_close((int)memfd);
+		return ro;
+	}
+	if (ro == TAWC_EACCES || ro == TAWC_EPERM)
+		__atomic_store_n(&g_memfd_ro_reopen_denied, 1,
+				 __ATOMIC_RELAXED);
+	long tf_ro = tmpfile_ro_from_bytes(bytes, len);
+	if (tf_ro >= 0) {
+		tawc_close((int)memfd);
+		return tf_ro;
+	}
+	return memfd;
 }
 
 static long open_proc_maps_shadow(void)
@@ -584,8 +657,7 @@ static long open_proc_overflow_id_shadow(const char *memfd_name)
  * same as the other two shadows. */
 static long open_proc_bus_pci_devices_shadow(void)
 {
-	return tawc_memfd_create("tawcroot-pci-devices",
-				 1U /*MFD_CLOEXEC*/);
+	return memfd_from_bytes("tawcroot-pci-devices", "", 0);
 }
 
 static void realtime_now(long *sec, long *nsec)
