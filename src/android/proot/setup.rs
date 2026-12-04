@@ -1165,15 +1165,19 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
             }
         }
         provision_ibus_packages(&rootfs());
+        // Before the first desktop, so its tray shows the battery at once.
+        ensure_battery_widget(&rootfs());
         Ok(())
     }))
 }
 
-/// The optional-apps stage with no app to install: only the IBus check.
+/// The optional-apps stage with no app to install: only the IBus check
+/// and the battery widget.
 fn provision_ibus_stage() -> StageOutput {
     let root = rootfs();
     Some(thread::spawn(move || {
         provision_ibus_packages(&root);
+        ensure_battery_widget(&root);
         Ok(())
     }))
 }
@@ -3674,6 +3678,50 @@ fn repair_package_dependencies(root: &Path) {
     }
 }
 
+/// Plasma's battery and brightness widgets. Debian ships them in
+/// `powerdevil`, which plasma-workspace only recommends, so images built
+/// without recommends lack them and the tray never shows the battery that
+/// `portal-upower` publishes. Only the widgets are wanted: the PowerDevil
+/// daemon stays off (its autostart entry is hidden in the desktop user's
+/// config). Installed once; a later removal is respected. Not fatal:
+/// offline, a later launch retries. Blocks its caller, like
+/// `provision_ibus_packages`, so it never races another apt job.
+fn ensure_battery_widget(root: &Path) {
+    if !crate::core::config::active_distro().supports_apt_updates() {
+        return;
+    }
+    let marker = root.join("var/lib/localdesktop/battery-widget-v1");
+    if marker.is_file() {
+        return;
+    }
+    // The widget's QML is in powerdevil-data, which outlives a removed
+    // powerdevil; its plugin is in powerdevil itself, so ask dpkg.
+    let installed = |root: &Path| {
+        installed_dpkg_packages(root).is_ok_and(|packages| packages.contains("powerdevil"))
+    };
+    if !installed(root) {
+        let output = PRootRuntime::new(root).execute(
+            ProcessSpec::new(format!(
+                "{MAN_DB_NO_AUTO_UPDATE}; apt-get update && apt-get install -y --no-remove --no-install-recommends powerdevil"
+            ))
+            .with_env("DEBIAN_FRONTEND", "noninteractive"),
+            None,
+            None,
+        );
+        if !output.status.success() || !installed(root) {
+            log::warn!(
+                "battery widget (powerdevil) could not be installed; a later launch retries: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        log::info!("battery widget installed; Plasma shows it from its next start");
+    }
+    if let Err(error) = fs::write(&marker, b"installed\n") {
+        log::warn!("battery widget marker could not be written: {error}");
+    }
+}
+
 fn ensure_desktop_extras(root: &Path) {
     let marker = root.join("var/lib/localdesktop/desktop-extras-v1");
     if marker.is_file() {
@@ -3839,6 +3887,7 @@ pub fn spawn_background_installs() {
             keep_account_databases_readable();
             ensure_app_compatibility(root);
             ensure_desktop_extras(root);
+            ensure_battery_widget(root);
             keep_account_databases_readable();
             if sync_firefox_esr_diversion(root) {
                 install_mozilla_firefox(root);

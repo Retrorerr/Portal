@@ -198,6 +198,9 @@ SEED_PACKAGES = [
     "dolphin-plugins",
     "libkf6kcmutils-bin",
     "kinfocenter",
+    # Plasma's battery and brightness widgets (the battery comes from
+    # portal-upower; the PowerDevil daemon itself stays off).
+    "powerdevil",
     # Software management as on a native Debian Plasma install: Discover
     # with its Debian (PackageKit) and Flatpak backends, pkexec for admin
     # prompts. Portal runs the system bus, polkit and Flatpak's bubblewrap
