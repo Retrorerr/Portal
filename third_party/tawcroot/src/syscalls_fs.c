@@ -854,6 +854,44 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
  * the dirfd freely and systemd's path_is_root_at probe (chase.c)
  * misclassifies the rootfs and aborts with
  * `Assertion 'path_is_absolute(p)' failed`. */
+/* A dirfd on the kernel's procfs whose guest name no longer leads to
+ * it: bubblewrap opens proc_fd before its pivot_root, and a sandbox
+ * built without --proc has no /proc in the new root. The kernel still
+ * resolves names under the fd (bwrap's openat(proc_fd, "self") for the
+ * uid map of the nested user namespace that --dev's devpts mount
+ * needs), while the lifted "/proc/self" names nothing, or a directory
+ * of the new root. Those go to the kernel relative to the fd, short of the
+ * magic links that lead out of procfs (root, cwd, exe, fd/N,
+ * map_files), which keep the in-view answer. */
+static int fd_on_procfs(int fd)
+{
+	char host[64];
+	long n = tawcroot_proc_fd_to_host_path(fd, host, sizeof host);
+	return n >= 5 && !memcmp(host, "/proc", 5) && (n == 5 || host[5] == '/');
+}
+
+static int procfs_dirfd_outlives_view(int dirfd, const char *rel)
+{
+	if (!fd_on_procfs(dirfd)) return 0;
+	int after_fd = 0;
+	for (const char *c = rel; *c;) {
+		while (*c == '/') c++;
+		const char *e = c;
+		while (*e && *e != '/') e++;
+		size_t len = (size_t)(e - c);
+		if (len == 0) break;
+		if (after_fd ||
+		    (len == 4 && !memcmp(c, "root", 4)) ||
+		    (len == 3 && (!memcmp(c, "cwd", 3) || !memcmp(c, "exe", 3))) ||
+		    (len == 9 && !memcmp(c, "map_files", 9)) ||
+		    (len == 2 && c[0] == '.' && c[1] == '.'))
+			return 0;
+		after_fd = len == 2 && c[0] == 'f' && c[1] == 'd';
+		c = e;
+	}
+	return 1;
+}
+
 /* Honours the guest's dirfd for fd-relative resolution — see the big
  * comment above for why this matters. Returns `dirfd` itself in
  * `out->fd` and the literal guest-supplied path in `out->path` when
@@ -936,6 +974,13 @@ static long translate_local(struct tawcroot_path_scratch *scratch, int slot,
 							abs, suffix,
 							suffix_cap, mode,
 							intent);
+					if ((r.err == TAWC_ENOENT ||
+					     (!r.err &&
+					      tawc_starts_with(abs, "/proc/"))) &&
+					    procfs_dirfd_outlives_view(dirfd,
+								       path_buf) &&
+					    (r.err || !fd_on_procfs(r.base_fd)))
+						goto kernel_relative;
 					if (r.err) return r.err;
 					out->fd      = r.base_fd;
 					out->is_root = (suffix[0] == 0);
@@ -966,6 +1011,7 @@ static long translate_local(struct tawcroot_path_scratch *scratch, int slot,
 			 * the kernel's own empty-path semantics apply: -ENOENT
 			 * for most syscalls, the O_PATH-symlink magic for
 			 * readlinkat(fd, ""). */
+kernel_relative:;
 			long ce = tawc_str_copy(suffix, suffix_cap, path_buf);
 			if (ce < 0) return ce;
 			out->fd      = dirfd;
