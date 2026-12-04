@@ -1,7 +1,7 @@
 {
-  "version": "arch-arm64-2026.11.30.11",
-  "url": "https://github.com/Retrorerr/ArchPortal/releases/download/runtime-arch-arm64-2026.11.30.11/portal-arch-arm64-2026.11.30.11.tar.zst",
-  "sha256": "ba1c37319d60219f525cf10d114cd431e4d2a3a83f668d1537c6db8d0780c2a1",
-  "compressed_bytes": 941681231,
-  "source_commit": "00808491e28704338bd41705661e00053799c210"
+  "version": "arch-arm64-2026.12.04.12",
+  "url": "https://github.com/Retrorerr/ArchPortal/releases/download/runtime-arch-arm64-2026.12.04.12/portal-arch-arm64-2026.12.04.12.tar.zst",
+  "sha256": "45e5798be17c208d7082abf339ca12f027e1395e4987cdc7c950f7fd8921409a",
+  "compressed_bytes": 1141102353,
+  "source_commit": "ea9b99cc57b8ca846822b6ac45084b363bc85e4c"
 }
