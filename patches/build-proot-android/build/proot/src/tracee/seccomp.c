@@ -469,6 +469,11 @@ static int handle_seccomp_event_common(Tracee *tracee)
 		set_result_after_seccomp(tracee, 0);
 		break;
 
+	/* See enter.c: a bind remount PRoot's bindings take no effect from.  */
+	case PR_mount_setattr:
+		set_result_after_seccomp(tracee, 0);
+		break;
+
 	case PR_getpgrp:
 		/* Query value with getpgid and set it as result.  */
 		set_result_after_seccomp(tracee, getpgid(tracee->pid));

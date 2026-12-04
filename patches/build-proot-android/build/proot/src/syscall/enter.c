@@ -2425,7 +2425,6 @@ int translate_syscall_enter(Tracee *tracee)
 	case PR_fsconfig:
 	case PR_fsmount:
 	case PR_fspick:
-	case PR_mount_setattr:
 	case PR_statmount:
 	case PR_listmount:
 	case PR_open_tree_attr:
@@ -3071,6 +3070,17 @@ int translate_syscall_enter(Tracee *tracee)
 
 	case PR_pivot_root:
 		apply_emulated_pivot_root(tracee);
+		poke_reg(tracee, SYSARG_RESULT, 0);
+		set_sysnum(tracee, PR_void);
+		status = 0;
+		break;
+
+	/* mount_setattr(2) is the new API's bind remount: bubblewrap 0.13
+	 * sets a bind's read-only, nosuid and nodev attributes with it,
+	 * and builds that assume kernel 5.12+ have no mount(2) fallback.
+	 * PRoot bindings carry no such attributes, so it succeeds without
+	 * effect, as a remount through mount(2) does.  */
+	case PR_mount_setattr:
 		poke_reg(tracee, SYSARG_RESULT, 0);
 		set_sysnum(tracee, PR_void);
 		status = 0;
