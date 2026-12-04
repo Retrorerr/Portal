@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,7 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -37,15 +37,15 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.polarbear.setup.PortalPalette
 import app.polarbear.setup.components.PortalGlyph
 import app.polarbear.setup.components.SlidingSegmentedControl
+
+private class RowBoundsHolder(var value: Rect? = null)
 
 @Composable
 internal fun ExternalDisplaySettings(
@@ -80,34 +80,32 @@ internal fun ExternalDisplaySettings(
 
     // The setup grows out of the row it is for, edge to edge of the group.
     val inset = with(LocalDensity.current) { 14.dp.toPx() }
-    fun Modifier.rowBounds(onBounds: (Rect) -> Unit) = onGloballyPositioned { coordinates ->
+    fun Modifier.rowBounds(holder: RowBoundsHolder) = onGloballyPositioned { coordinates ->
         val bounds = coordinates.boundsInWindow()
-        onBounds(Rect(bounds.left - inset, bounds.top, bounds.right + inset, bounds.bottom))
+        holder.value = Rect(bounds.left - inset, bounds.top, bounds.right + inset, bounds.bottom)
     }
 
-    Spacer(Modifier.height(18.dp))
-    Text("External display", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
-    Spacer(Modifier.height(8.dp))
+    SettingsSectionHeading("External display", palette)
     // The controls below also apply to a phone presenting the desktop, once
     // Portal is behind other apps.
     val device = deviceNoun(context)
     SettingsGroup(palette) {
         targets.forEach { target ->
             key(target.id) {
-                var row by remember { mutableStateOf<Rect?>(null) }
-                DisplayRow(target, device, palette, Modifier.rowBounds { row = it }) { displays.choose(target, row, onMove) }
+                val row = remember { RowBoundsHolder() }
+                DisplayRow(target, device, palette, Modifier.rowBounds(row)) { displays.choose(target, row.value, onMove) }
             }
             SettingsDivider(palette)
         }
-        var floatingRow by remember { mutableStateOf<Rect?>(null) }
-        Box(Modifier.rowBounds { floatingRow = it }) {
+        val floatingRow = remember { RowBoundsHolder() }
+        Box(Modifier.rowBounds(floatingRow)) {
             SettingsToggle(
                 title = "Floating controls",
                 subtitle = "Over other apps on this $device",
                 checked = displays.floatingControls,
                 palette = palette,
                 icon = PortalGlyph.Layers,
-                onChange = { displays.setFloatingControls(it, floatingRow) },
+                onChange = { displays.setFloatingControls(it, floatingRow.value) },
             )
         }
         // Which edge they keep to only matters while they float.
@@ -117,19 +115,37 @@ internal fun ExternalDisplaySettings(
             exit = fadeOut(tween(120)) + shrinkVertically(spring(dampingRatio = 1f, stiffness = 380f)),
             label = "floating controls side",
         ) {
-            Row(Modifier.fillMaxWidth().padding(start = SettingsGlyphInset, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                SettingsRowText("Side facing the monitor", null, palette, Modifier.weight(1f).padding(end = 12.dp))
-                // TabletEdge is where this device sits: to the monitor's right, its left side faces it.
-                SlidingSegmentedControl(
-                    options = listOf(TabletEdge.Right, TabletEdge.Left),
-                    selected = displays.tabletEdge,
-                    onSelect = displays::setTabletPosition,
-                    label = { if (it == TabletEdge.Right) "Left" else "Right" },
-                    palette = palette,
-                    modifier = Modifier.width(132.dp),
-                    height = 36.dp,
-                    enabled = LocalUtilityContentActive.current,
-                )
+            BoxWithConstraints(Modifier.fillMaxWidth().padding(start = SettingsGlyphInset, bottom = 10.dp)) {
+                val edgeOptions = remember { listOf(TabletEdge.Right, TabletEdge.Left) }
+                if (maxWidth < 260.dp) {
+                    Column(Modifier.fillMaxWidth()) {
+                        SettingsRowText("Side facing the monitor", null, palette, Modifier.padding(bottom = 8.dp))
+                        SlidingSegmentedControl(
+                            options = edgeOptions,
+                            selected = displays.tabletEdge,
+                            onSelect = displays::setTabletPosition,
+                            label = { if (it == TabletEdge.Right) "Left" else "Right" },
+                            palette = palette,
+                            height = 38.dp,
+                            enabled = LocalUtilityContentActive.current,
+                        )
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        SettingsRowText("Side facing the monitor", null, palette, Modifier.weight(1f).padding(end = 12.dp))
+                        // TabletEdge is where this device sits: to the monitor's right, its left side faces it.
+                        SlidingSegmentedControl(
+                            options = edgeOptions,
+                            selected = displays.tabletEdge,
+                            onSelect = displays::setTabletPosition,
+                            label = { if (it == TabletEdge.Right) "Left" else "Right" },
+                            palette = palette,
+                            modifier = Modifier.width(128.dp),
+                            height = 38.dp,
+                            enabled = LocalUtilityContentActive.current,
+                        )
+                    }
+                }
             }
         }
         // Put off in the setup, or never asked: the same step, from here.
@@ -141,9 +157,9 @@ internal fun ExternalDisplaySettings(
         ) {
             Column {
                 SettingsDivider(palette)
-                var row by remember { mutableStateOf<Rect?>(null) }
+                val row = remember { RowBoundsHolder() }
                 Row(
-                    Modifier.fillMaxWidth().rowBounds { row = it }.padding(vertical = 10.dp),
+                    Modifier.fillMaxWidth().rowBounds(row).padding(vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     SettingsGlyph(PortalGlyph.Accessibility, palette)
@@ -151,7 +167,7 @@ internal fun ExternalDisplaySettings(
                         DisplayPermission.Accessibility.offTitle, DisplayPermission.Accessibility.offReason(device),
                         palette, Modifier.weight(1f).padding(end = 12.dp),
                     )
-                    QuietButton("Turn on", palette) { displays.setUp(DisplayPermission.Accessibility, row) }
+                    QuietButton("Turn on", palette) { displays.setUp(DisplayPermission.Accessibility, row.value) }
                 }
             }
         }

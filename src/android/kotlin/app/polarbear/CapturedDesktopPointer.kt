@@ -12,11 +12,18 @@ internal class CapturedDesktopPointer(
 ) {
     private var padX = Float.NaN
     private var padY = Float.NaN
+    private val heldButtons = mutableSetOf<Int>()
 
     fun reset() {
         padX = Float.NaN
         padY = Float.NaN
         touchpad?.reset()
+    }
+
+    fun releaseHeldButtons() {
+        if (heldButtons.isEmpty()) return
+        for (code in heldButtons.toList()) button(code, false)
+        heldButtons.clear()
     }
 
     fun dispatch(event: MotionEvent): Boolean {
@@ -26,6 +33,7 @@ internal class CapturedDesktopPointer(
             MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> {
                 val code = desktopButton(event.actionButton) ?: return true
                 val pressed = event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS
+                if (pressed) heldButtons.add(code) else heldButtons.remove(code)
                 if (!mouse) touchpad?.physicalButton(code, pressed)
                 button(code, pressed)
             }

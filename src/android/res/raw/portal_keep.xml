@@ -2,4 +2,4 @@
 <!-- Resources Kotlin loads by name (Resources.getIdentifier), which the
      release resource shrinker cannot see. -->
 <resources xmlns:tools="http://schemas.android.com/tools"
-    tools:keep="@drawable/portal_app_*,@drawable/ps_noise" />
+    tools:keep="@drawable/portal_app_*,@drawable/ps_noise,@drawable/portal_notification_icon" />

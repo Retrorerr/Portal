@@ -75,7 +75,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -87,6 +90,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -129,6 +133,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -210,14 +215,15 @@ internal fun WorkspaceSwitchBackdrop() {
     // Keep the last target drawn while it fades out.
     var shown by remember { mutableStateOf<ImageBitmap?>(null) }
     val preview = target?.let { Workspaces.previews[it] }
-    if (preview != null) shown = preview
-    val alpha by animateFloatAsState(
+    LaunchedEffect(preview) { if (preview != null) shown = preview }
+    val alphaState = animateFloatAsState(
         targetValue = if (preview != null) BACKDROP_ALPHA else 0f,
         animationSpec = tween(if (preview != null) 520 else 360, easing = PortalEmphasized),
         label = "workspace backdrop",
     )
+    val visible by remember { derivedStateOf { alphaState.value > 0.001f } }
     val bitmap = shown
-    if (bitmap != null && alpha > 0.001f) {
+    if (bitmap != null && visible) {
         Image(
             bitmap = bitmap,
             contentDescription = null,
@@ -225,9 +231,10 @@ internal fun WorkspaceSwitchBackdrop() {
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    this.alpha = alpha
+                    val a = alphaState.value
+                    this.alpha = a
                     // Settles from slightly enlarged, as if stepping back into it.
-                    val scale = 1.04f - 0.04f * (alpha / BACKDROP_ALPHA)
+                    val scale = 1.04f - 0.04f * (a / BACKDROP_ALPHA)
                     scaleX = scale
                     scaleY = scale
                 }
@@ -237,7 +244,7 @@ internal fun WorkspaceSwitchBackdrop() {
         Box(
             Modifier
                 .fillMaxSize()
-                .graphicsLayer { this.alpha = alpha / BACKDROP_ALPHA }
+                .graphicsLayer { this.alpha = alphaState.value / BACKDROP_ALPHA }
                 .background(Color.Black.copy(alpha = BACKDROP_SHADE)),
         )
     }
@@ -253,13 +260,14 @@ private fun WorkspacesCapsule(state: Workspaces.State, palette: PortalPalette, n
     val opening = openingId ?: state.switching
     val tap = remember { MutableInteractionSource() }
     val pressed by tap.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(if (pressed) 0.975f else 1f, tween(110), label = "workspaces capsule press")
+    val pressScale = animateFloatAsState(if (pressed) 0.975f else 1f, tween(110), label = "workspaces capsule press")
     val label = opening?.let { state.name(it) } ?: state.name(state.active) ?: "Workspaces"
     Row(
         modifier = Modifier
             .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
+                val s = pressScale.value
+                scaleX = s
+                scaleY = s
             }
             .clickable(
                 interactionSource = tap,
@@ -290,6 +298,7 @@ private fun WorkspacesCapsule(state: Workspaces.State, palette: PortalPalette, n
                 fontWeight = FontWeight.Medium,
                 color = palette.textPrimary,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -300,19 +309,24 @@ private fun WorkspacesCapsule(state: Workspaces.State, palette: PortalPalette, n
 /** Two offset panes; they breathe while a workspace opens. */
 @Composable
 internal fun StackGlyph(palette: PortalPalette, busy: Boolean) {
-    val breathe = rememberInfiniteTransition(label = "workspace glyph")
-    val phase by breathe.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse),
-        label = "workspace glyph phase",
-    )
+    // Only allocate an infinite transition while actually opening a workspace;
+    // an idle infinite transition would otherwise keep the window ticking at 120 Hz.
+    val phase = if (busy) {
+        rememberInfiniteTransition(label = "workspace glyph").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse),
+            label = "workspace glyph phase",
+        )
+    } else {
+        null
+    }
     val back = palette.textMuted.copy(alpha = 0.55f)
     val front = if (busy) palette.accent else palette.textPrimary.copy(alpha = 0.85f)
     Canvas(Modifier.size(16.dp)) {
         val stroke = 1.4.dp.toPx()
         val pane = Size(size.width * 0.72f, size.height * 0.58f)
-        val shift = if (busy) size.width * 0.06f * phase else 0f
+        val shift = if (busy) size.width * 0.06f * (phase?.value ?: 0f) else 0f
         val radius = CornerRadius(2.5.dp.toPx())
         drawRoundRect(
             color = back,
@@ -350,11 +364,16 @@ private fun WorkspacesCard(state: Workspaces.State, palette: PortalPalette, onCl
     /** The open one was deleted and Portal is switching away: the card folds. */
     var leaving by remember { mutableStateOf(false) }
     val restarting = chosen != null || created != null || deleting != null
+    SideEffect { veil.panelLocked = restarting }
     // Android's Back leaves the new-workspace page for the list, like the page's
     // own Back; once Portal is restarting into the new workspace it waits.
     SetupBackHandler(enabled = naming) { if (created == null) naming = false }
+    // Back exits inline rename before letting go of the card.
+    SetupBackHandler(enabled = !naming && renaming != null) { renaming = null }
     // Back lets go of a held tile before it closes the card.
     SetupBackHandler(enabled = !naming && selected != null && deleting == null) { selected = null }
+    // Absorb Back while a delete or workspace restart is in flight.
+    SetupBackHandler(enabled = !naming && restarting) {}
     // A selection whose workspace has gone (deleted, or given up) ends; a
     // delete stays in hand until its tile has folded away, so neither the
     // tile nor the strip shows how it was before while it goes.
@@ -505,7 +524,7 @@ private fun WorkspacesList(
             )
             NewWorkspaceButton(palette = palette, enabled = !restarting, onClick = onNew)
             Spacer(Modifier.width(4.dp))
-            PanelButton(text = "Done", primary = false, palette = palette, onClick = onClose)
+            PanelButton(text = "Done", primary = false, palette = palette, enabled = !restarting, onClick = onClose)
         }
         // Under the header, the rest fits the height the veil gives the card:
         // the tiles shrink first, then it scrolls.
@@ -576,9 +595,11 @@ private fun WorkspacesBody(
                     val workspace = entry.workspace
                     key(workspace.id) {
                         val shown = remember { MutableTransitionState(true) }
-                        shown.targetState = entry.present
-                        if (!entry.present && shown.isIdle && !shown.currentState) {
-                            LaunchedEffect(Unit) { onGone(workspace.id) }
+                        LaunchedEffect(entry.present) { shown.targetState = entry.present }
+                        LaunchedEffect(entry.present, shown.isIdle, shown.currentState) {
+                            if (!entry.present && shown.isIdle && !shown.currentState) {
+                                onGone(workspace.id)
+                            }
                         }
                         AnimatedVisibility(
                             visibleState = shown,
@@ -640,13 +661,13 @@ private fun WorkspacesBody(
             ) {
                 // Keeps its last words while it folds away.
                 var shown by remember { mutableStateOf("") }
-                state.error?.let { shown = it }
+                LaunchedEffect(state.error) { state.error?.let { shown = it } }
                 Text(
                     text = shown,
                     modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 10.dp),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
-                    color = palette.accent,
+                    color = palette.accentText,
                 )
             }
         }
@@ -741,9 +762,9 @@ private fun WorkspaceTile(
     )
     // A tile folding away keeps the frame it had, never its initial.
     var lastPreview by remember { mutableStateOf<ImageBitmap?>(null) }
-    if (preview != null) lastPreview = preview
+    LaunchedEffect(preview) { if (preview != null) lastPreview = preview }
     val shownPreview = preview ?: lastPreview
-    val shape = RoundedCornerShape(TileCorner)
+    val shape = remember { RoundedCornerShape(TileCorner) }
     Column(
         modifier
             .width(width)
@@ -808,36 +829,40 @@ private fun WorkspaceTile(
                 )
             }
             if (running || workspace.experimental) {
+                val narrowTile = width < 156.dp
                 Row(
                     Modifier
                         .align(Alignment.TopStart)
-                        .padding(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        .padding(start = 7.dp, top = 7.dp, end = 34.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (running) {
                         Box(
                             Modifier
                                 .clip(RoundedCornerShape(50))
-                                .background(Color.Black.copy(alpha = 0.45f))
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                .background(Color.Black.copy(alpha = 0.50f))
+                                .padding(horizontal = if (narrowTile) 6.dp else 8.dp, vertical = 3.dp),
                         ) {
-                            Text("Open", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            Text("Open", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1, softWrap = false)
                         }
                     }
                     if (workspace.experimental) {
                         Box(
                             Modifier
                                 .clip(RoundedCornerShape(50))
-                                .background(Color.Black.copy(alpha = 0.55f))
+                                .background(Color.Black.copy(alpha = 0.58f))
                                 .border(0.75.dp, palette.accent.copy(alpha = 0.65f), RoundedCornerShape(50))
-                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                                .padding(horizontal = if (narrowTile) 6.dp else 7.dp, vertical = 3.dp),
                         ) {
                             Text(
-                                "Arch · Exp",
+                                if (narrowTile && running) "Arch" else "Arch · Exp",
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = palette.accent,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -858,11 +883,34 @@ private fun WorkspaceTile(
                 onDone = onRenameDone,
             )
         } else {
+            val renameTap = remember { MutableInteractionSource() }
+            val renamePressed by renameTap.collectIsPressedAsState()
+            val renameAlpha = animateFloatAsState(if (renamePressed) 0.6f else 1f, tween(110), label = "workspace rename press")
+            val relativeUsed = remember(workspace.lastUsedUnix) {
+                when {
+                    workspace.lastUsedUnix <= 0 -> "Not opened yet"
+                    System.currentTimeMillis() - workspace.lastUsedUnix * 1000 <
+                        DateUtils.MINUTE_IN_MILLIS -> "Used just now"
+                    else -> "Used " + DateUtils.getRelativeTimeSpanString(
+                        workspace.lastUsedUnix * 1000,
+                        System.currentTimeMillis(),
+                        DateUtils.MINUTE_IN_MILLIS,
+                    ).toString().replaceFirstChar { it.lowercase() }
+                }
+            }
             Text(
                 text = workspace.name,
                 modifier = Modifier
-                    .padding(start = 2.dp)
-                    .clickable(role = Role.Button, onClickLabel = "Rename ${workspace.name}", onClick = onRename),
+                    .fillMaxWidth()
+                    .graphicsLayer { alpha = renameAlpha.value }
+                    .clickable(
+                        interactionSource = renameTap,
+                        indication = null,
+                        role = Role.Button,
+                        onClickLabel = "Rename ${workspace.name}",
+                        onClick = onRename,
+                    )
+                    .padding(horizontal = 2.dp),
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.textPrimary,
@@ -877,19 +925,13 @@ private fun WorkspaceTile(
                     chosen -> "Opening…"
                     running -> "Open now"
                     workspace.needsSetup -> "Not set up yet · tap to set up"
-                    workspace.lastUsedUnix <= 0 -> "Not opened yet"
-                    System.currentTimeMillis() - workspace.lastUsedUnix * 1000 <
-                        DateUtils.MINUTE_IN_MILLIS -> "Used just now"
-                    else -> "Used " + DateUtils.getRelativeTimeSpanString(
-                        workspace.lastUsedUnix * 1000,
-                        System.currentTimeMillis(),
-                        DateUtils.MINUTE_IN_MILLIS,
-                    ).toString().replaceFirstChar { it.lowercase() }
+                    else -> relativeUsed
                 },
-                modifier = Modifier.padding(start = 2.dp),
+                modifier = Modifier.padding(horizontal = 2.dp),
                 fontSize = 11.sp,
-                color = if (chosen || deleting) palette.accent else palette.textSecondary,
+                color = if (chosen || deleting) palette.accentText else palette.textSecondary,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         }
@@ -920,12 +962,15 @@ private fun NameField(
     // The field asks to be seen as the keyboard opens, not only on focus,
     // which comes before the veil has made room for the keyboard.
     val seen = remember { BringIntoViewRequester() }
-    val keyboard = WindowInsets.ime.getBottom(LocalDensity.current)
-    LaunchedEffect(keyboard) { if (keyboard > 0) seen.bringIntoView() }
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
+    val keyboardVisible by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
+    LaunchedEffect(keyboardVisible) { if (keyboardVisible) seen.bringIntoView() }
     val save = {
         refusal = submit(value.text)
         if (refusal == null) onDone()
     }
+    val fieldShape = remember { RoundedCornerShape(8.dp) }
     Column(Modifier.bringIntoViewRequester(seen)) {
         BasicTextField(
             value = value,
@@ -941,20 +986,25 @@ private fun NameField(
                     if (focused && !it.isFocused) onDone()
                     focused = it.isFocused
                 }
-                .clip(RoundedCornerShape(8.dp))
-                .border(1.dp, palette.accent.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                .clip(fieldShape)
+                .background(palette.textPrimary.copy(alpha = 0.05f))
+                .border(1.dp, palette.accent.copy(alpha = 0.7f), fieldShape)
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             singleLine = true,
             textStyle = TextStyle(color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
             cursorBrush = SolidColor(palette.accent),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Words,
+                autoCorrectEnabled = false,
+                imeAction = ImeAction.Done,
+            ),
             keyboardActions = KeyboardActions(onDone = { save() }),
         )
         Text(
             text = refusal ?: note,
             modifier = Modifier.padding(start = 2.dp, top = 3.dp),
             fontSize = 11.sp,
-            color = if (refusal != null) palette.accent else palette.textMuted,
+            color = if (refusal != null) palette.accentText else palette.textMuted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -1010,18 +1060,39 @@ private fun OpenAtLaunchRow(state: Workspaces.State, palette: PortalPalette, inl
 
 @Composable
 private fun LaunchChoice(label: String, selected: Boolean, palette: PortalPalette, onClick: () -> Unit) {
-    val fill by animateColorAsState(
-        if (selected) palette.accent else palette.accent.copy(alpha = 0f),
-        tween(200),
+    val tap = remember { MutableInteractionSource() }
+    val pressed by tap.collectIsPressedAsState()
+    val scale = animateFloatAsState(if (pressed) 0.96f else 1f, tween(110), label = "launch choice press")
+    val fill = animateColorAsState(
+        if (selected) palette.accent else if (pressed) palette.pressedFill else palette.accent.copy(alpha = 0f),
+        tween(180),
         label = "launch choice fill",
     )
-    val shape = RoundedCornerShape(50)
+    val shape = remember { RoundedCornerShape(50) }
     Box(
         Modifier
+            .graphicsLayer {
+                val s = scale.value
+                scaleX = s
+                scaleY = s
+            }
             .clip(shape)
-            .background(fill)
-            .border(1.dp, if (selected) fill else palette.surfaceBorder, shape)
-            .clickable(role = Role.RadioButton, onClick = onClick)
+            .drawBehind {
+                val c = fill.value
+                if (c.alpha > 0.001f) drawRect(c)
+                if (!selected) {
+                    val strokePx = 1.dp.toPx()
+                    val r = size.height / 2f
+                    drawRoundRect(
+                        color = palette.surfaceBorder,
+                        topLeft = Offset(strokePx / 2f, strokePx / 2f),
+                        size = Size(size.width - strokePx, size.height - strokePx),
+                        cornerRadius = CornerRadius(r, r),
+                        style = Stroke(strokePx),
+                    )
+                }
+            }
+            .clickable(interactionSource = tap, indication = null, role = Role.RadioButton, onClick = onClick)
             .semantics { this.selected = selected }
             .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
@@ -1038,6 +1109,7 @@ private fun LaunchChoice(label: String, selected: Boolean, palette: PortalPalett
 }
 
 /** The held tile and what happens to it. */
+@Immutable
 private class WorkspaceSelection(
     val selected: String?,
     val deleting: String?,
@@ -1047,6 +1119,7 @@ private class WorkspaceSelection(
     val onDelete: (String) -> Unit,
 )
 
+@Immutable
 private class TileEntry(val workspace: Workspaces.Workspace, val present: Boolean)
 
 /**
@@ -1083,6 +1156,9 @@ private fun rememberTileEntries(workspaces: List<Workspaces.Workspace>): Pair<Li
 /** A round check on a held tile, drawn in by [progress]. */
 @Composable
 private fun HeldBadge(progress: () -> Float, palette: PortalPalette, modifier: Modifier) {
+    val tick = remember { Path() }
+    val drawnTick = remember { Path() }
+    val measure = remember { PathMeasure() }
     Canvas(
         modifier
             .size(22.dp)
@@ -1094,19 +1170,18 @@ private fun HeldBadge(progress: () -> Float, palette: PortalPalette, modifier: M
                 alpha = shown.coerceIn(0f, 1f)
             },
     ) {
-        val progress = progress()
-        if (progress <= 0.001f) return@Canvas
+        val p = progress()
+        if (p <= 0.001f) return@Canvas
         drawCircle(palette.accent)
         drawCircle(PortalColors.Charcoal.copy(alpha = 0.35f), style = Stroke(1.dp.toPx()))
         // The tick draws along its length as the badge arrives.
-        val tick = Path().apply {
-            moveTo(size.width * 0.29f, size.height * 0.52f)
-            lineTo(size.width * 0.44f, size.height * 0.66f)
-            lineTo(size.width * 0.72f, size.height * 0.37f)
-        }
-        val measure = PathMeasure().apply { setPath(tick, false) }
-        val drawnTick = Path()
-        measure.getSegment(0f, measure.length * progress.coerceIn(0f, 1f), drawnTick, true)
+        tick.rewind()
+        tick.moveTo(size.width * 0.29f, size.height * 0.52f)
+        tick.lineTo(size.width * 0.44f, size.height * 0.66f)
+        tick.lineTo(size.width * 0.72f, size.height * 0.37f)
+        measure.setPath(tick, false)
+        drawnTick.rewind()
+        measure.getSegment(0f, measure.length * p.coerceIn(0f, 1f), drawnTick, true)
         drawPath(
             drawnTick,
             PortalColors.Charcoal,
@@ -1123,7 +1198,7 @@ private fun HeldBadge(progress: () -> Float, palette: PortalPalette, modifier: M
 private fun DeleteStrip(state: Workspaces.State, selection: WorkspaceSelection, palette: PortalPalette) {
     val target = selection.selected?.let { id -> state.workspaces.firstOrNull { it.id == id } }
     var shown by remember { mutableStateOf<Workspaces.Workspace?>(null) }
-    if (target != null) shown = target
+    LaunchedEffect(target) { if (target != null) shown = target }
     // Composed once the card has opened and kept composed, so holding a tile
     // only animates the strip in: composing it at that moment cost a visible
     // hitch.
@@ -1225,7 +1300,7 @@ private fun DeleteStrip(state: Workspaces.State, selection: WorkspaceSelection, 
                             fontSize = 11.sp,
                             lineHeight = 15.sp,
                             fontWeight = FontWeight.Medium,
-                            color = if (selection.refusal != null) palette.accent else palette.textMuted,
+                            color = if (selection.refusal != null) palette.accentText else palette.textMuted,
                         )
                     }
                 }

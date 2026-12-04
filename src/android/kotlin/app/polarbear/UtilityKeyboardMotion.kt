@@ -34,9 +34,15 @@ internal class UtilityKeyboardMotion(private val scope: CoroutineScope) {
     /** A downward flick of the full keyboard's grip; null while there is nothing to minimise. */
     var onFlickDown: (() -> Unit)? = null
     private fun bound(value: Offset): Offset {
-        val x = minOf(size.width / 2f + 12 * density, area.width / 2)
-        val y = minOf(size.height / 2f + 12 * density, area.height / 2)
-        return Offset(value.x.coerceIn(area.left+x, area.right-x), value.y.coerceIn(area.top+y, area.bottom-y))
+        val halfW = (area.width / 2f).coerceAtLeast(0f)
+        val halfH = (area.height / 2f).coerceAtLeast(0f)
+        val x = minOf(size.width / 2f + 12 * density, halfW)
+        val y = minOf(size.height / 2f + 12 * density, halfH)
+        val minX = minOf(area.left + x, area.right - x)
+        val maxX = maxOf(area.left + x, area.right - x)
+        val minY = minOf(area.top + y, area.bottom - y)
+        val maxY = maxOf(area.top + y, area.bottom - y)
+        return Offset(value.x.coerceIn(minX, maxX), value.y.coerceIn(minY, maxY))
     }
     private fun initialCenter() = bound(Offset((area.left+area.right)/2, area.bottom-size.height/2f-20*density))
     fun center(): Offset = if (dragging) dragPosition else if (initialized) position.value else initialCenter()
@@ -89,7 +95,9 @@ internal class UtilityKeyboardMotion(private val scope: CoroutineScope) {
                 settling?.cancel()
                 origin = current; finger = root(local)
                 dragPosition = current; dragging = true
-                velocity.resetTracking(); velocity.addPosition(SystemClock.uptimeMillis(), finger)
+                // Only add timestamps from PointerInputChange.uptimeMillis in onDrag
+                // so kernel event clocks never invert against SystemClock.uptimeMillis().
+                velocity.resetTracking()
             },
             onDrag = { change, _ ->
                 val current = root(change.position)
@@ -108,24 +116,24 @@ internal class UtilityKeyboardMotion(private val scope: CoroutineScope) {
     private var coordinates: LayoutCoordinates? = null
     private var chipCoordinates: LayoutCoordinates? = null
     private fun moveBy(delta: Offset) {
-        val target = bound(center()+delta)
+        val target = bound(center() + delta)
         settling?.cancel()
-        settling = scope.launch {
+        settling = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             position.snapTo(center()); initialized = true; dragging = false
             position.animateTo(target, spring(dampingRatio = 1f, stiffness = 160f))
         }
     }
     private fun settle(velocity: Offset) {
         val current = center()
-        val v = Offset(velocity.x.coerceIn(-2200*density,2200*density), velocity.y.coerceIn(-1800*density,1800*density))
+        val v = Offset(velocity.x.coerceIn(-2200 * density, 2200 * density), velocity.y.coerceIn(-1800 * density, 1800 * density))
         val target = bound(current + v * 0.16f)
         // Near an edge, projected momentum must not throw the surface past
         // its bounds. A critically damped spring can absorb this much speed.
         fun arrivalSpeed(speed: Float, distance: Float) = if (speed * distance <= 0f) 0f
             else speed.coerceIn(-kotlin.math.abs(distance) * 12f, kotlin.math.abs(distance) * 12f)
-        val arrival = Offset(arrivalSpeed(v.x, target.x-current.x), arrivalSpeed(v.y, target.y-current.y))
+        val arrival = Offset(arrivalSpeed(v.x, target.x - current.x), arrivalSpeed(v.y, target.y - current.y))
         settling?.cancel()
-        settling = scope.launch {
+        settling = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             position.snapTo(current)
             initialized = true; dragging = false
             position.animateTo(target, spring(dampingRatio = 1f, stiffness = 160f), initialVelocity = arrival)

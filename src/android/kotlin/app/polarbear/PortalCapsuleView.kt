@@ -38,7 +38,7 @@ internal class PortalCapsuleView(
     private val onToggleController: () -> Unit,
 ) : FrameLayout(host) {
     private val density get() = resources.displayMetrics.density
-    private val slop get() = ViewConfiguration.get(context).scaledTouchSlop
+    private val slop = ViewConfiguration.get(host).scaledTouchSlop
     private var scope = CoroutineScope(AndroidUiDispatcher.Main + SupervisorJob())
     private val anchor = Animatable(Offset.Zero, Offset.VectorConverter)
     private var settle: Job? = null
@@ -57,7 +57,6 @@ internal class PortalCapsuleView(
     private var pendingAction: (() -> Unit)? = null
     private var dragPoint by mutableStateOf(Offset.Zero)
     private var freeMotion by mutableStateOf(false)
-    private val actionBounds = mutableMapOf<String, android.graphics.RectF>()
     private var ready by mutableStateOf(false)
     private var page by mutableStateOf(UtilityPage.Dock)
     private var area by mutableStateOf(UtilityMenuGeometry.Area(0f,0f,0f,0f))
@@ -66,6 +65,9 @@ internal class PortalCapsuleView(
     private var highRefresh: Boolean? = null
     private var hubBounds = android.graphics.RectF()
     private var keyboardBounds = android.graphics.RectF()
+    private val exclusionRect = android.graphics.Rect()
+    private val exclusionList = listOf(exclusionRect)
+    private var lastExclusion = android.graphics.Rect()
     private var keyboardMinimized by mutableStateOf(false)
     // The phone's touchpad page has its own buttons for these pages: the tab
     // hides, and each page comes from and goes back to the button that opened it.
@@ -100,13 +102,19 @@ internal class PortalCapsuleView(
                     else -> handoff { onOpen(null) }
                 } },
                 onBack = { if (closesToPad) dismiss() else changePage(UtilityPage.Menu) }, onOutside = { dismiss() },
-                onAnimating = { if (isAttachedToWindow) updateFrameRate(it || SessionControls.isUtilityVisible()) },
-                onHubBounds = { hubBounds = it }, onActionBounds = { id, rect -> actionBounds[id] = rect },
+                onAnimating = { if (isAttachedToWindow) updateFrameRate(it) },
+                onHubBounds = {
+                    hubBounds = it
+                    updateGestureExclusion()
+                },
                 onKeyboardBounds = { keyboardBounds = it },
                 onEditController = { handoff(onEditController) },
                 keyboardMinimized = keyboardMinimized,
                 onKeyboardMinimized = { minimized ->
-                    keyboardMinimized = minimized
+                    if (keyboardMinimized != minimized) {
+                        keyboardMinimized = minimized
+                        keyboardBounds.setEmpty()
+                    }
                     if (keyboardForText) textKeyboardTucked = minimized
                 },
                 onClose = { textKeyboardTucked = false; pendingAction = null; requestPage(UtilityPage.Dock) },
@@ -116,19 +124,45 @@ internal class PortalCapsuleView(
     init {
         clipChildren = false; clipToPadding = false
         addView(composition, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets -> post { onSizeChanged() }; insets }
+        ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
+            val previous = area
+            updateArea(insets)
+            if (area != previous) post { if (isAttachedToWindow) onSizeChanged() }
+            insets
+        }
     }
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         if (!scope.isActive) scope = CoroutineScope(AndroidUiDispatcher.Main + SupervisorJob())
         post { if (isAttachedToWindow) onSizeChanged() }
     }
-    private fun updateArea() {
-        val insets = ViewCompat.getRootWindowInsets(this)
+    private fun updateArea(insets: WindowInsetsCompat? = ViewCompat.getRootWindowInsets(this)) {
         val bars = insets?.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-        val bottom = maxOf(bars?.bottom ?: 0, insets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0)
-        area = UtilityMenuGeometry.Area((bars?.left ?: 0).toFloat(), (bars?.top ?: 0).toFloat(),
-            (width - (bars?.right ?: 0)).toFloat(), (height-bottom).coerceAtLeast(bars?.top ?: 0).toFloat())
+        val left = bars?.left ?: 0
+        val top = bars?.top ?: 0
+        val right = (width - (bars?.right ?: 0)).coerceAtLeast(left)
+        val bottomInset = maxOf(bars?.bottom ?: 0, insets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0)
+        val bottom = (height - bottomInset).coerceAtLeast(top)
+        area = UtilityMenuGeometry.Area(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
+    }
+    private fun updateGestureExclusion() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        if (page == UtilityPage.Dock && !dockHidden && !hubBounds.isEmpty) {
+            val pad = (8 * density).toInt()
+            exclusionRect.set(
+                (hubBounds.left.toInt() - pad).coerceAtLeast(0),
+                (hubBounds.top.toInt() - pad).coerceAtLeast(0),
+                (hubBounds.right.toInt() + pad).coerceAtMost(width.coerceAtLeast(0)),
+                (hubBounds.bottom.toInt() + pad).coerceAtMost(height.coerceAtLeast(0)),
+            )
+            if (exclusionRect != lastExclusion) {
+                lastExclusion.set(exclusionRect)
+                ViewCompat.setSystemGestureExclusionRects(this, exclusionList)
+            }
+        } else if (!lastExclusion.isEmpty) {
+            lastExclusion.setEmpty()
+            ViewCompat.setSystemGestureExclusionRects(this, emptyList())
+        }
     }
     fun place(centerFraction: Float, topFraction: Float) {
         if (width <= 0 || height <= 0 || dragging) return
@@ -161,18 +195,23 @@ internal class PortalCapsuleView(
         pendingAction = null
         freeMotion = false
         requestPage(next)
-        if (next == UtilityPage.Menu || next == UtilityPage.Settings) composition.requestFocus() else composition.clearFocus()
+        if (next == UtilityPage.Menu || next.isSettings) composition.requestFocus() else composition.clearFocus()
     }
     private fun requestPage(next: UtilityPage) {
         if (!next.isSettings) closesToPad = false
         if (next != page) {
             TouchControls.cancelInput()
             SessionControls.setDesktopKeyboard(next == UtilityPage.Keyboard)
-            if (next != UtilityPage.Keyboard) { keyboardMinimized = false; keyboardForText = false }
+            if (next != UtilityPage.Keyboard) {
+                keyboardMinimized = false
+                keyboardForText = false
+                keyboardBounds.setEmpty()
+            }
         }
         presentationId++
         settledPage = null
         page = next
+        updateGestureExclusion()
         // A page growing out of a touchpad button: the capsule is that button,
         // wearing its face, until the page has closed back into it.
         if (dockHidden && next != UtilityPage.Dock && TouchControls.padStandIn.value == null)
@@ -260,19 +299,23 @@ internal class PortalCapsuleView(
     fun dismiss(): Boolean {
         if (page == UtilityPage.Dock) return false
         pendingAction = null
-        requestPage(if (page == UtilityPage.Keyboard && keyboardForText || closesToPad) UtilityPage.Dock
-            else if (page == UtilityPage.Keyboard || page.isSettings) UtilityPage.Menu else UtilityPage.Dock)
+        val target = if (page == UtilityPage.Keyboard && keyboardForText || closesToPad) UtilityPage.Dock
+            else if (page == UtilityPage.Keyboard || page.isSettings) UtilityPage.Menu else UtilityPage.Dock
+        if (page == UtilityPage.Keyboard && target == UtilityPage.Dock) textKeyboardTucked = false
+        requestPage(target)
         return true
     }
     /** A guest text field wants a keyboard and Portal's stands in for Android's. */
-    fun showTextKeyboard() {
-        if (page != UtilityPage.Dock || !ready || dragging || freeMotion) return
-        if (!SessionControls.acquireUtility(inputOwner, keyboard = true)) return
+    fun showTextKeyboard(): Boolean {
+        if (page == UtilityPage.Keyboard) return true
+        if (page != UtilityPage.Dock || !ready || dragging || freeMotion) return false
+        if (!SessionControls.acquireUtility(inputOwner, keyboard = true)) return false
         pendingAction = null
         keyboardForText = true
         keyboardMinimized = textKeyboardTucked
         requestPage(UtilityPage.Keyboard)
         composition.clearFocus()
+        return true
     }
     /** That field lost focus, or a hardware keyboard took over. */
     fun closeTextKeyboard() {
@@ -290,9 +333,11 @@ internal class PortalCapsuleView(
         composition.clearFocus()
         if (released || !SessionControls.isUtilityVisible()) updateFrameRate(false)
     }
-    private fun ownsPointerAt(x: Float, y: Float): Boolean =
-        if (page == UtilityPage.Keyboard) keyboardBounds.contains(x, y)
-        else SessionControls.isUtilityVisible() || !dockHidden && hubBounds.contains(x, y)
+    private fun ownsPointerAt(x: Float, y: Float): Boolean = when (page) {
+        UtilityPage.Keyboard -> keyboardBounds.contains(x, y)
+        UtilityPage.Dock -> !dockHidden && hubBounds.contains(x, y)
+        else -> true
+    }
 
     @RequiresApi(Build.VERSION_CODES.N)
     override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? {
@@ -336,7 +381,7 @@ internal class PortalCapsuleView(
                 val delta = Offset(event.x,event.y)-down
                 if (dragEligible && !chord && delta.getDistance() > slop) {
                     settleHeld = false
-                    dragPoint = dragStart + delta
+                    dragPoint = clampDragPoint(dragStart + delta)
                     freeMotion = true; dragging = true; page = UtilityPage.Dock; pendingAction = null
                     parent?.requestDisallowInterceptTouchEvent(true)
                     return true
@@ -346,15 +391,20 @@ internal class PortalCapsuleView(
         }
         return dragging || chord && dragEligible
     }
+    private fun clampDragPoint(raw: Offset): Offset {
+        val margin = 24 * density
+        val minX = area.left + margin
+        val maxX = (area.right - margin).coerceAtLeast(minX)
+        val minY = area.top + margin
+        val maxY = (area.bottom - margin).coerceAtLeast(minY)
+        return Offset(raw.x.coerceIn(minX, maxX), raw.y.coerceIn(minY, maxY))
+    }
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         tracker?.addMovement(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_MOVE -> if (dragging && !chord) {
-                val x = dragStart.x + event.x-down.x
-                val y = dragStart.y + event.y-down.y
-                dragPoint = Offset(x.coerceIn(area.left+24*density,(area.right-24*density).coerceAtLeast(area.left+24*density)),
-                    y.coerceIn(area.top+24*density,(area.bottom-24*density).coerceAtLeast(area.top+24*density)))
+                dragPoint = clampDragPoint(Offset(dragStart.x + event.x - down.x, dragStart.y + event.y - down.y))
             }
             MotionEvent.ACTION_POINTER_DOWN -> chord = true
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -385,6 +435,7 @@ internal class PortalCapsuleView(
     private fun finishHeldSettle() {
         if (!settleHeld) return
         settleHeld = false
+        if (page != UtilityPage.Dock) return
         settle = scope.launch {
             anchor.animateTo(settleTarget, spring(dampingRatio = 0.86f, stiffness = 210f))
             if (settleSaves) {
@@ -427,7 +478,7 @@ internal class PortalCapsuleView(
         TouchControls.padStandIn.value = null
         ready = false; dragging = false; freeMotion = false; touchOwned = false
         dragEligible = false; chord = false
-        hubBounds.setEmpty(); actionBounds.clear()
+        hubBounds.setEmpty(); keyboardBounds.setEmpty(); updateGestureExclusion()
         releaseInput()
         applyFrameRate(false)
         super.onDetachedFromWindow()

@@ -7,6 +7,8 @@ import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.Display
 import android.view.Gravity
@@ -376,14 +378,16 @@ private class DesktopControlOverlay(
         setTouchable(false)
         view.slideOut(::remove)
         // In case the slide never runs (the window already gone from the display).
-        view.postDelayed(::remove, 600)
+        mainHandler.postDelayed(::remove, 600)
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var removed = false
 
     private fun remove() {
         if (removed) return
         removed = true
+        mainHandler.removeCallbacksAndMessages(null)
         try {
             if (added) manager.removeView(view)
         } catch (error: RuntimeException) {

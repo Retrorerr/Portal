@@ -43,6 +43,8 @@ internal class PortalDisplays(private val host: PortalActivity) {
     private val handler = Handler(Looper.getMainLooper())
     private val preferences = host.getPreferences(Context.MODE_PRIVATE)
     private var movePending = false
+    private var pendingDisplayId = Display.INVALID_DISPLAY
+    private var moveTimeoutRunnable: Runnable? = null
 
     var tabletEdge by mutableStateOf(
         if (preferences.getString(PREF_TABLET_EDGE, null) == TabletEdge.Right.name) TabletEdge.Right else TabletEdge.Left,
@@ -250,21 +252,42 @@ internal class PortalDisplays(private val host: PortalActivity) {
         // Some window managers silently ignore a display request. Check the destination
         // after Android delivers the window move and its new configuration.
         movePending = true
-        handler.postDelayed({
+        pendingDisplayId = displayId
+        moveTimeoutRunnable?.let(handler::removeCallbacks)
+        val check = Runnable {
+            moveTimeoutRunnable = null
+            if (!movePending || pendingDisplayId != displayId) return@Runnable
             movePending = false
+            pendingDisplayId = Display.INVALID_DISPLAY
             if (!host.isFinishing && !host.isDestroyed) {
                 if (host.currentDisplay()?.displayId == displayId) {
-                    host.endPresentation()
-                    DesktopControlActivity.displayChanged()
-                    SessionService.refreshNotification()
-                    if (displayId != Display.DEFAULT_DISPLAY) {
-                        requestFullscreen(displayId)
-                        DesktopControlActivity.showOnTablet(host)
-                    }
+                    finishMove(displayId)
                 } else showMoveError()
             }
-        }, MOVE_TIMEOUT_MS)
+        }
+        moveTimeoutRunnable = check
+        handler.postDelayed(check, MOVE_TIMEOUT_MS)
         return true
+    }
+
+    /** Called by [PortalActivity.updateDisplayMode] as soon as Android lands the activity on [displayId]. */
+    internal fun onDisplayMoved(displayId: Int) {
+        if (!movePending || pendingDisplayId != displayId) return
+        movePending = false
+        pendingDisplayId = Display.INVALID_DISPLAY
+        moveTimeoutRunnable?.let(handler::removeCallbacks)
+        moveTimeoutRunnable = null
+        finishMove(displayId)
+    }
+
+    private fun finishMove(displayId: Int) {
+        host.endPresentation()
+        DesktopControlActivity.displayChanged()
+        SessionService.refreshNotification()
+        if (displayId != Display.DEFAULT_DISPLAY) {
+            requestFullscreen(displayId)
+            DesktopControlActivity.showOnTablet(host)
+        }
     }
 
     /** Shows Portal on its own screen when other apps cover it, as Return to phone and the touchpad need. */

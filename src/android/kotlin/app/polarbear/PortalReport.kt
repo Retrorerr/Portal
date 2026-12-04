@@ -16,6 +16,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.widget.Toast
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 object PortalReport {
@@ -25,6 +26,8 @@ object PortalReport {
     const val COMPATIBILITY_FORM = "compatibility-report.yml"
     // GitHub answers 414 from about 8 KB; encoding roughly doubles this text.
     private const val MAX_PREFILLED_CHARS = 2500
+    private val main = Handler(Looper.getMainLooper())
+    private val reportingFailure = AtomicBoolean(false)
 
     @JvmStatic private external fun nativeSummary(): String?
 
@@ -58,19 +61,25 @@ object PortalReport {
     @JvmStatic fun hardwareCodecs(): String {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "hw_codecs=unknown (before Android 10)"
         return try {
-            val decoders = sortedMapOf<String, String>()
-            val encoders = sortedMapOf<String, String>()
+            val decoders = sortedMapOf<String, Pair<Int, Int>>()
+            val encoders = sortedMapOf<String, Pair<Int, Int>>()
             for (codec in MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos) {
                 if (!codec.isHardwareAccelerated || codec.name.endsWith(".secure")) continue
                 for (type in codec.supportedTypes) {
                     if (!type.startsWith("video/")) continue
                     val video = codec.getCapabilitiesForType(type).videoCapabilities ?: continue
-                    val size = "${video.supportedWidths.upper}x${video.supportedHeights.upper}"
-                    (if (codec.isEncoder) encoders else decoders)[type.substringAfterLast('/').substringAfterLast('.')] = size
+                    val w = video.supportedWidths.upper
+                    val h = video.supportedHeights.upper
+                    val key = type.substringAfterLast('/').substringAfterLast('.')
+                    val target = if (codec.isEncoder) encoders else decoders
+                    val prev = target[key]
+                    if (prev == null || w.toLong() * h > prev.first.toLong() * prev.second) {
+                        target[key] = w to h
+                    }
                 }
             }
-            fun line(codecs: Map<String, String>) =
-                codecs.entries.joinToString { "${it.key} ${it.value}" }.ifEmpty { "none" }
+            fun line(codecs: Map<String, Pair<Int, Int>>) =
+                codecs.entries.joinToString { "${it.key} ${it.value.first}x${it.value.second}" }.ifEmpty { "none" }
             "hw_decoders=${line(decoders)}\nhw_encoders=${line(encoders)}"
         } catch (error: RuntimeException) {
             "hw_codecs=unavailable (${error.javaClass.simpleName})"
@@ -107,11 +116,16 @@ object PortalReport {
 
     /** For the screens shown when things went wrong: straight to a filled bug form. Main thread. */
     fun reportFailure(context: Context, reason: String?) {
+        if (!reportingFailure.compareAndSet(false, true)) return
         val app = context.applicationContext
         thread(name = "portal-report") {
-            val summary = summary(app)
-            Handler(Looper.getMainLooper()).post {
-                if (!openForm(context, BUG_FORM, summary, reason)) {
+            val summary = try {
+                summary(app)
+            } finally {
+                reportingFailure.set(false)
+            }
+            main.post {
+                if (!openForm(app, BUG_FORM, summary, reason)) {
                     copy(app, summary)
                     Toast.makeText(app, "No browser found. Device details copied.", Toast.LENGTH_LONG).show()
                 }

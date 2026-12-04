@@ -7,7 +7,6 @@ import android.os.Build
 import android.os.Bundle
 import android.view.Display
 import android.view.MotionEvent
-import android.view.PointerIcon
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.ViewGroup
@@ -69,17 +68,7 @@ internal class DesktopPresentation(
      * [AndroidCursorShield] arms, the mouse events Android delivers here are
      * the shield's.
      */
-    private class ArrowShield(context: Context) : FrameLayout(context) {
-        private val empty = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            PointerIcon.getSystemIcon(context, PointerIcon.TYPE_NULL)
-        } else null
-
-        private fun shielding(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-            AndroidCursorShield.hidesArrow()
-
-        override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? =
-            if (shielding()) empty else super.onResolvePointerIcon(event, pointerIndex)
-
+    private class ArrowShield(context: Context) : ArrowHidingFrame(context) {
         override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean =
             offer(event) || super.dispatchGenericMotionEvent(event)
 
@@ -87,7 +76,7 @@ internal class DesktopPresentation(
             offer(event) || super.dispatchTouchEvent(event)
 
         private fun offer(event: MotionEvent): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-            event.isFromSource(android.view.InputDevice.SOURCE_MOUSE) && shielding() &&
+            event.isFromSource(android.view.InputDevice.SOURCE_MOUSE) && hidesArrow() &&
             AndroidCursorShield.offerToActive(event, "the desktop on display ${display?.displayId}")
     }
 }

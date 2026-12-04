@@ -25,11 +25,8 @@ import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntSize
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleOwner
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -43,10 +40,29 @@ import kotlin.math.floor
 
 private const val FROST_SCALE = PortalFrostStyle.SnapshotDivisor
 private const val FROST_RADIUS = PortalFrostStyle.StrongBlur
-private val CAPTURE_PADDING = (FROST_RADIUS*FROST_SCALE*3).toInt()
+private val CAPTURE_PADDING = (FROST_RADIUS * FROST_SCALE * 3).toInt()
 
 internal data class UtilityFrostFrame(val image: ImageBitmap, val region: Rect)
 private data class FrostTransform(val origin: Offset, val sx: Float, val sy: Float)
+
+/** Cheap sparse fingerprint used only when native frame counter is unavailable (0L). */
+private fun sparseBitmapHash(bitmap: Bitmap): Long {
+    val w = bitmap.width
+    val h = bitmap.height
+    var hash = w.toLong() * 31L + h.toLong()
+    val stepX = (w / 6).coerceAtLeast(1)
+    val stepY = (h / 6).coerceAtLeast(1)
+    var y = stepY / 2
+    while (y < h) {
+        var x = stepX / 2
+        while (x < w) {
+            hash = hash * 1315423911L + bitmap.getPixel(x, y).toLong()
+            x += stepX
+        }
+        y += stepY
+    }
+    return hash
+}
 
 /** One desktop sample and two reusable blur layers shared by all utility surfaces. */
 @Stable
@@ -59,38 +75,53 @@ internal class UtilityFrost(
     val blend = Animatable(1f)
     private var recordedPrevious: UtilityFrostFrame? = null
     private var recordedCurrent: UtilityFrostFrame? = null
-    private val blur = if (Build.VERSION.SDK_INT >= 31) BlurEffect(FROST_RADIUS,FROST_RADIUS,TileMode.Clamp) else null
+    private val blur = if (Build.VERSION.SDK_INT >= 31) BlurEffect(FROST_RADIUS, FROST_RADIUS, TileMode.Clamp) else null
     private val vibrancy = PortalFrostStyle.vibrancy
 
+    fun clear() {
+        previous = null
+        current = null
+        recordedPrevious = null
+        recordedCurrent = null
+    }
+
     fun record(scope: DrawScope) = with(scope) {
-        previous?.let { frame -> if (recordedPrevious !== frame) {
-            previousLayer.renderEffect = blur
-            previousLayer.record(size = IntSize(frame.image.width,frame.image.height)) { drawImage(frame.image,colorFilter = vibrancy) }
-            recordedPrevious = frame
-        } }
-        current?.let { frame -> if (recordedCurrent !== frame) {
-            currentLayer.renderEffect = blur
-            currentLayer.record(size = IntSize(frame.image.width,frame.image.height)) { drawImage(frame.image,colorFilter = vibrancy) }
-            recordedCurrent = frame
-        } }
+        previous?.let { frame ->
+            if (recordedPrevious !== frame) {
+                previousLayer.renderEffect = blur
+                previousLayer.record(size = IntSize(frame.image.width, frame.image.height)) {
+                    drawImage(frame.image, colorFilter = vibrancy)
+                }
+                recordedPrevious = frame
+            }
+        }
+        current?.let { frame ->
+            if (recordedCurrent !== frame) {
+                currentLayer.renderEffect = blur
+                currentLayer.record(size = IntSize(frame.image.width, frame.image.height)) {
+                    drawImage(frame.image, colorFilter = vibrancy)
+                }
+                recordedCurrent = frame
+            }
+        }
         previousLayer.alpha = 1f
         currentLayer.alpha = if (previous == null) 1f else blend.value
     }
 
     fun draw(scope: DrawScope, origin: Offset, sx: Float, sy: Float) = with(scope) {
         if (sx < 0.01f || sy < 0.01f) return@with
-        fun drawFrame(frame: UtilityFrostFrame?,layer: GraphicsLayer) {
+        fun drawFrame(frame: UtilityFrostFrame?, layer: GraphicsLayer) {
             if (frame == null) return
-            translate((frame.region.left-origin.x)/sx,(frame.region.top-origin.y)/sy) {
-                scale(frame.region.width/frame.image.width/sx,frame.region.height/frame.image.height/sy,Offset.Zero) {
+            translate((frame.region.left - origin.x) / sx, (frame.region.top - origin.y) / sy) {
+                scale(frame.region.width / frame.image.width / sx, frame.region.height / frame.image.height / sy, Offset.Zero) {
                     // Never extend a stale cropped sample across newly exposed pixels.
-                    clipRect(0f,0f,frame.image.width.toFloat(),frame.image.height.toFloat()) { drawLayer(layer) }
+                    clipRect(0f, 0f, frame.image.width.toFloat(), frame.image.height.toFloat()) { drawLayer(layer) }
                 }
             }
         }
         clipRect {
-            drawFrame(previous,previousLayer)
-            drawFrame(current,currentLayer)
+            drawFrame(previous, previousLayer)
+            drawFrame(current, currentLayer)
         }
     }
 }
@@ -104,25 +135,40 @@ internal class UtilityFrost(
 @Composable
 internal fun rememberUtilityFrost(active: Boolean, crop: () -> Rect?, moving: () -> Boolean, parked: () -> Boolean): UtilityFrost {
     val view = LocalView.current
-    val lifecycle = (LocalContext.current as? LifecycleOwner)?.lifecycle
+    val resumed by rememberIsResumed()
     val requestedCrop by rememberUpdatedState(crop)
     val movingNow by rememberUpdatedState(moving)
     val parkedNow by rememberUpdatedState(parked)
     val frame = remember { mutableStateOf<UtilityFrostFrame?>(null) }
     val oldLayer = rememberGraphicsLayer()
     val newLayer = rememberGraphicsLayer()
-    val frost = remember { UtilityFrost(oldLayer,newLayer) }
-    LaunchedEffect(active) {
-        if (!active || Build.VERSION.SDK_INT < 31) { frame.value = null; return@LaunchedEffect }
+    val frost = remember { UtilityFrost(oldLayer, newLayer) }
+    LaunchedEffect(active, resumed) {
+        if (!active || Build.VERSION.SDK_INT < 31) {
+            frame.value = null
+            frost.clear()
+            return@LaunchedEffect
+        }
+        if (!resumed) return@LaunchedEffect
         val surface = findDesktopSurface(view.rootView) ?: return@LaunchedEffect
         val handler = Handler(Looper.getMainLooper())
-        val buffers = arrayOfNulls<Bitmap>(2)
+        // Triple-buffered so a 32 ms PixelCopy never overwrites a bitmap still crossfading in frost.previous.
+        val buffers = arrayOfNulls<Bitmap>(3)
         var index = 0
-        var last: Bitmap? = null
+        var lastHash = 0L
+        var hasLastHash = false
         var lastRegion: Rect? = null
-        var lastGeometry: List<Any?>? = null
+        var lastCrop: Rect? = null
+        var lastWidth = -1
+        var lastHeight = -1
+        var lastDx = 0
+        var lastDy = 0
+        var hasGeometry = false
         var sampledAt = 0L
         var sampledFrames = 0L
+        val sourceOrigin = IntArray(2)
+        val rootOrigin = IntArray(2)
+        val sourceRect = AndroidRect()
         // Ticks and state changes arrive on one conflated channel: a
         // withTimeoutOrNull + snapshotFlow per tick threw and unwound a
         // timeout exception and rebuilt a snapshot observer three times a
@@ -143,7 +189,7 @@ internal fun rememberUtilityFrost(active: Boolean, crop: () -> Rect?, moving: ()
             }
         }
         launch {
-            var previous: Pair<Boolean,Boolean>? = null
+            var previous: Pair<Boolean, Boolean>? = null
             snapshotFlow { movingNow() to parkedNow() }.collectLatest { state ->
                 val last = previous
                 previous = state
@@ -160,17 +206,15 @@ internal fun rememberUtilityFrost(active: Boolean, crop: () -> Rect?, moving: ()
             }
         }
         while (isActive) {
-            if (lifecycle != null && !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                delay(500); continue
-            }
             val width = surface.width
             val height = surface.height
-            val sourceOrigin = IntArray(2).also { surface.getLocationInWindow(it) }
-            val rootOrigin = IntArray(2).also { view.getLocationInWindow(it) }
-            val dx = sourceOrigin[0]-rootOrigin[0]
-            val dy = sourceOrigin[1]-rootOrigin[1]
+            surface.getLocationInWindow(sourceOrigin)
+            view.getLocationInWindow(rootOrigin)
+            val dx = sourceOrigin[0] - rootOrigin[0]
+            val dy = sourceOrigin[1] - rootOrigin[1]
             val wanted = requestedCrop()
-            val geometry = listOf(wanted,width,height,dx,dy)
+            val geometryChanged = !hasGeometry || wanted != lastCrop || width != lastWidth ||
+                height != lastHeight || dx != lastDx || dy != lastDy
             val now = android.os.SystemClock.uptimeMillis()
             // Copy only once the desktop presented a new frame: PixelCopy runs
             // on the UI's RenderThread, and 30 full-desktop copies a second
@@ -178,31 +222,61 @@ internal fun rememberUtilityFrost(active: Boolean, crop: () -> Rect?, moving: ()
             // An unknown count (0) samples on every tick as before.
             val frames = app.polarbear.SessionControls.desktopFrames()
             val changed = frames == 0L || frames != sampledFrames
-            val due = geometry != lastGeometry || changed && (!parkedNow() || now-sampledAt >= 1_900L)
-            val source = if (wanted == null) AndroidRect(0,0,width,height) else AndroidRect(
-                floor(wanted.left-dx-CAPTURE_PADDING).toInt().coerceIn(0,width.coerceAtLeast(0)),
-                floor(wanted.top-dy-CAPTURE_PADDING).toInt().coerceIn(0,height.coerceAtLeast(0)),
-                ceil(wanted.right-dx+CAPTURE_PADDING).toInt().coerceIn(0,width.coerceAtLeast(0)),
-                ceil(wanted.bottom-dy+CAPTURE_PADDING).toInt().coerceIn(0,height.coerceAtLeast(0)))
-            if (due && source.width() >= FROST_SCALE*2 && source.height() >= FROST_SCALE*2 && surface.holder.surface?.isValid == true) {
+            val due = geometryChanged || changed && (!parkedNow() || now - sampledAt >= 1_900L)
+            if (wanted == null) {
+                sourceRect.set(0, 0, width, height)
+            } else {
+                sourceRect.set(
+                    floor(wanted.left - dx - CAPTURE_PADDING).toInt().coerceIn(0, width.coerceAtLeast(0)),
+                    floor(wanted.top - dy - CAPTURE_PADDING).toInt().coerceIn(0, height.coerceAtLeast(0)),
+                    ceil(wanted.right - dx + CAPTURE_PADDING).toInt().coerceIn(0, width.coerceAtLeast(0)),
+                    ceil(wanted.bottom - dy + CAPTURE_PADDING).toInt().coerceIn(0, height.coerceAtLeast(0)),
+                )
+            }
+            if (due && sourceRect.width() >= FROST_SCALE * 2 && sourceRect.height() >= FROST_SCALE * 2 && surface.holder.surface?.isValid == true) {
                 sampledAt = now
-                val w = (source.width()/FROST_SCALE).coerceAtLeast(2)
-                val h = (source.height()/FROST_SCALE).coerceAtLeast(2)
+                val w = (sourceRect.width() / FROST_SCALE).coerceAtLeast(2)
+                val h = (sourceRect.height() / FROST_SCALE).coerceAtLeast(2)
                 val bitmap = buffers[index]?.takeIf { it.width == w && it.height == h }
-                    ?: Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888).also { buffers[index] = it }
+                    ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { buffers[index] = it }
                 val result = suspendCancellableCoroutine { continuation ->
-                    try { PixelCopy.request(surface,source,bitmap,{ continuation.resume(it) },handler) }
-                    catch (_: IllegalArgumentException) { continuation.resume(PixelCopy.ERROR_SOURCE_INVALID) }
+                    try {
+                        PixelCopy.request(surface, sourceRect, bitmap, {
+                            if (continuation.isActive) continuation.resume(it)
+                        }, handler)
+                    } catch (_: IllegalArgumentException) {
+                        if (continuation.isActive) continuation.resume(PixelCopy.ERROR_SOURCE_INVALID)
+                    } catch (_: IllegalStateException) {
+                        if (continuation.isActive) continuation.resume(PixelCopy.ERROR_SOURCE_INVALID)
+                    }
                 }
                 if (result == PixelCopy.SUCCESS) {
                     // Read before the copy: a frame queued meanwhile copies again.
-                    lastGeometry = geometry; sampledFrames = frames
-                    val region = Rect((source.left+dx).toFloat(),(source.top+dy).toFloat(),(source.right+dx).toFloat(),(source.bottom+dy).toFloat())
-                    // Static desktops incur no texture upload or animation between samples.
-                    if (lastRegion != region || last?.sameAs(bitmap) != true) {
+                    lastCrop = wanted; lastWidth = width; lastHeight = height; lastDx = dx; lastDy = dy; hasGeometry = true
+                    sampledFrames = frames
+                    val region = Rect(
+                        (sourceRect.left + dx).toFloat(),
+                        (sourceRect.top + dy).toFloat(),
+                        (sourceRect.right + dx).toFloat(),
+                        (sourceRect.bottom + dy).toFloat(),
+                    )
+                    // Avoid full-bitmap CPU pixel scans on the UI thread: when native frame
+                    // count is active, a new frame already implies new pixels; otherwise use
+                    // a 36-point sparse fingerprint.
+                    val pixelsDiffer = if (frames > 0L) {
+                        true
+                    } else {
+                        val hVal = sparseBitmapHash(bitmap)
+                        val diff = !hasLastHash || hVal != lastHash
+                        lastHash = hVal
+                        hasLastHash = true
+                        diff
+                    }
+                    if (lastRegion != region || pixelsDiffer) {
                         bitmap.prepareToDraw()
-                        frame.value = UtilityFrostFrame(bitmap.asImageBitmap(),region)
-                        last = bitmap; lastRegion = region; index = 1-index
+                        frame.value = UtilityFrostFrame(bitmap.asImageBitmap(), region)
+                        lastRegion = region
+                        index = (index + 1) % buffers.size
                     }
                 }
                 // A transient PixelCopy failure must not flash away the glass.
@@ -218,7 +292,7 @@ internal fun rememberUtilityFrost(active: Boolean, crop: () -> Rect?, moving: ()
             frost.previous = if (fade) outgoing else null
             frost.current = next
             frost.blend.snapTo(if (fade) 0f else 1f)
-            if (fade) { frost.blend.animateTo(1f,tween(100)); frost.previous = null }
+            if (fade) { frost.blend.animateTo(1f, tween(100)); frost.previous = null }
         }
     }
     return frost

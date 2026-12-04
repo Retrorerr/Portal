@@ -38,11 +38,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -55,6 +59,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -74,14 +79,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
@@ -114,7 +123,7 @@ import app.polarbear.setup.components.PortalPanelSizeSpring
 import app.polarbear.setup.components.PrepareSkipWarning
 import app.polarbear.setup.components.PrepareState
 import app.polarbear.setup.components.PrepareSteps
-import app.polarbear.setup.components.ProcessRing
+import app.polarbear.setup.components.ProcessSnipe
 import app.polarbear.setup.components.SetupChecklist
 import app.polarbear.setup.components.SlidingSegmentedControl
 import app.polarbear.setup.components.StorageCapacityBar
@@ -286,16 +295,19 @@ internal fun StageScope.PrepareStage(
             }
         },
         choices = {
-            // The ring closes once the setting is on; a short card has no room for it.
+            // Android picking off the desktop's processes until the setting is
+            // on; a short card has no room for it.
             if (!metrics.short) {
-                ProcessRing(
+                ProcessSnipe(
                     done = state.done,
                     palette = palette,
                     modifier = Modifier
                         .align(Alignment.CenterHorizontally)
-                        .size(if (metrics.compact) 88.dp else 104.dp),
+                        .widthIn(max = 340.dp)
+                        .fillMaxWidth()
+                        .height(if (metrics.compact) 112.dp else 128.dp),
                 )
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(if (metrics.compact) 14.dp else 20.dp))
             }
             PrepareSteps(state = state, palette = palette, modifier = Modifier.fillMaxWidth())
         },
@@ -354,7 +366,7 @@ internal fun StageScope.LookStage(
     onContinue: () -> Unit,
 ) {
     val controls: @Composable ColumnScope.() -> Unit = {
-        val segment = if (metrics.short) 42.dp else 48.dp
+        val segment = if (metrics.short) 44.dp else 48.dp
         SetupSectionLabel(text = "Appearance", palette = palette)
         Spacer(Modifier.height(9.dp))
         SlidingSegmentedControl(
@@ -421,6 +433,7 @@ internal fun StageScope.AppsStage(
     onToggle: (String) -> Unit,
     capacity: StorageCapacity?,
     icons: Map<String, ImageBitmap>,
+    catalogVersion: Int = 0,
     error: String?,
     workspace: WorkspaceSetup?,
     onInstall: () -> Unit,
@@ -485,7 +498,13 @@ internal fun StageScope.AppsStage(
                     } else {
                         SetupSectionLabel(text = "Optional apps", palette = palette)
                         Spacer(Modifier.height(9.dp))
-                        OptionalApps(selectedIds = selectedIds, onToggle = onToggle, icons = icons, palette = palette)
+                        OptionalApps(
+                            selectedIds = selectedIds,
+                            onToggle = onToggle,
+                            icons = icons,
+                            palette = palette,
+                            catalogVersion = catalogVersion,
+                        )
                         Spacer(Modifier.height(10.dp))
                         Text(
                             text = OTHER_APPS_SETUP_NOTE,
@@ -526,6 +545,7 @@ internal fun StageScope.InstallStage(
     desktopReady: Boolean,
     checklist: Boolean,
     preview: Boolean,
+    retryAvailable: Boolean = true,
     onTryAgain: () -> Unit,
     onExportDiagnostics: (() -> Unit)?,
     exportStatus: String?,
@@ -576,6 +596,7 @@ internal fun StageScope.InstallStage(
                 onExportDiagnostics = onExportDiagnostics,
                 exportStatus = exportStatus,
                 exportRunning = exportRunning,
+                distroLabelOverride = workspace?.distroLabel,
             )
             // The install takes minutes: offer the Android setting Portal
             // cannot change itself while the user waits.
@@ -604,7 +625,26 @@ internal fun StageScope.InstallStage(
                 when (action) {
                     InstallAction.None -> Spacer(Modifier.fillMaxWidth())
                     InstallAction.TryAgain -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        PrimaryAction(label = "Try again", onClick = onTryAgain)
+                        PrimaryAction(
+                            label = if (retryAvailable) "Try again" else "Retry unavailable",
+                            onClick = onTryAgain,
+                            enabled = retryAvailable,
+                            light = if (retryAvailable) ({ 1f }) else ({ 0.36f }),
+                        )
+                        if (!retryAvailable) {
+                            Text(
+                                text = if (workspace != null) {
+                                    "Export diagnostics above, or return to ${workspace.backName}."
+                                } else {
+                                    "Export diagnostics above for recovery."
+                                },
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                color = palette.textMuted,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                        }
                         if (workspace != null) {
                             SetupLinkButton(
                                 text = "Back to ${workspace.backName}",
@@ -804,15 +844,18 @@ private fun Modifier.setupScrollRegion(state: ScrollState): Modifier {
         }
         .drawWithContent {
             drawContent()
-            val edge = ScrollFade.toPx()
-            if (!scrollable || size.height < edge * 3f) return@drawWithContent
+            if (!scrollable) return@drawWithContent
+            val edge = minOf(ScrollFade.toPx(), size.height * 0.35f)
+            if (edge <= 1f || size.height <= edge * 2.1f) return@drawWithContent
             val top = (state.value / edge).coerceIn(0f, 1f)
             val bottom = ((state.maxValue - state.value) / edge).coerceIn(0f, 1f)
+            if (top <= 0.001f && bottom <= 0.001f) return@drawWithContent
+            val stop = (edge / size.height).coerceIn(0.001f, 0.49f)
             drawRect(
                 brush = Brush.verticalGradient(
                     0f to Color.Black.copy(alpha = 1f - top),
-                    edge / size.height to Color.Black,
-                    1f - edge / size.height to Color.Black,
+                    stop to Color.Black,
+                    1f - stop to Color.Black,
                     1f to Color.Black.copy(alpha = 1f - bottom),
                 ),
                 blendMode = BlendMode.DstIn,
@@ -827,8 +870,8 @@ private fun StageScope.StageActions(content: @Composable ColumnScope.() -> Unit)
             .fillMaxWidth()
             // Air above and below for the button's glow, which fades out inside the card.
             .padding(
-                top = if (metrics.short) 12.dp else 24.dp,
-                bottom = if (metrics.short) 0.dp else if (metrics.compact) 8.dp else 4.dp,
+                top = if (metrics.short) 10.dp else 22.dp,
+                bottom = if (metrics.short) 8.dp else if (metrics.compact) 14.dp else 6.dp,
             ),
         horizontalAlignment = Alignment.CenterHorizontally,
         content = content,
@@ -964,7 +1007,7 @@ private fun StageScope.LeaveSetup(workspace: WorkspaceSetup, preview: Boolean, o
             text = refusal ?: "“${workspace.name}” isn’t set up yet, so it will be deleted.",
             fontSize = 13.sp,
             lineHeight = 18.sp,
-            color = if (refusal != null) palette.accent else palette.textMuted,
+            color = if (refusal != null) palette.accentText else palette.textMuted,
         )
         if (!going) {
             Spacer(Modifier.height(14.dp))
@@ -1055,13 +1098,13 @@ private fun IncludedApps(
                 animationSpec = tween(320, easing = PortalEmphasized),
                 label = "included focus",
             )
-            // Slots share the row so all of them fit on a phone; 34dp at most.
+            // Slots share the row so all of them fit on a phone; full row height for comfortable touch.
             Box(
                 modifier = Modifier
                     .weight(1f, fill = false)
-                    .widthIn(max = 34.dp)
+                    .widthIn(max = 40.dp)
                     .fillMaxWidth()
-                    .height(34.dp)
+                    .fillMaxHeight()
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -1077,6 +1120,7 @@ private fun IncludedApps(
                     Image(
                         bitmap = icon,
                         contentDescription = app.name,
+                        contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .size(26.dp)
                             .graphicsLayer {
@@ -1103,7 +1147,7 @@ private fun SetupDistroPicker(
     // Arch's KWin needs Anland, so a device without an Adreno GPU can't run it.
     val archUnavailable = Workspaces.state.value.unavailableDistros[Workspaces.DISTRO_ARCH]
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         SetupDistroOption(
@@ -1112,7 +1156,7 @@ private fun SetupDistroPicker(
             badge = null,
             selected = selectedDistro != Workspaces.DISTRO_ARCH,
             palette = palette,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).fillMaxHeight(),
             onClick = { onSelectDistro(Workspaces.DISTRO_DEBIAN) },
         )
         SetupDistroOption(
@@ -1121,13 +1165,14 @@ private fun SetupDistroPicker(
             badge = "Experimental",
             selected = selectedDistro == Workspaces.DISTRO_ARCH,
             palette = palette,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).fillMaxHeight(),
             enabled = archUnavailable == null,
             onClick = { onSelectDistro(Workspaces.DISTRO_ARCH) },
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SetupDistroOption(
     title: String,
@@ -1139,7 +1184,10 @@ private fun SetupDistroOption(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val fill by animateColorAsState(
+    val tap = remember { MutableInteractionSource() }
+    val pressed by tap.collectIsPressedAsState()
+    val pressScale = animateFloatAsState(if (enabled && pressed) 0.98f else 1f, tween(110), label = "setup distro press")
+    val fill = animateColorAsState(
         if (selected) {
             palette.accent.copy(alpha = if (palette.isDark) 0.14f else 0.11f)
         } else {
@@ -1148,28 +1196,52 @@ private fun SetupDistroOption(
         tween(220),
         label = "setup distro fill",
     )
-    val ring by animateColorAsState(
+    val ring = animateColorAsState(
         if (selected) palette.accent else palette.surfaceBorder,
         tween(220),
         label = "setup distro ring",
     )
-    val shape = RoundedCornerShape(18.dp)
+    val shape = remember { RoundedCornerShape(18.dp) }
     Column(
         modifier = modifier
-            .alpha(if (enabled) 1f else 0.5f)
+            .graphicsLayer {
+                alpha = if (enabled) 1f else 0.5f
+                val s = pressScale.value
+                scaleX = s
+                scaleY = s
+            }
             .clip(shape)
-            .background(fill)
-            .border(1.dp, ring, shape)
-            .clickable(enabled = enabled, role = Role.RadioButton, onClickLabel = title, onClick = onClick)
+            .drawBehind {
+                val r = 18.dp.toPx()
+                val strokePx = 1.dp.toPx()
+                drawRoundRect(fill.value, cornerRadius = CornerRadius(r))
+                drawRoundRect(
+                    color = ring.value,
+                    topLeft = Offset(strokePx / 2f, strokePx / 2f),
+                    size = Size(size.width - strokePx, size.height - strokePx),
+                    cornerRadius = CornerRadius((r - strokePx / 2f).coerceAtLeast(0f)),
+                    style = Stroke(strokePx),
+                )
+            }
+            .clickable(
+                enabled = enabled,
+                interactionSource = tap,
+                indication = null,
+                role = Role.RadioButton,
+                onClickLabel = title,
+                onClick = onClick,
+            )
             .semantics { this.selected = selected }
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.Center,
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
+        FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
                 text = title,
+                modifier = Modifier.align(Alignment.CenterVertically),
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.textPrimary,
@@ -1179,14 +1251,15 @@ private fun SetupDistroOption(
             if (badge != null) {
                 Text(
                     text = badge,
+                    modifier = Modifier.align(Alignment.CenterVertically),
                     fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (selected) palette.accent else palette.textMuted,
+                    color = if (selected) palette.accentText else palette.textMuted,
                     maxLines = 1,
                 )
             }
         }
-        Spacer(Modifier.height(2.dp))
+        Spacer(Modifier.height(3.dp))
         Text(
             text = subtitle,
             fontSize = 11.sp,
@@ -1204,7 +1277,10 @@ private fun ArchAurOptionCard(
     onToggle: () -> Unit,
     palette: PortalPalette,
 ) {
-    val fill by animateColorAsState(
+    val tap = remember { MutableInteractionSource() }
+    val pressed by tap.collectIsPressedAsState()
+    val pressScale = animateFloatAsState(if (pressed) 0.985f else 1f, tween(110), label = "arch aur press")
+    val fill = animateColorAsState(
         if (checked) {
             palette.accent.copy(alpha = if (palette.isDark) 0.12f else 0.10f)
         } else {
@@ -1213,20 +1289,40 @@ private fun ArchAurOptionCard(
         tween(220),
         label = "arch aur fill",
     )
-    val ring by animateColorAsState(
+    val ring = animateColorAsState(
         if (checked) palette.accent else palette.surfaceBorder,
         tween(220),
         label = "arch aur ring",
     )
-    val shape = RoundedCornerShape(20.dp)
+    val shape = remember { RoundedCornerShape(20.dp) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .graphicsLayer {
+                val s = pressScale.value
+                scaleX = s
+                scaleY = s
+            }
             .clip(shape)
-            .background(fill)
-            .border(1.dp, ring, shape)
-            .clickable(role = Role.Checkbox, onClickLabel = "Set up AUR automatically", onClick = onToggle)
-            .semantics { this.selected = checked }
+            .drawBehind {
+                val r = 20.dp.toPx()
+                val strokePx = 1.dp.toPx()
+                drawRoundRect(fill.value, cornerRadius = CornerRadius(r))
+                drawRoundRect(
+                    color = ring.value,
+                    topLeft = Offset(strokePx / 2f, strokePx / 2f),
+                    size = Size(size.width - strokePx, size.height - strokePx),
+                    cornerRadius = CornerRadius((r - strokePx / 2f).coerceAtLeast(0f)),
+                    style = Stroke(strokePx),
+                )
+            }
+            .toggleable(
+                value = checked,
+                interactionSource = tap,
+                indication = null,
+                role = Role.Checkbox,
+                onValueChange = { onToggle() },
+            )
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1285,8 +1381,10 @@ private fun OptionalApps(
     onToggle: (String) -> Unit,
     icons: Map<String, ImageBitmap>,
     palette: PortalPalette,
+    catalogVersion: Int = 0,
 ) {
-    val shape = RoundedCornerShape(22.dp)
+    val shape = remember { RoundedCornerShape(22.dp) }
+    val groups = remember(catalogVersion) { groupedOptionalApps() }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1295,7 +1393,7 @@ private fun OptionalApps(
             .border(1.dp, palette.surfaceBorder, shape)
             .padding(horizontal = 4.dp, vertical = 6.dp),
     ) {
-        groupedOptionalApps().forEach { (category, apps) ->
+        groups.forEach { (category, apps) ->
             CategoryLabel(category, palette)
             apps.forEach { app ->
                 AppSelectionRow(
@@ -1336,7 +1434,7 @@ private fun StageScope.ErrorLine(error: String?) {
             modifier = Modifier.padding(top = 10.dp, start = 8.dp, end = 8.dp),
             fontSize = 12.sp,
             lineHeight = 16.sp,
-            color = palette.accent,
+            color = palette.accentText,
             textAlign = TextAlign.Center,
             maxLines = 3,
         )

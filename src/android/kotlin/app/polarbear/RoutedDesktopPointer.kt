@@ -34,13 +34,17 @@ internal class RoutedDesktopPointer(
         when (event.classification) {
             MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE -> {
                 endPinch(PinchPhase.End)
+                var hSum = 0f
+                var vSum = 0f
                 forEachSample(event) { sample ->
                     val h = axis(event, MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE, sample)
                     val v = axis(event, MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE, sample)
-                    if (h != 0f || v != 0f) {
-                        scrolling = true
-                        fingerScroll(h, v, false)
-                    }
+                    if (h.isFinite()) hSum += h
+                    if (v.isFinite()) vSum += v
+                }
+                if (hSum != 0f || vSum != 0f) {
+                    scrolling = true
+                    fingerScroll(hSum, vSum, false)
                 }
                 if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) endScroll()
                 return

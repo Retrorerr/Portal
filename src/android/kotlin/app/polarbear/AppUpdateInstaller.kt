@@ -44,7 +44,7 @@ object AppUpdateInstaller {
      * abandoning it would abort the update the user just allowed. The next
      * install clears it.
      */
-    private const val CONFIRMATION_GRACE_MS = 10_000L
+    private const val CONFIRMATION_GRACE_MS = 20_000L
 
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
@@ -56,6 +56,7 @@ object AppUpdateInstaller {
     /** Android's confirmation, held until Portal is in front to show it. */
     private var pendingConfirmation: Intent? = null
     private var confirmationShown = false
+    private var expireRunnable: Runnable? = null
     @Volatile private var resumed: WeakReference<Activity>? = null
 
     /** Whether Android lets Portal install apps ("Install unknown apps"). */
@@ -81,6 +82,8 @@ object AppUpdateInstaller {
     @JvmStatic fun onActivityResumed(activity: Activity) {
         resumed = WeakReference(activity)
         val waiting = synchronized(lock) {
+            expireRunnable?.let { main.removeCallbacks(it) }
+            expireRunnable = null
             if (pendingConfirmation != null) {
                 showConfirmation(activity)
                 null
@@ -89,12 +92,21 @@ object AppUpdateInstaller {
             }
         }
         if (waiting != null) {
-            main.postDelayed({ expireUnanswered(activity, waiting) }, CONFIRMATION_GRACE_MS)
+            val activityRef = WeakReference(activity)
+            val task = Runnable { activityRef.get()?.let { expireUnanswered(it, waiting) } }
+            synchronized(lock) { expireRunnable = task }
+            main.postDelayed(task, CONFIRMATION_GRACE_MS)
         }
     }
 
     @JvmStatic fun onActivityPaused(activity: Activity) {
-        if (resumed?.get() === activity) resumed = null
+        if (resumed?.get() === activity) {
+            resumed = null
+            synchronized(lock) {
+                expireRunnable?.let { main.removeCallbacks(it) }
+                expireRunnable = null
+            }
+        }
     }
 
     /**
@@ -232,16 +244,16 @@ object AppUpdateInstaller {
     private fun registerReceiver(context: Context) {
         synchronized(lock) {
             if (receiverRegistered) return
+            ContextCompat.registerReceiver(
+                context,
+                object : BroadcastReceiver() {
+                    override fun onReceive(context: Context, intent: Intent) = onStatus(intent)
+                },
+                IntentFilter(statusAction(context)),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
             receiverRegistered = true
         }
-        ContextCompat.registerReceiver(
-            context,
-            object : BroadcastReceiver() {
-                override fun onReceive(context: Context, intent: Intent) = onStatus(intent)
-            },
-            IntentFilter(statusAction(context)),
-            ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
     }
 
     private fun onStatus(intent: Intent) {
@@ -269,10 +281,20 @@ object AppUpdateInstaller {
 
     /** Caller holds [lock]. */
     private fun showConfirmation(activity: Activity) {
+        if (activity.isFinishing || activity.isDestroyed) return
         val confirm = pendingConfirmation ?: return
         pendingConfirmation = null
         confirmationShown = true
         activity.runOnUiThread {
+            if (activity.isFinishing || activity.isDestroyed) {
+                synchronized(lock) {
+                    if (activeSession >= 0) {
+                        pendingConfirmation = confirm
+                        confirmationShown = false
+                    }
+                }
+                return@runOnUiThread
+            }
             try {
                 activity.startActivity(confirm)
             } catch (e: Exception) {
@@ -306,6 +328,8 @@ object AppUpdateInstaller {
 
     private fun finish(code: Int, message: String) {
         val callback = synchronized(lock) {
+            expireRunnable?.let { main.removeCallbacks(it) }
+            expireRunnable = null
             if (activeSession < 0) return
             activeSession = -1
             pendingConfirmation = null

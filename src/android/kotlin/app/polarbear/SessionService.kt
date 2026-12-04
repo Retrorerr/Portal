@@ -112,6 +112,8 @@ class SessionService : Service() {
     }
 
     private fun finish() {
+        memoryMonitor?.quitSafely()
+        memoryMonitor = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } else {
@@ -146,8 +148,12 @@ class SessionService : Service() {
         /** UI thread: expose the tablet handle whenever a running desktop moves away. */
         internal fun refreshNotification() {
             val service = instance ?: return
-            val manager = service.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            manager.notify(NOTIFICATION_ID, notification(service, service.memoryWarning))
+            try {
+                val manager = service.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+                manager.notify(NOTIFICATION_ID, notification(service, service.memoryWarning))
+            } catch (e: Exception) {
+                Log.d(TAG, "session notification not updated", e)
+            }
         }
 
         /** Called at the native launch boundary, before guest setup/launch work can background. */
@@ -247,7 +253,7 @@ class SessionService : Service() {
                 )
             }
             return builder
-                .setSmallIcon(context.applicationInfo.icon)
+                .setSmallIcon(portalNotificationSmallIcon(context))
                 .setContentTitle(title)
                 .setContentText(contentText)
                 .setContentIntent(content)
@@ -258,4 +264,18 @@ class SessionService : Service() {
                 .build()
         }
     }
+}
+
+@Volatile
+private var cachedNotificationIconId: Int = -1
+
+internal fun portalNotificationSmallIcon(context: Context): Int {
+    val cached = cachedNotificationIconId
+    if (cached > 0) return cached
+    val id = context.resources.getIdentifier("portal_notification_icon", "drawable", context.packageName)
+    if (id != 0) {
+        cachedNotificationIconId = id
+        return id
+    }
+    return context.applicationInfo.icon
 }

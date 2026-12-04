@@ -13,6 +13,7 @@ import android.util.AtomicFile
 import android.view.DragEvent
 import android.webkit.MimeTypeMap
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -31,6 +32,7 @@ private val TransferPhase.inProgress: Boolean
     get() = this == TransferPhase.Queued || this == TransferPhase.Running || this == TransferPhase.Canceling
 
 private const val MAIN_WORKSPACE = "main"
+private val FAILED_PHASES = setOf(TransferPhase.Failed, TransferPhase.Interrupted)
 
 data class TransferItem(
     val id: String = UUID.randomUUID().toString(), val name: String,
@@ -62,18 +64,23 @@ object FileTransfers {
     private val workspaceState get() = Workspaces.state.value
     private val workspace get() = workspaceState.active.ifEmpty { MAIN_WORKSPACE }
     private val workspaceCreated get() = workspaceState.workspaces.firstOrNull { it.id == workspace }?.createdUnix ?: 0L
-    val items: List<TransferItem>
-        get() {
-            val owner = workspace
-            val created = workspaceCreated
-            return records.filter { it.workspace.ifEmpty { MAIN_WORKSPACE } == owner && it.workspaceCreated == created }
-        }
+    private val itemsState = derivedStateOf {
+        val owner = workspace
+        val created = workspaceCreated
+        records.filter { it.workspace.ifEmpty { MAIN_WORKSPACE } == owner && it.workspaceCreated == created }
+    }
+    val items: List<TransferItem> get() = itemsState.value
     /** Copies queued or running now. */
-    val activeCount: Int get() = items.count { it.phase.inProgress }
+    private val activeCountState = derivedStateOf { itemsState.value.count { it.phase.inProgress } }
+    val activeCount: Int get() = activeCountState.value
     /** Files whose latest attempt failed or was cut off; a retry that worked clears them. */
-    val failedCount: Int
-        get() = items.asReversed().filter { it.phase != TransferPhase.Canceled }.distinctBy { it.kind to it.source }
-            .count { it.phase in setOf(TransferPhase.Failed, TransferPhase.Interrupted) }
+    private val failedCountState = derivedStateOf {
+        itemsState.value.asReversed()
+            .filter { it.phase != TransferPhase.Canceled }
+            .distinctBy { it.kind to it.source }
+            .count { it.phase in FAILED_PHASES }
+    }
+    val failedCount: Int get() = failedCountState.value
     var folder by mutableStateOf(GuestFolder()); private set
     var importDirectory by mutableStateOf(""); private set
     var importLabel by mutableStateOf("Downloads"); private set
@@ -110,7 +117,8 @@ object FileTransfers {
     private var pick: (() -> Unit)? = null
     private var save: ((Intent) -> Unit)? = null
     private var tree: ((Intent) -> Unit)? = null
-    val busy: Boolean get() = records.any { it.phase.inProgress }
+    private val busyState = derivedStateOf { records.any { it.phase.inProgress } }
+    val busy: Boolean get() = busyState.value
     internal val blocksWorkspaceSwitch: Boolean
         get() = busy || pendingImportWorkspace != null || pendingSave.isNotEmpty()
 
@@ -204,9 +212,10 @@ object FileTransfers {
         if (id.isEmpty()) return
         val owner = workspace
         val generation = ++listingGeneration
-        val previous = if (append) folder.entries else emptyList()
-        folder = if (id == folder.id) folder.copy(loading = true, error = null)
-            else GuestFolder(id = id, name = "Opening…", loading = true)
+        val previousFolder = folder
+        val previous = if (append) previousFolder.entries else emptyList()
+        folder = if (id == previousFolder.id) previousFolder.copy(loading = true, error = null)
+            else GuestFolder(id = id, parent = previousFolder.id, name = "Opening…", loading = true)
         if (!append && !keepSelection) selected = emptySet()
         val hidden = showHidden
         listings.execute {
@@ -222,7 +231,13 @@ object FileTransfers {
                                 entry.getString("name"), entry.getBoolean("directory"), entry.getLong("size"), entry.getLong("modified")) }
                         }.distinctBy { it.id }, more = value.getBoolean("more"))
                     if (keepSelection) selected = selected.intersect(folder.entries.map { it.id }.toSet())
-                }.onFailure { folder = folder.copy(loading = false, error = it.message) }
+                }.onFailure {
+                    folder = if (previousFolder.id.isNotEmpty() && id != previousFolder.id) {
+                        previousFolder.copy(loading = false, error = it.message ?: "Could not open folder")
+                    } else {
+                        folder.copy(loading = false, error = it.message ?: "Could not open folder")
+                    }
+                }
             }
         }
     }
@@ -232,6 +247,7 @@ object FileTransfers {
     fun toggle(entry: GuestFile) { selected = if (entry.id in selected) selected - entry.id else selected + entry.id }
     fun beginSave() {
         savingFiles = true
+        dragInside = false
         message = null
         selected = emptySet()
         browse(importDirectory)
@@ -316,11 +332,17 @@ object FileTransfers {
         val candidates = uris.distinct()
         if (candidates.isEmpty()) { releasePermission?.invoke(); return }
         val remaining = AtomicInteger(candidates.size)
-        candidates.forEach { uri ->
-            val item = TransferItem(name = uri.lastPathSegment?.substringAfterLast('/') ?: "File",
+        val batch = candidates.map { uri ->
+            uri to TransferItem(name = uri.lastPathSegment?.substringAfterLast('/') ?: "File",
                 kind = TransferKind.Import, source = uri.toString(), destination = destination,
                 workspace = owner, workspaceCreated = created)
-            enqueue(item, completed = { if (remaining.decrementAndGet() == 0) releasePermission?.invoke() }) { current ->
+        }
+        message = null
+        records = records + batch.map { it.second }
+        val durable = persist()
+        TransferService.sync(app, true)
+        batch.forEach { (uri, item) ->
+            scheduleEnqueued(item, durable, completed = { if (remaining.decrementAndGet() == 0) releasePermission?.invoke() }) { current ->
                     require(uri.scheme == "content") { "Choose a file from Android's file picker" }
                     require(app.contentResolver.getType(uri) != DocumentsContract.Document.MIME_TYPE_DIR) {
                         "Folders cannot be transferred. Choose files or a ZIP archive."
@@ -436,10 +458,9 @@ object FileTransfers {
      * marked canceled, until that is done.
      */
     fun dismiss(item: TransferItem) {
-        val stale = setOf(TransferPhase.Failed, TransferPhase.Interrupted)
         val same = { other: TransferItem ->
             other.workspace == item.workspace && other.workspaceCreated == item.workspaceCreated && other.kind == item.kind &&
-                other.source == item.source && other.phase in stale
+                other.source == item.source && other.phase in FAILED_PHASES
         }
         records = records.mapNotNull { when {
             !same(it) -> it
@@ -467,6 +488,15 @@ object FileTransfers {
         records = records + item
         val durable = persist()
         TransferService.sync(app, true)
+        scheduleEnqueued(item, durable, completed, operation)
+    }
+
+    private fun scheduleEnqueued(
+        item: TransferItem,
+        durable: java.util.concurrent.Future<*>,
+        completed: () -> Unit = {},
+        operation: (TransferItem) -> String,
+    ) {
         work.execute {
             try { durable.get() } catch (error: Exception) {
                 runCatching(completed); finish(item, null, IllegalStateException("Could not record this transfer. Free some storage and try again.", error)); return@execute
@@ -508,7 +538,8 @@ object FileTransfers {
             } }
             TransferService.sync(app, busy)
             if (item.workspace == workspace && item.kind == TransferKind.Import &&
-                phase == TransferPhase.Done && folder.id == item.destination
+                phase == TransferPhase.Done && folder.id == item.destination &&
+                (ComposeOverlay.activePanel == "files" || savingFiles)
             ) browse(folder.id, keepSelection = true)
         }
     }
@@ -546,70 +577,82 @@ object FileTransfers {
     }
 
     private fun restore() {
-        runCatching {
-            val state = JSONArray(String(AtomicFile(File(app.filesDir, "file-transfers.json")).readFully()))
-            val pendingImports = mutableSetOf<String>()
-            // Before workspaces existed, all journal records belonged to Main.
-            // If a registry already exists, an untagged path has no reliable owner.
-            val legacyOwner = if (File(app.filesDir, "workspaces/registry.json").exists()) "" else MAIN_WORKSPACE
-            records = (0 until state.length()).mapNotNull { index ->
-                val value = state.getJSONObject(index)
-                if (value.getString("kind") == "Prepare") return@mapNotNull null
-                val id = value.getString("id")
-                val kind = TransferKind.valueOf(value.getString("kind"))
-                var phase = TransferPhase.valueOf(value.getString("phase"))
-                val wasActive = phase.inProgress
-                val owner = value.optString("workspace", legacyOwner)
-                if (kind == TransferKind.Import && owner.isNotEmpty() &&
-                    (wasActive || value.optBoolean("importCleanupPending", phase == TransferPhase.Interrupted))) {
-                    pendingImports.add(id)
-                }
-                if (wasActive) phase = TransferPhase.Interrupted
-                TransferItem(id, value.getString("name"), kind,
-                    phase, total = value.optLong("total", -1), source = value.getString("source"),
-                    destination = value.getString("destination"),
-                    output = value.optString("output").takeUnless { it.isEmpty() || it == "null" },
-                    permission = value.optString("permission").takeUnless { it.isEmpty() || it == "null" },
-                    cleaned = value.optBoolean("cleaned"), workspace = owner,
-                    workspaceCreated = value.optLong("workspaceCreated"),
-                    expectedSaveSize = value.optLong("expectedSaveSize", -1).takeIf { it >= 0 })
-            }
-            interruptedImports = pendingImports
-            cleanInterruptedImports()
-            val interruptedSaves = records.filter { it.phase == TransferPhase.Interrupted && it.kind == TransferKind.Save && !it.cleaned }
-            val permissions = records.mapNotNull { it.permission }.toSet()
-            work.execute {
-                // The bytes can all land before Done reaches the journal. Keep a
-                // whole file and remove only a verified partial one.
-                val handled = interruptedSaves.map { it.id }.toSet()
-                val completed = interruptedSaves.filter { item ->
-                    val output = (item.output ?: item.destination.takeUnless { it.startsWith("tree:") })
-                        ?.let(Uri::parse) ?: return@filter false
-                    val size = runCatching {
-                        app.contentResolver.query(output, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
-                            val index = cursor.getColumnIndex(OpenableColumns.SIZE)
-                            if (cursor.moveToFirst() && index >= 0 && !cursor.isNull(index)) cursor.getLong(index) else null
+        journal.execute {
+            val restored = runCatching {
+                val file = File(app.filesDir, "file-transfers.json")
+                if (!file.isFile) return@execute
+                val state = JSONArray(String(AtomicFile(file).readFully()))
+                val pendingImports = mutableSetOf<String>()
+                // Before workspaces existed, all journal records belonged to Main.
+                // If a registry already exists, an untagged path has no reliable owner.
+                val legacyOwner = if (File(app.filesDir, "workspaces/registry.json").exists()) "" else MAIN_WORKSPACE
+                val parsed = (0 until state.length()).mapNotNull { index ->
+                    runCatching {
+                        val value = state.getJSONObject(index)
+                        if (value.getString("kind") == "Prepare") return@mapNotNull null
+                        val id = value.getString("id")
+                        val kind = TransferKind.valueOf(value.getString("kind"))
+                        var phase = TransferPhase.valueOf(value.getString("phase"))
+                        val wasActive = phase.inProgress
+                        val owner = value.optString("workspace", legacyOwner)
+                        if (kind == TransferKind.Import && owner.isNotEmpty() &&
+                            (wasActive || value.optBoolean("importCleanupPending", phase == TransferPhase.Interrupted))) {
+                            pendingImports.add(id)
                         }
-                    }.getOrNull()?.takeIf { it >= 0 }
-                    val whole = item.total >= 0 && size == item.total
-                    val expected = item.expectedSaveSize
-                    if (size != null && expected != null && size < expected) {
-                        runCatching { DocumentsContract.deleteDocument(app.contentResolver, output) }
-                    }
-                    whole
-                }.map { it.id }.toSet()
-                main.post {
-                    if (handled.isNotEmpty()) {
-                        records = records.map {
-                            if (it.id !in handled) it
-                            else it.copy(cleaned = true, phase = if (it.id in completed) TransferPhase.Done else it.phase)
-                        }
-                        persist()
-                    }
-                    permissions.forEach(::releaseSavePermission)
+                        if (wasActive) phase = TransferPhase.Interrupted
+                        TransferItem(id, value.getString("name"), kind,
+                            phase, total = value.optLong("total", -1), source = value.getString("source"),
+                            destination = value.getString("destination"),
+                            output = value.optString("output").takeUnless { it.isEmpty() || it == "null" },
+                            permission = value.optString("permission").takeUnless { it.isEmpty() || it == "null" },
+                            cleaned = value.optBoolean("cleaned"), workspace = owner,
+                            workspaceCreated = value.optLong("workspaceCreated"),
+                            expectedSaveSize = value.optLong("expectedSaveSize", -1).takeIf { it >= 0 })
+                    }.getOrNull()
                 }
-            }
+                parsed to pendingImports.toSet()
+            }.getOrNull() ?: return@execute
 
+            main.post {
+                val (parsed, pendingImports) = restored
+                records = if (records.isEmpty()) parsed else parsed + records
+                interruptedImports = interruptedImports + pendingImports
+                cleanInterruptedImports()
+                val interruptedSaves = parsed.filter { it.phase == TransferPhase.Interrupted && it.kind == TransferKind.Save && !it.cleaned }
+                val permissions = parsed.mapNotNull { it.permission }.toSet()
+                if (interruptedSaves.isEmpty() && permissions.isEmpty()) return@post
+                work.execute {
+                    // The bytes can all land before Done reaches the journal. Keep a
+                    // whole file and remove only a verified partial one.
+                    val handled = interruptedSaves.map { it.id }.toSet()
+                    val completed = interruptedSaves.filter { item ->
+                        val output = (item.output ?: item.destination.takeUnless { it.startsWith("tree:") })
+                            ?.let(Uri::parse) ?: return@filter false
+                        val size = runCatching {
+                            app.contentResolver.query(output, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                                val index = cursor.getColumnIndex(OpenableColumns.SIZE)
+                                if (cursor.moveToFirst() && index >= 0 && !cursor.isNull(index)) cursor.getLong(index) else null
+                            }
+                        }.getOrNull()?.takeIf { it >= 0 }
+                        val whole = item.total >= 0 && size == item.total
+                        val expected = item.expectedSaveSize
+                        if (size != null && expected != null && size < expected) {
+                            runCatching { DocumentsContract.deleteDocument(app.contentResolver, output) }
+                        }
+                        whole
+                    }.map { it.id }.toSet()
+                    main.post {
+                        if (handled.isNotEmpty()) {
+                            records = records.map {
+                                if (it.id !in handled) it
+                                else it.copy(cleaned = true, phase = if (it.id in completed) TransferPhase.Done else it.phase)
+                            }
+                            persist()
+                        }
+                        permissions.forEach(::releaseSavePermission)
+                    }
+                }
+            }
         }
     }
 

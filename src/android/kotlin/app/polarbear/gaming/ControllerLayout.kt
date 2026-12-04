@@ -52,18 +52,23 @@ data class ControllerLayout(
                     for (key in items.keys()) {
                         val control = Control.byKey(key) ?: continue
                         val item = items.optJSONObject(key) ?: continue
+                        val rawX = if (item.has("x")) item.optDouble("x").toFloat() else Float.NaN
+                        val rawY = if (item.has("y")) item.optDouble("y").toFloat() else Float.NaN
+                        val rawScale = item.optDouble("s", 1.0).toFloat()
                         elements[control] = ElementState(
-                            x = if (item.has("x")) item.optDouble("x").toFloat() else Float.NaN,
-                            y = if (item.has("y")) item.optDouble("y").toFloat() else Float.NaN,
-                            scale = item.optDouble("s", 1.0).toFloat()
+                            x = if (rawX.isFinite()) rawX.coerceIn(0f, 1f) else Float.NaN,
+                            y = if (rawY.isFinite()) rawY.coerceIn(0f, 1f) else Float.NaN,
+                            scale = (if (rawScale.isFinite()) rawScale else 1f)
                                 .coerceIn(MIN_ELEMENT_SCALE, MAX_ELEMENT_SCALE),
                             visible = item.optBoolean("show", true),
                         )
                     }
                 }
+                val rawOpacity = root.optDouble("opacity", DEFAULT_OPACITY.toDouble()).toFloat()
+                val rawGlobalScale = root.optDouble("scale", 1.0).toFloat()
                 ControllerLayout(
-                    opacity = root.optDouble("opacity", DEFAULT_OPACITY.toDouble()).toFloat().coerceIn(MIN_OPACITY, 1f),
-                    scale = root.optDouble("scale", 1.0).toFloat().coerceIn(MIN_SCALE, MAX_SCALE),
+                    opacity = (if (rawOpacity.isFinite()) rawOpacity else DEFAULT_OPACITY).coerceIn(MIN_OPACITY, 1f),
+                    scale = (if (rawGlobalScale.isFinite()) rawGlobalScale else 1f).coerceIn(MIN_SCALE, MAX_SCALE),
                     elements = elements,
                 )
             } catch (_: Exception) {

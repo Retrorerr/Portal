@@ -3,6 +3,8 @@ package app.polarbear.gaming
 import android.content.Context
 import android.util.Log
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 /**
  * Game settings from the quick panel, handed to Portal's Steam
@@ -69,37 +71,66 @@ object GameSettings {
     const val DIR = "game-settings"
     const val GUEST_DIR = "/usr/local/lib/portal/settings"
     private const val GLOBAL = "game.conf"
+    private val SAFE_APP_ID = Regex("^[A-Za-z0-9._-]+$")
+    private val io = Executors.newSingleThreadExecutor { Thread(it, "portal-game-settings").apply { isDaemon = true } }
+    private val cache = ConcurrentHashMap<String, GameConfig>()
+    private val appExists = ConcurrentHashMap<String, Boolean>()
+
+    private fun sanitize(appId: String?): String? =
+        appId?.takeIf { it.isNotEmpty() && it != "." && it != ".." && SAFE_APP_ID.matches(it) }
 
     private fun dir(context: Context) = File(context.filesDir, DIR)
-    private fun file(context: Context, appId: String?) =
-        File(dir(context), if (appId == null) GLOBAL else "app-$appId.conf")
+    private fun file(context: Context, appId: String?): File {
+        val safe = sanitize(appId)
+        return File(dir(context), if (safe == null) GLOBAL else "app-$safe.conf")
+    }
 
-    fun hasAppConfig(context: Context, appId: String?): Boolean =
-        appId != null && file(context, appId).isFile
+    fun hasAppConfig(context: Context, appId: String?): Boolean {
+        val safe = sanitize(appId) ?: return false
+        return appExists.getOrPut(safe) { file(context, safe).isFile }
+    }
 
     /** The settings [appId] would launch with: its own file, else the shared one. */
     fun load(context: Context, appId: String?): GameConfig {
-        val source = if (hasAppConfig(context, appId)) file(context, appId) else file(context, null)
-        return try {
+        val key = if (hasAppConfig(context, appId)) sanitize(appId)!! else ""
+        cache[key]?.let { return it }
+        val source = file(context, key.ifEmpty { null })
+        val loaded = try {
             if (source.isFile) GameConfig.parse(source.readText()) else GameConfig()
         } catch (e: Exception) {
             Log.w(TAG, "could not read $source", e)
             GameConfig()
         }
+        cache[key] = loaded
+        return loaded
     }
 
     /** Save where [load] reads: the game's own file if it has one. */
     fun save(context: Context, appId: String?, config: GameConfig) {
-        write(if (hasAppConfig(context, appId)) file(context, appId) else file(context, null), config)
+        val own = hasAppConfig(context, appId)
+        val key = if (own) sanitize(appId)!! else ""
+        cache[key] = config
+        val target = file(context, key.ifEmpty { null })
+        io.execute { write(target, config) }
     }
 
     /** Give [appId] its own copy of the shared settings, or drop it. */
     fun setAppConfig(context: Context, appId: String, own: Boolean) {
-        val target = file(context, appId)
+        val safe = sanitize(appId) ?: return
+        val target = file(context, safe)
         if (own) {
-            write(target, load(context, null))
-        } else if (!target.delete() && target.exists()) {
-            Log.w(TAG, "could not remove $target")
+            val copy = load(context, null)
+            cache[safe] = copy
+            appExists[safe] = true
+            io.execute { write(target, copy) }
+        } else {
+            cache.remove(safe)
+            appExists[safe] = false
+            io.execute {
+                if (!target.delete() && target.exists()) {
+                    Log.w(TAG, "could not remove $target")
+                }
+            }
         }
     }
 

@@ -49,11 +49,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -68,6 +71,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -79,6 +83,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
@@ -94,11 +100,13 @@ import androidx.lifecycle.LifecycleEventObserver
 import app.polarbear.AndroidBattery
 import app.polarbear.AppUpdateInstaller
 import app.polarbear.ComposeOverlay
+import app.polarbear.setup.components.LocalPortalVeil
 import app.polarbear.setup.components.PortalEmphasized
 import app.polarbear.setup.components.PortalEmphasizedAccelerate
 import app.polarbear.setup.components.PortalEmphasizedDecelerate
 import app.polarbear.setup.components.dissolveBlur
 import app.polarbear.setup.components.rememberAppIcons
+import app.polarbear.setup.components.rememberIsResumed
 import kotlinx.coroutines.delay
 
 /** Let the launch mark land before anything else asks for attention. */
@@ -130,6 +138,7 @@ internal fun ReturnUpdatePanel(
     desktopReady: Boolean,
     suppressed: Boolean,
     onBlockedChanged: (Boolean) -> Unit,
+    onExpandedChanged: (Boolean) -> Unit = {},
     immediate: Boolean = false,
 ) {
     val state by ComposeOverlay.systemUpdateState()
@@ -145,6 +154,8 @@ internal fun ReturnUpdatePanel(
     var entered by remember { mutableStateOf(immediate) }
     var lowBattery by remember { mutableStateOf(false) }
     val currentBlocked by rememberUpdatedState(onBlockedChanged)
+    val currentExpanded by rememberUpdatedState(onExpandedChanged)
+    val isResumed by rememberIsResumed()
 
     var resumes by remember { mutableIntStateOf(0) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -163,13 +174,36 @@ internal fun ReturnUpdatePanel(
         suppressed -> UpdatePanelPhase.Hidden
         state.running -> UpdatePanelPhase.Running
         state.complete -> UpdatePanelPhase.Complete
-        (state.failed || state.available) && !dismissed && askPermission -> UpdatePanelPhase.Permission
+        (state.failed || state.available) && !dismissed && askPermission && state.app != null -> UpdatePanelPhase.Permission
         state.failed && !dismissed -> UpdatePanelPhase.Failed
         state.available && !dismissed ->
             if (expanded) UpdatePanelPhase.Details else UpdatePanelPhase.Offer
         else -> UpdatePanelPhase.Hidden
     }
-    LaunchedEffect(phase) { currentBlocked(phase == UpdatePanelPhase.Running) }
+    val isCard = phase == UpdatePanelPhase.Details ||
+        phase == UpdatePanelPhase.Permission ||
+        phase == UpdatePanelPhase.Running ||
+        phase == UpdatePanelPhase.Failed
+    LaunchedEffect(phase) {
+        currentBlocked(phase == UpdatePanelPhase.Running)
+        currentExpanded(isCard)
+    }
+    SetupBackHandler(enabled = phase == UpdatePanelPhase.Details || phase == UpdatePanelPhase.Permission) {
+        if (phase == UpdatePanelPhase.Permission) {
+            askPermission = false
+            visitedSettings = false
+        } else {
+            expanded = false
+        }
+    }
+    val veil = LocalPortalVeil.current
+    val exclusionKey = remember { Any() }
+    DisposableEffect(veil, isCard) {
+        onDispose {
+            veil.gestureExclusions.remove(exclusionKey)
+            veil.removePanel(exclusionKey)
+        }
+    }
     LaunchedEffect(Unit) {
         if (!immediate) delay(UPDATE_ENTRANCE_DELAY_MS)
         entered = true
@@ -177,7 +211,8 @@ internal fun ReturnUpdatePanel(
     // Only Debian and the driver risk a half-finished system; Android swaps
     // the app in one step.
     val risky = state.debian || state.components.any { it.kind != "app" }
-    LaunchedEffect(phase, resumes, risky) {
+    LaunchedEffect(phase, resumes, risky, isResumed) {
+        if (!isResumed) return@LaunchedEffect
         while (phase == UpdatePanelPhase.Details || phase == UpdatePanelPhase.Failed) {
             lowBattery = risky && batteryTooLow(context)
             delay(15_000)
@@ -206,16 +241,14 @@ internal fun ReturnUpdatePanel(
         if (askPermission && visitedSettings && AppUpdateInstaller.canInstall(context)) start(true)
     }
 
-    val isCard = phase == UpdatePanelPhase.Details ||
-        phase == UpdatePanelPhase.Permission ||
-        phase == UpdatePanelPhase.Running ||
-        phase == UpdatePanelPhase.Failed
     val corner by animateDpAsState(
         targetValue = if (isCard) CardCorner else CapsuleCorner,
         animationSpec = tween(420, easing = PortalEmphasized),
         label = "update surface corner",
     )
     val shape = RoundedCornerShape(corner)
+    val cardMaxHeight = veilPanelRoom(480.dp)
+    val cardScroll = rememberScrollState()
 
     AnimatedVisibility(
         visible = phase != UpdatePanelPhase.Hidden && (entered || phase == UpdatePanelPhase.Running),
@@ -231,14 +264,34 @@ internal fun ReturnUpdatePanel(
         Box(
             modifier = Modifier
                 .dissolveBlur(this, radius = 10.dp)
-                .padding(top = 22.dp),
+                .padding(top = 20.dp),
         ) {
             AnimatedContent(
                 targetState = phase,
                 modifier = Modifier
+                    .then(if (isCard) Modifier.heightIn(max = cardMaxHeight) else Modifier)
+                    .onGloballyPositioned {
+                        if (isCard) {
+                            val bounds = it.boundsInRoot()
+                            veil.gestureExclusions[exclusionKey] = bounds
+                            if (phase == UpdatePanelPhase.Details || phase == UpdatePanelPhase.Permission) {
+                                veil.placePanel(exclusionKey, "update", bounds) {
+                                    askPermission = false
+                                    visitedSettings = false
+                                    expanded = false
+                                }
+                            } else {
+                                veil.removePanel(exclusionKey)
+                            }
+                        } else {
+                            veil.gestureExclusions.remove(exclusionKey)
+                            veil.removePanel(exclusionKey)
+                        }
+                    }
                     .clip(shape)
                     .background(Brush.verticalGradient(listOf(palette.surfaceTop, palette.surfaceBottom)))
-                    .border(1.dp, palette.surfaceBorder, shape),
+                    .border(1.dp, palette.surfaceBorder, shape)
+                    .then(if (isCard) Modifier.veilScrollRegion(cardScroll).verticalScroll(cardScroll) else Modifier),
                 transitionSpec = {
                     (fadeIn(tween(300, delayMillis = 110, easing = PortalEmphasizedDecelerate)) +
                         scaleIn(tween(420, easing = PortalEmphasized), initialScale = 0.985f))
@@ -326,7 +379,7 @@ private fun updateCountText(state: ComposeOverlay.SystemUpdateUiState): String {
 }
 
 private fun activeIsArch(): Boolean =
-    app.polarbear.Workspaces.state.value.activeWorkspace()?.distro == app.polarbear.Workspaces.DISTRO_ARCH
+    app.polarbear.Workspaces.state.value.activeDistro == app.polarbear.Workspaces.DISTRO_ARCH
 
 /** The workspace's distribution as its update rows name it. */
 private fun systemName(): String = if (activeIsArch()) "Arch" else "Debian"
@@ -352,7 +405,7 @@ private fun UpdateCapsule(
 ) {
     val tap = remember { MutableInteractionSource() }
     val pressed by tap.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
+    val pressScale = animateFloatAsState(
         targetValue = if (pressed) 0.975f else 1f,
         animationSpec = tween(110),
         label = "update capsule press",
@@ -360,8 +413,9 @@ private fun UpdateCapsule(
     Row(
         modifier = Modifier
             .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
+                val s = pressScale.value
+                scaleX = s
+                scaleY = s
             }
             .clickable(
                 interactionSource = tap,
@@ -370,23 +424,28 @@ private fun UpdateCapsule(
                 onClickLabel = "Show updates",
                 onClick = onClick,
             )
-            .padding(start = 14.dp, end = 16.dp, top = 9.dp, bottom = 9.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         UpdateArrow(palette = palette, lifting = state.security > 0 || state.interrupted)
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(8.dp))
         Text(
             text = updateCountText(state),
+            modifier = Modifier.weight(1f, fill = false),
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
-            color = palette.textPrimary.copy(alpha = 0.92f),
+            color = palette.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
         if (state.security > 0) {
             Text(
                 text = "  ·  ${state.security} security",
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
-                color = palette.accent,
+                color = palette.accentText,
+                maxLines = 1,
+                softWrap = false,
             )
         }
         Spacer(Modifier.width(8.dp))
@@ -417,10 +476,11 @@ private fun UpdateArrow(palette: PortalPalette, lifting: Boolean) {
     } else {
         null
     }
-    Canvas(Modifier.size(14.dp)) {
+    val headPath = remember { Path() }
+    Canvas(Modifier.size(16.dp)) {
         val offset = -1.5.dp.toPx() * (lift?.value ?: 0f)
         val stroke = Stroke(
-            width = 1.8.dp.toPx(),
+            width = 1.7.dp.toPx(),
             cap = StrokeCap.Round,
             join = StrokeJoin.Round,
         )
@@ -435,12 +495,12 @@ private fun UpdateArrow(palette: PortalPalette, lifting: Boolean) {
             strokeWidth = stroke.width,
             cap = StrokeCap.Round,
         )
+        headPath.rewind()
+        headPath.moveTo(x - wing, top + wing)
+        headPath.lineTo(x, top)
+        headPath.lineTo(x + wing, top + wing)
         drawPath(
-            path = Path().apply {
-                moveTo(x - wing, top + wing)
-                lineTo(x, top)
-                lineTo(x + wing, top + wing)
-            },
+            path = headPath,
             color = palette.accent,
             style = stroke,
         )
@@ -549,12 +609,13 @@ private fun PackagePreview(
     rows: Int,
     firstIndex: Int,
 ) {
+    val shown = minOf(state.packages.size, rows)
     state.packages.take(rows).forEachIndexed { index, pending ->
         StaggeredRow(firstIndex + index) { PackageRow(pending, palette) }
     }
-    val more = state.total - rows
+    val more = (state.total - shown).coerceAtLeast(0)
     if (more > 0) {
-        StaggeredRow(firstIndex + rows) {
+        StaggeredRow(firstIndex + shown) {
             Text(
                 text = "+ $more more",
                 modifier = Modifier.padding(top = 4.dp),
@@ -571,7 +632,7 @@ private fun LowBatteryNote(palette: PortalPalette) {
         text = "Plug in or charge to $MIN_BATTERY_PERCENT% first. An install cut off midway can leave Plasma unable to start.",
         fontSize = 11.sp,
         fontWeight = FontWeight.Medium,
-        color = palette.accent,
+        color = palette.accentText,
     )
 }
 
@@ -683,31 +744,28 @@ private fun ChipGlyph(palette: PortalPalette, size: Dp) {
 /** A parcel: Debian's packages. */
 @Composable
 private fun PackageGlyph(palette: PortalPalette, size: Dp) {
+    val outline = remember { Path() }
+    val inner = remember { Path() }
     Canvas(Modifier.size(size)) {
         val stroke = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         val w = this.size.width
         fun at(x: Float, y: Float) = Offset(w * x, w * y)
-        val outline = Path().apply {
-            moveTo(w * 0.5f, w * 0.1f)
-            lineTo(w * 0.88f, w * 0.3f)
-            lineTo(w * 0.88f, w * 0.7f)
-            lineTo(w * 0.5f, w * 0.9f)
-            lineTo(w * 0.12f, w * 0.7f)
-            lineTo(w * 0.12f, w * 0.3f)
-            close()
-        }
+        outline.rewind()
+        outline.moveTo(w * 0.5f, w * 0.1f)
+        outline.lineTo(w * 0.88f, w * 0.3f)
+        outline.lineTo(w * 0.88f, w * 0.7f)
+        outline.lineTo(w * 0.5f, w * 0.9f)
+        outline.lineTo(w * 0.12f, w * 0.7f)
+        outline.lineTo(w * 0.12f, w * 0.3f)
+        outline.close()
         drawPath(outline, palette.textSecondary, style = stroke)
-        drawPath(
-            Path().apply {
-                moveTo(w * 0.12f, w * 0.3f)
-                lineTo(w * 0.5f, w * 0.5f)
-                lineTo(w * 0.88f, w * 0.3f)
-                moveTo(w * 0.5f, w * 0.5f)
-                lineTo(w * 0.5f, w * 0.9f)
-            },
-            palette.textSecondary,
-            style = stroke,
-        )
+        inner.rewind()
+        inner.moveTo(w * 0.12f, w * 0.3f)
+        inner.lineTo(w * 0.5f, w * 0.5f)
+        inner.lineTo(w * 0.88f, w * 0.3f)
+        inner.moveTo(w * 0.5f, w * 0.5f)
+        inner.lineTo(w * 0.5f, w * 0.9f)
+        drawPath(inner, palette.textSecondary, style = stroke)
         drawLine(palette.accent, at(0.31f, 0.2f), at(0.69f, 0.4f), stroke.width, StrokeCap.Round)
     }
 }
@@ -748,7 +806,7 @@ private fun UpdatePermission(
                 text = "It's still off, so Portal can't install its update yet.",
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
-                color = palette.accent,
+                color = palette.accentText,
             )
         }
         Spacer(Modifier.height(14.dp))
@@ -809,7 +867,7 @@ private fun PackageRow(pending: ComposeOverlay.PendingPackage, palette: PortalPa
                     .padding(horizontal = 7.dp, vertical = 2.dp),
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Medium,
-                color = palette.accent,
+                color = palette.accentText,
             )
         }
     }
@@ -825,26 +883,40 @@ internal fun PanelButton(
 ) {
     val tap = remember { MutableInteractionSource() }
     val pressed by tap.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed) 0.96f else 1f,
+    val pressScale = animateFloatAsState(
+        targetValue = if (enabled && pressed) 0.96f else 1f,
         animationSpec = tween(110),
         label = "update button press",
     )
-    val opacity by animateFloatAsState(if (enabled) 1f else 0.4f, tween(220, easing = PortalEmphasized), label = "button enabled")
-    val fill by androidx.compose.animation.animateColorAsState(if (primary) palette.accent else palette.accent.copy(alpha = 0f),
-        tween(220, easing = PortalEmphasized), label = "button fill")
-    val ink by androidx.compose.animation.animateColorAsState(if (primary) PortalColors.Charcoal else palette.textMuted,
-        tween(220, easing = PortalEmphasized), label = "button ink")
-    val shape = RoundedCornerShape(50)
+    val opacity = animateFloatAsState(if (enabled) 1f else 0.4f, tween(220, easing = PortalEmphasized), label = "button enabled")
+    val fill = animateColorAsState(
+        when {
+            primary -> palette.accent
+            enabled && pressed -> palette.pressedFill
+            else -> palette.accent.copy(alpha = 0f)
+        },
+        tween(180, easing = PortalEmphasized),
+        label = "button fill",
+    )
+    val ink by animateColorAsState(
+        if (primary) PortalColors.Charcoal else palette.textMuted,
+        tween(220, easing = PortalEmphasized),
+        label = "button ink",
+    )
+    val shape = remember { RoundedCornerShape(50) }
     Box(
         modifier = Modifier
             .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
-                alpha = opacity
+                val s = pressScale.value
+                scaleX = s
+                scaleY = s
+                alpha = opacity.value
             }
             .clip(shape)
-            .background(fill)
+            .drawBehind {
+                val c = fill.value
+                if (c.alpha > 0.001f) drawRect(c)
+            }
             .clickable(
                 interactionSource = tap,
                 indication = null,
@@ -852,7 +924,7 @@ internal fun PanelButton(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .padding(horizontal = 18.dp, vertical = 9.dp),
+            .padding(horizontal = 16.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center,
     ) {
         AnimatedContent(text, transitionSpec = {
@@ -860,7 +932,15 @@ internal fun PanelButton(
                 .togetherWith(fadeOut(tween(120, easing = PortalEmphasizedAccelerate)))
                 .using(SizeTransform(clip = false) { _, _ -> spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 380f) })
         }, label = "button label") { label ->
-            Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = ink)
+            Text(
+                label,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = ink,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -1083,21 +1163,22 @@ private fun StepIndicator(state: Int, palette: PortalPalette) {
 
 @Composable
 private fun UpdateProgressBar(progress: Int, palette: PortalPalette) {
-    val animated by animateFloatAsState(
+    val animated = animateFloatAsState(
         targetValue = progress.coerceIn(0, 100) / 100f,
         animationSpec = tween(360, easing = FastOutSlowInEasing),
         label = "update progress",
     )
-    val sheen = rememberInfiniteTransition(label = "update progress sheen")
-    val glow by sheen.animateFloat(
-        initialValue = 0.22f,
-        targetValue = 0.48f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1100, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "update progress glow",
-    )
+    val glow = if (progress < 100) {
+        rememberInfiniteTransition(label = "update progress sheen").animateFloat(
+            initialValue = 0.22f,
+            targetValue = 0.48f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1100, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "update progress glow",
+        )
+    } else null
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
@@ -1105,10 +1186,10 @@ private fun UpdateProgressBar(progress: Int, palette: PortalPalette) {
     ) {
         val radius = CornerRadius(size.height / 2f, size.height / 2f)
         drawRoundRect(color = palette.textPrimary.copy(alpha = 0.10f), cornerRadius = radius)
-        val width = size.width * animated
+        val width = size.width * animated.value
         if (width > 0f) {
             drawRoundRect(
-                color = palette.accent.copy(alpha = glow),
+                color = palette.accent.copy(alpha = glow?.value ?: 0.22f),
                 topLeft = Offset(0f, -2.dp.toPx()),
                 size = Size(width, size.height + 4.dp.toPx()),
                 cornerRadius = CornerRadius(size.height, size.height),
@@ -1124,19 +1205,19 @@ private fun UpdateProgressBar(progress: Int, palette: PortalPalette) {
 
 @Composable
 private fun UpdateComplete(desktopReady: Boolean, palette: PortalPalette) {
+    val checkPath = remember { Path() }
     Row(
-        modifier = Modifier.padding(start = 14.dp, end = 18.dp, top = 9.dp, bottom = 9.dp),
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Canvas(Modifier.size(12.dp)) {
             val stroke = 1.8.dp.toPx()
-            val path = Path().apply {
-                moveTo(size.width * 0.14f, size.height * 0.54f)
-                lineTo(size.width * 0.42f, size.height * 0.80f)
-                lineTo(size.width * 0.88f, size.height * 0.24f)
-            }
+            checkPath.rewind()
+            checkPath.moveTo(size.width * 0.14f, size.height * 0.54f)
+            checkPath.lineTo(size.width * 0.42f, size.height * 0.80f)
+            checkPath.lineTo(size.width * 0.88f, size.height * 0.24f)
             drawPath(
-                path = path,
+                path = checkPath,
                 color = palette.accent,
                 style = Stroke(
                     width = stroke,
@@ -1158,7 +1239,9 @@ private fun UpdateComplete(desktopReady: Boolean, palette: PortalPalette) {
                 text = if (ready) "Updates installed" else "Updates installed · Restarting Plasma…",
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
-                color = palette.textPrimary.copy(alpha = 0.92f),
+                color = palette.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

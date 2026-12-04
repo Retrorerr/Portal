@@ -53,6 +53,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.material3.Text
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -200,13 +201,13 @@ private fun ReturnAnlandAffordance(
         targetState = phase,
         label = "return graphics affordance",
     )
-    val contentAlpha by phaseTransition.animateFloat(
+    val contentAlpha = phaseTransition.animateFloat(
         transitionSpec = { tween(260) },
         label = "return graphics opacity",
     ) { target ->
         if (target == ReturnRepairPhase.RecoveryRequested) 0.78f else 1f
     }
-    val contentLift by phaseTransition.animateDp(
+    val contentLift = phaseTransition.animateDp(
         transitionSpec = {
             spring(
                 dampingRatio = Spring.DampingRatioNoBouncy,
@@ -217,7 +218,7 @@ private fun ReturnAnlandAffordance(
     ) { target ->
         if (target == ReturnRepairPhase.Available) 0.dp else (-1).dp
     }
-    val glowAlpha by phaseTransition.animateFloat(
+    val glowAlpha = phaseTransition.animateFloat(
         transitionSpec = { tween(380, easing = FastOutSlowInEasing) },
         label = "return graphics glow",
     ) { target ->
@@ -231,7 +232,7 @@ private fun ReturnAnlandAffordance(
     val tap = remember { MutableInteractionSource() }
     val pressed by tap.collectIsPressedAsState()
     val interactive = phase == ReturnRepairPhase.Available || phase == ReturnRepairPhase.Failed
-    val pressScale by animateFloatAsState(
+    val pressScale = animateFloatAsState(
         targetValue = if (interactive && pressed) 0.985f else 1f,
         animationSpec = tween(110),
         label = "return graphics press",
@@ -276,14 +277,12 @@ private fun ReturnAnlandAffordance(
             Column(
                 modifier = Modifier
                     .dissolveBlur(this, radius = 10.dp)
-                    .animateContentSize(
-                        animationSpec = tween(360, easing = FastOutSlowInEasing),
-                    )
                     .graphicsLayer {
-                        alpha = contentAlpha
-                        translationY = contentLift.toPx()
-                        scaleX = pressScale
-                        scaleY = pressScale
+                        alpha = contentAlpha.value
+                        translationY = contentLift.value.toPx()
+                        val s = pressScale.value
+                        scaleX = s
+                        scaleY = s
                     }
                     .padding(top = 18.dp, start = 10.dp, end = 10.dp, bottom = 2.dp)
                     .then(
@@ -330,7 +329,7 @@ private fun ReturnAnlandAffordance(
                         ReturnRepairProgress(
                             progress = progress,
                             palette = palette,
-                            glowAlpha = glowAlpha,
+                            glowAlpha = { glowAlpha.value },
                         )
                     }
 
@@ -393,10 +392,10 @@ private fun ReturnAnlandAffordance(
 private fun ReturnRepairProgress(
     progress: Int,
     palette: PortalPalette,
-    glowAlpha: Float,
+    glowAlpha: () -> Float,
 ) {
     val target = (progress.coerceIn(0, 99) / 100f).coerceIn(0f, 0.99f)
-    val animatedProgress by animateFloatAsState(
+    val animatedProgress = animateFloatAsState(
         targetValue = target,
         animationSpec = tween(360, easing = FastOutSlowInEasing),
         label = "native graphics progress",
@@ -411,10 +410,10 @@ private fun ReturnRepairProgress(
             color = palette.textPrimary.copy(alpha = 0.12f),
             cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius),
         )
-        val progressWidth = size.width * animatedProgress
+        val progressWidth = size.width * animatedProgress.value
         if (progressWidth > 0f) {
             drawRoundRect(
-                color = palette.accent.copy(alpha = glowAlpha),
+                color = palette.accent.copy(alpha = glowAlpha()),
                 topLeft = androidx.compose.ui.geometry.Offset.Zero,
                 size = androidx.compose.ui.geometry.Size(progressWidth, size.height),
                 cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius),
@@ -440,7 +439,7 @@ internal fun Modifier.veilScrollRegion(state: ScrollState): Modifier {
     val key = remember { Any() }
     val bounds = remember { arrayOfNulls<Rect>(1) }
     // Derived: the limit moves every frame while a panel or card resizes.
-    val scrollable by remember(state) { derivedStateOf { state.maxValue > 0 } }
+    val scrollable by remember(state) { derivedStateOf { state.maxValue in 1 until Int.MAX_VALUE } }
     DisposableEffect(veil) { onDispose { veil.gestureExclusions.remove(key) } }
     LaunchedEffect(scrollable) {
         val known = bounds[0]
@@ -458,19 +457,105 @@ internal fun Modifier.veilScrollRegion(state: ScrollState): Modifier {
         .drawWithContent {
             drawContent()
             if (!scrollable) return@drawWithContent
-            val edge = SCROLL_FADE.toPx()
+            val edge = minOf(SCROLL_FADE.toPx(), size.height * 0.35f)
+            if (edge <= 1f || size.height <= edge * 2.1f) return@drawWithContent
             val top = (state.value / edge).coerceIn(0f, 1f)
             val bottom = ((state.maxValue - state.value) / edge).coerceIn(0f, 1f)
+            if (top <= 0.001f && bottom <= 0.001f) return@drawWithContent
+            val stop = (edge / size.height).coerceIn(0.001f, 0.49f)
             drawRect(
                 brush = Brush.verticalGradient(
                     0f to Color.Black.copy(alpha = 1f - top),
-                    edge / size.height to Color.Black,
-                    1f - edge / size.height to Color.Black,
+                    stop to Color.Black,
+                    1f - stop to Color.Black,
                     1f to Color.Black.copy(alpha = 1f - bottom),
                 ),
                 blendMode = BlendMode.DstIn,
             )
         }
+}
+
+/** LazyColumn counterpart to [veilScrollRegion]. */
+@Composable
+internal fun Modifier.veilLazyScrollRegion(state: LazyListState): Modifier {
+    val veil = LocalPortalVeil.current
+    val key = remember { Any() }
+    val bounds = remember { arrayOfNulls<Rect>(1) }
+    val scrollable by remember(state) {
+        derivedStateOf { state.canScrollForward || state.canScrollBackward }
+    }
+    DisposableEffect(veil) { onDispose { veil.gestureExclusions.remove(key) } }
+    LaunchedEffect(scrollable) {
+        val known = bounds[0]
+        if (scrollable && known != null) veil.gestureExclusions[key] = known
+        else veil.gestureExclusions.remove(key)
+    }
+    return onGloballyPositioned {
+        val inRoot = it.boundsInRoot()
+        bounds[0] = inRoot
+        if (scrollable) veil.gestureExclusions[key] = inRoot
+    }
+        .graphicsLayer {
+            compositingStrategy = if (scrollable) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+        }
+        .drawWithContent {
+            drawContent()
+            if (!scrollable) return@drawWithContent
+            val edge = minOf(SCROLL_FADE.toPx(), size.height * 0.35f)
+            if (edge <= 1f || size.height <= edge * 2.1f) return@drawWithContent
+            val top = if (state.canScrollBackward) 1f else 0f
+            val bottom = if (state.canScrollForward) 1f else 0f
+            if (top <= 0.001f && bottom <= 0.001f) return@drawWithContent
+            val stop = (edge / size.height).coerceIn(0.001f, 0.49f)
+            drawRect(
+                brush = Brush.verticalGradient(
+                    0f to Color.Black.copy(alpha = 1f - top),
+                    stop to Color.Black,
+                    1f - stop to Color.Black,
+                    1f to Color.Black.copy(alpha = 1f - bottom),
+                ),
+                blendMode = BlendMode.DstIn,
+            )
+        }
+}
+
+@Composable
+private fun ReturnSubtitle(
+    sessionControls: Boolean,
+    palette: PortalPalette,
+) {
+    val veil = LocalPortalVeil.current
+    val workspaces by app.polarbear.Workspaces.state
+    val openingId by app.polarbear.Workspaces.opening
+    val opening = (openingId ?: workspaces.switching)?.let { workspaces.name(it) }
+    AnimatedContent(
+        targetState = veil.eligible to opening,
+        transitionSpec = {
+            (fadeIn(tween(420, delayMillis = 90, easing = PortalEmphasizedDecelerate)) +
+                slideInVertically(tween(560, easing = PortalEmphasized)) { it / 2 })
+                .togetherWith(
+                    fadeOut(tween(200, easing = PortalEmphasizedAccelerate)) +
+                        slideOutVertically(tween(260, easing = PortalEmphasizedAccelerate)) { -it / 3 },
+                )
+                .using(SizeTransform(clip = false))
+        },
+        contentAlignment = Alignment.Center,
+        label = "return subtitle",
+    ) { (desktopReady, openingName) ->
+        Text(
+            text = when {
+                openingName != null -> "Opening $openingName…"
+                sessionControls -> "Your desktop is running"
+                desktopReady -> "Your desktop is ready"
+                else -> "Restoring your desktop"
+            },
+            modifier = Modifier.dissolveBlur(this, radius = 8.dp),
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            color = palette.textMuted,
+            textAlign = TextAlign.Center,
+        )
+    }
 }
 
 @Composable
@@ -480,13 +565,21 @@ internal fun PortalReturnScreen(
     onReturnReady: () -> Unit = {},
     onRepairBlockedChanged: (Boolean) -> Unit = {},
 ) {
-    val palette = resolvePalette(AppearanceMode.System)
+    val palette = LocalPortalPalette.current
     val veil = LocalPortalVeil.current
     SideEffect { veil.ink = palette.textPrimary }
     var returnReady by remember { mutableStateOf(sessionControls) }
     var repairRequested by remember { mutableStateOf(false) }
     var recoveryRequested by remember { mutableStateOf(false) }
     val repairState by ComposeOverlay.anlandRepairState()
+    LaunchedEffect(repairState.running, repairState.failed, repairState.complete, repairState.available) {
+        if (repairState.running || repairState.failed || repairState.complete) {
+            repairRequested = false
+        }
+        if (repairState.complete || (!repairState.failed && !repairState.running)) {
+            recoveryRequested = false
+        }
+    }
     val currentReturnReady by rememberUpdatedState(onReturnReady)
     val currentRepairBlocked by rememberUpdatedState(onRepairBlockedChanged)
     val repairPhase = when {
@@ -502,6 +595,7 @@ internal fun PortalReturnScreen(
         repairPhase == ReturnRepairPhase.Failed ||
         repairPhase == ReturnRepairPhase.RecoveryRequested
     var updateBlocked by remember { mutableStateOf(false) }
+    var updateCardOpen by remember { mutableStateOf(false) }
     val context = LocalContext.current
     // Decided once per screen: ticking a step off keeps the card (showing it
     // done) instead of yanking it away mid-read.
@@ -531,11 +625,13 @@ internal fun PortalReturnScreen(
                 .padding(bottom = VEIL_HINT_RESERVE),
         ) {
             val shortScreen = maxHeight < SHORT_SCREEN_HEIGHT
+            val compactWidth = maxWidth < PortalDimens.CompactBreakpoint
             val sideBySide = maxWidth >= SIDE_BY_SIDE_MIN_WIDTH && maxHeight < SIDE_BY_SIDE_MAX_HEIGHT
             val verticalPadding = if (shortScreen) 12.dp else 24.dp
             val pageScroll = rememberScrollState()
             val cardScroll = rememberScrollState()
             val panelOpen = ComposeOverlay.activePanel != null
+            val anyCardOpen = panelOpen || updateCardOpen
             val viewportHeight = constraints.maxHeight
             val density = LocalDensity.current
             // How far the keyboard reaches above the band kept for the swipe
@@ -554,7 +650,7 @@ internal fun PortalReturnScreen(
             // open card the whole height: the mark, title and status fold away
             // above it and come back as it closes.
             val foldHeader = panelOpen && (shortScreen || keyboardUp)
-            val headerShown by animateFloatAsState(
+            val headerShown = animateFloatAsState(
                 if (foldHeader) 0f else 1f,
                 spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = PortalPanelStiffness,
                     visibilityThreshold = PortalProgressRest),
@@ -563,6 +659,7 @@ internal fun PortalReturnScreen(
             var brandHeight by remember { mutableIntStateOf(0) }
             val panelRoom = (maxHeight - verticalPadding * 2 - PILL_ROW_GAP -
                 (if (foldHeader) 0.dp else with(density) { brandHeight.toDp() })).coerceAtLeast(PANEL_MIN_ROOM)
+            val updateRoom = (maxHeight - verticalPadding * 2 - 140.dp).coerceAtLeast(PANEL_MIN_ROOM)
             Layout(
                 modifier = Modifier
                     .fillMaxSize()
@@ -580,7 +677,7 @@ internal fun PortalReturnScreen(
                     .veilScrollRegion(pageScroll)
                     .verticalScroll(pageScroll)
                     .padding(
-                        horizontal = if (maxWidth < PortalDimens.CompactBreakpoint) 20.dp else 32.dp,
+                        horizontal = if (compactWidth) 20.dp else 32.dp,
                         vertical = verticalPadding,
                     ),
                 content = {
@@ -595,7 +692,7 @@ internal fun PortalReturnScreen(
                         .layout { measurable, constraints ->
                             // Folds from the top down to the pills, which stay put.
                             val placeable = measurable.measure(constraints)
-                            val shown = headerShown
+                            val shown = headerShown.value
                             val height = (placeable.height * shown).roundToInt()
                             layout(placeable.width, height) {
                                 if (shown > 0.001f) placeable.placeRelativeWithLayer(0, height - placeable.height) {
@@ -607,7 +704,7 @@ internal fun PortalReturnScreen(
                                 }
                             }
                         }
-                        .onSizeChanged { brandHeight = it.height },
+                        .onSizeChanged { if (!foldHeader) brandHeight = it.height },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Image(
@@ -617,13 +714,23 @@ internal fun PortalReturnScreen(
                         ),
                         contentDescription = "Portal logo",
                         modifier = Modifier
-                            .size(if (shortScreen) 56.dp else PortalDimens.LogoSize)
+                            .size(
+                                when {
+                                    shortScreen -> 56.dp
+                                    compactWidth -> PortalDimens.CompactLogoSize
+                                    else -> PortalDimens.LogoSize
+                                },
+                            )
                             .then(launchMarkModifier),
                     )
-                    Spacer(modifier = Modifier.height(if (shortScreen) 10.dp else 20.dp))
+                    Spacer(modifier = Modifier.height(if (shortScreen) 10.dp else if (compactWidth) 16.dp else 20.dp))
                     Text(
                         text = if (sessionControls) "Portal" else "Returning to Plasma",
-                        fontSize = if (shortScreen) 24.sp else PortalDimens.TitleSize,
+                        fontSize = when {
+                            shortScreen -> 24.sp
+                            compactWidth -> 26.sp
+                            else -> PortalDimens.TitleSize
+                        },
                         fontWeight = FontWeight.SemiBold,
                         color = palette.textPrimary,
                         textAlign = TextAlign.Center,
@@ -631,60 +738,33 @@ internal fun PortalReturnScreen(
                     Spacer(modifier = Modifier.height(if (shortScreen) 4.dp else 8.dp))
                     // The line settles from "restoring" to "ready" the moment the
                     // veil may be lifted, dissolving through a soft blur.
-                    val workspaces by app.polarbear.Workspaces.state
-                    val openingId by app.polarbear.Workspaces.opening
-                    val opening = (openingId ?: workspaces.switching)?.let { workspaces.name(it) }
-                    AnimatedContent(
-                        targetState = veil.eligible to opening,
-                        transitionSpec = {
-                            (fadeIn(tween(420, delayMillis = 90, easing = PortalEmphasizedDecelerate)) +
-                                slideInVertically(tween(560, easing = PortalEmphasized)) { it / 2 })
-                                .togetherWith(
-                                    fadeOut(tween(200, easing = PortalEmphasizedAccelerate)) +
-                                        slideOutVertically(tween(260, easing = PortalEmphasizedAccelerate)) { -it / 3 },
-                                )
-                                .using(SizeTransform(clip = false))
-                        },
-                        contentAlignment = Alignment.Center,
-                        label = "return subtitle",
-                    ) { (desktopReady, openingName) ->
-                        Text(
-                            text = when {
-                                openingName != null -> "Opening $openingName…"
-                                sessionControls -> "Your desktop is running"
-                                desktopReady -> "Your desktop is ready"
-                                else -> "Restoring your desktop"
-                            },
-                            modifier = Modifier.dissolveBlur(this, radius = 8.dp),
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.textMuted,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
+                    ReturnSubtitle(sessionControls = sessionControls, palette = palette)
                     ReturnAnlandAffordance(
                         phase = repairPhase,
                         progress = repairState.progress,
                         palette = palette,
                         onEnable = {
-                            if (ComposeOverlay.repairEnableAnland()) {
+                            if (!repairRequested && ComposeOverlay.repairEnableAnland()) {
                                 repairRequested = true
                             }
                         },
                         onRecovery = {
-                            if (ComposeOverlay.requestAnlandRepairRecovery()) {
+                            if (!recoveryRequested && ComposeOverlay.requestAnlandRepairRecovery()) {
                                 recoveryRequested = true
                             }
                         },
                     )
                     // Debian updates share this slot; the graphics repair wins.
-                    ReturnUpdatePanel(
-                        palette = palette,
-                        desktopReady = veil.eligible,
-                        suppressed = repairPhase != ReturnRepairPhase.Hidden,
-                        onBlockedChanged = { updateBlocked = it },
-                        immediate = sessionControls,
-                    )
+                    CompositionLocalProvider(LocalVeilPanelRoom provides updateRoom) {
+                        ReturnUpdatePanel(
+                            palette = palette,
+                            desktopReady = veil.eligible,
+                            suppressed = repairPhase != ReturnRepairPhase.Hidden,
+                            onBlockedChanged = { updateBlocked = it },
+                            onExpandedChanged = { updateCardOpen = it },
+                            immediate = sessionControls,
+                        )
+                    }
                 }
                 // Apps, Files and Workspaces, one row of pills. Hidden while a
                 // repair or Debian upgrade owns the runtime; while a workspace
@@ -715,7 +795,7 @@ internal fun PortalReturnScreen(
                     .fillMaxWidth()
                     .veilScrollRegion(cardScroll)
                     .verticalScroll(cardScroll)
-                AnimatedVisibility(checklistPending && !panelOpen,
+                AnimatedVisibility(checklistPending && !anyCardOpen,
                     enter = expandIn(PortalPanelSizeSpring, expandFrom = Alignment.Center) + fadeIn(tween(300)),
                     exit = shrinkOut(PortalPanelSizeSpring, shrinkTowards = Alignment.Center) + fadeOut(tween(140))) {
                     SetupChecklist(
@@ -724,7 +804,7 @@ internal fun PortalReturnScreen(
                         modifier = cardModifier,
                     )
                 }
-                AnimatedVisibility(tipsPending && !panelOpen,
+                AnimatedVisibility(tipsPending && !anyCardOpen,
                     enter = expandIn(PortalPanelSizeSpring, expandFrom = Alignment.Center) + fadeIn(tween(300)),
                     exit = shrinkOut(PortalPanelSizeSpring, shrinkTowards = Alignment.Center) + fadeOut(tween(140))) {
                     UsageTips(
@@ -738,10 +818,18 @@ internal fun PortalReturnScreen(
                 val width = outer.maxWidth
                 val available = (viewportHeight - keyboardLift() - 2 * verticalPadding.roundToPx()).coerceAtLeast(0)
                 val gutter = SIDE_BY_SIDE_GUTTER.roundToPx()
-                val cardWidth = if (sideBySide) minOf(width * 56 / 100, PortalDimens.PickerMaxWidth.roundToPx()) + gutter else width
+                // Keep enough room on the left for the 3-pill row (340dp) so
+                // phone landscape never crushes the pills or update card.
+                val minHeader = 340.dp.roundToPx()
+                val sideCardCap = (width - minHeader).coerceAtLeast(0)
+                val cardWidth = if (sideBySide) {
+                    minOf(width * 56 / 100, PortalDimens.PickerMaxWidth.roundToPx(), sideCardCap).coerceAtLeast(0)
+                } else {
+                    width
+                }
                 // A panel scrolls inside the space left instead of overflowing the
                 // page, which would stop the logo dead against the top on the way.
-                val headerHeight = if (panelOpen) maxOf(available, PANEL_HEADER_MIN_HEIGHT.roundToPx()) else Constraints.Infinity
+                val headerHeight = if (anyCardOpen) maxOf(available, PANEL_HEADER_MIN_HEIGHT.roundToPx()) else Constraints.Infinity
                 val card = measurables[1].measure(
                     // A finite height the card's scroller can measure against
                     // when the whole page scrolls instead; the page has no limit.
@@ -755,7 +843,7 @@ internal fun PortalReturnScreen(
                 if (sideBySide) {
                     // An open panel takes the card's place, so it may use the whole
                     // width, and so does the header when there is no card beside it.
-                    val headerWidth = if (panelOpen) width else (width - card.width).coerceAtLeast(0)
+                    val headerWidth = if (anyCardOpen) width else (width - card.width).coerceAtLeast(0)
                     val header = measurables[0].measure(Constraints(maxWidth = headerWidth, maxHeight = headerHeight))
                     val height = maxOf(available, header.height, card.height)
                     layout(width, height) {

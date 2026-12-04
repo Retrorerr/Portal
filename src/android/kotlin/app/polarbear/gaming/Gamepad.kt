@@ -236,6 +236,7 @@ internal class Gamepad(
     private val leftLook = StickLook(input.leftStick)
     private val rightLook = StickLook(input.rightStick)
     private val dirty = BooleanArray(CONTROLS.size)
+    private val aimTargets = FloatArray(CONTROLS.size)
 
     private var showing = false
     private var waitingForTurn = false
@@ -425,7 +426,12 @@ internal class Gamepad(
         release()
         sentButtons = -1
         send()
-        if (waitForTurn && height > width) {
+        val upright = if (width == 0 && height == 0) {
+            context.resources.displayMetrics.let { it.heightPixels > it.widthPixels }
+        } else {
+            height > width
+        }
+        if (waitForTurn && upright) {
             waitingForTurn = true
             main.removeCallbacks(turnTimeout)
             main.postDelayed(turnTimeout, TURN_WAIT_MS)
@@ -557,15 +563,15 @@ internal class Gamepad(
      * clear of the edges' gesture strips, so they need none.
      */
     private fun excludeEdges(view: View, pad: PadLayout) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || width <= 0 || height <= 0) return
         val band = (EXCLUDED_DP * dp / 2f).toInt()
-        val edge = (EDGE_DP * dp).toInt()
+        val edge = (EDGE_DP * dp).toInt().coerceAtMost(width)
         val leftY = (pad.spot(Control.LEFT_STICK)?.y ?: height / 2f).toInt()
         val face = pad.spot(Control.FACE)?.y ?: (height / 2f)
         val rightY = ((face + (pad.spot(Control.RIGHT_STICK)?.y ?: face)) / 2f).toInt()
         view.systemGestureExclusionRects = listOf(
-            Rect(0, leftY - band, edge, leftY + band),
-            Rect(width - edge, rightY - band, width, rightY + band),
+            Rect(0, (leftY - band).coerceIn(0, height), edge, (leftY + band).coerceIn(0, height)),
+            Rect((width - edge).coerceAtLeast(0), (rightY - band).coerceIn(0, height), width, (rightY + band).coerceIn(0, height)),
         )
     }
 
@@ -647,11 +653,15 @@ internal class Gamepad(
                 if (!dragging && hypot(x - dragStartX, y - dragStartY) > slop) dragging = true
                 val spot = layout?.spot(moving.controls.first())
                 if (dragging && spot != null) {
-                    // The control stays whole on screen.
+                    // The control stays whole on screen, clear of system bars and display cutouts.
                     val halfW = spot.w / 2f
                     val halfH = spot.h / 2f
-                    val cx = (spot.x + x - dragStartX).coerceIn(halfW, max(halfW, width - halfW))
-                    val cy = (spot.y + y - dragStartY).coerceIn(halfH, max(halfH, height - halfH))
+                    val minX = insets.left + halfW
+                    val maxX = max(minX, width - insets.right - halfW)
+                    val minY = insets.top + halfH
+                    val maxY = max(minY, height - insets.bottom - halfH)
+                    val cx = (spot.x + x - dragStartX).coerceIn(minX, maxX)
+                    val cy = (spot.y + y - dragStartY).coerceIn(minY, maxY)
                     moving.translationX = cx - spot.x
                     moving.translationY = cy - spot.y
                 }
@@ -710,20 +720,20 @@ internal class Gamepad(
     /** Points every drawn press at the pad as it now is, and redraws the controls that changed. */
     private fun aim() {
         dirty.fill(false)
-        val targets = FloatArray(CONTROLS.size)
+        aimTargets.fill(0f)
         for (index in 0 until input.fingerCount) {
             val finger = input.finger(index)
             val spot = finger.spot ?: continue
             when (spot.control.kind) {
-                ControlKind.BUMPER, ControlKind.BUTTON -> targets[spot.control.ordinal] = 1f
-                ControlKind.TRIGGER -> targets[spot.control.ordinal] = max(targets[spot.control.ordinal], input.triggerLevel(spot, finger.y))
+                ControlKind.BUMPER, ControlKind.BUTTON -> aimTargets[spot.control.ordinal] = 1f
+                ControlKind.TRIGGER -> aimTargets[spot.control.ordinal] = max(aimTargets[spot.control.ordinal], input.triggerLevel(spot, finger.y))
                 else -> Unit
             }
         }
         // A clicked stick lights its own button too: the game sees one L3.
-        if (input.buttons and PadBits.L3 != 0) targets[Control.L3.ordinal] = 1f
-        if (input.buttons and PadBits.R3 != 0) targets[Control.R3.ordinal] = 1f
-        for (control in CONTROLS) aimAt(press[control.ordinal], targets[control.ordinal], control)
+        if (input.buttons and PadBits.L3 != 0) aimTargets[Control.L3.ordinal] = 1f
+        if (input.buttons and PadBits.R3 != 0) aimTargets[Control.R3.ordinal] = 1f
+        for (control in CONTROLS) aimAt(press[control.ordinal], aimTargets[control.ordinal], control)
         for (index in 0 until 4) aimAt(facePress[index], if (input.faceMask and (1 shl index) != 0) 1f else 0f, Control.FACE)
         aimAt(armPress[0], if (input.hatX > 0) 1f else 0f, Control.DPAD)
         aimAt(armPress[1], if (input.hatY > 0) 1f else 0f, Control.DPAD)
@@ -1025,8 +1035,12 @@ internal class Gamepad(
         canvas.drawCircle(knobX, knobY, spot.a, fill)
         outline.color = faded(colors.edge, fade * (1f - held))
         canvas.drawCircle(knobX, knobY, spot.a, outline)
-        val name = if (stick.control == Control.LEFT_STICK) "L" else "R"
-        drawText(canvas, if (stick.clicked) name + "3" else name, knobX, knobY, spot.a * 0.62f,
+        val text = if (stick.control == Control.LEFT_STICK) {
+            if (stick.clicked) "L3" else "L"
+        } else {
+            if (stick.clicked) "R3" else "R"
+        }
+        drawText(canvas, text, knobX, knobY, spot.a * 0.62f,
             faded(mix(colors.muted, colors.accentInk, held), fade))
     }
 
@@ -1235,12 +1249,18 @@ internal class Gamepad(
         fun barInsets(windowInsets: WindowInsets?): Rect {
             windowInsets ?: return Rect()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val bars = windowInsets.getInsets(WindowInsets.Type.systemBars())
+                val bars = windowInsets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
                 return Rect(bars.left, bars.top, bars.right, bars.bottom)
             }
             @Suppress("DEPRECATION")
-            return Rect(windowInsets.systemWindowInsetLeft, windowInsets.systemWindowInsetTop,
-                windowInsets.systemWindowInsetRight, windowInsets.systemWindowInsetBottom)
+            val cutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) windowInsets.displayCutout else null
+            @Suppress("DEPRECATION")
+            return Rect(
+                max(windowInsets.systemWindowInsetLeft, cutout?.safeInsetLeft ?: 0),
+                max(windowInsets.systemWindowInsetTop, cutout?.safeInsetTop ?: 0),
+                max(windowInsets.systemWindowInsetRight, cutout?.safeInsetRight ?: 0),
+                max(windowInsets.systemWindowInsetBottom, cutout?.safeInsetBottom ?: 0),
+            )
         }
 
         private fun withAlpha(color: Int, alpha: Int): Int = (color and 0x00FFFFFF) or (alpha.coerceIn(0, 255) shl 24)

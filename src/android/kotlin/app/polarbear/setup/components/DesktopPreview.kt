@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -83,43 +84,52 @@ internal fun DesktopPreview(
     palette: PortalPalette,
     modifier: Modifier = Modifier,
     windows: Boolean = true,
+    decorative: Boolean = false,
 ) {
-    val darkness by animateFloatAsState(
+    val darkness = animateFloatAsState(
         targetValue = if (dark) 1f else 0f,
         animationSpec = tween(560, easing = PortalEmphasized),
         label = "desktop preview theme",
     )
-    val scale by animateFloatAsState(
+    val scale = animateFloatAsState(
         targetValue = interfaceScale,
         animationSpec = spring(dampingRatio = 0.86f, stiffness = 240f),
         label = "desktop preview scale",
     )
     val mark = remember { PathParser().parsePathString(APERTURE_PATH).toPath() }
     val threshold = remember { PathParser().parsePathString(THRESHOLD_PATH).toPath() }
+    val clipScratch = remember { Path() }
+    val semanticModifier = if (decorative) {
+        Modifier.clearAndSetSemantics {}
+    } else {
+        Modifier.semantics {
+            contentDescription = "Preview of the Plasma desktop in its ${if (dark) "dark" else "light"} look"
+        }
+    }
     Canvas(
         modifier
             .aspectRatio(DESKTOP_ASPECT)
             .clip(DesktopPreviewShape)
             .border(1.dp, palette.surfaceBorder, DesktopPreviewShape)
-            .semantics {
-                contentDescription = "Preview of the Plasma desktop in its ${if (dark) "dark" else "light"} look"
-            },
+            .then(semanticModifier),
     ) {
-        val ink = DesktopInk(darkness)
+        val d = darkness.value
+        val s = scale.value
+        val ink = DesktopInk(d)
         val u = size.width / 100f
         drawWallpaper(ink, mark, threshold)
-        val panelHeight = 3.6f * u * scale
-        val margin = 0.75f * u * scale
+        val panelHeight = 3.6f * u * s
+        val margin = 0.75f * u * s
         val panelTop = size.height - margin - panelHeight
         if (windows) {
             // Windows keep most of their size as the interface grows, as apps do.
-            val grow = 1f + (scale - 1f) * 0.7f
+            val grow = 1f + (s - 1f) * 0.7f
             val files = Rect(
                 offset = Offset(size.width * 0.055f, size.height * 0.075f),
                 size = Size(size.width * 0.50f * grow, size.height * 0.58f * grow),
             )
-            drawShadow(files, 0.9f * u * scale, u, ink.shadow * 0.7f)
-            drawFileManager(files, ink, icons, u, scale)
+            drawShadow(files, 0.9f * u * s, u, ink.shadow * 0.7f)
+            drawFileManager(files, ink, icons, u, s, clipScratch)
             val browserSize = Size(size.width * 0.60f * grow, size.height * 0.60f * grow)
             val browser = Rect(
                 offset = Offset(
@@ -130,12 +140,12 @@ internal fun DesktopPreview(
                 ),
                 size = browserSize,
             )
-            drawShadow(browser, 0.9f * u * scale, u, ink.shadow)
-            drawBrowser(browser, ink, icons, u, scale)
+            drawShadow(browser, 0.9f * u * s, u, ink.shadow)
+            drawBrowser(browser, ink, icons, u, s, clipScratch)
         }
         drawPanel(
             Rect(margin, panelTop, size.width - margin, panelTop + panelHeight),
-            ink, icons, u, scale, palette.accent, activeFirst = windows,
+            ink, icons, u, s, palette.accent, activeFirst = windows,
         )
     }
 }
@@ -163,7 +173,7 @@ internal fun WorkspacePair(
                 .align(Alignment.TopEnd)
                 .graphicsLayer { alpha = 0.5f },
         ) {
-            DesktopPreview(dark, interfaceScale, icons, palette, Modifier.fillMaxWidth())
+            DesktopPreview(dark, interfaceScale, icons, palette, Modifier.fillMaxWidth(), decorative = true)
             NameTag(currentName, Modifier.align(Alignment.TopEnd))
         }
         Box(
@@ -232,6 +242,8 @@ private class DesktopInk(private val d: Float) {
     val card = mix(0xFFF3F1EE, 0xFF26252D)
 }
 
+private val MarkWallpaperStroke = Stroke(54f)
+
 private fun DrawScope.drawWallpaper(ink: DesktopInk, mark: Path, threshold: Path) {
     drawRect(Brush.verticalGradient(listOf(ink.wallTop, ink.wallBottom)))
     val warm = Offset(size.width * 0.10f, size.height * 1.08f)
@@ -253,8 +265,8 @@ private fun DrawScope.drawWallpaper(ink: DesktopInk, mark: Path, threshold: Path
         translate(size.width * 0.5f - 345f * scale / 2f, size.height * 0.42f - height / 2f)
         scale(scale, scale, Offset.Zero)
     }) {
-        drawPath(mark, ink.markInk, style = Stroke(54f))
-        drawPath(threshold, ink.markThreshold, style = Stroke(54f))
+        drawPath(mark, ink.markInk, style = MarkWallpaperStroke)
+        drawPath(threshold, ink.markThreshold, style = MarkWallpaperStroke)
     }
 }
 
@@ -271,9 +283,10 @@ private fun DrawScope.drawShadow(rect: Rect, radius: Float, u: Float, strength: 
     }
 }
 
-private fun DrawScope.windowFrame(rect: Rect, radius: Float, block: DrawScope.() -> Unit) {
-    val path = Path().apply { addRoundRect(RoundRect(rect, CornerRadius(radius))) }
-    clipPath(path) { block() }
+private fun DrawScope.windowFrame(rect: Rect, radius: Float, scratch: Path, block: DrawScope.() -> Unit) {
+    scratch.rewind()
+    scratch.addRoundRect(RoundRect(rect, CornerRadius(radius)))
+    clipPath(scratch) { block() }
 }
 
 private fun DrawScope.bar(x: Float, y: Float, width: Float, height: Float, color: Color) {
@@ -304,9 +317,9 @@ private fun DrawScope.windowButtons(right: Float, centerY: Float, u: Float, s: F
 }
 
 /** Dolphin: places on the left, a few folders on the right. */
-private fun DrawScope.drawFileManager(rect: Rect, ink: DesktopInk, icons: Map<String, ImageBitmap>, u: Float, s: Float) {
+private fun DrawScope.drawFileManager(rect: Rect, ink: DesktopInk, icons: Map<String, ImageBitmap>, u: Float, s: Float, scratch: Path) {
     val radius = 0.9f * u * s
-    windowFrame(rect, radius) {
+    windowFrame(rect, radius, scratch) {
         drawRect(ink.window, rect.topLeft, rect.size)
         val titleHeight = 2.5f * u * s
         drawRect(ink.titlebar, rect.topLeft, Size(rect.width, titleHeight))
@@ -370,9 +383,9 @@ private fun DrawScope.drawFileManager(rect: Rect, ink: DesktopInk, icons: Map<St
 }
 
 /** Firefox: one tab, the address bar and a page. */
-private fun DrawScope.drawBrowser(rect: Rect, ink: DesktopInk, icons: Map<String, ImageBitmap>, u: Float, s: Float) {
+private fun DrawScope.drawBrowser(rect: Rect, ink: DesktopInk, icons: Map<String, ImageBitmap>, u: Float, s: Float, scratch: Path) {
     val radius = 0.9f * u * s
-    windowFrame(rect, radius) {
+    windowFrame(rect, radius, scratch) {
         drawRect(ink.tabStrip, rect.topLeft, rect.size)
         val stripHeight = 2.7f * u * s
         val tab = Rect(Offset(rect.left + 1.0f * u * s, rect.top + 0.55f * u * s), Size(15f * u * s, stripHeight - 0.55f * u * s))
@@ -409,7 +422,7 @@ private fun DrawScope.drawBrowser(rect: Rect, ink: DesktopInk, icons: Map<String
         val hero = Rect(Offset(page.left + inset, page.top + inset), Size(page.width - inset * 2f, page.height * 0.40f))
         drawRoundRect(
             Brush.linearGradient(
-                listOf(Color(0xFFF07949), Color(0xFFC4467E)),
+                listOf(PortalColors.Orange, Color(0xFFC4467E)),
                 start = hero.topLeft,
                 end = hero.bottomRight,
             ),

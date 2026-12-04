@@ -56,7 +56,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlin.math.ceil
 import kotlin.math.hypot
 import kotlinx.coroutines.delay
@@ -91,7 +91,7 @@ fun PortalLaunchTransition(
 ) {
     val view = LocalView.current
     val context = LocalContext.current
-    val lifecycle = (context as LifecycleOwner).lifecycle
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     // An installed desktop is gated too: until the Android setting it depends
     // on is on, the onboarding is the first (and only) thing shown, and the
     // veil cannot lift because the Return screen, which signals ready, has not
@@ -111,10 +111,16 @@ fun PortalLaunchTransition(
     val currentReadyPreludeChanged by rememberUpdatedState(onReadyPreludeChanged)
     // Both modes wait for the actual measured logo destination so the
     // travelling mark cannot start before its landing slot exists.
-    // Derived, so the header moving later (the card re-centring as the app
-    // picker unfolds) never recomposes the whole setup tree per frame.
-    val laidOut by remember {
-        derivedStateOf { rootBounds.width > 0f && destinationBounds.width > 0f }
+    // If launching straight into a panel on a short landscape screen where
+    // the header folds away, release the pre-draw gate once the root lays out.
+    val laidOut by remember(playIntro, isReturn) {
+        derivedStateOf {
+            rootBounds.width > 0f && (
+                destinationBounds.width > 0f ||
+                    !playIntro ||
+                    (isReturn && app.polarbear.ComposeOverlay.activePanel != null)
+            )
+        }
     }
 
     // Unlike a FrameLayout pre-draw, this gate cannot release before both the
@@ -261,7 +267,7 @@ fun PortalLaunchTransition(
             }
         }
         if (active) {
-            TravellingPortalMark(rootBounds, destinationBounds) { clock.value }
+            TravellingPortalMark({ rootBounds }, { destinationBounds }) { clock.value }
         }
     }
 }
@@ -271,13 +277,15 @@ fun PortalLaunchTransition(
  * Drawing that same painter here avoids a crossfade or a second visible mark.
  */
 @Composable
-private fun TravellingPortalMark(root: Rect, header: Rect, elapsed: () -> Float) {
+private fun TravellingPortalMark(rootProvider: () -> Rect, headerProvider: () -> Rect, elapsed: () -> Float) {
     val painter = portalMarkPainter(PortalColors.Ivory, PortalColors.Orange)
     // Setup opens on the system theme; in light the header mark is inked in
     // charcoal, so the travelling mark takes that ink on its way there.
-    val landing = PortalColors.light()
-    val lightPainter = portalMarkPainter(landing.logoMain, landing.logoThreshold)
     val landsLight = !androidx.compose.foundation.isSystemInDarkTheme()
+    val lightPainter = if (landsLight) {
+        val landing = PortalColors.light()
+        portalMarkPainter(landing.logoMain, landing.logoThreshold)
+    } else null
     val splashSize = with(LocalDensity.current) { 288.dp.toPx() }
     val glow = remember {
         Brush.radialGradient(
@@ -287,6 +295,8 @@ private fun TravellingPortalMark(root: Rect, header: Rect, elapsed: () -> Float)
         )
     }
     Canvas(Modifier.fillMaxSize()) {
+        val root = rootProvider()
+        val header = headerProvider()
         val time = elapsed()
         val travel = TravelEase.transform(((time - 250f) / 670f).coerceIn(0f, 1f))
         val settle = ((time - 920f) / 280f).coerceIn(0f, 1f)
@@ -313,7 +323,7 @@ private fun TravellingPortalMark(root: Rect, header: Rect, elapsed: () -> Float)
             }
         }
         translate(rect.left, rect.top) {
-            if (landsLight) {
+            if (lightPainter != null) {
                 with(painter) { draw(Size(rect.width, rect.height), alpha = 1f - travel) }
                 with(lightPainter) { draw(Size(rect.width, rect.height), alpha = travel) }
             } else {
@@ -331,7 +341,7 @@ private fun rememberApertureTreatment(elapsed: () -> Float): Modifier {
     val source = rememberGraphicsLayer()
     val frost = rememberGraphicsLayer()
     val density = LocalDensity.current.density
-    val shader = remember { RuntimeShader(PORTAL_APERTURE_SHADER) }
+    val shader = remember { runCatching { RuntimeShader(PORTAL_APERTURE_SHADER) }.getOrNull() } ?: return Modifier
     val blur = remember(density) {
         RenderEffect.createBlurEffect(24f * density * CAPTURE_SCALE, 24f * density * CAPTURE_SCALE, Shader.TileMode.CLAMP)
     }
@@ -343,6 +353,9 @@ private fun rememberApertureTreatment(elapsed: () -> Float): Modifier {
         val settle = ((time - 920f) / 280f).coerceIn(0f, 1f)
         val w = size.width * CAPTURE_SCALE
         val h = size.height * CAPTURE_SCALE
+        val frostW = ceil(w).toInt()
+        val frostH = ceil(h).toInt()
+        if (frostW < 2 || frostH < 2) return@drawWithContent
         val unit = density * CAPTURE_SCALE
         shader.setFloatUniform("origin", w / 2f, h / 2f)
         shader.setFloatUniform("radius", -24f * unit + reveal * (hypot(w, h) / 2f + 64f * unit))
@@ -354,7 +367,7 @@ private fun rememberApertureTreatment(elapsed: () -> Float): Modifier {
         frost.renderEffect = RenderEffect.createChainEffect(
             RenderEffect.createRuntimeShaderEffect(shader, "inputShader"), blur,
         ).asComposeRenderEffect()
-        frost.record(size = IntSize(ceil(w).toInt(), ceil(h).toInt())) {
+        frost.record(size = IntSize(frostW, frostH)) {
             scale(CAPTURE_SCALE, CAPTURE_SCALE, Offset.Zero) { drawLayer(source) }
         }
         scale(1f / CAPTURE_SCALE, 1f / CAPTURE_SCALE, Offset.Zero) { drawLayer(frost) }

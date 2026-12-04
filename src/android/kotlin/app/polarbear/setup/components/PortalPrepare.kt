@@ -28,6 +28,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,7 +44,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,18 +56,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.lerp as lerpOffset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -74,6 +88,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import app.polarbear.setup.PortalPalette
 import androidx.compose.runtime.Stable
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.sin
 
 /** Debug builds only: pretend the setting is off so the stage can be reviewed. */
 private const val PREF_FORCE_PREPARE = "force_prepare"
@@ -148,134 +168,422 @@ internal fun rememberPrepareState(
 }
 
 internal fun prepareTitle(done: Boolean): String =
-    if (done) "You’re all set" else "One switch keeps your desktop alive"
+    if (done) "You’re all set" else "Desktops spawn lots of processes"
 
 /**
  * [returning]: an installed desktop is opening rather than a first install;
  * [installing]: the install is already under way.
  */
 internal fun prepareBody(done: Boolean, returning: Boolean, installing: Boolean = false): String = when {
-    done && returning -> "Portal can keep the whole desktop running. Head back in whenever you’re ready."
-    done && installing -> "Portal can keep the whole desktop running. The install carries on from here."
-    done -> "Portal can keep the whole desktop running. Next, choose how it looks and what’s included."
-    else -> "Android quietly ends apps that run lots of background processes, and a Linux " +
-        "desktop runs dozens. Turn on one Developer setting and Portal stays up. " +
-        "It takes about a minute, and Portal notices when you’re back."
+    done && returning -> "Android now leaves the desktop’s processes alone. Head back in whenever you’re ready."
+    done && installing -> "Android now leaves the desktop’s processes alone. The install carries on from here."
+    done -> "Android now leaves the desktop’s processes alone. Next, choose how it looks and what’s included."
+    else -> "Android ends apps that run too many of them. Lift the limit in Developer options."
 }
 
-private const val RING_SEGMENTS = 12
+// ---------------------------------------------------------------------------
+// The picture: the Android robot picking off the desktop's processes.
 
-/** A segment's opacity as Android culls it: gone in a beat, back a little later. */
-private fun cullLife(f: Float): Float = when {
-    f < 0.30f -> 1f
-    f < 0.42f -> 1f - (f - 0.30f) / 0.12f
-    f < 0.78f -> 0f
-    else -> (f - 0.78f) / 0.22f
+/** Processes the desktop has spawned in the picture. */
+private const val SNIPE_NODES = 9
+
+/** One shot: the rifle swings on, locks, fires and lets go. */
+private const val SNIPE_CYCLE_MS = 1125
+
+/**
+ * Where each process sits between the robot and the desktop: across from the
+ * robot's muzzle (0) to the desktop's left edge (1), and from the top (-1) to
+ * the bottom (1). Chosen so every process has a clear line of fire from the
+ * rifle and a clear stem to the desktop, from phone to tablet widths.
+ */
+private val SnipeU = floatArrayOf(0.16f, 0.06f, 0.28f, 0.39f, 0.53f, 0.56f, 0.71f, 0.82f, 0.98f)
+private val SnipeV = floatArrayOf(0.90f, -0.66f, 0.28f, -0.81f, 0.94f, -0.06f, -0.87f, 0.83f, -0.80f)
+
+/** The order the robot works through them, swinging high and low. */
+private val SnipeOrder = intArrayOf(5, 0, 6, 2, 8, 4, 1, 7, 3)
+
+/** Each process's turn in [SnipeOrder]. */
+private val SnipeTurn = IntArray(SNIPE_NODES).also { turn ->
+    SnipeOrder.forEachIndexed { k, node -> turn[node] = k }
+}
+
+/** The picture keeps its proportions; a narrower canvas draws it smaller. */
+private const val SNIPE_ASPECT = 2.68f
+
+// Within one cycle: the rifle swings onto its process until AIM, locks on
+// until FIRE, and the tracer lands at HIT, where the lock lets go.
+private const val SNIPE_AIM = 0.40f
+private const val SNIPE_FIRE = 0.58f
+private const val SNIPE_HIT = 0.66f
+
+/**
+ * Cycles a shot process stays gone before the desktop starts it again, so two
+ * or three are missing at any moment, and how long it takes to grow back.
+ */
+private const val SNIPE_GONE = 2.7f
+private const val SNIPE_REGROW = 0.55f
+
+/** Left and right, for the robot's paired parts. */
+private val Sides = floatArrayOf(-1f, 1f)
+
+/** The Android robot's green, deepened a little on a light card. */
+private val AndroidGreen = Color(0xFF3DDC84)
+private val AndroidGreenOnLight = Color(0xFF22B567)
+
+private fun smooth(x: Float): Float {
+    val t = x.coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
+private fun decelerate(x: Float): Float {
+    val t = 1f - x.coerceIn(0f, 1f)
+    return 1f - t * t * t
+}
+
+private fun accelerate(x: Float): Float {
+    val t = x.coerceIn(0f, 1f)
+    return t * t
+}
+
+/** Passes 1 a little and settles back, like something popping into place. */
+private fun overshoot(x: Float): Float {
+    val t = x.coerceIn(0f, 1f) - 1f
+    return 1f + 2.7f * t * t * t + 1.7f * t * t
+}
+
+/** 0 → 1 → 0 over [start, start + length]. */
+private fun pulse(f: Float, start: Float, length: Float): Float {
+    val x = (f - start) / length
+    return if (x in 0f..1f) sin(x * PI.toFloat()) else 0f
 }
 
 /**
- * Twelve process segments surround the desktop while Android culls them one by one;
- * with the setting on they close ranks into a whole, glowing ring and a tick
- * draws itself in the middle.
+ * The Android robot on the left with a rifle, and the desktop on the right
+ * with the processes it spawns on stems between them. The robot shoots them
+ * down one after another while the desktop grows them back. With the setting
+ * on, the robot lowers its rifle, every process returns, and a tick fills
+ * the screen.
  */
 @Composable
-internal fun ProcessRing(
+internal fun ProcessSnipe(
     done: Boolean,
     palette: PortalPalette,
     modifier: Modifier = Modifier,
 ) {
-    val settled by animateFloatAsState(
+    val settledState = animateFloatAsState(
         targetValue = if (done) 1f else 0f,
         animationSpec = tween(1100, easing = PortalEmphasized),
-        label = "ring settled",
+        label = "snipe settled",
     )
-    val check by animateFloatAsState(
+    val checkState = animateFloatAsState(
         targetValue = if (done) 1f else 0f,
         animationSpec = tween(560, delayMillis = 620, easing = PortalEmphasizedDecelerate),
-        label = "ring check",
+        label = "snipe check",
     )
-    val clock = rememberInfiniteTransition(label = "ring clock")
-    val spin by clock.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(28_000, easing = LinearEasing)),
-        label = "ring spin",
-    )
-    val cull by clock.animateFloat(
-        initialValue = 0f,
-        targetValue = RING_SEGMENTS.toFloat(),
-        animationSpec = infiniteRepeatable(tween(RING_SEGMENTS * 1400, easing = LinearEasing)),
-        label = "ring cull",
-    )
-    val description = if (done) "Child process restrictions are off" else "Android is ending background processes"
+    // The clock stops once the picture has settled, so a finished stage stays still.
+    val animating by remember(done) { derivedStateOf { !done || settledState.value < 0.999f } }
+    val clockState: State<Float> = if (animating) {
+        rememberInfiniteTransition(label = "snipe clock").animateFloat(
+            initialValue = 0f,
+            targetValue = SNIPE_NODES.toFloat(),
+            animationSpec = infiniteRepeatable(tween(SNIPE_NODES * SNIPE_CYCLE_MS, easing = LinearEasing)),
+            label = "snipe cycle",
+        )
+    } else {
+        remember { mutableFloatStateOf(0f) }
+    }
+    val dashDensity = LocalDensity.current
+    val dash = remember(dashDensity) {
+        val on = with(dashDensity) { 3.dp.toPx() }
+        PathEffect.dashPathEffect(floatArrayOf(on, on))
+    }
+    val bodyPath = remember { Path() }
+    val tickPath = remember { Path() }
+    val shownPath = remember { Path() }
+    val measure = remember { PathMeasure() }
+    val description = if (done) {
+        "The Android robot has lowered its rifle and leaves the desktop’s processes running"
+    } else {
+        "The Android robot shooting down the desktop’s processes one by one"
+    }
     Canvas(modifier.semantics { contentDescription = description }) {
-        val c = center
-        val stroke = size.minDimension * 0.07f
-        val radius = size.minDimension / 2f - stroke * 2.2f
-        val step = 360f / RING_SEGMENTS
-        val victim = cull.toInt() % RING_SEGMENTS
-        val f = cull - cull.toInt()
+        val settled = settledState.value
+        val check = checkState.value
+        val clock = clockState.value
+        val h = min(size.height, size.width / SNIPE_ASPECT)
+        val w = h * SNIPE_ASPECT
+        val unit = density
+        val ink = palette.textPrimary
+        val accent = palette.accent
+        val card = lerpColor(palette.surfaceTop, palette.surfaceBottom, 0.5f).compositeOver(palette.background)
+        val green = if (palette.isDark) AndroidGreen else AndroidGreenOnLight
+        val line = 1.4f * unit
 
-        if (settled > 0.01f) {
-            val halo = radius * 1.55f
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(palette.glow.copy(alpha = 0.26f * settled), Color.Transparent),
-                    center = c,
+        translate(left = (size.width - w) / 2f, top = (size.height - h) / 2f) {
+            // The robot, standing on the left.
+            val bw = h * 0.28f
+            val bx = h * 0.03f + bw / 2f
+            val feet = h * 0.84f
+            val bodyBottom = feet - bw * 0.26f
+            val bodyTop = bodyBottom - bw * 0.80f
+            val headBase = bodyTop - bw * 0.05f
+            val shoulder = Offset(bx + bw * 0.60f, bodyTop + bw * 0.16f)
+            val rifle = h * 0.40f
+
+            // The desktop, standing on the right.
+            val hw = h * 0.22f
+            val hh = h * 0.15f
+            val screen = Offset(w - hw - h * 0.03f, h * 0.50f)
+
+            val left = shoulder.x + rifle + h * 0.12f
+            val right = screen.x - hw + h * 0.04f
+            val radius = h * 0.045f
+            fun nodeAt(i: Int) = Offset(left + SnipeU[i] * (right - left), h * 0.5f + SnipeV[i] * h * 0.38f)
+
+            if (settled > 0.01f) {
+                val halo = h * 0.5f
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(palette.glow.copy(alpha = 0.30f * settled), Color.Transparent),
+                        center = screen,
+                        radius = halo,
+                    ),
                     radius = halo,
-                ),
-                radius = halo,
-                center = c,
-            )
-        }
-
-        for (i in 0 until RING_SEGMENTS) {
-            val life = if (i == victim) cullLife(f) else 1f
-            val alive = life + (1f - life) * settled
-            val kill = (1f - life) * (1f - settled)
-            val sweep = lerp(9f, step + 0.6f, settled)
-            val angle = i * step - 90f + spin * (1f - settled)
-            val base = lerpColor(palette.textPrimary.copy(alpha = 0.78f), palette.accent, kill)
-            val color = lerpColor(base, palette.accent, settled)
-            drawArc(
-                color = color.copy(alpha = color.alpha * alive),
-                startAngle = angle - sweep / 2f,
-                sweepAngle = sweep,
-                useCenter = false,
-                topLeft = Offset(c.x - radius, c.y - radius),
-                size = Size(radius * 2f, radius * 2f),
-                style = Stroke(stroke, cap = StrokeCap.Round),
-            )
-        }
-
-        // A monitor outline represents the desktop, with no live indicator.
-        val desktop = 1f-settled
-        if (desktop > 0.01f) {
-            drawRoundRect(palette.textPrimary.copy(alpha = 0.8f*desktop),
-                Offset(c.x-radius*0.43f,c.y-radius*0.34f), Size(radius*0.86f,radius*0.56f),
-                androidx.compose.ui.geometry.CornerRadius(radius*0.06f), style = Stroke(stroke*0.65f))
-            drawLine(palette.textPrimary.copy(alpha = 0.8f*desktop),Offset(c.x,c.y+radius*0.22f),Offset(c.x,c.y+radius*0.40f),stroke*0.65f,StrokeCap.Round)
-            drawLine(palette.textPrimary.copy(alpha = 0.8f*desktop),Offset(c.x-radius*0.20f,c.y+radius*0.40f),Offset(c.x+radius*0.20f,c.y+radius*0.40f),stroke*0.65f,StrokeCap.Round)
-        }
-        if (check > 0.01f) {
-            val tick = Path().apply {
-                moveTo(c.x - radius * 0.34f, c.y + radius * 0.02f)
-                lineTo(c.x - radius * 0.10f, c.y + radius * 0.27f)
-                lineTo(c.x + radius * 0.36f, c.y - radius * 0.24f)
+                    center = screen,
+                )
             }
-            val measure = PathMeasure().apply { setPath(tick, false) }
-            val shown = Path()
-            measure.getSegment(0f, measure.length * check, shown, true)
-            drawPath(
-                path = shown,
-                color = palette.textPrimary,
-                style = Stroke(stroke * 0.85f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+
+            for (i in 0 until SNIPE_NODES) {
+                val at = nodeAt(i)
+                val age = ((clock - SnipeTurn[i] - SNIPE_HIT) % SNIPE_NODES + SNIPE_NODES) % SNIPE_NODES
+                val shot = age < SNIPE_GONE
+                val regrow = ((age - SNIPE_GONE) / SNIPE_REGROW).coerceIn(0f, 1f)
+                // With the setting on, the missing ones grow back one after another.
+                val back = ((settled - i * 0.045f) / 0.6f).coerceIn(0f, 1f)
+                val stem = lerp(
+                    if (shot) 1f - accelerate(age / 0.28f) else decelerate(regrow / 0.6f),
+                    1f,
+                    decelerate(back),
+                )
+                val scale = lerp(
+                    when {
+                        shot && age < 0.10f -> lerp(1f, 1.5f, decelerate(age / 0.10f))
+                        shot -> lerp(1.5f, 0f, accelerate((age - 0.10f) / 0.24f))
+                        else -> overshoot((regrow - 0.45f) / 0.55f)
+                    },
+                    1f,
+                    overshoot(back),
+                )
+                val hit = if (shot) (1f - (age - 0.10f) / 0.30f).coerceIn(0f, 1f) * (1f - settled) else 0f
+
+                // The stem leaves the desktop's edge and stops short of its process.
+                val d = at - screen
+                val u = d / d.getDistance()
+                val reach = min(hw / abs(u.x).coerceAtLeast(1e-3f), hh / abs(u.y).coerceAtLeast(1e-3f))
+                val from = screen + u * (reach + 3f * unit)
+                val to = at - u * (radius + 3f * unit)
+                if (stem > 0.01f) {
+                    val stemColor = lerpColor(
+                        lerpColor(ink.copy(alpha = 0.24f), accent.copy(alpha = 0.6f), hit),
+                        accent.copy(alpha = 0.5f),
+                        settled,
+                    )
+                    drawLine(stemColor, from, lerpOffset(from, to, stem), 1.3f * unit, StrokeCap.Round)
+                }
+
+                // The hit: a ring and a few shards fly off as the process goes.
+                if (shot && age < 0.5f && settled < 0.99f) {
+                    val e = age / 0.5f
+                    val fade = (1f - e) * (1f - settled)
+                    val spread = decelerate(e)
+                    drawCircle(
+                        accent.copy(alpha = 0.6f * fade),
+                        radius = radius * (1.2f + 2.4f * spread),
+                        center = at,
+                        style = Stroke(1.2f * unit),
+                    )
+                    for (j in 0 until 6) {
+                        val a = Math.toRadians((j * 60 + 18 + i * 23).toDouble())
+                        val ray = Offset(cos(a).toFloat(), sin(a).toFloat())
+                        val near = radius * (1.1f + 2.0f * spread)
+                        val far = near + radius * 0.9f * (1f - e)
+                        drawLine(accent.copy(alpha = fade), at + ray * near, at + ray * far, line, StrokeCap.Round)
+                    }
+                }
+
+                if (scale > 0.01f) {
+                    val nodeColor = lerpColor(lerpColor(ink.copy(alpha = 0.85f), accent, hit), accent, settled)
+                    drawCircle(nodeColor, radius = radius * scale, center = at)
+                }
+            }
+
+            // The desktop: a monitor with a panel along the foot of its screen.
+            val frame = lerpColor(ink.copy(alpha = 0.85f), accent, settled)
+            val corner = CornerRadius(h * 0.035f)
+            val topLeft = Offset(screen.x - hw, screen.y - hh)
+            val body = Size(hw * 2f, hh * 2f)
+            drawRoundRect(lerpColor(ink.copy(alpha = 0.05f), accent, settled), topLeft, body, corner)
+            drawRoundRect(frame, topLeft, body, corner, style = Stroke(1.6f * unit))
+            val panel = 1f - settled
+            if (panel > 0.01f) {
+                val y = screen.y + hh - 5f * unit
+                drawLine(ink.copy(alpha = 0.35f * panel), Offset(screen.x - hw + 5f * unit, y), Offset(screen.x + hw - 5f * unit, y), 1.6f * unit, StrokeCap.Round)
+            }
+            val foot = screen.y + hh + h * 0.09f
+            drawLine(frame, Offset(screen.x, screen.y + hh), Offset(screen.x, foot), 1.6f * unit, StrokeCap.Round)
+            drawLine(frame, Offset(screen.x - h * 0.10f, foot), Offset(screen.x + h * 0.10f, foot), 1.6f * unit, StrokeCap.Round)
+
+            if (check > 0.01f) {
+                tickPath.reset()
+                tickPath.moveTo(screen.x - hw * 0.26f, screen.y + hh * 0.02f)
+                tickPath.lineTo(screen.x - hw * 0.06f, screen.y + hh * 0.36f)
+                tickPath.lineTo(screen.x + hw * 0.30f, screen.y - hh * 0.34f)
+                measure.setPath(tickPath, false)
+                shownPath.reset()
+                measure.getSegment(0f, measure.length * check, shownPath, true)
+                drawPath(
+                    path = shownPath,
+                    color = palette.buttonInterior,
+                    style = Stroke(2.4f * unit, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+            }
+
+            // Where the rifle points: it swings from the last process onto
+            // this one, and with the setting on it drops to the ground.
+            val k = clock.toInt()
+            val f = clock - k
+            val target = nodeAt(SnipeOrder[k % SNIPE_NODES])
+            val previous = nodeAt(SnipeOrder[(k + SNIPE_NODES - 1) % SNIPE_NODES])
+            fun aimAt(p: Offset) = atan2(p.y - shoulder.y, p.x - shoulder.x)
+            val aiming = lerp(aimAt(previous), aimAt(target), smooth(f / SNIPE_AIM))
+            val aim = lerp(aiming, (PI / 2).toFloat(), smooth(settled))
+            val dir = Offset(cos(aim), sin(aim))
+            val kick = pulse(f, SNIPE_FIRE, 0.16f) * (1f - settled)
+            val lockIn = decelerate((f - SNIPE_AIM) / (SNIPE_FIRE - SNIPE_AIM))
+            val lockOut = decelerate((f - SNIPE_HIT) / 0.12f)
+            val lock = (lockIn - lockOut).coerceIn(0f, 1f)
+            val firing = (1f - settled * 2.2f).coerceIn(0f, 1f)
+            val muzzle = shoulder + dir * (rifle - kick * 2.5f * unit)
+
+            // The laser sight and the lock on the process.
+            if (lock * firing > 0.01f) {
+                val ring = radius * lerp(3.2f, 2.2f, lockIn)
+                val reachTarget = target - dir * ring
+                drawLine(
+                    accent.copy(alpha = 0.45f * lock * firing),
+                    muzzle,
+                    reachTarget,
+                    unit,
+                    StrokeCap.Round,
+                    pathEffect = dash,
+                )
+                val lockColor = accent.copy(alpha = lock * firing)
+                drawCircle(lockColor, radius = ring, center = target, style = Stroke(line))
+                for (j in 0 until 4) {
+                    val ray = when (j) {
+                        0 -> Offset(1f, 0f)
+                        1 -> Offset(0f, 1f)
+                        2 -> Offset(-1f, 0f)
+                        else -> Offset(0f, -1f)
+                    }
+                    drawLine(lockColor, target + ray * (ring * 0.62f), target + ray * (ring * 1.32f), line, StrokeCap.Round)
+                }
+            }
+
+            // The shot: a flash at the muzzle and a tracer to the process.
+            if (firing > 0.01f && f >= SNIPE_FIRE && f < SNIPE_HIT) {
+                val q = (f - SNIPE_FIRE) / (SNIPE_HIT - SNIPE_FIRE)
+                val head = lerpOffset(muzzle, target, q)
+                val tail = lerpOffset(muzzle, target, (q - 0.35f).coerceAtLeast(0f))
+                drawLine(accent.copy(alpha = 0.30f * firing), tail, head, 5f * unit, StrokeCap.Round)
+                drawLine(lerpColor(accent, Color.White, 0.5f).copy(alpha = firing), tail, head, 1.8f * unit, StrokeCap.Round)
+            }
+            val flash = pulse(f, SNIPE_FIRE, 0.09f) * firing
+            if (flash > 0.01f) {
+                drawCircle(accent.copy(alpha = 0.85f * flash), radius = 3.6f * unit * flash, center = muzzle)
+                for (j in -1..1) {
+                    val a = aim + j * 0.55f
+                    val ray = Offset(cos(a), sin(a))
+                    drawLine(accent.copy(alpha = flash), muzzle + ray * (2f * unit), muzzle + ray * ((3f + 5f * flash) * unit), line, StrokeCap.Round)
+                }
+            }
+
+            // The robot, glancing where it aims.
+            val look = dir * (0.9f * unit * (1f - settled))
+            drawArc(green, 180f, 180f, useCenter = true, topLeft = Offset(bx - bw / 2f, headBase - bw / 2f), size = Size(bw, bw))
+            for (side in Sides) {
+                drawLine(
+                    green,
+                    Offset(bx + side * bw * 0.20f, headBase - bw * 0.40f),
+                    Offset(bx + side * bw * 0.31f, headBase - bw * 0.63f),
+                    bw * 0.05f,
+                    StrokeCap.Round,
+                )
+                drawCircle(card, radius = bw * 0.055f, center = Offset(bx + side * bw * 0.20f, headBase - bw * 0.24f) + look)
+            }
+            bodyPath.reset()
+            bodyPath.addRoundRect(
+                RoundRect(
+                    left = bx - bw / 2f,
+                    top = bodyTop,
+                    right = bx + bw / 2f,
+                    bottom = bodyBottom,
+                    topLeftCornerRadius = CornerRadius(bw * 0.05f),
+                    topRightCornerRadius = CornerRadius(bw * 0.05f),
+                    bottomRightCornerRadius = CornerRadius(bw * 0.16f),
+                    bottomLeftCornerRadius = CornerRadius(bw * 0.16f),
+                ),
             )
+            drawPath(bodyPath, green)
+            val limb = bw * 0.19f
+            for (side in Sides) {
+                drawRoundRect(
+                    green,
+                    Offset(bx + side * bw * 0.20f - limb / 2f, bodyBottom - limb),
+                    Size(limb, bw * 0.26f + limb),
+                    CornerRadius(limb / 2f),
+                )
+            }
+            // The free arm hangs at the robot's side, as the other does once the rifle is down.
+            drawRoundRect(
+                green,
+                Offset(bx - bw / 2f - bw * 0.10f - limb / 2f, shoulder.y - limb / 2f),
+                Size(limb, bw * 0.60f),
+                CornerRadius(limb / 2f),
+            )
+            // The rifle and the arm holding it, turned to the aim and kicked back by the shot.
+            val gun = ink.copy(alpha = 0.88f * (1f - settled * 1.4f).coerceIn(0f, 1f))
+            rotate(degrees = Math.toDegrees(aim.toDouble()).toFloat(), pivot = shoulder) {
+                translate(left = -kick * 2.5f * unit) {
+                    val o = shoulder
+                    fun part(x0: Float, y0: Float, x1: Float, y1: Float, round: Float) = drawRoundRect(
+                        gun,
+                        Offset(o.x + h * x0, o.y + h * y0),
+                        Size(h * (x1 - x0), h * (y1 - y0)),
+                        CornerRadius(h * round),
+                    )
+                    if (gun.alpha > 0.01f) {
+                        part(-0.03f, -0.016f, 0.06f, 0.040f, 0.012f) // stock, dropping below the arm
+                        part(0.00f, -0.030f, 0.22f, 0.022f, 0.010f) // receiver
+                        part(0.135f, 0.010f, 0.17f, 0.064f, 0.008f) // magazine
+                        part(0.21f, -0.015f, 0.40f, 0.003f, 0.006f) // barrel
+                        part(0.375f, -0.020f, 0.40f, 0.008f, 0.004f) // muzzle
+                        part(0.08f, -0.042f, 0.095f, -0.026f, 0.002f) // scope mounts
+                        part(0.135f, -0.042f, 0.15f, -0.026f, 0.002f)
+                        part(0.05f, -0.070f, 0.18f, -0.040f, 0.015f) // scope
+                    }
+                    // The hand grips the receiver, which shows past it with the magazine.
+                    // Lowered, it matches the free arm.
+                    val reach = bw * lerp(0.46f, 0.60f, settled)
+                    drawRoundRect(green, Offset(o.x - limb / 2f, o.y - limb / 2f), Size(reach, limb), CornerRadius(limb / 2f))
+                }
+            }
         }
     }
 }
 
 /** The two steps, each opening the Settings page it needs. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PrepareSteps(
     state: PrepareState,
@@ -298,7 +606,7 @@ internal fun PrepareSteps(
         PrepareStep(
             number = 2,
             title = "Disable child process restrictions",
-            body = "In Developer options, switch on “Disable child process restrictions”.",
+            body = "Find it in Developer options and switch it on.",
             waitingHint = "Unlocks after step 1",
             phase = when {
                 done -> StepPhase.Done
@@ -308,9 +616,13 @@ internal fun PrepareSteps(
             isLast = true,
             palette = palette,
         ) {
-            // Stacked, not a wrapping row: the stepper sizes itself by intrinsic
-            // height, which a wrapping row cannot report.
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // The final step has no connector rail beneath it and needs no
+            // intrinsic-height pass, so a wrapping row keeps both actions side
+            // by side in landscape while stacking cleanly on narrow portraits.
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 ChecklistButton("Open Developer options", emphasized = true, onClick = state.openDeveloper, palette = palette)
                 if (state.offerManual) {
                     ChecklistButton("I’ve turned it on", emphasized = false, onClick = state.confirmManually, palette = palette)
@@ -331,14 +643,14 @@ private fun PrepareStep(
     waitingHint: String? = null,
     actions: @Composable () -> Unit,
 ) {
-    val railFill by animateFloatAsState(
+    val railFill = animateFloatAsState(
         targetValue = if (phase == StepPhase.Done) 1f else 0f,
         animationSpec = tween(700, delayMillis = 300, easing = PortalEmphasized),
         label = "step rail",
     )
-    Row(modifier = Modifier.height(IntrinsicSize.Min)) {
+    Row(modifier = if (!isLast) Modifier.height(IntrinsicSize.Min) else Modifier) {
         Column(
-            modifier = Modifier.width(26.dp).fillMaxHeight(),
+            modifier = if (!isLast) Modifier.width(26.dp).fillMaxHeight() else Modifier.width(26.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             StepBadge(number = number, phase = phase, palette = palette)
@@ -349,15 +661,12 @@ private fun PrepareStep(
                         .width(2.dp)
                         .weight(1f)
                         .clip(CircleShape)
-                        .background(palette.surfaceBorder),
-                ) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .fillMaxHeight(railFill)
-                            .background(palette.accent),
-                    )
-                }
+                        .background(palette.surfaceBorder)
+                        .drawBehind {
+                            val h = size.height * railFill.value.coerceIn(0f, 1f)
+                            if (h > 0f) drawRect(palette.accent, size = Size(size.width, h))
+                        },
+                )
             }
         }
         Spacer(Modifier.width(14.dp))
@@ -399,7 +708,7 @@ private fun PrepareStep(
                     text = "Done",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = palette.accent,
+                    color = palette.accentText,
                 )
             }
         }
@@ -407,40 +716,47 @@ private fun PrepareStep(
 }
 
 @Composable
-private fun StepBadge(number: Int, phase: StepPhase, palette: PortalPalette) {
-    val done = phase == StepPhase.Done
-    val active = phase == StepPhase.Active
-    val fill by animateFloatAsState(
-        targetValue = if (done) 1f else 0f,
-        animationSpec = tween(420, easing = PortalEmphasized),
-        label = "badge fill",
-    )
-    val tick by animateFloatAsState(
-        targetValue = if (done) 1f else 0f,
-        animationSpec = tween(420, delayMillis = 160, easing = PortalEmphasizedDecelerate),
-        label = "badge tick",
-    )
-    val ping by rememberInfiniteTransition(label = "badge ping").animateFloat(
+private fun ActiveBadgePing(accent: Color) {
+    val ping = rememberInfiniteTransition(label = "badge ping").animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(1900, easing = PortalEmphasized)),
         label = "badge ping",
     )
+    Canvas(Modifier.size(26.dp)) {
+        val p = ping.value
+        drawCircle(
+            color = accent.copy(alpha = (1f - p) * 0.5f),
+            radius = size.minDimension / 2f * (1f + 0.65f * p),
+            style = Stroke(1.5.dp.toPx()),
+        )
+    }
+}
+
+@Composable
+private fun StepBadge(number: Int, phase: StepPhase, palette: PortalPalette) {
+    val done = phase == StepPhase.Done
+    val active = phase == StepPhase.Active
+    val fill = animateFloatAsState(
+        targetValue = if (done) 1f else 0f,
+        animationSpec = tween(420, easing = PortalEmphasized),
+        label = "badge fill",
+    )
+    val tick = animateFloatAsState(
+        targetValue = if (done) 1f else 0f,
+        animationSpec = tween(420, delayMillis = 160, easing = PortalEmphasizedDecelerate),
+        label = "badge tick",
+    )
+    val tickPath = remember { Path() }
+    val shownPath = remember { Path() }
+    val measure = remember { PathMeasure() }
     Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) {
-        if (active) {
-            Canvas(Modifier.size(26.dp)) {
-                drawCircle(
-                    color = palette.accent.copy(alpha = (1f - ping) * 0.5f),
-                    radius = size.minDimension / 2f * (1f + 0.65f * ping),
-                    style = Stroke(1.5.dp.toPx()),
-                )
-            }
-        }
+        if (active) ActiveBadgePing(palette.accent)
         Box(
             modifier = Modifier
                 .size(26.dp)
                 .clip(CircleShape)
-                .background(palette.accent.copy(alpha = fill))
+                .drawBehind { drawRect(palette.accent.copy(alpha = fill.value)) }
                 .border(
                     1.dp,
                     if (done || active) palette.accent else palette.surfaceBorder,
@@ -450,23 +766,23 @@ private fun StepBadge(number: Int, phase: StepPhase, palette: PortalPalette) {
         ) {
             Text(
                 text = number.toString(),
-                modifier = Modifier.graphicsLayer { alpha = 1f - tick },
+                modifier = Modifier.graphicsLayer { alpha = 1f - tick.value },
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = if (active) palette.textPrimary else palette.textMuted,
             )
             Canvas(Modifier.size(12.dp)) {
-                if (tick <= 0.01f) return@Canvas
-                val path = Path().apply {
-                    moveTo(size.width * 0.10f, size.height * 0.55f)
-                    lineTo(size.width * 0.40f, size.height * 0.84f)
-                    lineTo(size.width * 0.92f, size.height * 0.18f)
-                }
-                val measure = PathMeasure().apply { setPath(path, false) }
-                val shown = Path()
-                measure.getSegment(0f, measure.length * tick, shown, true)
+                val t = tick.value
+                if (t <= 0.01f) return@Canvas
+                tickPath.reset()
+                tickPath.moveTo(size.width * 0.10f, size.height * 0.55f)
+                tickPath.lineTo(size.width * 0.40f, size.height * 0.84f)
+                tickPath.lineTo(size.width * 0.92f, size.height * 0.18f)
+                measure.setPath(tickPath, false)
+                shownPath.reset()
+                measure.getSegment(0f, measure.length * t, shownPath, true)
                 drawPath(
-                    path = shown,
+                    path = shownPath,
                     color = palette.buttonInterior,
                     style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
                 )

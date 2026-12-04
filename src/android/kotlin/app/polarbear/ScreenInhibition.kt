@@ -46,8 +46,11 @@ internal class ScreenInhibition(private val onChanged: () -> Unit) {
         thread(name = "screen-inhibit-connection", isDaemon = true) {
             if (connections.incrementAndGet() == 1) onChanged()
             try {
-                // Clients never send data. A read waits for the guest to release the request.
-                socket.use { it.inputStream.read() }
+                // Clients never send data; read until EOF so a stray byte never drops inhibition.
+                socket.use { sock ->
+                    val stream = sock.inputStream
+                    while (stream.read() >= 0) { /* wait for disconnect */ }
+                }
             } catch (_: IOException) {
                 // A disconnected guest releases its request just like an explicit close.
             } finally {

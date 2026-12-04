@@ -16,10 +16,13 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -33,6 +36,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.polarbear.setup.PortalColors
 
 /** Material "emphasized" curves: a quick, confident start and a long, soft landing. */
 val PortalEmphasized = CubicBezierEasing(0.2f, 0f, 0f, 1f)
@@ -81,7 +88,7 @@ fun Modifier.dissolveBlur(
     exitMillis: Int = 220,
 ): Modifier {
     val radiusPx = with(LocalDensity.current) { radius.toPx() }
-    val amount by scope.transition.animateFloat(
+    val amount = scope.transition.animateFloat(
         transitionSpec = {
             if (targetState == EnterExitState.Visible) {
                 tween(enterMillis, easing = PortalEmphasizedDecelerate)
@@ -91,7 +98,25 @@ fun Modifier.dissolveBlur(
         },
         label = "dissolve blur",
     ) { state -> if (state == EnterExitState.Visible) 0f else 1f }
-    return this.graphicsLayer { portalBlur(amount * radiusPx) }
+    return this.graphicsLayer { portalBlur(amount.value * radiusPx) }
+}
+
+/** Tracks whether the host lifecycle is currently RESUMED so animations pause cleanly in the background. */
+@Composable
+internal fun rememberIsResumed(): State<Boolean> {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val resumed = remember(lifecycle) {
+        mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycle) {
+        resumed.value = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        val observer = LifecycleEventObserver { _, _ ->
+            resumed.value = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    return resumed
 }
 
 /**
@@ -114,7 +139,7 @@ class PortalVeilMotion {
     var eligible by mutableStateOf(false)
 
     /** Ink for the veil's own affordance, set by the screen beneath it. */
-    var ink by mutableStateOf(Color(0xFFF1EBDD))
+    var ink by mutableStateOf(PortalColors.Ivory)
 
     /** Root offset of the veil's input shell, so exclusions compare in root space. */
     var shellOrigin = Offset.Zero
@@ -125,16 +150,29 @@ class PortalVeilMotion {
      */
     val gestureExclusions = HashMap<Any, Rect>()
 
-    /** Current expanded Apps/Files card, in root coordinates. */
+    /** Current expanded Apps/Files/Workspaces/Update card, in root coordinates. */
     var panelKey: String? = null; private set
     var panelBounds = Rect.Zero; private set
+    /** True while an open panel is running a non-dismissible action (delete, restart). */
+    var panelLocked: Boolean = false
+    /** Custom outside-tap dismissal for non-activePanel cards (e.g. expanded Update details). */
+    var onDismissOutside: (() -> Unit)? = null
     private var panelOwner: Any? = null
 
-    fun placePanel(owner: Any, key: String, bounds: Rect) {
-        panelOwner = owner; panelKey = key; panelBounds = bounds
+    fun placePanel(owner: Any, key: String, bounds: Rect, onDismiss: (() -> Unit)? = null) {
+        panelOwner = owner
+        panelKey = key
+        panelBounds = bounds
+        onDismissOutside = onDismiss
     }
     fun removePanel(owner: Any) {
-        if (panelOwner === owner) { panelOwner = null; panelKey = null; panelBounds = Rect.Zero }
+        if (panelOwner === owner) {
+            panelOwner = null
+            panelKey = null
+            panelBounds = Rect.Zero
+            panelLocked = false
+            onDismissOutside = null
+        }
     }
 
     internal var recallFraction: () -> Float = { 0f }

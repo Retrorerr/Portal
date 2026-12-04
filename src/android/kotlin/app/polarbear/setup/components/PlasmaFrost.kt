@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -46,19 +47,26 @@ import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleOwner
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
+import kotlin.math.abs
 
 private const val TAG = "PortalFrost"
 private const val REFRESH_MS = 140L
+
+private class PlasmaBlurCache(
+    var recordedImage: ImageBitmap? = null,
+    var maskedImage: ImageBitmap? = null,
+    var maskedThaw: Float = Float.NaN,
+    var maskedEdge: Float = Float.NaN,
+    var maskedBandTop: Float = Float.NaN,
+)
 
 /**
  * A low-resolution live copy of the native desktop, refreshed while [active].
@@ -67,14 +75,14 @@ private const val REFRESH_MS = 140L
 @Composable
 fun rememberPlasmaSnapshot(active: Boolean): State<ImageBitmap?> {
     val view = LocalView.current
-    val lifecycle = (LocalContext.current as? LifecycleOwner)?.lifecycle
+    val resumed by rememberIsResumed()
     val snapshot = remember { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(active) {
+    LaunchedEffect(active, resumed) {
         if (!active) {
             snapshot.value = null
             return@LaunchedEffect
         }
-        if (Build.VERSION.SDK_INT < 24) return@LaunchedEffect
+        if (!resumed || Build.VERSION.SDK_INT < 24) return@LaunchedEffect
         val surface = findDesktopSurface(view.rootView)
         if (surface == null) {
             Log.w(TAG, "desktop SurfaceView not found; veil stays untinted")
@@ -87,18 +95,23 @@ fun rememberPlasmaSnapshot(active: Boolean): State<ImageBitmap?> {
         var failureLogged = false
         var firstLogged = false
         // A still desktop needs no new copy (see SessionControls.desktopFrames).
-        var sampled: Triple<Long, Int, Int>? = null
-        while (isActive) {
-            // Only copy while Portal is on screen; the last copy stays drawn.
-            if (lifecycle != null && !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                delay(REFRESH_MS * 4)
-                continue
+        var sampledFrames = -1L
+        var sampledW = 0
+        var sampledH = 0
+        val layoutWake = Channel<Unit>(Channel.CONFLATED)
+        val layoutListener = View.OnLayoutChangeListener { _, l, t, r, b, ol, ot, or_, ob ->
+            if ((r - l) != (or_ - ol) || (b - t) != (ob - ot)) {
+                layoutWake.trySend(Unit)
             }
+        }
+        surface.addOnLayoutChangeListener(layoutListener)
+        try {
+        while (isActive) {
             val width = surface.width / PortalFrostStyle.SnapshotDivisor
             val height = surface.height / PortalFrostStyle.SnapshotDivisor
             val frames = app.polarbear.SessionControls.desktopFrames()
-            val sample = Triple(frames, width, height)
-            if ((frames == 0L || sample != sampled) && width >= 8 && height >= 8 && surface.holder.surface?.isValid == true) {
+            val unchanged = frames > 0L && frames == sampledFrames && width == sampledW && height == sampledH
+            if (!unchanged && width >= 8 && height >= 8 && surface.holder.surface?.isValid == true) {
                 val existing = buffers[index]
                 val bitmap = if (existing != null && existing.width == width && existing.height == height) {
                     existing
@@ -107,13 +120,19 @@ fun rememberPlasmaSnapshot(active: Boolean): State<ImageBitmap?> {
                 }
                 val result = suspendCancellableCoroutine { continuation ->
                     try {
-                        PixelCopy.request(surface, bitmap, { code -> continuation.resume(code) }, handler)
-                    } catch (e: IllegalArgumentException) {
-                        continuation.resume(PixelCopy.ERROR_SOURCE_INVALID)
+                        PixelCopy.request(surface, bitmap, { code ->
+                            if (continuation.isActive) continuation.resume(code)
+                        }, handler)
+                    } catch (_: IllegalArgumentException) {
+                        if (continuation.isActive) continuation.resume(PixelCopy.ERROR_SOURCE_INVALID)
+                    } catch (_: IllegalStateException) {
+                        if (continuation.isActive) continuation.resume(PixelCopy.ERROR_SOURCE_INVALID)
                     }
                 }
                 if (result == PixelCopy.SUCCESS) {
-                    sampled = sample
+                    sampledFrames = frames
+                    sampledW = width
+                    sampledH = height
                     // A fresh wrapper per copy: HWUI re-uploads the texture.
                     bitmap.prepareToDraw()
                     snapshot.value = bitmap.asImageBitmap()
@@ -127,7 +146,11 @@ fun rememberPlasmaSnapshot(active: Boolean): State<ImageBitmap?> {
                     Log.i(TAG, "desktop copy unavailable (code=$result); retrying quietly")
                 }
             }
-            delay(REFRESH_MS)
+            withTimeoutOrNull(REFRESH_MS) { layoutWake.receive() }
+        }
+        } finally {
+            surface.removeOnLayoutChangeListener(layoutListener)
+            layoutWake.close()
         }
     }
     return snapshot
@@ -157,6 +180,7 @@ fun PlasmaFrostBackdrop(
     val strong = rememberGraphicsLayer()
     val light = rememberGraphicsLayer()
     val lightMasked = rememberGraphicsLayer()
+    val blurCache = remember { PlasmaBlurCache() }
     val strongEffect = remember { BlurEffect(PortalFrostStyle.StrongBlur, PortalFrostStyle.StrongBlur, TileMode.Clamp) }
     val lightEffect = remember { BlurEffect(PortalFrostStyle.LightBlur, PortalFrostStyle.LightBlur, TileMode.Clamp) }
     // Gentle vibrancy: blurred colour reads as light through glass, not mud.
@@ -165,16 +189,21 @@ fun PlasmaFrostBackdrop(
     Canvas(Modifier.fillMaxSize()) {
         val image = snapshot() ?: return@Canvas
         val alpha = opacity().coerceIn(0f, 1f)
-        if (alpha <= 0.001f) return@Canvas
+        if (alpha <= 0.001f || size.width < 2f || size.height < 2f) return@Canvas
         val imageSize = IntSize(image.width, image.height)
         val sx = size.width / image.width
         val sy = size.height / image.height
         val lift = veil.backdropLift
 
-        strong.renderEffect = strongEffect
-        strong.record(size = imageSize) { drawImage(image, colorFilter = vibrancy) }
-        light.renderEffect = lightEffect
-        light.record(size = imageSize) { drawImage(image, colorFilter = vibrancy) }
+        // Only re-record and re-blur when PixelCopy delivers a new snapshot (~7 Hz max),
+        // never on every 120 Hz veil lift frame.
+        if (blurCache.recordedImage !== image) {
+            strong.renderEffect = strongEffect
+            strong.record(size = imageSize) { drawImage(image, colorFilter = vibrancy) }
+            light.renderEffect = lightEffect
+            light.record(size = imageSize) { drawImage(image, colorFilter = vibrancy) }
+            blurCache.recordedImage = image
+        }
 
         // Light frost fills the band above the leading edge and, as the veil
         // lifts, thaws the whole pane. Mask in snapshot space (cheap), after
@@ -184,18 +213,28 @@ fun PlasmaFrostBackdrop(
         // The veil's leading edge (local y = height) in snapshot coordinates.
         val edge = (size.height - lift) / sy
         val bandTop = edge - band / sy
-        lightMasked.compositingStrategy = CompositingStrategy.Offscreen
-        lightMasked.record(size = imageSize) {
-            drawLayer(light)
-            drawRect(
-                brush = Brush.verticalGradient(
-                    0f to Color.Black.copy(alpha = thaw),
-                    1f to Color.Black,
-                    startY = bandTop,
-                    endY = edge,
-                ),
-                blendMode = BlendMode.DstIn,
-            )
+        val maskDirty = blurCache.maskedImage !== image ||
+            abs(thaw - blurCache.maskedThaw) > 0.005f ||
+            abs(edge - blurCache.maskedEdge) > 0.5f ||
+            abs(bandTop - blurCache.maskedBandTop) > 0.5f
+        if (maskDirty) {
+            lightMasked.compositingStrategy = CompositingStrategy.Offscreen
+            lightMasked.record(size = imageSize) {
+                drawLayer(light)
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = thaw),
+                        1f to Color.Black,
+                        startY = bandTop,
+                        endY = edge,
+                    ),
+                    blendMode = BlendMode.DstIn,
+                )
+            }
+            blurCache.maskedImage = image
+            blurCache.maskedThaw = thaw
+            blurCache.maskedEdge = edge
+            blurCache.maskedBandTop = bandTop
         }
         strong.alpha = alpha
         lightMasked.alpha = alpha

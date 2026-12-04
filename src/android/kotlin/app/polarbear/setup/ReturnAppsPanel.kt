@@ -48,14 +48,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -64,10 +66,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import app.polarbear.setup.components.LocalPortalVeil
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
@@ -120,9 +126,14 @@ internal fun ReturnAppsPanel(
     suppressed: Boolean,
     immediate: Boolean = false,
 ) {
-    val catalog = remember { OptionalAppCatalog.refresh(); OPTIONAL_APPS }
+    // Workspaces sits in this row once there is a second one to switch to.
+    LaunchedEffect(Unit) { app.polarbear.Workspaces.refresh() }
+    val workspaces by app.polarbear.Workspaces.state
+    val activeDistro = workspaces.activeDistro
+    val catalog = remember(activeDistro) { OptionalAppCatalog.refresh(); OPTIONAL_APPS }
     val states by ComposeOverlay.optionalAppsState()
-    val icons by rememberAppIcons(catalog.map { it.id })
+    val iconIds = remember(catalog) { catalog.map { it.id } }
+    val icons by rememberAppIcons(iconIds)
     var entered by remember { mutableStateOf(immediate) }
     LaunchedEffect(Unit) { if (!immediate) delay(APPS_ENTRANCE_DELAY_MS); entered = true }
     LaunchedEffect(app.polarbear.FileTransfers.filesRequested) {
@@ -133,9 +144,6 @@ internal fun ReturnAppsPanel(
     }
     val panel = ComposeOverlay.activePanel
     LaunchedEffect(panel) { if (panel == "files") app.polarbear.FileTransfers.open() }
-    // Workspaces sits in this row once there is a second one to switch to.
-    LaunchedEffect(Unit) { app.polarbear.Workspaces.refresh() }
-    val workspaces by app.polarbear.Workspaces.state
     val openingId by app.polarbear.Workspaces.opening
     // While a workspace opens it owns the runtime: only its pill stays.
     val switching = openingId != null || workspaces.switching != null
@@ -154,16 +162,32 @@ internal fun ReturnAppsPanel(
             // animated widths, which would restart its size spring every frame.
             val labels = rememberTextMeasurer()
             val labelStyle = LocalTextStyle.current.merge(TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Medium))
+            val noteStyle = LocalTextStyle.current.merge(TextStyle(fontSize = 12.sp))
             val density = LocalDensity.current
-            val peers = with(density) {
-                listOfNotNull(
-                    "Apps".takeIf { catalog.isNotEmpty() && !switching },
-                    "Files".takeIf { !switching },
-                ).sumOf { labels.measure(it, labelStyle).size.width }.toDp()
+            val activeTransfers = app.polarbear.FileTransfers.activeCount
+            val failedTransfers = app.polarbear.FileTransfers.failedCount
+            val filesNote = when {
+                activeTransfers > 0 -> "Copying"
+                failedTransfers > 0 -> "$failedTransfers failed"
+                else -> null
+            }
+            val peers = remember(catalog.isNotEmpty(), switching, filesNote, labelStyle, noteStyle, density) {
+                with(density) {
+                    val base = listOfNotNull(
+                        "Apps".takeIf { catalog.isNotEmpty() && !switching },
+                        "Files".takeIf { !switching },
+                    ).sumOf { labels.measure(it, labelStyle).size.width }.toDp()
+                    val noteExtra = if (!switching && filesNote != null) {
+                        labels.measure(filesNote, noteStyle).size.width.toDp() + 8.dp
+                    } else {
+                        0.dp
+                    }
+                    base + noteExtra
+                }
             }
             val peerCount = (if (catalog.isNotEmpty() && !switching) 1 else 0) + (if (!switching) 1 else 0)
             val workspaceName = (maxWidth - peers - (CapsuleChrome + CapsuleGap) * peerCount - CapsuleChrome)
-                .coerceIn(40.dp, WorkspacesCapsuleNameMaxWidth)
+                .coerceIn(36.dp, WorkspacesCapsuleNameMaxWidth)
             // The gap between pills closes while one of them is open as a card.
             val gap by animateDpAsState(if (panel == null) 10.dp else 0.dp,
                 spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = PortalPanelStiffness), label = "controls capsule spacing")
@@ -271,13 +295,14 @@ internal fun SessionActionSurface(expanded: Boolean, palette: PortalPalette, lab
 private fun AppsCapsule(palette: PortalPalette, onClick: () -> Unit) {
     val tap = remember { MutableInteractionSource() }
     val pressed by tap.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(if (pressed) 0.975f else 1f, tween(110), label = "apps capsule press")
+    val pressScale = animateFloatAsState(if (pressed) 0.975f else 1f, tween(110), label = "apps capsule press")
     // The same shape as Files and Workspaces: a glyph, the name, a chevron.
     Row(
         modifier = Modifier
             .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
+                val s = pressScale.value
+                scaleX = s
+                scaleY = s
             }
             .clickable(
                 interactionSource = tap,
@@ -300,6 +325,8 @@ private fun AppsCapsule(palette: PortalPalette, onClick: () -> Unit) {
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
             color = palette.textPrimary,
+            maxLines = 1,
+            softWrap = false,
         )
         Text(text = "›", fontSize = 16.sp, color = palette.textMuted)
     }
@@ -314,6 +341,11 @@ private fun AppsCard(
     onClose: () -> Unit,
 ) {
     var confirming by remember { mutableStateOf<String?>(null) }
+    var requestNote by remember { mutableStateOf<String?>(null) }
+    // Track whether the last request per app was install (true) or remove (false)
+    // so Retry after a failed removal actually retries removal instead of installing.
+    val lastRequestedInstall = remember { mutableStateMapOf<String, Boolean>() }
+    val grouped = remember(catalog) { groupedOptionalApps(catalog) }
     // The card scrolls, so swipes that start on it must not lift the veil.
     val veil = LocalPortalVeil.current
     val exclusionKey = remember { Any() }
@@ -335,7 +367,7 @@ private fun AppsCard(
             .onGloballyPositioned {
                 val bounds = it.boundsInRoot()
                 veil.gestureExclusions[exclusionKey] = bounds
-                if (ComposeOverlay.activePanel == "apps") veil.placePanel(exclusionKey,"apps",bounds)
+                if (ComposeOverlay.activePanel == "apps") veil.placePanel(exclusionKey, "apps", bounds)
             }
             .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 12.dp),
     ) {
@@ -352,32 +384,55 @@ private fun AppsCard(
             }
             PanelButton(text = "Done", primary = false, palette = palette, onClick = onClose)
         }
+        requestNote?.let { note ->
+            Text(
+                text = note,
+                modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.accentText,
+            )
+        }
         Spacer(Modifier.height(4.dp))
-        val listScroll = rememberScrollState()
-        Column(
-            Modifier
+        val listState = rememberLazyListState()
+        val activeDistro = app.polarbear.Workspaces.state.value.activeDistro
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
                 // Whatever the card has left under its header.
                 .weight(1f, fill = false)
-                .veilScrollRegion(listScroll)
-                .verticalScroll(listScroll),
+                .fillMaxWidth()
+                .veilLazyScrollRegion(listState),
         ) {
-            groupedOptionalApps(catalog).forEach { (label, apps) ->
-                CategoryLabel(label, palette)
-                apps.forEach { app ->
+            grouped.forEach { (label, apps) ->
+                item(key = "cat-$label", contentType = "category") {
+                    CategoryLabel(label, palette)
+                }
+                items(apps, key = { it.id }, contentType = { "app" }) { app ->
+                    val retryInstall = lastRequestedInstall[app.id] ?: !(states[app.id]?.installed == true)
                     ManagedAppRow(
                         app = app,
                         state = states[app.id],
                         icon = icons[app.id],
                         confirming = confirming == app.id,
+                        retryInstall = retryInstall,
                         palette = palette,
                         onInstall = {
                             confirming = null
-                            ComposeOverlay.requestOptionalApp(app.id, install = true)
+                            requestNote = null
+                            lastRequestedInstall[app.id] = true
+                            if (!ComposeOverlay.requestOptionalApp(app.id, install = true)) {
+                                requestNote = "Portal couldn’t start installing ${app.name}. Try again in a moment."
+                            }
                         },
                         onRemove = {
-                            if (confirming == app.id) {
+                            if (confirming == app.id || states[app.id]?.failed == true) {
                                 confirming = null
-                                ComposeOverlay.requestOptionalApp(app.id, install = false)
+                                requestNote = null
+                                lastRequestedInstall[app.id] = false
+                                if (!ComposeOverlay.requestOptionalApp(app.id, install = false)) {
+                                    requestNote = "Portal couldn’t start removing ${app.name}. Try again in a moment."
+                                }
                             } else {
                                 confirming = app.id
                             }
@@ -385,18 +440,19 @@ private fun AppsCard(
                     )
                 }
             }
-            val activeDistro = app.polarbear.Workspaces.state.value.activeDistro
-            Text(
-                text = if (activeDistro == app.polarbear.Workspaces.DISTRO_ARCH) {
-                    "Just a few picks. Any app or game built for ARM64 Linux works too, from pacman or the AUR."
-                } else {
-                    OTHER_APPS_DESKTOP_NOTE
-                },
-                modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 4.dp),
-                fontSize = 11.sp,
-                lineHeight = 15.sp,
-                color = palette.textMuted,
-            )
+            item(key = "apps-footer", contentType = "note") {
+                Text(
+                    text = if (activeDistro == app.polarbear.Workspaces.DISTRO_ARCH) {
+                        "Just a few picks. Any app or game built for ARM64 Linux works too, from pacman or the AUR."
+                    } else {
+                        OTHER_APPS_DESKTOP_NOTE
+                    },
+                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 4.dp),
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    color = palette.textMuted,
+                )
+            }
         }
     }
 }
@@ -407,6 +463,7 @@ private fun ManagedAppRow(
     state: ComposeOverlay.OptionalAppUiState?,
     icon: ImageBitmap?,
     confirming: Boolean,
+    retryInstall: Boolean,
     palette: PortalPalette,
     onInstall: () -> Unit,
     onRemove: () -> Unit,
@@ -434,14 +491,21 @@ private fun ManagedAppRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
-            if (icon != null) Image(bitmap = icon, contentDescription = null, modifier = Modifier.size(30.dp))
+            if (icon != null) {
+                Image(
+                    bitmap = icon,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.size(30.dp),
+                )
+            }
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(app.name, color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             Text(
                 subtitle,
-                color = if (failed) palette.accent else palette.textSecondary,
+                color = if (failed) palette.accentText else palette.textSecondary,
                 fontSize = 11.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -450,7 +514,7 @@ private fun ManagedAppRow(
         Spacer(Modifier.width(8.dp))
         when {
             busy -> ProgressRing(progress = state!!.progress, palette = palette)
-            failed -> AppActionPill("Retry", primary = true, palette = palette, onClick = if (installed) onRemove else onInstall)
+            failed -> AppActionPill("Retry", primary = true, palette = palette, onClick = if (retryInstall) onInstall else onRemove)
             installed -> AppActionPill(if (confirming) "Remove?" else "Remove", primary = confirming, palette = palette, onClick = onRemove)
             app.available -> AppActionPill("Get", primary = true, palette = palette, onClick = onInstall)
             else -> Spacer(Modifier.width(1.dp))
@@ -462,24 +526,38 @@ private fun ManagedAppRow(
 private fun AppActionPill(text: String, primary: Boolean, palette: PortalPalette, onClick: () -> Unit) {
     val tap = remember { MutableInteractionSource() }
     val pressed by tap.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) 0.95f else 1f, tween(110), label = "app action press")
-    val fill by animateColorAsState(
-        if (primary) palette.accent else palette.accent.copy(alpha = 0f),
-        tween(200),
+    val scale = animateFloatAsState(if (pressed) 0.95f else 1f, tween(110), label = "app action press")
+    val fill = animateColorAsState(
+        if (primary) palette.accent else if (pressed) palette.pressedFill else palette.accent.copy(alpha = 0f),
+        tween(180),
         label = "app action fill",
     )
-    val shape = RoundedCornerShape(50)
+    val shape = remember { RoundedCornerShape(50) }
     Box(
         modifier = Modifier
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                val s = scale.value
+                scaleX = s
+                scaleY = s
             }
             .clip(shape)
-            .background(fill)
-            .border(1.dp, if (primary) fill else palette.surfaceBorder, shape)
+            .drawBehind {
+                val c = fill.value
+                drawRect(c)
+                if (!primary) {
+                    val strokePx = 1.dp.toPx()
+                    val r = size.height / 2f
+                    drawRoundRect(
+                        color = palette.surfaceBorder,
+                        topLeft = Offset(strokePx / 2f, strokePx / 2f),
+                        size = Size(size.width - strokePx, size.height - strokePx),
+                        cornerRadius = CornerRadius(r, r),
+                        style = Stroke(strokePx),
+                    )
+                }
+            }
             .clickable(interactionSource = tap, indication = null, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 6.dp),
+            .padding(horizontal = 14.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center,
     ) {
         AnimatedContent(text, transitionSpec = {
@@ -487,8 +565,14 @@ private fun AppActionPill(text: String, primary: Boolean, palette: PortalPalette
                 .togetherWith(fadeOut(tween(120, easing = PortalEmphasizedAccelerate)))
                 .using(SizeTransform(clip = false) { _, _ -> spring(dampingRatio = 1f, stiffness = 380f) })
         }, label = "app action label") { label ->
-            Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                color = if (primary) PortalColors.Charcoal else palette.textMuted)
+            Text(
+                label,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (primary) PortalColors.Charcoal else palette.textMuted,
+                maxLines = 1,
+                softWrap = false,
+            )
         }
     }
 }
@@ -496,12 +580,12 @@ private fun AppActionPill(text: String, primary: Boolean, palette: PortalPalette
 /** Determinate ring for the app's native progress. */
 @Composable
 private fun ProgressRing(progress: Int, palette: PortalPalette) {
-    val shown by animateFloatAsState(progress / 100f, tween(300, easing = PortalEmphasized), label = "app progress")
+    val shown = animateFloatAsState(progress.coerceIn(0, 100) / 100f, tween(300, easing = PortalEmphasized), label = "app progress")
     Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.size(24.dp)) {
-            val stroke = 2.5.dp.toPx()
+        Canvas(Modifier.size(26.dp)) {
+            val stroke = 2.2.dp.toPx()
             val inset = stroke / 2f
-            val arcSize = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke)
+            val arcSize = Size(size.width - stroke, size.height - stroke)
             drawArc(
                 color = palette.surfaceBorder,
                 startAngle = 0f,
@@ -514,13 +598,20 @@ private fun ProgressRing(progress: Int, palette: PortalPalette) {
             drawArc(
                 color = palette.accent,
                 startAngle = -90f,
-                sweepAngle = 360f * shown.coerceIn(0.02f, 1f),
+                sweepAngle = 360f * shown.value.coerceIn(0.02f, 1f),
                 useCenter = false,
                 topLeft = Offset(inset, inset),
                 size = arcSize,
                 style = Stroke(stroke, cap = StrokeCap.Round),
             )
         }
-        Text("${progress}", fontSize = 8.sp, fontWeight = FontWeight.SemiBold, color = palette.textMuted)
+        Text(
+            "${progress.coerceIn(0, 100)}",
+            fontSize = 7.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.textMuted,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }

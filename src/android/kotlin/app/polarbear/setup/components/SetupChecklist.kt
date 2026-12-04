@@ -15,6 +15,7 @@ import android.util.Log
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -24,9 +25,13 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -45,14 +50,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -120,11 +128,15 @@ internal fun childProcessStepApplies(): Boolean =
  * Android does not expose the flag to apps (the step then stays a plain
  * instruction).
  */
+private val systemPropertyGet by lazy {
+    runCatching {
+        Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
+    }.getOrNull()
+}
+
 internal fun childRestrictionsDisabled(): Boolean? {
     val value = runCatching {
-        Class.forName("android.os.SystemProperties")
-            .getMethod("get", String::class.java)
-            .invoke(null, PHANTOM_MONITOR_PROPERTY) as String
+        systemPropertyGet?.invoke(null, PHANTOM_MONITOR_PROPERTY) as? String
     }.getOrNull()
     return when (value) {
         "false" -> true
@@ -247,7 +259,7 @@ private const val DONE_HOLD_MS = 1_100L
 /** True once [done] has held for [DONE_HOLD_MS]; never goes back. */
 @Composable
 private fun rememberSettled(done: Boolean): Boolean {
-    var settled by remember { mutableStateOf(false) }
+    var settled by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(done) {
         if (done) {
             delay(DONE_HOLD_MS)
@@ -289,6 +301,7 @@ internal fun CollapsingStep(visible: Boolean, content: @Composable () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ChecklistStep(
     number: Int,
@@ -343,16 +356,19 @@ internal fun ChecklistStep(
                 label = "checklist step state",
             ) { shown ->
                 if (shown == StepState.Done) {
-                    Box(Modifier.heightIn(min = 34.dp), contentAlignment = Alignment.CenterStart) {
+                    Box(Modifier.heightIn(min = 40.dp), contentAlignment = Alignment.CenterStart) {
                         Text(
                             text = "Done",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = palette.accent,
+                            color = palette.accentText,
                         )
                     }
                 } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         ChecklistButton(actionLabel, emphasized = true, onClick = onAction, palette = palette)
                         if (secondaryLabel != null) {
                             ChecklistButton(secondaryLabel, emphasized = false, onClick = onSecondary, palette = palette)
@@ -371,15 +387,23 @@ internal fun ChecklistButton(
     onClick: () -> Unit,
     palette: PortalPalette,
 ) {
-    val shape = RoundedCornerShape(17.dp)
+    val tap = remember { MutableInteractionSource() }
+    val pressed by tap.collectIsPressedAsState()
+    val scale = animateFloatAsState(if (pressed) 0.965f else 1f, tween(110), label = "checklist button press")
+    val shape = remember { RoundedCornerShape(20.dp) }
     Box(
         modifier = Modifier
-            .heightIn(min = 34.dp)
+            .heightIn(min = 40.dp)
+            .graphicsLayer {
+                val s = scale.value
+                scaleX = s
+                scaleY = s
+            }
             .clip(shape)
             .background(if (emphasized) palette.buttonInterior else palette.trackFill)
             .border(1.dp, if (emphasized) palette.buttonOutline else palette.surfaceBorder, shape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .clickable(interactionSource = tap, indication = null, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -387,6 +411,8 @@ internal fun ChecklistButton(
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
             color = if (emphasized) app.polarbear.setup.PortalColors.Ivory else palette.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

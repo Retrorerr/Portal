@@ -56,6 +56,7 @@ import android.view.MotionEvent
 import android.view.PointerIcon
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -68,12 +69,15 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.google.androidgamesdk.GameActivity
 import java.io.File
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 open class PortalActivity : GameActivity() {
     internal val portalDisplays by lazy { PortalDisplays(this) }
     private var activityDisplayId: Int? = null
+    private val audioIo = Executors.newSingleThreadExecutor { Thread(it, "portal-audio-pref").apply { isDaemon = true } }
+    private var restoreSurfaceRunnable: Runnable? = null
 
     override fun onSetUpWindow() {
         super.onSetUpWindow()
@@ -193,6 +197,19 @@ open class PortalActivity : GameActivity() {
         return true
     }
 
+    /**
+     * GameActivity's root, inside one that shows Android's empty icon over
+     * every view of this window while a routed grab holds the mouse: the
+     * events [offerToCursorShield] takes set the arrow's icon from this window.
+     */
+    override fun setContentView(view: View) {
+        super.setContentView(
+            ArrowHidingFrame(this).apply {
+                addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            },
+        )
+    }
+
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean =
         offerToCursorShield(event) || dispatchCaptured(event) || GamepadBridge.dispatchMotion(event) ||
             super.dispatchGenericMotionEvent(event)
@@ -201,10 +218,11 @@ open class PortalActivity : GameActivity() {
         offerToCursorShield(event) || super.dispatchTouchEvent(event)
 
     /**
-     * Moved to the monitor Android keeps its arrow on, this activity is the
-     * window under the arrow while [AndroidCursorShield] arms: its mouse events
-     * are the shield's, as the presented desktop's are, rather than positions
-     * the desktop cursor would jump to.
+     * This activity can be the window under the arrow while [AndroidCursorShield]
+     * arms: moved to the monitor Android keeps its arrow on, or on the tablet
+     * before Android has made the shield touchable. Its mouse events are then
+     * the shield's, as the presented desktop's are, rather than positions the
+     * desktop cursor would jump to.
      */
     private fun offerToCursorShield(event: MotionEvent): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
@@ -318,7 +336,8 @@ open class PortalActivity : GameActivity() {
 
     override fun onPause() {
         SessionControls.reset()
-        TouchControls.detach()
+        TouchControls.pause()
+        GamepadBridge.releaseAll()
         AppUpdateInstaller.onActivityPaused(this)
         super.onPause()
     }
@@ -335,6 +354,8 @@ open class PortalActivity : GameActivity() {
      */
     override fun onDestroy() {
         Log.i(TAG, "Activity destroyed (finishing=$isFinishing); ending the process")
+        TouchControls.detach()
+        FunctionKeyStrip.detach()
         SessionService.endProcess(this)
         Process.killProcess(Process.myPid())
         super.onDestroy()
@@ -358,6 +379,7 @@ open class PortalActivity : GameActivity() {
             SessionControls.focused()
         } else {
             TouchControls.cancelInput()
+            GamepadBridge.releaseAll()
             FunctionKeyStrip.hide()
         }
     }
@@ -378,8 +400,14 @@ open class PortalActivity : GameActivity() {
                 Log.w(TAG, "No native SurfaceView to recycle")
                 return@runOnUiThread
             }
+            restoreSurfaceRunnable?.let(surface::removeCallbacks)
             surface.visibility = android.view.View.GONE
-            surface.postDelayed({ surface.visibility = android.view.View.VISIBLE }, 300)
+            val restore = Runnable {
+                restoreSurfaceRunnable = null
+                surface.visibility = android.view.View.VISIBLE
+            }
+            restoreSurfaceRunnable = restore
+            surface.postDelayed(restore, 300)
         }
     }
 
@@ -561,6 +589,7 @@ open class PortalActivity : GameActivity() {
             }
         }
         presentedPad = null
+        FunctionKeyStrip.detach()
         dismissPresentation(ending)
         attachNativeSurface()
         applyPointerCapture()
@@ -664,10 +693,12 @@ open class PortalActivity : GameActivity() {
 
     internal fun setLowLatencyAudioEnabled(enabled: Boolean) {
         lowLatencyAudio = enabled
-        runCatching {
-            if (enabled) audioOutputFile().writeText("low-latency\n") else audioOutputFile().delete()
+        audioIo.execute {
+            runCatching {
+                if (enabled) audioOutputFile().writeText("low-latency\n") else audioOutputFile().delete()
+            }
+            runCatching { nativeAudioOutputChanged() }
         }
-        nativeAudioOutputChanged()
     }
 
     private var audioEffectSession = 0
@@ -728,6 +759,7 @@ open class PortalActivity : GameActivity() {
     override fun onPointerCaptureChanged(hasCapture: Boolean) {
         super.onPointerCaptureChanged(hasCapture)
         Log.i(TAG, "pointer capture=$hasCapture (wanted=$pointerCaptureWanted)")
+        if (!hasCapture) capturedPointer.releaseHeldButtons()
         capturedPointer.reset()
     }
 
@@ -820,6 +852,7 @@ open class PortalActivity : GameActivity() {
         val displayId = currentDisplay()?.displayId ?: return
         if (activityDisplayId == displayId) return
         activityDisplayId = displayId
+        portalDisplays.onDisplayMoved(displayId)
         if (presentation != null) {
             endPresentation()
             return
@@ -830,8 +863,13 @@ open class PortalActivity : GameActivity() {
     }
 
     private fun applyHighRefresh() {
-        // A desktop presented on a monitor doesn't draw on this screen.
-        val desktopLevel = if (presentation == null) desktopRefreshLevel else REFRESH_RELEASED
+        // While presenting on an external monitor, keep peak refresh on this
+        // screen when the whole-screen controller is active; otherwise release.
+        val desktopLevel = when {
+            presentation == null -> desktopRefreshLevel
+            TouchControls.screenController.value -> REFRESH_PEAK
+            else -> REFRESH_RELEASED
+        }
         val level = if (overlayHighRefresh || utilityHighRefresh) REFRESH_PEAK else desktopLevel
         val enable = level != REFRESH_RELEASED
         refreshHandler.removeCallbacks(idleRefreshCheck)
@@ -869,7 +907,10 @@ open class PortalActivity : GameActivity() {
      * explicitly; the next interaction replaces it with the peak mode.
      */
     private val idleRefreshCheck = Runnable {
-        if (desktopRefreshLevel != REFRESH_RELEASED && presentation == null || overlayHighRefresh || utilityHighRefresh) return@Runnable
+        if ((desktopRefreshLevel != REFRESH_RELEASED && presentation == null) ||
+            (presentation != null && TouchControls.screenController.value) ||
+            overlayHighRefresh || utilityHighRefresh
+        ) return@Runnable
         try {
             val modeId = idleRefreshModeId()
             if (modeId != 0) requestDisplayMode(modeId, "idle panel still fast")
@@ -938,8 +979,9 @@ open class PortalActivity : GameActivity() {
      * lasts the same number of refreshes. Null when there is none.
      */
     private fun contentRefreshMode(): Display.Mode? {
-        val peak = highRefreshMode() ?: return null
-        val candidates = refreshModeCandidates().filter { it.refreshRate <= peak.refreshRate + 0.5f }
+        val all = refreshModeCandidates()
+        val peak = all.maxByOrNull { it.refreshRate } ?: return null
+        val candidates = all.filter { it.refreshRate <= peak.refreshRate + 0.5f }
         fun multipleOf(rate: Float, base: Float): Boolean {
             val ratio = rate / base
             return ratio >= 0.99f && abs(ratio - Math.round(ratio)) < 0.01f
@@ -990,9 +1032,15 @@ open class PortalActivity : GameActivity() {
             // system bars overlay it instead of resizing it.
             WindowCompat.setDecorFitsSystemWindows(window, false)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                window.attributes = window.attributes.apply {
-                    layoutInDisplayCutoutMode =
-                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                val wantedCutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+                val attrs = window.attributes
+                if (attrs.layoutInDisplayCutoutMode != wantedCutout) {
+                    attrs.layoutInDisplayCutoutMode = wantedCutout
+                    window.attributes = attrs
                 }
             }
             WindowInsetsControllerCompat(window, window.decorView).apply {

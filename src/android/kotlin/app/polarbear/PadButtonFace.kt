@@ -1,7 +1,9 @@
 package app.polarbear
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -11,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -31,13 +34,26 @@ internal data class PadFace(val glyph: PortalGlyph, val label: String, val size:
  */
 @Composable
 internal fun PadButtonFace(glyph: PortalGlyph, label: String, ink: Color, modifier: Modifier = Modifier) {
-    Column(
-        modifier.padding(6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
-    ) {
-        PortalIcon(glyph, ink, size = 20.dp)
-        Text(label, color = ink, fontSize = 11.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
-            lineHeight = 13.sp, maxLines = 2)
+    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+        val compact = maxWidth < 66.dp || maxHeight < 66.dp
+        val singleWord = ' ' !in label
+        Column(
+            Modifier.fillMaxSize().padding(if (compact) 4.dp else 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 3.dp, Alignment.CenterVertically),
+        ) {
+            PortalIcon(glyph, ink, size = if (compact) 18.dp else 20.dp)
+            Text(
+                text = label,
+                color = ink,
+                fontSize = if (compact) 9.5.sp else 11.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+                lineHeight = if (compact) 10.5.sp else 13.sp,
+                maxLines = if (singleWord || compact) 1 else 2,
+                softWrap = !singleWord && !compact,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }

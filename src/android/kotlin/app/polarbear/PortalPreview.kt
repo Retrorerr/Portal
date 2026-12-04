@@ -10,8 +10,8 @@ package app.polarbear
 // Recomposer a MotionDurationScale, the same mechanism as Android's animator
 // duration scale but local to this view. No device setting is touched.
 
-import android.graphics.Color
 import android.util.Log
+import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
@@ -21,8 +21,11 @@ import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.compose.ui.platform.ComposeView
+import app.polarbear.setup.PortalColors
 import app.polarbear.setup.PortalPrepareGate
 import app.polarbear.setup.PortalSetupScreen
+import app.polarbear.setup.PortalTheme
+import app.polarbear.setup.components.PortalUiDensity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancel
@@ -42,8 +45,11 @@ object PortalPreview {
     private const val TAG = "PortalPreview"
 
     private var frame: FrameLayout? = null
+    private var hostActivity: PortalActivity? = null
     private var stopSlowClock: (() -> Unit)? = null
     private var backCallback: OnBackPressedCallback? = null
+
+    fun isShowing(): Boolean = frame != null
 
     fun show(
         activity: PortalActivity,
@@ -59,7 +65,7 @@ object PortalPreview {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
-            setBackgroundColor(Color.parseColor("#191B1C"))
+            setBackgroundColor(PortalColors.windowBackgroundArgb(activity))
             isClickable = true
         }
         val view = ComposeView(activity).apply {
@@ -69,23 +75,33 @@ object PortalPreview {
             )
             if (slow > 1f) stopSlowClock = slowDown(this, slow)
             setContent {
-                app.polarbear.setup.PortalTheme {
-                    if (gate) {
-                        PortalPrepareGate(launchMarkModifier = Modifier, onCleared = { hide() }, preview = true)
-                    } else {
-                        PortalSetupScreen(
-                            previewOnly = true,
-                            previewInstall = install,
-                            previewStage = stage,
-                            previewWorkspace = workspace,
-                        )
+                PortalTheme {
+                    PortalUiDensity {
+                        if (gate) {
+                            PortalPrepareGate(launchMarkModifier = Modifier, onCleared = { hide() }, preview = true)
+                        } else {
+                            PortalSetupScreen(
+                                previewOnly = true,
+                                previewInstall = install,
+                                previewStage = stage,
+                                previewWorkspace = workspace,
+                            )
+                        }
                     }
                 }
             }
         }
         root.addView(view)
+        root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) {
+                if (frame === root) hide()
+            }
+        })
         activity.overlayHost().addView(root)
         frame = root
+        hostActivity = activity
+        activity.setOverlayHighRefresh(true)
         val callback = object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 hide()
@@ -96,14 +112,20 @@ object PortalPreview {
         Log.i(TAG, "setup preview shown (animations x$slow slower)")
     }
 
-    private fun hide() {
+    fun hide() {
         backCallback?.remove()
         backCallback = null
         stopSlowClock?.invoke()
         stopSlowClock = null
-        frame?.let { (it.parent as? ViewGroup)?.removeView(it) }
-        if (frame != null) Log.i(TAG, "setup preview closed")
+        val previous = frame
         frame = null
+        val host = hostActivity
+        hostActivity = null
+        previous?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        if (previous != null) {
+            host?.setOverlayHighRefresh(ComposeOverlay.isShowing())
+            Log.i(TAG, "setup preview closed")
+        }
     }
 
     /** Give [view] a Recomposer whose animations run [factor] times slower. */

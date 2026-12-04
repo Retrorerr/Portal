@@ -24,6 +24,7 @@ import android.os.Process
 import android.util.Log
 import android.view.PixelCopy
 import android.view.SurfaceView
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.ImageBitmap
@@ -31,6 +32,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
@@ -45,6 +47,7 @@ object Workspaces {
     /** How long "Opening …" outlasts the lift, so it leaves with the veil. */
     private const val OPENING_CLEAR_DELAY_MS = 700L
 
+    @Immutable
     data class Workspace(
         val id: String,
         val name: String,
@@ -57,6 +60,7 @@ object Workspaces {
         val experimental: Boolean = false,
     )
 
+    @Immutable
     data class State(
         val active: String = "",
         val activeDistro: String = DISTRO_DEBIAN,
@@ -88,8 +92,10 @@ object Workspaces {
      */
     val opening = mutableStateOf<String?>(null)
     private val returnAfterSwitch = AtomicBoolean(false)
+    private val loadingPreviews = ConcurrentHashMap.newKeySet<String>()
     private val io = Executors.newSingleThreadExecutor { Thread(it, "portal-workspace-previews") }
     private val main = Handler(Looper.getMainLooper())
+    private val clearOpening = Runnable { opening.value = null }
     private var previewDir: File? = null
 
     /** Main thread: also reads the list, so the Portal menu knows whether to offer Workspaces. */
@@ -149,6 +155,7 @@ object Workspaces {
             // A failed switch reopens the old workspace; the veil stays so
             // the card can say why.
             if (next.switching == null && next.error != null) {
+                main.removeCallbacks(clearOpening)
                 returnAfterSwitch.set(false)
                 opening.value = null
             }
@@ -197,6 +204,7 @@ object Workspaces {
                 false
             }
             if (started) {
+                main.removeCallbacks(clearOpening)
                 returnAfterSwitch.set(true)
                 opening.value = id
                 state.value = state.value.copy(switching = id, error = null)
@@ -247,6 +255,7 @@ object Workspaces {
             "Portal couldn't open that workspace."
         }
         if (refusal == null) {
+            main.removeCallbacks(clearOpening)
             opening.value = id
             restartInto(context, surface)
         }
@@ -295,12 +304,13 @@ object Workspaces {
                     refusal != null -> done(refusal)
                     open && next != null -> {
                         // The veil shows the one arriving and lifts onto it.
+                        main.removeCallbacks(clearOpening)
                         returnAfterSwitch.set(true)
                         opening.value = next
                         previews.remove(id)
                         done(null)
                     }
-                    open -> activity?.let(::relaunch) ?: Process.killProcess(Process.myPid())
+                    open -> relaunch(activity ?: context.applicationContext)
                     else -> {
                         // The list without it lands in this same frame.
                         refresh()
@@ -314,6 +324,7 @@ object Workspaces {
 
     /** Save this desktop's frame, stop Plasma cleanly, then restart Portal. */
     private fun restartInto(context: Context, surface: SurfaceView?) {
+        val app = context.applicationContext
         val activity = context.findActivity()
         capture(state.value.active, surface) {
             Thread({
@@ -322,7 +333,7 @@ object Workspaces {
                 } catch (_: UnsatisfiedLinkError) {
                     Log.e(TAG, "nativeStopForWorkspaceRestart unavailable")
                 }
-                main.post { activity?.let(::relaunch) ?: Process.killProcess(Process.myPid()) }
+                main.post { relaunch(activity?.takeUnless { it.isFinishing || it.isDestroyed } ?: app) }
             }, "portal-workspace-restart").start()
         }
     }
@@ -332,12 +343,15 @@ object Workspaces {
      * task is queued before this process ends, and Android starts it in a
      * new one; the guest's processes end with this one.
      */
-    private fun relaunch(activity: Activity) {
+    private fun relaunch(context: Context) {
         Log.i(TAG, "restarting Portal into another workspace")
-        val intent = activity.packageManager.getLaunchIntentForPackage(activity.packageName)
+        val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
             ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-        SessionService.endProcess(activity)
-        if (intent != null) activity.startActivity(intent)
+        SessionService.endProcess(context)
+        if (intent != null) {
+            runCatching { context.startActivity(intent) }
+                .onFailure { Log.e(TAG, "could not relaunch Portal", it) }
+        }
         Process.killProcess(Process.myPid())
     }
 
@@ -356,7 +370,8 @@ object Workspaces {
         lift()
         // The reveal animates over the new desktop; the "Opening" line goes
         // with it rather than changing under the user's eyes.
-        main.postDelayed({ opening.value = null }, OPENING_CLEAR_DELAY_MS)
+        main.removeCallbacks(clearOpening)
+        main.postDelayed(clearOpening, OPENING_CLEAR_DELAY_MS)
     }
 
     /** Null when renamed, else the reason shown under the name. Main thread. */
@@ -423,7 +438,9 @@ object Workspaces {
                 }
                 then()
             }, main)
-        } catch (e: IllegalArgumentException) {
+        } catch (_: IllegalArgumentException) {
+            then()
+        } catch (_: IllegalStateException) {
             then()
         }
     }
@@ -441,15 +458,19 @@ object Workspaces {
 
     private fun loadPreviews(ids: List<String>) {
         val dir = previewDir ?: return
-        val missing = ids.filter { it !in previews }
+        val missing = ids.filter { it !in previews && loadingPreviews.add(it) }
         if (missing.isEmpty()) return
         io.execute {
             for (id in missing) {
-                val file = File(dir, "$id.jpg")
-                if (!file.isFile) continue
-                val bitmap = BitmapFactory.decodeFile(file.path) ?: continue
-                bitmap.prepareToDraw()
-                main.post { if (id !in previews) previews[id] = bitmap.asImageBitmap() }
+                try {
+                    val file = File(dir, "$id.jpg")
+                    if (!file.isFile) continue
+                    val bitmap = BitmapFactory.decodeFile(file.path) ?: continue
+                    bitmap.prepareToDraw()
+                    main.post { if (id !in previews) previews[id] = bitmap.asImageBitmap() }
+                } finally {
+                    loadingPreviews.remove(id)
+                }
             }
         }
     }

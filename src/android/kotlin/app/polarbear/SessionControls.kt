@@ -14,6 +14,7 @@ import java.lang.ref.WeakReference
 
 /** All recall entry points converge on the native overlay readiness gate. */
 object SessionControls {
+    private val BACK_KEYS = setOf(KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE)
     @JvmStatic private external fun nativeOpen(): Boolean
     @JvmStatic private external fun nativeUtilityInput(open: Boolean): Boolean
     @JvmStatic private external fun nativeTextInputActive(): Boolean
@@ -27,16 +28,18 @@ object SessionControls {
     internal fun desktopFrames(): Long = try { nativeDesktopFrames() } catch (_: UnsatisfiedLinkError) { 0L }
     /** Whether the most recent desktop frame was drawn on this surface. */
     internal fun desktopRenderedOn(surface: Surface): Boolean =
-        surface.isValid && nativeDesktopRenderedOn(surface)
+        surface.isValid && try { nativeDesktopRenderedOn(surface) } catch (_: UnsatisfiedLinkError) { false }
     var desktopKeyboardVisible by androidx.compose.runtime.mutableStateOf(false)
         private set
     internal var desktopKeyboardRevision by androidx.compose.runtime.mutableIntStateOf(0)
         private set
-    internal val desktopKeyboard = DesktopKeyboardState({ code, down -> nativeDesktopKey(code, down) }, { desktopKeyboardRevision++ })
+    internal val desktopKeyboard = DesktopKeyboardState({ code, down ->
+        try { nativeDesktopKey(code, down) } catch (_: UnsatisfiedLinkError) {}
+    }, { desktopKeyboardRevision++ })
     fun setDesktopKeyboard(active: Boolean) {
         desktopKeyboard.reset()
         desktopKeyboardVisible = active
-        nativeUtilityKeyboard(active)
+        try { nativeUtilityKeyboard(active) } catch (_: UnsatisfiedLinkError) {}
     }
     fun resetDesktopKeyboard() { desktopKeyboard.reset() }
     val textInputFocused = mutableStateOf(false)
@@ -44,7 +47,10 @@ object SessionControls {
     @Volatile internal var replaceAndroidKeyboard = false
     private val main = Handler(Looper.getMainLooper())
     // Focus hopping between two fields reports the loss first. Wait for the gain.
-    private val closeTextKeyboard = Runnable { if (!nativeKeyboardWanted()) TouchControls.textKeyboardUnwanted() }
+    private val closeTextKeyboard = Runnable {
+        val wanted = try { nativeKeyboardWanted() } catch (_: UnsatisfiedLinkError) { false }
+        if (!wanted) TouchControls.textKeyboardUnwanted()
+    }
 
     /** Called where Android's keyboard is about to show; true when Portal's took its place. */
     @JvmStatic fun showPortalKeyboard(): Boolean {
@@ -66,8 +72,10 @@ object SessionControls {
         backCallback = object : androidx.activity.OnBackPressedCallback(false) {
             override fun handleOnBackPressed() {
                 when {
+                    PortalPreview.isShowing() -> PortalPreview.hide()
                     DisplaySetup.isShowing() -> DisplaySetup.cancel()
                     utilityVisible -> TouchControls.closeUtilityMenu()
+                    TouchControls.handleBack() -> Unit
                     else -> ComposeOverlay.backFromControls()
                 }
             }
@@ -78,22 +86,30 @@ object SessionControls {
     /** The guest focus signal includes fields used with a physical keyboard. */
     @JvmStatic fun refreshTextInput() {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            Handler(Looper.getMainLooper()).post { refreshTextInput() }
+            main.post { refreshTextInput() }
             return
         }
-        textInputFocused.value = nativeTextInputActive()
+        textInputFocused.value = try { nativeTextInputActive() } catch (_: UnsatisfiedLinkError) { false }
         if (!replaceAndroidKeyboard) return
         main.removeCallbacks(closeTextKeyboard)
-        if (!nativeKeyboardWanted()) main.postDelayed(closeTextKeyboard, 150)
+        val wanted = try { nativeKeyboardWanted() } catch (_: UnsatisfiedLinkError) { false }
+        if (!wanted) main.postDelayed(closeTextKeyboard, 150)
     }
 
     fun requestFiles(host: PortalActivity) = requestPanel(host, "files")
     fun requestPanel(host: PortalActivity, panel: String?) {
-        FileTransfers.filesRequested = panel == "files"
-        ComposeOverlay.activePanel = panel
-        pendingFiles = panel == "files"
-        if (panel == "files") finishPendingFiles(host)
-        else if (!ComposeOverlay.isShowing()) open(host)
+        if (panel == "files") {
+            FileTransfers.filesRequested = true
+            ComposeOverlay.activePanel = panel
+            pendingFiles = true
+            finishPendingFiles(host)
+        } else {
+            FileTransfers.filesRequested = false
+            pendingFiles = false
+            if (ComposeOverlay.isShowing() || open(host)) {
+                ComposeOverlay.activePanel = panel
+            }
+        }
     }
     @JvmStatic fun isUtilityVisible() = utilityVisible
 
@@ -122,7 +138,12 @@ object SessionControls {
     fun utilityPageChanged(open: Boolean) { utilityShown.value = open && utilityVisible }
     fun acquireUtility(owner: Any, keyboard: Boolean = false): Boolean {
         if (utilityOwner === owner) return true
-        if (!(if (keyboard) nativeUtilityKeyboardInput() else nativeUtilityInput(true))) return false
+        val ok = try {
+            if (keyboard) nativeUtilityKeyboardInput() else nativeUtilityInput(true)
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        }
+        if (!ok) return false
         utilityOwner = owner
         publishUtilityVisible(true)
         return true
@@ -130,7 +151,7 @@ object SessionControls {
     fun releaseUtility(owner: Any): Boolean {
         if (utilityOwner !== owner) return false
         utilityOwner = null
-        nativeUtilityInput(false)
+        try { nativeUtilityInput(false) } catch (_: UnsatisfiedLinkError) {}
         publishUtilityVisible(false)
         return true
     }
@@ -142,7 +163,11 @@ object SessionControls {
     }
 
     internal fun displaySetupChanged() {
-        backCallback?.isEnabled = DisplaySetup.isShowing() || utilityVisible || ComposeOverlay.controlsVisible()
+        backCallback?.isEnabled = PortalPreview.isShowing() ||
+            DisplaySetup.isShowing() ||
+            utilityVisible ||
+            TouchControls.hasBackTarget() ||
+            ComposeOverlay.controlsVisible()
         activity.get()?.overlayInputChanged()
         refreshDesktopTakesInput()
     }
@@ -166,15 +191,26 @@ object SessionControls {
         TouchControls.overlayChanged()
     }
     fun onBackKey(event: KeyEvent): Boolean {
-        if (!ComposeOverlay.controlsVisible() ||
-            event.keyCode !in setOf(KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE)) return false
-        if (event.action == KeyEvent.ACTION_UP) ComposeOverlay.backFromControls()
-        return true
+        if (event.keyCode !in BACK_KEYS) return false
+        val host = activity.get()
+        if (PortalPreview.isShowing() || ComposeOverlay.controlsVisible()) {
+            if (event.action == KeyEvent.ACTION_UP) {
+                if (host != null && host.onBackPressedDispatcher.hasEnabledCallbacks()) {
+                    host.onBackPressedDispatcher.onBackPressed()
+                } else if (PortalPreview.isShowing()) {
+                    PortalPreview.hide()
+                } else {
+                    ComposeOverlay.backFromControls()
+                }
+            }
+            return true
+        }
+        return false
     }
 
     fun open(host: PortalActivity, requireFocus: Boolean = true): Boolean {
         if (requireFocus && !host.hasWindowFocus() || ComposeOverlay.isShowing()) return false
-        val opened = nativeOpen()
+        val opened = try { nativeOpen() } catch (_: UnsatisfiedLinkError) { false }
         if (opened) host.window.decorView.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
         return opened
     }
@@ -187,7 +223,7 @@ object SessionControls {
         if (event.action != KeyEvent.ACTION_DOWN || !event.isCtrlPressed || !event.isAltPressed) return false
         if (event.repeatCount == 0) {
             shortcutHeld = true
-            Handler(Looper.getMainLooper()).post {
+            main.post {
                 if (utilityVisible) TouchControls.openVeilFromUtility()
                 else if (ComposeOverlay.isShowing()) ComposeOverlay.requestReturnToDesktop() else requestPanel(host, null)
             }

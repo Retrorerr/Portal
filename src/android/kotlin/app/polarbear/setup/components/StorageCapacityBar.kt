@@ -26,7 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.polarbear.setup.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -49,9 +49,9 @@ import androidx.compose.ui.unit.IntOffset
 @Composable
 fun rememberStorageCapacity(): StorageCapacity? {
     val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var refresh by remember { mutableIntStateOf(0) }
-    DisposableEffect(context) {
-        val lifecycle = (context as LifecycleOwner).lifecycle
+    DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) refresh++
         }
@@ -111,16 +111,10 @@ internal fun StorageCapacityBar(
     )
     val idleProgress = remember { mutableFloatStateOf(0f) }
     val progressState = installProgress ?: idleProgress
-    val componentHeight by animateDpAsState(
-        targetValue = if (showInstall) 100.dp else 58.dp,
-        animationSpec = tween(360),
-        label = "install log room",
-    )
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(componentHeight)
             .semantics(mergeDescendants = true) {
                 contentDescription = if (showInstall) {
                     "Installing Portal"
@@ -129,23 +123,21 @@ internal fun StorageCapacityBar(
                 }
             },
     ) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(58.dp)
-        ) {
-            if (capacity != null && projected != null) {
-                val capacityModifier = if (morph == 0f) {
-                    Modifier
-                } else {
-                    Modifier.graphicsLayer { alpha = 1f - morph }
-                }
+        if (capacity != null && projected != null && morph < 0.999f) {
+            val capacityModifier = if (morph == 0f) {
+                Modifier
+            } else {
+                Modifier.graphicsLayer { alpha = 1f - morph }
+            }
+            Column(
+                modifier = capacityModifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
+            ) {
                 Canvas(
-                    capacityModifier
+                    Modifier
                         .fillMaxWidth()
-                        .height(12.dp)
-                        .align(Alignment.TopStart)
-                        .offset(y = 20.dp),
+                        .height(12.dp),
                 ) {
                     val gap = 2.dp.toPx()
                     val drawableWidth = (size.width - gap * 2f).coerceAtLeast(0f)
@@ -162,7 +154,7 @@ internal fun StorageCapacityBar(
                     }
                     if (portalWidth > 0f) {
                         drawRoundRect(
-                            PortalColors.Orange,
+                            palette.accent,
                             topLeft = Offset(usedWidth + gap, 0f),
                             size = Size(portalWidth, size.height),
                             cornerRadius = radius,
@@ -177,42 +169,44 @@ internal fun StorageCapacityBar(
                         )
                     }
                 }
+                Spacer(Modifier.height(8.dp))
                 Text(
                     line,
-                    color = if (projected.shortfallBytes > 0) palette.accent else palette.textMuted,
-                    fontSize = 11.sp,
+                    color = if (projected.shortfallBytes > 0) palette.accentText else palette.textMuted,
+                    fontSize = 11.5.sp,
                     lineHeight = 16.sp,
-                    modifier = capacityModifier.align(Alignment.BottomStart),
                 )
             }
-            if (showInstall || morph > 0f) {
+        }
+        if (showInstall || morph > 0f) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer { alpha = morph },
+            ) {
                 InstallProgressBar(
                     progressState = progressState,
                     palette = palette,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(58.dp)
-                        .graphicsLayer { alpha = morph },
+                        .height(44.dp),
                 )
+                AnimatedVisibility(
+                    visible = showInstall,
+                    enter = fadeIn(tween(durationMillis = 260, delayMillis = 180)) + expandVertically(
+                        animationSpec = tween(360),
+                        expandFrom = Alignment.Top,
+                    ),
+                ) {
+                    InstallLogLines(
+                        progressState = progressState,
+                        ready = phase == SetupPhase.Ready,
+                        currentMessage = installMessage,
+                        hasSelectedApps = hasSelectedApps,
+                        palette = palette,
+                    )
+                }
             }
-        }
-        AnimatedVisibility(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(top = 42.dp),
-            visible = showInstall,
-            enter = fadeIn(tween(durationMillis = 260, delayMillis = 180)) + expandVertically(
-                animationSpec = tween(360),
-                expandFrom = Alignment.Top,
-            ),
-        ) {
-            InstallLogLines(
-                progressState = progressState,
-                ready = phase == SetupPhase.Ready,
-                currentMessage = installMessage,
-                hasSelectedApps = hasSelectedApps,
-                palette = palette,
-            )
         }
     }
 }
@@ -225,17 +219,20 @@ private fun InstallProgressBar(
 ) {
     val progress = progressState.value.coerceIn(0f, 1f)
     val percent = (progress * 100f).roundToInt().coerceIn(0, 100)
-    // A slow glint travels the filled track: the bar reads as alive even
-    // while a long step holds the percentage still.
-    val glint by rememberInfiniteTransition(label = "progress glint").animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            tween(1_700, delayMillis = 900, easing = PortalEmphasized),
-            RepeatMode.Restart,
-        ),
-        label = "glint position",
-    )
+    // Only keep an infinite transition alive while progress is unfinished.
+    val glintState: State<Float> = if (progress < 1f) {
+        rememberInfiniteTransition(label = "progress glint").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                tween(1_700, delayMillis = 900, easing = PortalEmphasized),
+                RepeatMode.Restart,
+            ),
+            label = "glint position",
+        )
+    } else {
+        remember { mutableFloatStateOf(0f) }
+    }
     Box(modifier = modifier) {
         Text(
             text = "Installing Portal · $percent%",
@@ -263,13 +260,13 @@ private fun InstallProgressBar(
                     minOf(size.height / 2f, progressWidth / 2f),
                 )
                 drawRoundRect(
-                    color = PortalColors.Orange,
+                    color = palette.accent,
                     size = Size(progressWidth, size.height),
                     cornerRadius = fillRadius,
                 )
                 if (progress < 1f) {
                     val band = 120.dp.toPx()
-                    val centre = -band + (size.width + band * 2f) * glint
+                    val centre = -band + (size.width + band * 2f) * glintState.value
                     drawRoundRect(
                         brush = Brush.horizontalGradient(
                             0f to Color.Transparent,

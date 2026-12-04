@@ -49,6 +49,10 @@ internal class CapturedTouchpadGestures(
     fun physicalButton(code: Int, pressed: Boolean) = gestures.physicalButton(code, pressed)
 
     fun dispatch(event: MotionEvent) {
+        if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            gestures.cancel()
+            return
+        }
         if (event.actionMasked != MotionEvent.ACTION_DOWN && event.deviceId != primaryDevice) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             event.flags and MotionEvent.FLAG_CANCELED != 0

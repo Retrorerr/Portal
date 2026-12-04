@@ -48,6 +48,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,10 +56,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -81,6 +86,7 @@ import app.polarbear.setup.components.rememberStorageCapacity
 
 /** Names a tap away; any already in use are left out. */
 private val NAME_IDEAS = listOf("Gaming", "Work", "School", "Sandbox")
+private val WHITESPACE = Regex("\\s+")
 
 /** Below this much height the page tightens its spacing. */
 private val CompactSheetHeight = 380.dp
@@ -111,7 +117,7 @@ internal fun NewWorkspaceSheet(
     var value by remember { mutableStateOf(TextFieldValue()) }
     var refusal by remember { mutableStateOf<String?>(null) }
     // As the native side will store it: trimmed, inner spaces folded.
-    val name = value.text.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
+    val name = value.text.split(WHITESPACE).filter { it.isNotEmpty() }.joinToString(" ")
     val problem = when {
         name.length > MAX_NAME_CHARS -> "Keep the name to $MAX_NAME_CHARS characters."
         names.any { it.equals(name, ignoreCase = true) } -> "There’s already a workspace called $name."
@@ -155,18 +161,22 @@ internal fun NewWorkspaceSheet(
             }
             val scroll = rememberScrollState()
             Column(Modifier.weight(1f, fill = false).veilScrollRegion(scroll).verticalScroll(scroll)) {
-                Text(
-                    text = "Its own desktop, with its own apps, files and settings, kept apart from the rest.",
-                    modifier = Modifier.padding(start = 4.dp, top = 4.dp, end = 4.dp),
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = palette.textMuted,
-                )
-                Spacer(Modifier.height(if (compact) 10.dp else 16.dp))
+                if (!tight) {
+                    Text(
+                        text = "Its own desktop, with its own apps, files and settings, kept apart from the rest.",
+                        modifier = Modifier.padding(start = 4.dp, top = 4.dp, end = 4.dp),
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textMuted,
+                    )
+                    Spacer(Modifier.height(if (compact) 10.dp else 16.dp))
+                } else {
+                    Spacer(Modifier.height(6.dp))
+                }
                 // Settled once the workspace is made.
-                val settled by animateFloatAsState(if (created == null) 1f else 0.5f, tween(320), label = "name settled")
-                Column(Modifier.padding(horizontal = 4.dp).graphicsLayer { alpha = settled }) {
+                val settled = animateFloatAsState(if (created == null) 1f else 0.5f, tween(320), label = "name settled")
+                Column(Modifier.padding(horizontal = 4.dp).graphicsLayer { alpha = settled.value }) {
                     NameInput(
                         value = value,
                         onValueChange = {
@@ -217,7 +227,7 @@ internal fun NewWorkspaceSheet(
                             fontSize = 11.sp,
                             lineHeight = 15.sp,
                             fontWeight = FontWeight.Medium,
-                            color = if (short) palette.accent else palette.textSecondary,
+                            color = if (short) palette.accentText else palette.textSecondary,
                         )
                         Text(
                             text = "Portal restarts to set it up. Your other workspaces stay just as they are.",
@@ -234,13 +244,13 @@ internal fun NewWorkspaceSheet(
                         ) {
                             // Keeps its last words while it folds away.
                             var shown by remember { mutableStateOf("") }
-                            if (message != null) shown = message
+                            LaunchedEffect(message) { if (message != null) shown = message }
                             Text(
                                 text = shown,
                                 modifier = Modifier.padding(start = 4.dp, top = 10.dp, end = 4.dp),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = palette.accent,
+                                color = palette.accentText,
                             )
                         }
                     }
@@ -314,14 +324,16 @@ private fun NameInput(
 ) {
     var focused by remember { mutableStateOf(false) }
     val seen = remember { BringIntoViewRequester() }
-    val keyboard = WindowInsets.ime.getBottom(LocalDensity.current)
-    LaunchedEffect(keyboard, focused) { if (keyboard > 0 && focused) seen.bringIntoView() }
-    val ring by animateColorAsState(
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
+    val keyboardVisible by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
+    LaunchedEffect(keyboardVisible, focused) { if (keyboardVisible && focused) seen.bringIntoView() }
+    val ring = animateColorAsState(
         if (focused) palette.accent.copy(alpha = 0.75f) else palette.surfaceBorder,
         tween(200),
         label = "name ring",
     )
-    val shape = RoundedCornerShape(12.dp)
+    val shape = remember { RoundedCornerShape(12.dp) }
     val style = TextStyle(color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
     BasicTextField(
         value = value,
@@ -346,8 +358,18 @@ private fun NameInput(
                     .fillMaxWidth()
                     .height(46.dp)
                     .clip(shape)
-                    .background(palette.textPrimary.copy(alpha = 0.05f))
-                    .border(1.dp, ring, shape)
+                    .drawBehind {
+                        val r = 12.dp.toPx()
+                        val strokePx = 1.dp.toPx()
+                        drawRoundRect(palette.textPrimary.copy(alpha = 0.05f), cornerRadius = CornerRadius(r))
+                        drawRoundRect(
+                            color = ring.value,
+                            topLeft = Offset(strokePx / 2f, strokePx / 2f),
+                            size = Size(size.width - strokePx, size.height - strokePx),
+                            cornerRadius = CornerRadius((r - strokePx / 2f).coerceAtLeast(0f)),
+                            style = Stroke(strokePx),
+                        )
+                    }
                     .padding(horizontal = 14.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
@@ -373,18 +395,39 @@ private fun IdeaChip(
     palette: PortalPalette,
     onClick: () -> Unit,
 ) {
-    val fill by animateColorAsState(
-        if (selected) palette.accent else palette.accent.copy(alpha = 0f),
-        tween(200),
+    val tap = remember { MutableInteractionSource() }
+    val pressed by tap.collectIsPressedAsState()
+    val scale = animateFloatAsState(if (enabled && pressed) 0.96f else 1f, tween(110), label = "idea press")
+    val fill = animateColorAsState(
+        if (selected) palette.accent else if (enabled && pressed) palette.pressedFill else palette.accent.copy(alpha = 0f),
+        tween(180),
         label = "idea fill",
     )
-    val shape = RoundedCornerShape(50)
+    val shape = remember { RoundedCornerShape(50) }
     Box(
         Modifier
+            .graphicsLayer {
+                val s = scale.value
+                scaleX = s
+                scaleY = s
+            }
             .clip(shape)
-            .background(fill)
-            .border(1.dp, if (selected) fill else palette.surfaceBorder, shape)
-            .clickable(enabled = enabled, role = Role.Button, onClickLabel = "Name it $label", onClick = onClick)
+            .drawBehind {
+                val c = fill.value
+                if (c.alpha > 0.001f) drawRect(c)
+                if (!selected) {
+                    val strokePx = 1.dp.toPx()
+                    val r = size.height / 2f
+                    drawRoundRect(
+                        color = palette.surfaceBorder,
+                        topLeft = Offset(strokePx / 2f, strokePx / 2f),
+                        size = Size(size.width - strokePx, size.height - strokePx),
+                        cornerRadius = CornerRadius(r, r),
+                        style = Stroke(strokePx),
+                    )
+                }
+            }
+            .clickable(interactionSource = tap, indication = null, enabled = enabled, role = Role.Button, onClickLabel = "Name it $label", onClick = onClick)
             .semantics { this.selected = selected }
             .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
@@ -403,13 +446,16 @@ private fun IdeaChip(
 private fun SheetBack(palette: PortalPalette, enabled: Boolean, onClick: () -> Unit) {
     val tap = remember { MutableInteractionSource() }
     val pressed by tap.collectIsPressedAsState()
-    val press by animateFloatAsState(if (pressed) 1f else 0f, tween(110), label = "sheet back press")
-    val shown by animateFloatAsState(if (enabled) 1f else 0.35f, tween(220), label = "sheet back enabled")
+    val press = animateFloatAsState(if (enabled && pressed) 1f else 0f, tween(110), label = "sheet back press")
+    val shown = animateFloatAsState(if (enabled) 1f else 0.35f, tween(220), label = "sheet back enabled")
     Box(
         modifier = Modifier
-            .size(36.dp)
+            .size(38.dp)
             .clip(RoundedCornerShape(50))
-            .background(palette.textPrimary.copy(alpha = 0.07f * press))
+            .drawBehind {
+                val p = press.value
+                if (p > 0.001f) drawRect(palette.pressedFill.copy(alpha = palette.pressedFill.alpha * p))
+            }
             .clickable(
                 interactionSource = tap,
                 indication = null,
@@ -418,7 +464,7 @@ private fun SheetBack(palette: PortalPalette, enabled: Boolean, onClick: () -> U
                 onClickLabel = "Back to workspaces",
                 onClick = onClick,
             )
-            .graphicsLayer { alpha = shown },
+            .graphicsLayer { alpha = shown.value },
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.size(18.dp)) {
@@ -435,17 +481,23 @@ private fun SheetBack(palette: PortalPalette, enabled: Boolean, onClick: () -> U
 internal fun NewWorkspaceButton(palette: PortalPalette, enabled: Boolean, onClick: () -> Unit) {
     val tap = remember { MutableInteractionSource() }
     val pressed by tap.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(if (pressed) 0.96f else 1f, tween(110), label = "new workspace press")
-    val opacity by animateFloatAsState(if (enabled) 1f else 0.4f, tween(220, easing = PortalEmphasized), label = "new workspace enabled")
-    val shape = RoundedCornerShape(50)
+    val pressScale = animateFloatAsState(if (enabled && pressed) 0.96f else 1f, tween(110), label = "new workspace press")
+    val pressFill = animateFloatAsState(if (enabled && pressed) 1f else 0f, tween(110), label = "new workspace fill")
+    val opacity = animateFloatAsState(if (enabled) 1f else 0.4f, tween(220, easing = PortalEmphasized), label = "new workspace enabled")
+    val shape = remember { RoundedCornerShape(50) }
     Row(
         modifier = Modifier
             .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
-                alpha = opacity
+                val s = pressScale.value
+                scaleX = s
+                scaleY = s
+                alpha = opacity.value
             }
             .clip(shape)
+            .drawBehind {
+                val p = pressFill.value
+                if (p > 0.001f) drawRect(palette.pressedFill.copy(alpha = palette.pressedFill.alpha * p))
+            }
             .border(1.dp, palette.surfaceBorder, shape)
             .clickable(
                 interactionSource = tap,
@@ -455,7 +507,7 @@ internal fun NewWorkspaceButton(palette: PortalPalette, enabled: Boolean, onClic
                 onClickLabel = "Make a new workspace",
                 onClick = onClick,
             )
-            .padding(start = 11.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+            .padding(start = 12.dp, end = 14.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Canvas(Modifier.size(12.dp)) {

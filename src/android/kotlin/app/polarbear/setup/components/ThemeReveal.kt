@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -58,10 +59,25 @@ class ThemeRevealState internal constructor(
     internal val frostMasked: GraphicsLayer,
 ) {
     internal var snapshot by mutableStateOf<ImageBitmap?>(null)
+    // Only record into the full-screen capture layer during the single frame we
+    // grab a snapshot or while mid-bloom: idle frames incur zero FBO overhead.
+    internal var capturing by mutableStateOf(false)
     internal var origin = Offset.Unspecified
     internal val progress = Animatable(0f)
     internal val frostEffect = BlurEffect(FROST_BLUR, FROST_BLUR, TileMode.Clamp)
+    internal var frostBakedFor: ImageBitmap? = null
+    internal var frostBakedSize: IntSize = IntSize.Zero
     private var job: Job? = null
+
+    /** Cancel any in-flight theme bloom and release its frozen bitmap. */
+    fun cancel() {
+        job?.cancel()
+        job = null
+        capturing = false
+        snapshot = null
+        frostBakedFor = null
+        frostBakedSize = IntSize.Zero
+    }
 
     /**
      * Freezes the current frame, runs [apply] (which repaints the tree in the
@@ -69,24 +85,41 @@ class ThemeRevealState internal constructor(
      */
     fun play(scope: CoroutineScope, from: Offset, apply: () -> Unit) {
         job?.cancel()
-        job = scope.launch {
-            val shot = if (ValueAnimator.areAnimatorsEnabled()) {
-                runCatching { capture.toImageBitmap() }.getOrNull()
-            } else {
-                null
-            }
-            if (shot == null) {
-                snapshot = null
+        val launched = scope.launch {
+            try {
+                val shot = if (ValueAnimator.areAnimatorsEnabled()) {
+                    if (snapshot == null) {
+                        capturing = true
+                        // Wait one draw pass so capture records the current frame on demand.
+                        withFrameNanos { }
+                    }
+                    runCatching { capture.toImageBitmap() }.getOrNull()
+                } else {
+                    null
+                }
+                capturing = false
+                if (shot == null) {
+                    snapshot = null
+                    apply()
+                    return@launch
+                }
+                origin = from
+                progress.snapTo(0f)
+                frostBakedFor = null
+                snapshot = shot
                 apply()
-                return@launch
+                progress.animateTo(1f, tween(REVEAL_MS, easing = PortalEmphasized))
+            } finally {
+                capturing = false
+                // Clear snapshot only if no replacement play() took over.
+                if (job == coroutineContext[Job]) {
+                    snapshot = null
+                    frostBakedFor = null
+                    frostBakedSize = IntSize.Zero
+                }
             }
-            origin = from
-            progress.snapTo(0f)
-            snapshot = shot
-            apply()
-            progress.animateTo(1f, tween(REVEAL_MS, easing = PortalEmphasized))
-            snapshot = null
         }
+        job = launched
     }
 }
 
@@ -101,9 +134,14 @@ fun rememberThemeReveal(): ThemeRevealState {
 
 /** Apply to the root of the themed tree. */
 fun Modifier.themeReveal(state: ThemeRevealState): Modifier = drawWithContent {
+    val active = state.snapshot != null
+    if (!active && !state.capturing) {
+        drawContent()
+        return@drawWithContent
+    }
     // Overlay layers are recorded first, from this scope: recording a layer
     // from inside another layer's record block corrupts the draw scope.
-    val overlay = prepareOldTheme(state)
+    val overlay = if (active) prepareOldTheme(state) else null
     state.capture.record {
         this@drawWithContent.drawContent()
         if (overlay != null) {
@@ -124,6 +162,7 @@ private class OldThemeOverlay(val origin: Offset, val recede: Float, val frosted
 
 private fun DrawScope.prepareOldTheme(state: ThemeRevealState): OldThemeOverlay? {
     val shot = state.snapshot ?: return null
+    if (size.width < 2f || size.height < 2f) return null
     val t = state.progress.value
     val o = if (state.origin.isSpecified) state.origin else center
     val far = maxOf(
@@ -139,9 +178,17 @@ private fun DrawScope.prepareOldTheme(state: ThemeRevealState): OldThemeOverlay?
     val frosted = Build.VERSION.SDK_INT >= 31
     if (frosted) {
         val q = FROST_SCALE
-        val small = IntSize(ceil(size.width * q).toInt(), ceil(size.height * q).toInt())
-        state.frost.renderEffect = state.frostEffect
-        state.frost.record(size = small) { drawImage(shot, dstSize = small) }
+        val small = IntSize(
+            ceil(size.width * q).toInt().coerceAtLeast(2),
+            ceil(size.height * q).toInt().coerceAtLeast(2),
+        )
+        // Bake the blurred snapshot once per reveal instead of every 120 Hz frame.
+        if (state.frostBakedFor !== shot || state.frostBakedSize != small) {
+            state.frost.renderEffect = state.frostEffect
+            state.frost.record(size = small) { drawImage(shot, dstSize = small) }
+            state.frostBakedFor = shot
+            state.frostBakedSize = small
+        }
         state.frostMasked.compositingStrategy = CompositingStrategy.Offscreen
         state.frostMasked.record(size = small) {
             drawLayer(state.frost)

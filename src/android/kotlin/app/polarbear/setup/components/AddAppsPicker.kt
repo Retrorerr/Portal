@@ -12,6 +12,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -37,6 +40,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -74,29 +78,45 @@ internal fun AppSelectionRow(
     enabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val fill by animateColorAsState(
-        if (checked) palette.accent.copy(alpha = if (palette.isDark) 0.11f else 0.09f) else palette.accent.copy(alpha = 0f),
-        tween(240),
+    val tap = remember { MutableInteractionSource() }
+    val pressed by tap.collectIsPressedAsState()
+    val pressScale = animateFloatAsState(if (enabled && pressed) 0.985f else 1f, tween(110), label = "app row press")
+    val fill = animateColorAsState(
+        when {
+            checked -> palette.accent.copy(alpha = if (palette.isDark) 0.11f else 0.09f)
+            enabled && pressed -> palette.pressedFill
+            else -> palette.accent.copy(alpha = 0f)
+        },
+        tween(200),
         label = "selected row",
     )
-    val check by animateFloatAsState(
+    val check = animateFloatAsState(
         if (checked) 1f else 0f,
         if (checked) tween(360, easing = PortalEmphasized) else tween(200, easing = PortalEmphasizedAccelerate),
         label = "check",
     )
-    val tap = remember { MutableInteractionSource() }
+    val rowShape = remember { RoundedCornerShape(18.dp) }
+    val tickPath = remember { Path() }
+    val drawnPath = remember { Path() }
+    val measure = remember { PathMeasure() }
     Row(
         modifier
             .fillMaxWidth()
-            .graphicsLayer { if (!app.available) alpha = 0.55f }
-            .clip(RoundedCornerShape(18.dp))
-            .background(fill)
-            .clickable(
+            .graphicsLayer {
+                if (!app.available) alpha = 0.55f
+                val s = pressScale.value
+                scaleX = s
+                scaleY = s
+            }
+            .clip(rowShape)
+            .drawBehind { drawRect(fill.value) }
+            .toggleable(
+                value = checked,
                 enabled = enabled,
                 interactionSource = tap,
                 indication = null,
                 role = Role.Checkbox,
-                onClick = onToggle,
+                onValueChange = { onToggle() },
             )
             .semantics {
                 stateDescription = when {
@@ -110,7 +130,12 @@ internal fun AppSelectionRow(
     ) {
         Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
             if (icon != null) {
-                Image(bitmap = icon, contentDescription = null, modifier = Modifier.size(30.dp))
+                Image(
+                    bitmap = icon,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.size(30.dp),
+                )
             }
         }
         Spacer(Modifier.width(12.dp))
@@ -126,22 +151,24 @@ internal fun AppSelectionRow(
         }
         Spacer(Modifier.width(8.dp))
         Canvas(Modifier.size(20.dp)) {
+            val c = check.value
             val corner = CornerRadius(6.dp.toPx())
             drawRoundRect(palette.textSecondary.copy(alpha = 0.45f), cornerRadius = corner, style = Stroke(1.dp.toPx()))
             // The box fills first, then the tick draws itself stroke by stroke.
-            val boxFill = (check * 1.8f).coerceIn(0f, 1f)
-            drawRoundRect(PortalColors.Orange, cornerRadius = corner, alpha = boxFill)
-            val tick = ((check - 0.2f) / 0.8f).coerceIn(0f, 1f)
+            val boxFill = (c * 1.8f).coerceIn(0f, 1f)
+            if (boxFill > 0.001f) {
+                drawRoundRect(palette.accent, cornerRadius = corner, alpha = boxFill)
+            }
+            val tick = ((c - 0.2f) / 0.8f).coerceIn(0f, 1f)
             if (tick > 0f) {
-                val path = Path().apply {
-                    moveTo(size.width * 0.25f, size.height * 0.52f)
-                    lineTo(size.width * 0.44f, size.height * 0.70f)
-                    lineTo(size.width * 0.76f, size.height * 0.31f)
-                }
-                val measure = PathMeasure().apply { setPath(path, false) }
-                val drawn = Path()
-                measure.getSegment(0f, measure.length * tick, drawn, true)
-                drawPath(drawn, PortalColors.Charcoal, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                tickPath.rewind()
+                tickPath.moveTo(size.width * 0.25f, size.height * 0.52f)
+                tickPath.lineTo(size.width * 0.44f, size.height * 0.70f)
+                tickPath.lineTo(size.width * 0.76f, size.height * 0.31f)
+                measure.setPath(tickPath, false)
+                drawnPath.rewind()
+                measure.getSegment(0f, measure.length * tick, drawnPath, true)
+                drawPath(drawnPath, PortalColors.Charcoal, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
         }
     }

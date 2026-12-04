@@ -26,6 +26,7 @@ object CapturePermissions {
     private const val DENIED_NOTE_INTERVAL_MS = 60_000L
 
     private val pending = BooleanArray(2)
+    private val queued = BooleanArray(2)
     private val lastDeniedNote = LongArray(2) { -DENIED_NOTE_INTERVAL_MS }
 
     @JvmStatic private external fun nativeCapturePermission(kind: Int, granted: Boolean)
@@ -54,10 +55,24 @@ object CapturePermissions {
     fun request(activity: Activity, kind: Int) {
         if (kind != MIC && kind != CAMERA) return
         if (granted(activity, kind)) {
+            queued[kind] = false
+            pending[kind] = false
             tell(kind, true)
             return
         }
-        if (pending[kind] || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        if (pending[kind]) return
+        if (activity.isFinishing || activity.isDestroyed) {
+            tell(kind, false)
+            return
+        }
+        // Android auto-denies overlapping requestPermissions calls, so queue the
+        // second prompt until the first finishes.
+        if (pending.any { it }) {
+            queued[kind] = true
+            return
+        }
+        queued[kind] = false
         pending[kind] = true
         Log.i(TAG, "asking for the ${label(kind)}")
         Toast.makeText(activity, "A Linux app wants to use the ${label(kind)}", Toast.LENGTH_SHORT).show()
@@ -76,13 +91,17 @@ object CapturePermissions {
             val now = SystemClock.elapsedRealtime()
             if (now - lastDeniedNote[kind] >= DENIED_NOTE_INTERVAL_MS) {
                 lastDeniedNote[kind] = now
-                val what = if (kind == MIC) "record silence" else "see a black picture"
                 Toast.makeText(
                     activity,
-                    "No ${label(kind)} access: Linux apps $what. Allow it in Android Settings › Apps › Portal › Permissions.",
+                    "No ${label(kind)} access. Enable it in Settings › Apps › Portal › Permissions.",
                     Toast.LENGTH_LONG,
                 ).show()
             }
+        }
+        val next = queued.indexOfFirst { it }
+        if (next >= 0) {
+            queued[next] = false
+            request(activity, next)
         }
         return true
     }
@@ -90,7 +109,11 @@ object CapturePermissions {
     /** Back in Portal: pick up a permission the user granted in Settings. */
     fun refresh(activity: Activity) {
         for (kind in intArrayOf(MIC, CAMERA)) {
-            if (granted(activity, kind)) tell(kind, true)
+            if (granted(activity, kind)) {
+                pending[kind] = false
+                queued[kind] = false
+                tell(kind, true)
+            }
         }
         reportRotation(activity)
     }
@@ -98,8 +121,12 @@ object CapturePermissions {
     /** The display rotation, so camera frames stay upright. */
     fun reportRotation(activity: Activity) {
         val rotation = try {
-            @Suppress("DEPRECATION")
-            activity.windowManager.defaultDisplay.rotation
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                activity.display?.rotation ?: Surface.ROTATION_0
+            } else {
+                @Suppress("DEPRECATION")
+                activity.windowManager.defaultDisplay.rotation
+            }
         } catch (e: Exception) {
             Surface.ROTATION_0
         }

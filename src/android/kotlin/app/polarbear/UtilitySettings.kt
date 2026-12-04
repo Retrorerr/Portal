@@ -4,6 +4,7 @@ import android.os.Build
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -14,6 +15,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -26,9 +28,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -38,8 +43,11 @@ import app.polarbear.setup.components.PortalGlyph
 import app.polarbear.setup.components.PortalIcon
 import app.polarbear.setup.components.PortalSwitch
 import app.polarbear.setup.components.SlidingSegmentedControl
+import app.polarbear.setup.veilScrollRegion
 
 internal val UtilitySettingsWidth = 440.dp
+private val SettingsGroupShape = RoundedCornerShape(16.dp)
+private val QuietButtonShape = RoundedCornerShape(50)
 
 /**
  * The key held for F1–F12 on the number row (function_keys.rs): an Alt key,
@@ -81,7 +89,7 @@ internal fun PortalSettingsContent(
                 subtitle = "Apps can still keep the screen awake",
                 checked = host.useAndroidScreenTimeout,
                 palette = palette,
-                accessory = { SettingsCoffeeCup(visible = !host.useAndroidScreenTimeout, palette = palette) },
+                accessory = { SettingsCoffeeCup(visible = settingsOpen && !host.useAndroidScreenTimeout, palette = palette) },
                 onChange = host::setAndroidScreenTimeoutEnabled,
             )
             SettingsDivider(palette)
@@ -111,7 +119,7 @@ internal fun PortalSettingsContent(
                 label = { it.label },
                 palette = palette,
                 modifier = Modifier.padding(bottom = 10.dp),
-                height = 40.dp,
+                height = 42.dp,
                 enabled = LocalUtilityContentActive.current,
             )
             SettingsDivider(palette)
@@ -138,10 +146,11 @@ internal fun UtilitySettingsCard(
     header: @Composable ColumnScope.() -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val scroll = rememberScrollState()
     Column(
         Modifier
             .widthIn(max = UtilitySettingsWidth)
-            .width(width)
+            .width(width.coerceAtMost(UtilitySettingsWidth))
             .heightIn(max = maxHeight)
             // Taps on the card's own blank space must not reach the scrim.
             .pointerInput(Unit) { detectTapGestures { } }
@@ -156,24 +165,37 @@ internal fun UtilitySettingsCard(
         Column(
             Modifier
                 .weight(1f, fill = false)
-                .verticalScroll(rememberScrollState(), enabled = LocalUtilityContentActive.current)
+                .veilScrollRegion(scroll)
+                .verticalScroll(scroll, enabled = LocalUtilityContentActive.current)
                 .padding(start = 20.dp, end = 20.dp, bottom = 18.dp),
             content = content,
         )
     }
 }
 
+/** Unified section heading shared across Portal settings, External display, and Game settings. */
+@Composable
+internal fun SettingsSectionHeading(title: String, palette: PortalPalette, modifier: Modifier = Modifier) {
+    Text(
+        text = title.uppercase(),
+        modifier = modifier.padding(start = 4.dp, top = 16.dp, bottom = 6.dp),
+        fontSize = 10.5.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 1.1.sp,
+        color = palette.textMuted,
+    )
+}
+
 /** Grouped rows: one soft inset surface per section, like a settings list. */
 @Composable
 internal fun SettingsGroup(palette: PortalPalette, content: @Composable () -> Unit) {
-    val shape = RoundedCornerShape(16.dp)
     Column(
         Modifier
             .fillMaxWidth()
             .animateContentSize(spring(dampingRatio = 1f, stiffness = 380f))
-            .clip(shape)
+            .clip(SettingsGroupShape)
             .background(palette.textPrimary.copy(alpha = 0.035f))
-            .border(1.dp, palette.surfaceBorder, shape)
+            .border(1.dp, palette.surfaceBorder, SettingsGroupShape)
             .padding(horizontal = 14.dp, vertical = 4.dp),
     ) { content() }
 }
@@ -185,7 +207,7 @@ internal fun SettingsDivider(palette: PortalPalette) {
 
 @Composable
 internal fun SettingsRowText(title: String, subtitle: String?, palette: PortalPalette, modifier: Modifier) {
-    Column(modifier.animateContentSize(spring(dampingRatio = 1f, stiffness = 380f))) {
+    Column(modifier) {
         Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
         AnimatedContent(subtitle, transitionSpec = { fadeIn(tween(200)).togetherWith(fadeOut(tween(100))) }, label = "setting detail") { text ->
             if (text != null) Text(text, fontSize = 11.5.sp, fontWeight = FontWeight.Normal, color = palette.textMuted, lineHeight = 15.sp)
@@ -206,24 +228,49 @@ internal fun QuietButton(
     animateLabel: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(50)
-    val fill by animateColorAsState(if (accent) palette.accent else palette.surfaceTop, tween(180), label = "button fill")
+    val active = LocalUtilityContentActive.current
+    val interactions = remember { MutableInteractionSource() }
+    val pressed by interactions.collectIsPressedAsState()
+    val scale = animateFloatAsState(if (pressed && active) 0.96f else 1f, tween(110), label = "quiet button scale")
+    val fill = animateColorAsState(
+        when {
+            accent -> palette.accent
+            pressed -> palette.pressedFill
+            else -> palette.surfaceTop
+        },
+        tween(150),
+        label = "button fill",
+    )
     Box(
         Modifier
-            .clip(shape)
-            .background(fill)
-            .heightIn(min = 44.dp)
-            .clickable(enabled = LocalUtilityContentActive.current, role = Role.Button, onClick = onClick)
+            .graphicsLayer {
+                scaleX = scale.value
+                scaleY = scale.value
+            }
+            .clip(QuietButtonShape)
+            .drawBehind { drawRect(fill.value) }
+            .then(
+                if (accent) Modifier
+                else Modifier.border(1.dp, palette.surfaceBorder, QuietButtonShape)
+            )
+            .heightIn(min = 40.dp)
+            .clickable(
+                interactionSource = interactions,
+                indication = null,
+                enabled = active,
+                role = Role.Button,
+                onClick = onClick,
+            )
             .padding(horizontal = 16.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         val color = if (accent) PortalColors.Charcoal else palette.textPrimary
         if (animateLabel) {
             AnimatedContent(text, transitionSpec = { fadeIn(tween(180)).togetherWith(fadeOut(tween(100))) }, label = "button label") { label ->
-                Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = color)
+                Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = color, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             }
         } else {
-            Text(text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = color)
+            Text(text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = color, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
         }
     }
 }

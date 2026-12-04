@@ -15,8 +15,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
@@ -33,62 +33,96 @@ import app.polarbear.setup.*
 import app.polarbear.setup.components.*
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
+@Immutable
 private data class UtilityAction(
-    val id: String, val title: String, val glyph: PortalGlyph, val detail: String = "", val available: Boolean = true,
+    val id: String,
+    val title: String,
+    val glyph: PortalGlyph,
+    val detail: String = "",
+    val available: Boolean = true,
 )
 
 @Composable
 internal fun UtilityRoundtable(
-    host: PortalActivity, ready: Boolean, page: UtilityPage, presentationId: Int, anchor: () -> Offset, area: UtilityMenuGeometry.Area,
+    host: PortalActivity,
+    ready: Boolean,
+    page: UtilityPage,
+    presentationId: Int,
+    anchor: () -> Offset,
+    area: UtilityMenuGeometry.Area,
     // Motion arrives as lambdas read only in layout, draw and effects: a drag
     // starting, ending or settling used to rebuild the whole roundtable,
     // stalling the UI thread for a frame or two each time.
-    dockRight: Boolean, dragging: () -> Boolean, directPosition: () -> Boolean = dragging,
+    dockRight: Boolean,
+    dragging: () -> Boolean,
+    directPosition: () -> Boolean = dragging,
     // The phone's touchpad page opens these pages from its own buttons: no tab
     // shows. While [standingIn], the capsule is the button a page came from,
     // wearing [padFace]: it grows out of that button and closes back into it,
     // and the button itself shows again only once the capsule has gone.
-    dockHidden: Boolean = false, padFace: PadFace? = null, standingIn: () -> Boolean = { false },
-    onHub: () -> Unit, onAction: (String) -> Unit, onBack: () -> Unit, onOutside: () -> Unit,
-    onHubBounds: (android.graphics.RectF) -> Unit, onActionBounds: (String, android.graphics.RectF) -> Unit = { _, _ -> },
-    onAnimating: (Boolean) -> Unit = {}, onSettled: (UtilityPage,Int) -> Unit,
+    dockHidden: Boolean = false,
+    padFace: PadFace? = null,
+    standingIn: () -> Boolean = { false },
+    onHub: () -> Unit,
+    onAction: (String) -> Unit,
+    onBack: () -> Unit,
+    onOutside: () -> Unit,
+    onHubBounds: (android.graphics.RectF) -> Unit,
+    onActionBounds: (String, android.graphics.RectF) -> Unit = { _, _ -> },
+    onAnimating: (Boolean) -> Unit = {},
+    onSettled: (UtilityPage, Int) -> Unit,
     onKeyboardBounds: (android.graphics.RectF) -> Unit = {},
     onEditController: () -> Unit = {},
-    keyboardMinimized: Boolean = false, onKeyboardMinimized: (Boolean) -> Unit = {}, onClose: () -> Unit = onBack,
+    keyboardMinimized: Boolean = false,
+    onKeyboardMinimized: (Boolean) -> Unit = {},
+    onClose: () -> Unit = onBack,
 ) {
     if (!ready) return
-    val palette = resolvePalette(AppearanceMode.System)
+    val palette = LocalPortalPalette.current
     val density = LocalDensity.current
     val active = FileTransfers.activeCount
-    val suggestion = UtilitySuggestion.forContext(SessionControls.textInputFocused.value,
-        TouchControls.steamRunning.value || TouchControls.gameRunning.value, active > 0)
+    val suggestion = UtilitySuggestion.forContext(
+        SessionControls.textInputFocused.value,
+        TouchControls.steamRunning.value || TouchControls.gameRunning.value,
+        active > 0,
+    )
     val suggestedGlyph = when (suggestion) {
         UtilitySuggestion.Keyboard -> PortalGlyph.Keyboard
         UtilitySuggestion.Gaming -> PortalGlyph.Options
         UtilitySuggestion.Files -> PortalGlyph.Files
         UtilitySuggestion.Veil -> PortalGlyph.Veil
     }
-    val actions = buildList {
-        add(UtilityAction("report", "Report", PortalGlyph.Report))
-        // One way into the veil; Apps, Files and Workspaces are chosen there.
-        // A failed copy is shown on the Files pill, where it can be retried.
-        add(UtilityAction("veil", "Veil", PortalGlyph.Veil, if (active > 0) "Copying $active ${if (active == 1) "file" else "files"}" else ""))
-        add(UtilityAction("keyboard", "Keyboard", PortalGlyph.Keyboard))
-        add(UtilityAction("game", "Game settings", PortalGlyph.Options))
-        add(UtilityAction("settings", "Portal settings", PortalGlyph.Settings))
-        add(UtilityAction("controller", if (TouchControls.controllerVisible) "Hide controls" else "Show controls", PortalGlyph.Controller, available = TouchControls.gameRunning.value))
+    val controllerVisible = TouchControls.controllerVisible
+    val gameRunning = TouchControls.gameRunning.value
+    val actions = remember(active, controllerVisible, gameRunning) {
+        listOf(
+            UtilityAction("report", "Report", PortalGlyph.Report),
+            // One way into the veil; Apps, Files and Workspaces are chosen there.
+            // A failed copy is shown on the Files pill, where it can be retried.
+            UtilityAction("veil", "Veil", PortalGlyph.Veil, if (active > 0) "Copying $active ${if (active == 1) "file" else "files"}" else ""),
+            UtilityAction("keyboard", "Keyboard", PortalGlyph.Keyboard),
+            UtilityAction("game", "Game settings", PortalGlyph.Options),
+            UtilityAction("settings", "Portal settings", PortalGlyph.Settings),
+            UtilityAction("controller", if (controllerVisible) "Hide controls" else "Show controls", PortalGlyph.Controller, available = gameRunning),
+        )
     }
-    val available = actions.filter { it.available }
-    val geometryAnchor = remember(page,area,dockRight,density.density,density.fontScale) { anchor() }
-    val geometry = UtilityMenuGeometry.menu(area, UtilityMenuGeometry.Point(geometryAnchor.x,geometryAnchor.y), available.size, density.density, density.fontScale)
+    val available = remember(actions) { actions.filter { it.available } }
+    val geometryAnchor = remember(page, area, dockRight, density.density, density.fontScale) { anchor() }
+    val geometry = remember(area, geometryAnchor, available.size, density.density, density.fontScale) {
+        UtilityMenuGeometry.menu(area, UtilityMenuGeometry.Point(geometryAnchor.x, geometryAnchor.y), available.size, density.density, density.fontScale)
+    }
     val surfaceMaxWidth = (area.width - 24 * density.density).toInt().coerceAtLeast(1)
     val radialTarget = if (geometry.compact) 0f else 1f
-    val radial by animateFloatAsState(radialTarget,spring(dampingRatio = 1f,stiffness = 380f,visibilityThreshold = PortalProgressRest),label = "responsive roundtable")
+    val radial = animateFloatAsState(
+        radialTarget,
+        spring(dampingRatio = 1f, stiffness = 380f, visibilityThreshold = PortalProgressRest),
+        label = "responsive roundtable",
+    )
     var surfaceResizing by remember { mutableStateOf(false) }
     val keyboardScope = rememberCoroutineScope()
     val keyboardMotion = remember { UtilityKeyboardMotion(keyboardScope) }
@@ -108,29 +142,43 @@ internal fun UtilityRoundtable(
     // out of a button at half strength.
     val parked = { resting && page == UtilityPage.Dock && !dockHidden }
     // Nothing of the desktop shows behind the touchpad page to frost.
-    val frost = rememberUtilityFrost(ready && !dockHidden,
+    val frost = rememberUtilityFrost(
+        ready && !dockHidden,
         crop = {
-            if (page == UtilityPage.Keyboard && !moving() && !keyboardCaptureBounds.isEmpty)
-                androidx.compose.ui.geometry.Rect(keyboardCaptureBounds.left,keyboardCaptureBounds.top,keyboardCaptureBounds.right,keyboardCaptureBounds.bottom)
-            else if (page != UtilityPage.Dock || moving() || dockCaptureBounds.isEmpty) null
-            else androidx.compose.ui.geometry.Rect(dockCaptureBounds.left,dockCaptureBounds.top,dockCaptureBounds.right,dockCaptureBounds.bottom)
-        },moving = moving, parked = parked)
+            if (page == UtilityPage.Keyboard && !moving() && !keyboardCaptureBounds.isEmpty) {
+                androidx.compose.ui.geometry.Rect(keyboardCaptureBounds.left, keyboardCaptureBounds.top, keyboardCaptureBounds.right, keyboardCaptureBounds.bottom)
+            } else if (page != UtilityPage.Dock || moving() || dockCaptureBounds.isEmpty) {
+                null
+            } else {
+                androidx.compose.ui.geometry.Rect(dockCaptureBounds.left, dockCaptureBounds.top, dockCaptureBounds.right, dockCaptureBounds.bottom)
+            }
+        },
+        moving = moving,
+        parked = parked,
+    )
     val hasFrost by remember(frost) { derivedStateOf { frost.current != null } }
-    val surfaceBase by animateColorAsState(palette.background.copy(alpha = if (hasFrost) PortalFrostStyle.tint(palette.isDark) else 0.96f),
-        tween(320,easing = PortalEmphasized),label = "utility glass tint")
-    val centering by travel.centering.asState()
-    val keyboardTravel by travel.keyboard.asState()
-    val settingsTravel by travel.settings.asState()
-    val menuReveal by travel.menu.asState()
-    val targetCenter = Offset(geometry.center.x,geometry.center.y)
-    val menuCenter by animateOffsetAsState(targetCenter, spring(dampingRatio = 0.88f, stiffness = 230f), label = "utility viewport")
+    val surfaceBase = animateColorAsState(
+        palette.background.copy(alpha = if (hasFrost) PortalFrostStyle.tint(palette.isDark) else 0.96f),
+        tween(320, easing = PortalEmphasized),
+        label = "utility glass tint",
+    )
+    val centeringState = travel.centering.asState()
+    val keyboardTravelState = travel.keyboard.asState()
+    val settingsTravelState = travel.settings.asState()
+    val menuRevealState = travel.menu.asState()
+    val targetCenter = Offset(geometry.center.x, geometry.center.y)
+    val menuCenterState = animateOffsetAsState(targetCenter, spring(dampingRatio = 0.88f, stiffness = 230f), label = "utility viewport")
     // Read motion in placement/layer blocks. Rebuilding the controls on every
     // animation frame needlessly competes with the running desktop for UI time.
     val center = {
         val position = anchor()
         val settingsCenter = Offset((area.left + area.right) / 2, (area.top + area.bottom) / 2)
-        if (directPosition()) position else position * (1f - centering) +
-            menuCenter * (centering - keyboardTravel - settingsTravel) +
+        val centering = centeringState.value
+        val keyboardTravel = keyboardTravelState.value
+        val settingsTravel = settingsTravelState.value
+        if (directPosition()) position
+        else position * (1f - centering) +
+            menuCenterState.value * (centering - keyboardTravel - settingsTravel) +
             keyboardMotion.center() * keyboardTravel + settingsCenter * settingsTravel
     }
     val arrival = remember { Animatable(0f) }
@@ -163,8 +211,10 @@ internal fun UtilityRoundtable(
     // roundtable on its last frames, which then missed their deadline.
     val currentAnimating by rememberUpdatedState(onAnimating)
     LaunchedEffect(travel, radialTarget) {
-        snapshotFlow { travel.running || arrival.isRunning || opacity.isRunning || radial != radialTarget || draggingNow() || directNow() || surfaceResizing || keyboardMotion.isMoving }
-            .distinctUntilChanged().collect { currentAnimating(it) }
+        snapshotFlow {
+            travel.running || arrival.isRunning || opacity.isRunning || radial.value != radialTarget ||
+                draggingNow() || directNow() || surfaceResizing || keyboardMotion.isMoving
+        }.distinctUntilChanged().collect { currentAnimating(it) }
     }
     val currentSettled by rememberUpdatedState(onSettled)
     LaunchedEffect(presentationId) {
@@ -172,164 +222,269 @@ internal fun UtilityRoundtable(
             val still = !travel.running && travel.current == pageNow.value &&
                 !arrival.isRunning && arrival.value == 1f && !surfaceResizing
             travel.current.takeIf { still && !draggingNow() && !directNow() }
-        }.distinctUntilChanged().collect { settled -> if (settled != null) currentSettled(settled,presentationId) }
+        }.distinctUntilChanged().collect { settled -> if (settled != null) currentSettled(settled, presentationId) }
     }
-    Box(Modifier.fillMaxSize().recordUtilityFrost(frost).pointerInput(page) {
-        detectTapGestures {
-            if (page == UtilityPage.Menu) onOutside()
-            else if (page.isSettings) onBack()
-        }
-    }) {
-        Box(Modifier.fillMaxSize().graphicsLayer { alpha = settingsTravel.coerceIn(0f, 1f) }
-            .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.18f)))
-        actions.forEach { action ->
-            key(action.id) {
-                val index = available.indexOfFirst { it.id == action.id }
-                val target = geometry.offsets.getOrNull(index)?.let { Offset(it.x,it.y) } ?: Offset.Zero
-                val orbit by animateOffsetAsState(target,spring(dampingRatio = 0.88f,stiffness = 300f),label = "${action.id} orbit")
-                val present by animateFloatAsState(if (action.available) 1f else 0f,spring(dampingRatio = 1f,stiffness = 380f,visibilityThreshold = PortalProgressRest),label = "${action.id} availability")
-                UtilityBubble(action, palette, frost, page == UtilityPage.Menu && action.available && !geometry.compact,
-                    Modifier.offset {
-                        // A closed menu's bubbles are invisible; leaving them
-                        // parked keeps a dragged tab from laying out and
-                        // redrawing hidden surfaces every frame.
-                        val reveal = menuReveal*radial
-                        if (reveal == 0f) return@offset IntOffset.Zero
-                        val tileCenter = center() + orbit*reveal
-                        IntOffset((tileCenter.x-geometry.tileWidth/2).roundToInt(), (tileCenter.y-geometry.tileHeight/2).roundToInt())
-                    }
-                        .width(with(density) { geometry.tileWidth.toDp() }).height(with(density) { geometry.tileHeight.toDp() })
-                        .graphicsLayer {
-                            alpha = menuReveal.coerceIn(0f,1f)*arrival.value*present*radial
-                            val scale = 0.35f+0.65f*menuReveal.coerceIn(0f,1f)*present*radial
-                            scaleX = scale; scaleY = scale
-                        }
-                        .then(if (page != UtilityPage.Menu || !action.available || geometry.compact) Modifier.clearAndSetSemantics {} else Modifier)
-                        .onGloballyPositioned { if (page == UtilityPage.Menu && action.available && !geometry.compact) onActionBounds(action.id,it.unclippedRect()) },
-                    onClick = { onAction(action.id) })
+    val showRadialBubbles by remember(page, geometry.compact) {
+        derivedStateOf { !geometry.compact && (page == UtilityPage.Menu || menuRevealState.value > 0.001f) }
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .recordUtilityFrost(frost)
+            .pointerInput(page) {
+                detectTapGestures {
+                    if (page == UtilityPage.Menu) onOutside()
+                    else if (page.isSettings) onBack()
+                }
+            },
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = settingsTravelState.value.coerceIn(0f, 1f) }
+                .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.18f)),
+        )
+        // Mount radial bubbles only while Menu is open or transitioning — zero hidden nodes on idle desktop.
+        if (showRadialBubbles) {
+            actions.forEach { action ->
+                key(action.id) {
+                    val index = available.indexOfFirst { it.id == action.id }
+                    val target = geometry.offsets.getOrNull(index)?.let { Offset(it.x, it.y) } ?: Offset.Zero
+                    val orbit = animateOffsetAsState(target, spring(dampingRatio = 0.88f, stiffness = 300f), label = "${action.id} orbit")
+                    val present = animateFloatAsState(
+                        if (action.available) 1f else 0f,
+                        spring(dampingRatio = 1f, stiffness = 380f, visibilityThreshold = PortalProgressRest),
+                        label = "${action.id} availability",
+                    )
+                    UtilityBubble(
+                        action = action,
+                        palette = palette,
+                        frost = frost,
+                        surfaceBase = surfaceBase,
+                        enabled = page == UtilityPage.Menu && action.available && !geometry.compact,
+                        modifier = Modifier
+                            .offset {
+                                val reveal = menuRevealState.value * radial.value
+                                if (reveal == 0f) return@offset IntOffset.Zero
+                                val tileCenter = center() + orbit.value * reveal
+                                IntOffset(
+                                    (tileCenter.x - geometry.tileWidth / 2).roundToInt(),
+                                    (tileCenter.y - geometry.tileHeight / 2).roundToInt(),
+                                )
+                            }
+                            .width(with(density) { geometry.tileWidth.toDp() })
+                            .height(with(density) { geometry.tileHeight.toDp() })
+                            .graphicsLayer {
+                                val m = menuRevealState.value.coerceIn(0f, 1f) * present.value * radial.value
+                                alpha = m * arrival.value
+                                val scale = 0.35f + 0.65f * m
+                                scaleX = scale; scaleY = scale
+                            }
+                            .then(if (page != UtilityPage.Menu || !action.available || geometry.compact) Modifier.clearAndSetSemantics {} else Modifier)
+                            .onGloballyPositioned {
+                                if (page == UtilityPage.Menu && action.available && !geometry.compact) {
+                                    onActionBounds(action.id, it.unclippedRect())
+                                }
+                            },
+                        onClick = { onAction(action.id) },
+                    )
+                }
             }
         }
         // Standing in for a touchpad button, the docked capsule takes its round
         // shape, shadow and flat fill, so the hand-over shows no change.
         val face = padFace?.takeIf { dockHidden }
-        val corner = animateDpAsState(when (page) {
-            UtilityPage.Dock -> face?.let { it.size / 2 } ?: (24+8*(density.fontScale-1f).coerceAtLeast(0f)).dp
-            UtilityPage.Menu -> if (geometry.compact) 26.dp else (32+6*(density.fontScale-1f).coerceAtLeast(0f)).dp
-            UtilityPage.Keyboard -> if (keyboardMinimized) 28.dp else 18.dp
-            UtilityPage.Gaming, UtilityPage.Settings -> 24.dp
-        },
-            tween(420, easing = PortalEmphasized), label = "utility surface corner")
-        val elevation = animateDpAsState(if (page != UtilityPage.Dock) 12.dp else if (face != null) PadButtonElevation else 3.dp,
-            tween(420, easing = PortalEmphasized), label = "utility lift")
-        val floor = animateColorAsState(if (page == UtilityPage.Dock && face != null) palette.surfaceTop else palette.surfaceBottom,
-            tween(420, easing = PortalEmphasized), label = "utility surface floor")
+        val corner = animateDpAsState(
+            when (page) {
+                UtilityPage.Dock -> face?.let { it.size / 2 } ?: (24 + 8 * (density.fontScale - 1f).coerceAtLeast(0f)).dp
+                UtilityPage.Menu -> if (geometry.compact) 26.dp else (32 + 6 * (density.fontScale - 1f).coerceAtLeast(0f)).dp
+                UtilityPage.Keyboard -> if (keyboardMinimized) 28.dp else 18.dp
+                UtilityPage.Gaming, UtilityPage.Settings -> 24.dp
+            },
+            tween(420, easing = PortalEmphasized),
+            label = "utility surface corner",
+        )
+        val elevation = animateDpAsState(
+            if (page != UtilityPage.Dock) 12.dp else if (face != null) PadButtonElevation else 3.dp,
+            tween(420, easing = PortalEmphasized),
+            label = "utility lift",
+        )
+        val floor = animateColorAsState(
+            if (page == UtilityPage.Dock && face != null) palette.surfaceTop else palette.surfaceBottom,
+            tween(420, easing = PortalEmphasized),
+            label = "utility surface floor",
+        )
         val tabHidden = page == UtilityPage.Dock && dockHidden
-        val presence = animateFloatAsState(if (tabHidden) 0f else 1f,
-            if (tabHidden) tween(200, delayMillis = 140, easing = PortalEmphasizedAccelerate) else tween(120, easing = PortalEmphasizedDecelerate),
-            label = "utility tab presence")
+        val presence = animateFloatAsState(
+            if (tabHidden) 0f else 1f,
+            if (tabHidden) tween(200, delayMillis = 140, easing = PortalEmphasizedAccelerate)
+            else tween(120, easing = PortalEmphasizedDecelerate),
+            label = "utility tab presence",
+        )
         val shape = remember {
             object : Shape {
                 override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline =
-                    RoundedCornerShape(corner.value).createOutline(size,layoutDirection,density)
+                    RoundedCornerShape(corner.value).createOutline(size, layoutDirection, density)
             }
         }
-        Layout(content = {
-            UtilitySurfaceContent(page to (page == UtilityPage.Menu && geometry.compact || page == UtilityPage.Keyboard && keyboardMinimized),
-                // A new page is asked for a frame before its travel starts running.
-                // Preparing the keys in that gap blocks the first menu animation.
-                prepareKeyboard = { pageNow.value == UtilityPage.Menu && travel.current == UtilityPage.Menu &&
-                    !travel.running && !surfaceResizing },
-                onResizing = { surfaceResizing = it },
-                // Read inside the surface, so the roundtable never recomposes for it.
-                settled = { !travel.running && travel.current == pageNow.value && !keyboardMotion.isMoving },
-                onTargetSize = { shown, size -> if (shown == UtilityPage.Keyboard) keyboardMotion.resize(size, keyboardMinimized) },
-                modifier = Modifier.graphicsLayer {
-                    // Read in draw, as the touchpad reads it, so the button and
-                    // the capsule standing in for it swap in the same frame.
-                    alpha = arrival.value * opacity.value * (if (standingIn()) 1f else presence.value)
-                    scaleX = lift.value; scaleY = lift.value
-                    shadowElevation = elevation.value.toPx()
-                    this.shape = RoundedCornerShape(corner.value); clip = true
-                    ambientShadowColor = palette.pillShadow; spotShadowColor = palette.pillShadow
-                }.utilityFrost(frost).background(surfaceBase)
-                    .drawBehind { drawRect(Brush.verticalGradient(listOf(palette.surfaceTop,floor.value))) }
-                    .border(1.dp,palette.surfaceBorder,shape)
-                    .onGloballyPositioned {
-                        val bounds = it.unclippedRect()
-                        if (page == UtilityPage.Keyboard) { keyboardCaptureBounds.set(bounds); onKeyboardBounds(bounds) }
-                        if (page == UtilityPage.Dock) dockCaptureBounds.set(bounds)
-                        if (page == UtilityPage.Dock || page == UtilityPage.Menu && !geometry.compact) onHubBounds(bounds)
+        val tabShift = remember { Animatable(0f) }
+        val dockWidth = (72 + 36 * (density.fontScale - 1f).coerceAtLeast(0f)).dp
+        val hiddenEdgePx = with(density) { (dockWidth / 2 - 20.dp).toPx() }
+        LaunchedEffect(page, dockRight, hiddenEdgePx) {
+            snapshotFlow { draggingNow() }.collectLatest { held ->
+                val targetShift = if (page != UtilityPage.Dock || held) 0f else if (dockRight) -hiddenEdgePx / 2f else hiddenEdgePx / 2f
+                tabShift.animateTo(targetShift, spring(dampingRatio = 0.9f, stiffness = 420f))
+            }
+        }
+
+        Layout(
+            content = {
+                UtilitySurfaceContent(
+                    page to (page == UtilityPage.Menu && geometry.compact || page == UtilityPage.Keyboard && keyboardMinimized),
+                    // A new page is asked for a frame before its travel starts running.
+                    // Preparing the keys in that gap blocks the first menu animation.
+                    prepareKeyboard = {
+                        pageNow.value == UtilityPage.Menu && travel.current == UtilityPage.Menu &&
+                            !travel.running && !surfaceResizing
                     },
-            ) { (shown, compact) ->
-                when {
-                    shown == UtilityPage.Keyboard && compact -> UtilityKeyboardChip(palette,
-                        keyboardMotion.grip(page == UtilityPage.Keyboard && LocalUtilityContentActive.current, chip = true)) { onKeyboardMinimized(false) }
-                    shown == UtilityPage.Keyboard -> UtilityKeyboard(palette,
-                        with(density) { surfaceMaxWidth.toDp() },
-                        with(density) { (area.height-24*density.density).coerceAtLeast(120*density.density).toDp() }, onClose,
-                        onMinimize = { onKeyboardMinimized(true) },
-                        grip = keyboardMotion.grip(page == UtilityPage.Keyboard && LocalUtilityContentActive.current))
-                    shown == UtilityPage.Gaming -> app.polarbear.gaming.GameSettingsContent(palette,
-                        with(density) { (area.width-24*density.density).coerceAtLeast(1f).toDp() },
-                        with(density) { (area.height-24*density.density).coerceAtLeast(1f).toDp() },
-                        onBack = onBack, onEditController = onEditController)
-                    shown == UtilityPage.Settings -> PortalSettingsContent(host, palette,
-                        with(density) { (area.width-24*density.density).coerceAtLeast(1f).toDp() },
-                        with(density) { (area.height-24*density.density).coerceAtLeast(1f).toDp() },
-                        settingsOpen = page == UtilityPage.Settings, onBack = onBack, onDisplayMove = onClose)
-                    shown == UtilityPage.Menu && compact -> CompactRoundtable(actions,palette,frost,
-                        with(density) { (area.width-24*density.density).coerceAtLeast(120*density.density).toDp() },
-                        with(density) { (area.height-24*density.density).coerceAtLeast(120*density.density).toDp() },
-                        onHub,onAction,onHubBounds,onActionBounds)
-                    else -> {
-                        val docked = shown == UtilityPage.Dock
-                        val pressed by interaction.collectIsPressedAsState()
-                        val press by animateFloatAsState(if (pressed) 0.94f else 1f, spring(dampingRatio = 0.85f, stiffness = 650f), label = "utility hub press")
-                        val dockWidth = (72+36*(density.fontScale-1f).coerceAtLeast(0f)).dp
-                        val dockHeight = (48+16*(density.fontScale-1f).coerceAtLeast(0f)).dp
-                        val hub = (64+12*(density.fontScale-1f).coerceAtLeast(0f)).dp
-                        val hiddenEdge = dockWidth/2-20.dp
-                        val labelInset by animateDpAsState(
-                            if (!docked || dragging()) 0.dp else if (dockRight) -hiddenEdge/2 else hiddenEdge/2,
-                            spring(dampingRatio = 0.9f,stiffness = 420f),label = "tab label docking")
-                        if (docked && face != null) PadButtonFace(face.glyph, face.label, palette.textPrimary, Modifier.size(face.size))
-                        else Box(Modifier.size(width = if (docked) dockWidth else hub, height = if (docked) dockHeight else hub)
-                            .graphicsLayer { scaleX = press; scaleY = press }
-                            .hoverable(interaction)
-                            .clickable(interactionSource = interaction, indication = null,
-                                enabled = page == shown && LocalUtilityContentActive.current && !(docked && dockHidden), role = Role.Button,
-                                onClickLabel = if (docked) "Open Portal menu" else "Close Portal menu", onClick = onHub)
-                            .semantics {
-                                contentDescription = if (docked) "Open Portal menu" else "Close Portal menu"
-                                if (docked) stateDescription = when (suggestion) {
-                                    UtilitySuggestion.Keyboard -> "Keyboard suggested"
-                                    UtilitySuggestion.Gaming -> "Game options suggested"
-                                    UtilitySuggestion.Files -> "Files suggested"
-                                    UtilitySuggestion.Veil -> "No suggestion"
+                    onResizing = { surfaceResizing = it },
+                    // Read inside the surface, so the roundtable never recomposes for it.
+                    settled = { !travel.running && travel.current == pageNow.value && !keyboardMotion.isMoving },
+                    onTargetSize = { shown, size -> if (shown == UtilityPage.Keyboard) keyboardMotion.resize(size, keyboardMinimized) },
+                    modifier = Modifier
+                        .graphicsLayer {
+                            // Read in draw, as the touchpad reads it, so the button and
+                            // the capsule standing in for it swap in the same frame.
+                            alpha = arrival.value * opacity.value * (if (standingIn()) 1f else presence.value)
+                            scaleX = lift.value; scaleY = lift.value
+                            shadowElevation = elevation.value.toPx()
+                            this.shape = shape; clip = true
+                            ambientShadowColor = palette.pillShadow; spotShadowColor = palette.pillShadow
+                        }
+                        .utilityFrost(frost)
+                        .drawBehind {
+                            drawRect(surfaceBase.value)
+                            drawRect(Brush.verticalGradient(listOf(palette.surfaceTop, floor.value)))
+                        }
+                        .border(1.dp, palette.surfaceBorder, shape)
+                        .onGloballyPositioned {
+                            val bounds = it.unclippedRect()
+                            if (page == UtilityPage.Keyboard) { keyboardCaptureBounds.set(bounds); onKeyboardBounds(bounds) }
+                            if (page == UtilityPage.Dock) dockCaptureBounds.set(bounds)
+                            if (page == UtilityPage.Dock || page == UtilityPage.Menu && !geometry.compact) onHubBounds(bounds)
+                        },
+                ) { (shown, compact) ->
+                    when {
+                        shown == UtilityPage.Keyboard && compact -> UtilityKeyboardChip(
+                            palette,
+                            keyboardMotion.grip(page == UtilityPage.Keyboard && LocalUtilityContentActive.current, chip = true),
+                        ) { onKeyboardMinimized(false) }
+                        shown == UtilityPage.Keyboard -> UtilityKeyboard(
+                            palette,
+                            with(density) { surfaceMaxWidth.toDp() },
+                            with(density) { (area.height - 24 * density.density).coerceAtLeast(120 * density.density).toDp() },
+                            onClose,
+                            onMinimize = { onKeyboardMinimized(true) },
+                            grip = keyboardMotion.grip(page == UtilityPage.Keyboard && LocalUtilityContentActive.current),
+                        )
+                        shown == UtilityPage.Gaming -> app.polarbear.gaming.GameSettingsContent(
+                            palette,
+                            with(density) { (area.width - 24 * density.density).coerceAtLeast(1f).toDp() },
+                            with(density) { (area.height - 24 * density.density).coerceAtLeast(1f).toDp() },
+                            onBack = onBack,
+                            onEditController = onEditController,
+                        )
+                        shown == UtilityPage.Settings -> PortalSettingsContent(
+                            host,
+                            palette,
+                            with(density) { (area.width - 24 * density.density).coerceAtLeast(1f).toDp() },
+                            with(density) { (area.height - 24 * density.density).coerceAtLeast(1f).toDp() },
+                            settingsOpen = page == UtilityPage.Settings,
+                            onBack = onBack,
+                            onDisplayMove = onClose,
+                        )
+                        shown == UtilityPage.Menu && compact -> CompactRoundtable(
+                            actions,
+                            palette,
+                            frost,
+                            surfaceBase,
+                            with(density) { (area.width - 24 * density.density).coerceAtLeast(120 * density.density).toDp() },
+                            with(density) { (area.height - 24 * density.density).coerceAtLeast(120 * density.density).toDp() },
+                            onHub,
+                            onAction,
+                            onHubBounds,
+                            onActionBounds,
+                        )
+                        else -> {
+                            val docked = shown == UtilityPage.Dock
+                            val pressed by interaction.collectIsPressedAsState()
+                            val press = animateFloatAsState(
+                                if (pressed) 0.94f else 1f,
+                                spring(dampingRatio = 0.85f, stiffness = 650f),
+                                label = "utility hub press",
+                            )
+                            val dockHeight = (48 + 16 * (density.fontScale - 1f).coerceAtLeast(0f)).dp
+                            val hub = (64 + 12 * (density.fontScale - 1f).coerceAtLeast(0f)).dp
+                            if (docked && face != null) {
+                                PadButtonFace(face.glyph, face.label, palette.textPrimary, Modifier.size(face.size))
+                            } else {
+                                Box(
+                                    Modifier
+                                        .size(width = if (docked) dockWidth else hub, height = if (docked) dockHeight else hub)
+                                        .graphicsLayer { scaleX = press.value; scaleY = press.value }
+                                        .hoverable(interaction)
+                                        .clickable(
+                                            interactionSource = interaction,
+                                            indication = null,
+                                            enabled = page == shown && LocalUtilityContentActive.current && !(docked && dockHidden),
+                                            role = Role.Button,
+                                            onClickLabel = if (docked) "Open Portal menu" else "Close Portal menu",
+                                            onClick = onHub,
+                                        )
+                                        .semantics {
+                                            contentDescription = if (docked) "Open Portal menu" else "Close Portal menu"
+                                            if (docked) stateDescription = when (suggestion) {
+                                                UtilitySuggestion.Keyboard -> "Keyboard suggested"
+                                                UtilitySuggestion.Gaming -> "Game options suggested"
+                                                UtilitySuggestion.Files -> "Files suggested"
+                                                UtilitySuggestion.Veil -> "No suggestion"
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (docked) AnimatedContent(
+                                        suggestedGlyph,
+                                        modifier = Modifier.graphicsLayer { translationX = tabShift.value },
+                                        transitionSpec = {
+                                            (fadeIn(tween(260, delayMillis = 60, easing = PortalEmphasizedDecelerate)) +
+                                                scaleIn(tween(320, easing = PortalEmphasized), initialScale = 0.92f))
+                                                .togetherWith(fadeOut(tween(140, easing = PortalEmphasizedAccelerate)))
+                                        },
+                                        label = "suggested utility",
+                                    ) { glyph ->
+                                        PortalIcon(glyph, palette.textPrimary, size = 20.dp)
+                                    } else {
+                                        PortalIcon(PortalGlyph.Close, palette.textPrimary, size = 20.dp)
+                                    }
                                 }
-                            },
-                            contentAlignment = Alignment.Center) {
-                            if (docked) AnimatedContent(suggestedGlyph,
-                                modifier = Modifier.graphicsLayer { translationX = labelInset.toPx() },
-                                transitionSpec = {
-                                    (fadeIn(tween(260,delayMillis = 60,easing = PortalEmphasizedDecelerate)) +
-                                        scaleIn(tween(320,easing = PortalEmphasized),initialScale = 0.92f))
-                                        .togetherWith(fadeOut(tween(140,easing = PortalEmphasizedAccelerate)))
-                                },label = "suggested utility") { glyph ->
-                                PortalIcon(glyph,palette.textPrimary,size = 20.dp)
                             }
-                            else PortalIcon(PortalGlyph.Close,palette.textPrimary,size = 20.dp)
                         }
                     }
                 }
-            }
-        }, modifier = Modifier.fillMaxSize()) { children, constraints ->
-            val child = children.single().measure(Constraints(maxWidth = surfaceMaxWidth,
-                maxHeight = (area.height-24*density.density).toInt().coerceAtLeast(1)))
-            layout(constraints.maxWidth,constraints.maxHeight) {
-                val arrivalShift = (1f-arrival.value)*18*density.density*(if (dockRight) 1 else -1)
+            },
+            modifier = Modifier.fillMaxSize(),
+        ) { children, constraints ->
+            val child = children.single().measure(
+                Constraints(
+                    maxWidth = surfaceMaxWidth,
+                    maxHeight = (area.height - 24 * density.density).toInt().coerceAtLeast(1),
+                ),
+            )
+            layout(constraints.maxWidth, constraints.maxHeight) {
+                val arrivalShift = (1f - arrival.value) * 18 * density.density * (if (dockRight) 1 else -1)
                 val position = center()
-                child.place((position.x-child.width/2+arrivalShift).roundToInt(),(position.y-child.height/2).roundToInt())
+                child.place((position.x - child.width / 2 + arrivalShift).roundToInt(), (position.y - child.height / 2).roundToInt())
             }
         }
     }
@@ -376,40 +531,97 @@ private class UtilityTravel(page: UtilityPage) {
 
 private fun androidx.compose.ui.layout.LayoutCoordinates.unclippedRect(): android.graphics.RectF {
     val a = localToRoot(Offset.Zero)
-    val b = localToRoot(Offset(size.width.toFloat(),size.height.toFloat()))
-    return android.graphics.RectF(minOf(a.x,b.x),minOf(a.y,b.y),maxOf(a.x,b.x),maxOf(a.y,b.y))
+    val b = localToRoot(Offset(size.width.toFloat(), size.height.toFloat()))
+    return android.graphics.RectF(minOf(a.x, b.x), minOf(a.y, b.y), maxOf(a.x, b.x), maxOf(a.y, b.y))
 }
 
 @Composable
-private fun UtilityBubble(action: UtilityAction,palette: PortalPalette,frost: UtilityFrost,enabled: Boolean,modifier: Modifier = Modifier,onClick: () -> Unit) {
+private fun UtilityBubble(
+    action: UtilityAction,
+    palette: PortalPalette,
+    frost: UtilityFrost,
+    surfaceBase: State<androidx.compose.ui.graphics.Color>,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    nestedInCard: Boolean = false,
+    onClick: () -> Unit,
+) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) 0.91f else 1f,spring(dampingRatio = 0.82f,stiffness = 650f),label = "bubble press")
-    val fill by animateColorAsState(if (pressed) palette.selectionHighlight else palette.surfaceTop,tween(180, easing = PortalEmphasized), label = "bubble fill")
-    val hasFrost by remember(frost) { derivedStateOf { frost.current != null } }
-    val base by animateColorAsState(palette.background.copy(alpha = if (hasFrost) PortalFrostStyle.tint(palette.isDark) else 0.96f),
-        tween(320,easing = PortalEmphasized),label = "bubble glass tint")
-    BoxWithConstraints(modifier.graphicsLayer { scaleX = scale; scaleY = scale }
-        .semantics(mergeDescendants = true) { contentDescription = action.title + if (action.detail.isNotEmpty()) ", ${action.detail}" else "" },
-        contentAlignment = Alignment.Center) {
-        val diameter = minOf(maxWidth,(88+48*(LocalDensity.current.fontScale-1f).coerceAtLeast(0f)).dp)
-        Column(Modifier.size(diameter).shadow(6.dp,CircleShape,ambientColor = palette.pillShadow,spotColor = palette.pillShadow)
-            .clip(CircleShape).utilityFrost(frost).background(base).background(fill)
-            .border(1.dp,palette.surfaceBorder,CircleShape)
-            .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(8.dp),horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp,Alignment.CenterVertically)) {
-            PortalIcon(action.glyph,palette.textPrimary,size = 20.dp)
-            AnimatedContent(action.title,
-                transitionSpec = { fadeIn(tween(240,delayMillis = 70)).togetherWith(fadeOut(tween(120))) },label = "bubble label") { label ->
-                Text(label,color = palette.textPrimary,fontSize = 11.sp,fontWeight = FontWeight.Medium,
-                    textAlign = TextAlign.Center,lineHeight = 14.sp,maxLines = 2)
+    val scale = animateFloatAsState(if (pressed) 0.91f else 1f, spring(dampingRatio = 0.82f, stiffness = 650f), label = "bubble press")
+    val fill = animateColorAsState(
+        if (pressed) palette.pressedFill else palette.surfaceTop,
+        tween(180, easing = PortalEmphasized),
+        label = "bubble fill",
+    )
+    BoxWithConstraints(
+        modifier
+            .graphicsLayer { scaleX = scale.value; scaleY = scale.value }
+            .semantics(mergeDescendants = true) {
+                contentDescription = action.title + if (action.detail.isNotEmpty()) ", ${action.detail}" else ""
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        val diameter = minOf(maxWidth, (88 + 48 * (LocalDensity.current.fontScale - 1f).coerceAtLeast(0f)).dp)
+        val surfaceModifier = if (nestedInCard) {
+            Modifier
+                .size(diameter)
+                .clip(CircleShape)
+                .drawBehind { drawRect(fill.value) }
+                .border(1.dp, palette.surfaceBorder, CircleShape)
+        } else {
+            Modifier
+                .size(diameter)
+                .shadow(6.dp, CircleShape, ambientColor = palette.pillShadow, spotColor = palette.pillShadow)
+                .clip(CircleShape)
+                .utilityFrost(frost)
+                .drawBehind {
+                    drawRect(surfaceBase.value)
+                    drawRect(fill.value)
+                }
+                .border(1.dp, palette.surfaceBorder, CircleShape)
+        }
+        Column(
+            surfaceModifier
+                .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+                .padding(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+        ) {
+            PortalIcon(action.glyph, palette.textPrimary, size = 20.dp)
+            AnimatedContent(
+                action.title,
+                transitionSpec = { fadeIn(tween(240, delayMillis = 70)).togetherWith(fadeOut(tween(120))) },
+                label = "bubble label",
+            ) { label ->
+                Text(
+                    label,
+                    color = palette.textPrimary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center,
+                    lineHeight = 14.sp,
+                    maxLines = 2,
+                )
             }
-            AnimatedVisibility(action.detail.isNotEmpty(),
-                enter = expandVertically(spring(dampingRatio = 1f,stiffness = 380f)) + fadeIn(tween(220)),
-                exit = shrinkVertically(spring(dampingRatio = 1f,stiffness = 380f)) + fadeOut(tween(120))) {
-                AnimatedContent(action.detail,transitionSpec = { fadeIn(tween(220)).togetherWith(fadeOut(tween(120))) },label = "bubble detail") { detail ->
-                    Text(detail,color = palette.textMuted,fontSize = 9.sp,textAlign = TextAlign.Center,lineHeight = 12.sp,maxLines = 2)
+            AnimatedVisibility(
+                action.detail.isNotEmpty(),
+                enter = expandVertically(spring(dampingRatio = 1f, stiffness = 380f)) + fadeIn(tween(220)),
+                exit = shrinkVertically(spring(dampingRatio = 1f, stiffness = 380f)) + fadeOut(tween(120)),
+            ) {
+                AnimatedContent(
+                    action.detail,
+                    transitionSpec = { fadeIn(tween(220)).togetherWith(fadeOut(tween(120))) },
+                    label = "bubble detail",
+                ) { detail ->
+                    Text(
+                        detail,
+                        color = palette.textMuted,
+                        fontSize = 9.sp,
+                        textAlign = TextAlign.Center,
+                        lineHeight = 12.sp,
+                        maxLines = 2,
+                    )
                 }
             }
         }
@@ -417,30 +629,70 @@ private fun UtilityBubble(action: UtilityAction,palette: PortalPalette,frost: Ut
 }
 
 @Composable
-private fun CompactRoundtable(actions: List<UtilityAction>,palette: PortalPalette,frost: UtilityFrost,width: Dp,height: Dp,
-    onClose: () -> Unit,onAction: (String)->Unit,onHubBounds: (android.graphics.RectF)->Unit,onBounds: (String,android.graphics.RectF)->Unit) {
-    val tile = (88+48*(LocalDensity.current.fontScale-1f).coerceAtLeast(0f)).dp
-    val columns = if (width < tile*2+48.dp) 1 else 2
-    Column(Modifier.widthIn(max = 360.dp).width(width).heightIn(max = height).verticalScroll(rememberScrollState(),enabled = LocalUtilityContentActive.current).padding(16.dp)) {
+private fun CompactRoundtable(
+    actions: List<UtilityAction>,
+    palette: PortalPalette,
+    frost: UtilityFrost,
+    surfaceBase: State<androidx.compose.ui.graphics.Color>,
+    width: Dp,
+    height: Dp,
+    onClose: () -> Unit,
+    onAction: (String) -> Unit,
+    onHubBounds: (android.graphics.RectF) -> Unit,
+    onBounds: (String, android.graphics.RectF) -> Unit,
+) {
+    val tile = (88 + 48 * (LocalDensity.current.fontScale - 1f).coerceAtLeast(0f)).dp
+    val effectiveWidth = minOf(width, 360.dp)
+    val columns = if (effectiveWidth < tile * 2 + 48.dp) 1 else 2
+    val scroll = rememberScrollState()
+    Column(
+        Modifier
+            .width(effectiveWidth)
+            .heightIn(max = height)
+            .padding(16.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Portal controls",Modifier.weight(1f),color = palette.textPrimary,fontSize = 15.sp,fontWeight = FontWeight.SemiBold)
+            Text("Portal controls", Modifier.weight(1f), color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             Box(Modifier.onGloballyPositioned { onHubBounds(it.unclippedRect()) }) {
-                PanelButton("Close",false,palette,enabled = LocalUtilityContentActive.current,onClick = onClose)
+                QuietButton("Done", palette, onClick = onClose)
             }
         }
-        AnimatedContent(actions.filter { it.available }.map { it.id },
-            transitionSpec = { fadeIn(tween(300,delayMillis = 100,easing = PortalEmphasizedDecelerate))
-                .togetherWith(fadeOut(tween(140,easing = PortalEmphasizedAccelerate)))
-                .using(SizeTransform(clip = true) { _, _ -> spring(dampingRatio = 1f,stiffness = 380f) }) },
-            label = "compact controls") { ids ->
-            Column(Modifier.padding(top = 8.dp),verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ids.chunked(columns).forEach { row -> Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceEvenly) {
-                    row.forEach { id ->
-                        val action = actions.first { it.id == id }
-                        UtilityBubble(action,palette,frost,action.available && LocalUtilityContentActive.current,Modifier.weight(1f).heightIn(min = tile+12.dp)
-                            .onGloballyPositioned { if (action.available) onBounds(id,it.unclippedRect()) }) { onAction(id) }
+        Column(
+            Modifier
+                .weight(1f, fill = false)
+                .veilScrollRegion(scroll)
+                .verticalScroll(scroll, enabled = LocalUtilityContentActive.current),
+        ) {
+            AnimatedContent(
+                actions.filter { it.available }.map { it.id },
+                transitionSpec = {
+                    fadeIn(tween(300, delayMillis = 100, easing = PortalEmphasizedDecelerate))
+                        .togetherWith(fadeOut(tween(140, easing = PortalEmphasizedAccelerate)))
+                        .using(SizeTransform(clip = true) { _, _ -> spring(dampingRatio = 1f, stiffness = 380f) })
+                },
+                label = "compact controls",
+            ) { ids ->
+                Column(Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ids.chunked(columns).forEach { row ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            row.forEach { id ->
+                                val action = actions.first { it.id == id }
+                                UtilityBubble(
+                                    action = action,
+                                    palette = palette,
+                                    frost = frost,
+                                    surfaceBase = surfaceBase,
+                                    enabled = action.available && LocalUtilityContentActive.current,
+                                    nestedInCard = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = tile + 12.dp)
+                                        .onGloballyPositioned { if (action.available) onBounds(id, it.unclippedRect()) },
+                                ) { onAction(id) }
+                            }
+                        }
                     }
-                } }
+                }
             }
         }
     }

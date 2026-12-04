@@ -28,11 +28,30 @@ fun Modifier.portalBloom(
     broadBlur: Dp = 28.dp,
     tightAlpha: Float = 0.5f,
     broadAlpha: Float = 0.14f,
+): Modifier = portalBloom(
+    glow = glow,
+    cornerRadius = cornerRadius,
+    intensity = { intensity },
+    tightBlur = tightBlur,
+    broadBlur = broadBlur,
+    tightAlpha = tightAlpha,
+    broadAlpha = broadAlpha,
+)
+
+@Composable
+fun Modifier.portalBloom(
+    glow: Color,
+    cornerRadius: Dp,
+    intensity: () -> Float,
+    tightBlur: Dp = 12.dp,
+    broadBlur: Dp = 28.dp,
+    tightAlpha: Float = 0.5f,
+    broadAlpha: Float = 0.14f,
 ): Modifier {
     val density = LocalDensity.current
-    val tightPx = with(density) { tightBlur.toPx() }
-    val broadPx = with(density) { broadBlur.toPx() }
-    val cornerPx = with(density) { cornerRadius.toPx() }
+    val tightPx = with(density) { tightBlur.toPx() }.coerceAtLeast(0.5f)
+    val broadPx = with(density) { broadBlur.toPx() }.coerceAtLeast(0.5f)
+    val cornerPx = with(density) { cornerRadius.toPx() }.coerceAtLeast(0f)
     // Framework paints are remembered: radius/geometry are fixed, only the
     // per-frame alpha changes inside drawBehind.
     val tightPaint = remember(glow, tightPx) {
@@ -56,13 +75,15 @@ fun Modifier.portalBloom(
         }
     }
     return this.drawBehind {
+        val currentIntensity = intensity().coerceIn(0f, 1f)
         val w = size.width
         val h = size.height
+        if (currentIntensity <= 0.001f || w <= 0f || h <= 0f) return@drawBehind
         val r = cornerPx.coerceAtMost(min(w, h) / 2f)
         drawIntoCanvas { canvas ->
-            broadPaint.alpha = broadAlpha * intensity
+            broadPaint.alpha = broadAlpha * currentIntensity
             canvas.drawRoundRect(0f, 0f, w, h, r, r, broadPaint)
-            tightPaint.alpha = tightAlpha * intensity
+            tightPaint.alpha = tightAlpha * currentIntensity
             canvas.drawRoundRect(0f, 0f, w, h, r, r, tightPaint)
         }
     }

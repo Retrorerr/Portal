@@ -96,6 +96,8 @@ object TouchControls {
     private var sharedHaptics: PadHaptics? = null
     private var padPlugged = false
     private var scanning = false
+    private var resumed = false
+    private var deviceListenerRegistered = false
     private var layoutKey: String? = "\u0000"
     private val axes = FloatArray(10)
     private var presentingOwner: Any? = null
@@ -127,38 +129,63 @@ object TouchControls {
     @JvmStatic fun rumbleEnabled(): Boolean = rumble.value
 
     fun attach(host: PortalActivity) {
+        val reattaching = activity === host
         activity = host
-        val prefs = prefs(host)
-        controllerOn.value = prefs.getBoolean(PREF_ON, false)
-        showWithPad.value = prefs.getBoolean(PREF_WITH_PAD, false)
-        haptics.value = prefs.getBoolean(PREF_HAPTICS, true)
-        rumble.value = prefs.getBoolean(PREF_RUMBLE, true)
-        analog.value = prefs.getBoolean(PREF_ANALOG, false)
-        screenScale.value = prefs.getFloat(PREF_SCREEN_SCALE, 1f).coerceIn(PadLayout.MIN_USER_SCALE, PadLayout.MAX_USER_SCALE)
-        padHaptics(host).enabled = haptics.value
-        try {
-            host.getSystemService(InputManager::class.java)?.registerInputDeviceListener(deviceListener, main)
-        } catch (e: Exception) {
-            Log.w(TAG, "input device listener unavailable", e)
+        resumed = true
+        if (!reattaching) {
+            val prefs = prefs(host)
+            controllerOn.value = prefs.getBoolean(PREF_ON, false)
+            showWithPad.value = prefs.getBoolean(PREF_WITH_PAD, false)
+            haptics.value = prefs.getBoolean(PREF_HAPTICS, true)
+            rumble.value = prefs.getBoolean(PREF_RUMBLE, true)
+            analog.value = prefs.getBoolean(PREF_ANALOG, false)
+            screenScale.value = prefs.getFloat(PREF_SCREEN_SCALE, 1f).coerceIn(PadLayout.MIN_USER_SCALE, PadLayout.MAX_USER_SCALE)
+            padHaptics(host).enabled = haptics.value
+        }
+        if (!deviceListenerRegistered) {
+            try {
+                host.getSystemService(InputManager::class.java)?.registerInputDeviceListener(deviceListener, main)
+                deviceListenerRegistered = true
+            } catch (e: Exception) {
+                Log.w(TAG, "input device listener unavailable", e)
+            }
         }
         physicalPad.value = physicalPadConnected(host)
-        reloadLayout(force = true)
+        reloadLayout(force = !reattaching)
         refresh(host)
+        schedulePoll()
+    }
+
+    /** Transient pause (dialog, app switch): release touches & pause polling without tearing down views. */
+    fun pause() {
+        resumed = false
         main.removeCallbacks(poll)
-        main.post(poll)
+        cancelInput()
+        if (deviceListenerRegistered) {
+            activity?.let { host ->
+                try {
+                    host.getSystemService(InputManager::class.java)?.unregisterInputDeviceListener(deviceListener)
+                } catch (_: Exception) {
+                }
+            }
+            deviceListenerRegistered = false
+        }
     }
 
     fun detach() {
-        main.removeCallbacks(poll)
-        activity?.let { host ->
-            try {
-                host.getSystemService(InputManager::class.java)?.unregisterInputDeviceListener(deviceListener)
-            } catch (_: Exception) {
-            }
-        }
+        pause()
         if (editingState.value) stopEditing()
         removeAll()
+        root?.removeOnLayoutChangeListener(rootLayoutListener)
+        root = null
         activity = null
+    }
+
+    private fun schedulePoll() {
+        main.removeCallbacks(poll)
+        if (resumed && activity != null && !ComposeOverlay.isShowing()) {
+            main.post(poll)
+        }
     }
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -166,18 +193,17 @@ object TouchControls {
     private val poll = object : Runnable {
         override fun run() {
             val host = activity ?: return
-            if (!scanning && !ComposeOverlay.isShowing()) {
+            if (!resumed || ComposeOverlay.isShowing()) return
+            if (!scanning) {
                 scanning = true
                 scanner.execute {
                     val scan = scanProcesses()
                     main.post {
                         scanning = false
-                        applyScan(scan)
-                        activity?.let { refresh(it) }
+                        val changed = applyScan(scan)
+                        if (changed) activity?.let { refresh(it) }
                     }
                 }
-            } else if (ComposeOverlay.isShowing()) {
-                refresh(host)
             }
             main.postDelayed(this, POLL_MS)
         }
@@ -185,13 +211,19 @@ object TouchControls {
 
     private class Scan(val steam: Boolean, val game: Boolean, val appId: String?, val name: String?)
 
-    private fun applyScan(scan: Scan) {
+    private fun applyScan(scan: Scan): Boolean {
+        val changed = scan.game != gameRunning.value ||
+            scan.steam != steamRunning.value ||
+            scan.appId != appId.value ||
+            scan.name != gameName.value
         if (scan.game != gameRunning.value) Log.i(TAG, "Steam game running: ${scan.game} (app ${scan.appId})")
+        if (!changed) return false
         gameRunning.value = scan.game
         steamRunning.value = scan.steam
         appId.value = scan.appId
         gameName.value = scan.name
         reloadLayout(force = false)
+        return true
     }
 
     /**
@@ -473,6 +505,7 @@ object TouchControls {
         if (screenController.value == on) return
         if (!on) screenRelease?.invoke()
         screenController.value = on
+        SessionControls.displaySetupChanged()
     }
 
     fun setScreenScale(scale: Float, persist: Boolean) {
@@ -571,17 +604,21 @@ object TouchControls {
     }
 
     fun startEditing() {
-        if (activity == null) return
+        if (activity == null || editingState.value) return
         cancelInput()
         selectedState.value = null
         editingState.value = true
         closePanel(immediately = true)
+        activity?.let(::refresh)
+        SessionControls.displaySetupChanged()
     }
 
     fun stopEditing() {
+        if (!editingState.value) return
         editingState.value = false
         selectedState.value = null
         activity?.let { host -> LayoutStore.save(host, appId.value, layout.value) }
+        SessionControls.displaySetupChanged()
         // Usually called from the edit bar's own click: drop it after the event.
         main.post { activity?.let { refresh(it) } }
     }
@@ -598,6 +635,7 @@ object TouchControls {
         overlay.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         panel = view
         refresh(host)
+        SessionControls.displaySetupChanged()
     }
 
     /**
@@ -616,6 +654,7 @@ object TouchControls {
             panel = null
             panelClosing.value = false
             activity?.let { refresh(it) }
+            SessionControls.displaySetupChanged()
         }
     }
 
@@ -639,7 +678,10 @@ object TouchControls {
         view.animate().alpha(1f).translationY(0f).setDuration(280).start()
     }
 
-    fun overlayChanged() { activity?.let(::refresh) }
+    fun overlayChanged() {
+        activity?.let(::refresh)
+        schedulePoll()
+    }
 
     // The phone's touchpad page stands in for the capsule's tab: where its
     // Portal button is, or null when no touchpad page is up.
@@ -678,9 +720,19 @@ object TouchControls {
 
     fun closeUtilityMenu(): Boolean = handle?.dismiss() ?: false
     /** False only when there is no Portal keyboard to show, so Android's may. */
-    fun showTextKeyboard(): Boolean = handle?.also { it.showTextKeyboard() } != null
+    fun showTextKeyboard(): Boolean = handle?.showTextKeyboard() ?: false
     fun textKeyboardUnwanted() { handle?.closeTextKeyboard() }
     fun openVeilFromUtility() { handle?.openVeil() }
+
+    internal fun hasBackTarget(): Boolean =
+        panel != null || editingState.value || (presenting.value && screenController.value)
+
+    internal fun handleBack(): Boolean = when {
+        panel != null -> { closePanel(); true }
+        editingState.value -> { stopEditing(); true }
+        presenting.value && screenController.value -> { setScreenController(false); true }
+        else -> false
+    }
     fun dispatchUtilityKey(event: KeyEvent): Boolean {
         if (!SessionControls.isUtilityVisible()) return false
         if (SessionControls.desktopKeyboardVisible && event.keyCode != KeyEvent.KEYCODE_BACK) return false

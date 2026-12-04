@@ -106,7 +106,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import app.polarbear.setup.AppearanceMode
+import app.polarbear.setup.LocalPortalPalette
 import app.polarbear.setup.PortalColors
 import app.polarbear.setup.PortalPalette
 import app.polarbear.setup.PortalTheme
@@ -118,7 +118,6 @@ import app.polarbear.setup.components.PortalIcon
 import app.polarbear.setup.components.PortalUiDensity
 import app.polarbear.setup.components.openAccessibilitySettings
 import app.polarbear.setup.components.openAppInfo
-import app.polarbear.setup.resolvePalette
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -259,6 +258,9 @@ internal class DisplaySetupView(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            requestedFrameRate = REQUESTED_FRAME_RATE_CATEGORY_HIGH
+        }
         ViewCompat.getRootWindowInsets(this)?.let {
             safe = it.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
         }
@@ -269,6 +271,9 @@ internal class DisplaySetupView(
     }
 
     override fun onDetachedFromWindow() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            requestedFrameRate = REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE
+        }
         stopWatching?.invoke()
         stopWatching = null
         DisplaySetup.closed(this)
@@ -289,7 +294,7 @@ internal class DisplaySetupView(
     override fun Content() {
         PortalTheme {
             PortalUiDensity {
-                Setup(resolvePalette(AppearanceMode.System))
+                Setup(LocalPortalPalette.current)
             }
         }
     }
@@ -340,17 +345,26 @@ internal class DisplaySetupView(
             for (wait in longArrayOf(0L, 200L, 400L, 800L)) {
                 delay(wait)
                 if (host.portalDisplays.granted(steps[step])) {
-                    granted.add(step)
-                    performHapticFeedback(
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.CONFIRM
-                        else HapticFeedbackConstants.CONTEXT_CLICK,
-                    )
-                    delay(scaled(760).toLong())
-                    if (index == step) advance()
+                    if (step !in granted) {
+                        granted.add(step)
+                        performHapticFeedback(
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.CONFIRM
+                            else HapticFeedbackConstants.CONTEXT_CLICK,
+                        )
+                    }
                     return@LaunchedEffect
                 }
             }
             if (asked) unanswered = true
+        }
+        // Decoupled from [resumes] so another ON_RESUME during the 760ms
+        // confirmation beat never cancels advancing to the next step.
+        val currentGranted = index in granted
+        LaunchedEffect(index, currentGranted) {
+            if (!currentGranted || exit != null) return@LaunchedEffect
+            val step = index
+            delay(scaled(760).toLong())
+            if (index == step) advance()
         }
 
         LaunchedEffect(exit) {
@@ -430,11 +444,14 @@ internal class DisplaySetupView(
                 .semantics { paneTitle = "Before ${target.name}" },
         ) { measurables, constraints ->
             val gutter = 16.dp.roundToPx()
-            val width = minOf(constraints.maxWidth - 2 * gutter, 360.dp.roundToPx()).coerceAtLeast(1)
+            val leftInset = safe.left + gutter
+            val rightInset = safe.right + gutter
+            val availWidth = (constraints.maxWidth - leftInset - rightInset).coerceAtLeast(1)
+            val width = minOf(availWidth, 360.dp.roundToPx()).coerceAtLeast(1)
             val top = safe.top + gutter
             val bottom = (constraints.maxHeight - safe.bottom - gutter).coerceAtLeast(top + 1)
             val card = measurables[1].measure(Constraints(minWidth = width, maxWidth = width, maxHeight = bottom - top))
-            val left = (constraints.maxWidth - card.width) / 2
+            val left = leftInset + (availWidth - card.width) / 2
             val cardTop = top + (bottom - top - card.height) / 2
             val rest = Rect(Offset(left.toFloat(), cardTop.toFloat()), Size(card.width.toFloat(), card.height.toFloat()))
             val start = origin?.takeIf { fromRow }?.translate(-rootOffset) ?: shrink(rest, 0.92f)
@@ -510,7 +527,7 @@ internal class DisplaySetupView(
             delay(scaled(if (first) 340 else 220).toLong())
             play.animateTo(1f, tween(scaled(2000), easing = LinearEasing))
         }
-        val badge by animateFloatAsState(
+        val badge = animateFloatAsState(
             if (granted) 1f else 0f, spring(dampingRatio = 0.6f, stiffness = 500f), label = "display setup granted",
         )
         val cursor = remember { Path() }
@@ -520,7 +537,7 @@ internal class DisplaySetupView(
                 Modifier.fillMaxWidth().height(if (compact) 72.dp else 112.dp)
                     .semantics { contentDescription = illustration(step) },
             ) {
-                drawStage(step, play.value, badge, palette, tablet, cursor)
+                drawStage(step, play.value, badge.value, palette, tablet, cursor)
             }
             Spacer(Modifier.height(if (compact) 10.dp else 16.dp))
             Text(
@@ -551,7 +568,7 @@ internal class DisplaySetupView(
                         Modifier.padding(top = 10.dp).clip(RoundedCornerShape(8.dp))
                             .clickable(role = Role.Button) { openAppInfo(host) }
                             .padding(horizontal = 6.dp, vertical = 4.dp),
-                        color = palette.accent, fontSize = 12.sp, lineHeight = 16.sp, textAlign = TextAlign.Center,
+                        color = palette.accentText, fontSize = 12.sp, lineHeight = 16.sp, textAlign = TextAlign.Center,
                     )
                 } else {
                     Text(
@@ -614,13 +631,13 @@ internal fun SetupButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val press by animateFloatAsState(
-        if (pressed) 0.97f else 1f, spring(dampingRatio = 0.8f, stiffness = 650f), label = "display setup press",
+    val press = animateFloatAsState(
+        if (!granted && pressed) 0.97f else 1f, spring(dampingRatio = 0.8f, stiffness = 650f), label = "display setup press",
     )
-    val shape = RoundedCornerShape(50)
+    val shape = remember { RoundedCornerShape(50) }
     Box(
         modifier
-            .graphicsLayer { scaleX = press; scaleY = press }
+            .graphicsLayer { val s = press.value; scaleX = s; scaleY = s }
             .clip(shape).background(palette.accent)
             .clickable(interactionSource = interaction, indication = null, enabled = !granted, role = Role.Button, onClick = onClick)
             .semantics { if (granted) contentDescription = "Done" },
@@ -696,6 +713,9 @@ private const val SCENE_HEIGHT = 112f
  * Portal's glyphs, and what the step gives: [t] runs 0 to 1 once; [granted]
  * pins a check to the device.
  */
+private val StageOutlineStroke = Stroke(1.6f, cap = StrokeCap.Round)
+private val StageThinStroke = Stroke(1.2f)
+
 private fun DrawScope.drawStage(
     step: DisplayPermission,
     t: Float,
@@ -709,7 +729,7 @@ private fun DrawScope.drawStage(
         scale(fit, fit, pivot = Offset.Zero) {
             val ink = palette.textPrimary.copy(alpha = 0.8f)
             val muted = palette.textMuted.copy(alpha = 0.6f)
-            val outline = Stroke(1.6f, cap = StrokeCap.Round)
+            val outline = StageOutlineStroke
             val device = if (tablet) Rect(8f, 24f, 100f, 88f) else Rect(36f, 4f, 88f, 108f)
             val monitor = Rect(130f, 12f, 232f, 78f)
 
@@ -731,7 +751,7 @@ private fun DrawScope.drawStage(
             drawRoundRect(ink, monitor.topLeft, monitor.size, CornerRadius(5f), style = outline)
             drawLine(ink, Offset(monitor.center.x, monitor.bottom), Offset(monitor.center.x, monitor.bottom + 13f), 1.6f, StrokeCap.Round)
             drawLine(ink, Offset(monitor.center.x - 18f, monitor.bottom + 14f), Offset(monitor.center.x + 18f, monitor.bottom + 14f), 1.6f, StrokeCap.Round)
-            drawRoundRect(muted, Offset(monitor.left + 12f, monitor.top + 10f), Size(46f, 28f), CornerRadius(3f), style = Stroke(1.2f))
+            drawRoundRect(muted, Offset(monitor.left + 12f, monitor.top + 10f), Size(46f, 28f), CornerRadius(3f), style = StageThinStroke)
             drawLine(muted, Offset(monitor.left + 8f, monitor.bottom - 8f), Offset(monitor.right - 8f, monitor.bottom - 8f), 1.2f, StrokeCap.Round)
             val linkFrom = if (step == DisplayPermission.Overlay) 0.48f else 2f
             for (i in 0..2) {

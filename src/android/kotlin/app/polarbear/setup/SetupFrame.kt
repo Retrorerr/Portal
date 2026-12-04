@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -84,7 +86,7 @@ internal data class SetupMetrics(
         compact -> 18.dp
         else -> 30.dp
     }
-    val topBarHeight: Dp get() = if (short) 30.dp else 36.dp
+    val topBarHeight: Dp get() = if (short) 38.dp else 44.dp
     /** Between the two halves of a split card. */
     val paneGap: Dp get() = if (compact) 28.dp else 44.dp
     /** Between a stage's description and its choices, stacked. */
@@ -115,15 +117,15 @@ internal fun setupMetrics(width: Dp, height: Dp): SetupMetrics {
         return SetupMetrics(
             split = split,
             compact = true,
-            cardWidth = width - SetupDimens.PhoneGutter * 2,
-            cardHeight = height - SetupDimens.PhoneGutter * 2,
+            cardWidth = (width - SetupDimens.PhoneGutter * 2).coerceAtLeast(0.dp),
+            cardHeight = (height - SetupDimens.PhoneGutter * 2).coerceAtLeast(0.dp),
         )
     }
     return SetupMetrics(
         split = split,
         compact = false,
-        cardWidth = if (split) minOf(width * 0.88f, SetupDimens.SplitCardMaxWidth) else minOf(width * 0.84f, SetupDimens.StackedCardMaxWidth),
-        cardHeight = if (split) minOf(height * 0.80f, SetupDimens.SplitCardMaxHeight) else minOf(height * 0.74f, SetupDimens.StackedCardMaxHeight),
+        cardWidth = (if (split) minOf(width * 0.88f, SetupDimens.SplitCardMaxWidth) else minOf(width * 0.84f, SetupDimens.StackedCardMaxWidth)).coerceAtLeast(0.dp),
+        cardHeight = (if (split) minOf(height * 0.80f, SetupDimens.SplitCardMaxHeight) else minOf(height * 0.74f, SetupDimens.StackedCardMaxHeight)).coerceAtLeast(0.dp),
     )
 }
 
@@ -203,14 +205,18 @@ internal fun SetupTopBar(
 internal fun SetupBackButton(palette: PortalPalette, onClick: () -> Unit) {
     val tap = remember { MutableInteractionSource() }
     val pressed by tap.collectIsPressedAsState()
-    val press by animateFloatAsState(if (pressed) 1f else 0f, tween(110), label = "back press")
+    val press = animateFloatAsState(if (pressed) 1f else 0f, tween(110), label = "back press")
     Row(
         modifier = Modifier
+            .heightIn(min = 38.dp)
             .clip(RoundedCornerShape(50))
-            .background(palette.textPrimary.copy(alpha = 0.07f * press))
+            .drawBehind {
+                val p = press.value
+                if (p > 0.001f) drawRect(palette.pressedFill.copy(alpha = palette.pressedFill.alpha * p))
+            }
             .clickable(interactionSource = tap, indication = null, role = Role.Button, onClickLabel = "Back", onClick = onClick)
-            .padding(start = 4.dp, end = 12.dp, top = 6.dp, bottom = 6.dp)
-            .graphicsLayer { alpha = 1f - 0.25f * press },
+            .padding(start = 6.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)
+            .graphicsLayer { alpha = 1f - 0.25f * press.value },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Canvas(Modifier.size(18.dp)) {
@@ -228,7 +234,8 @@ internal fun SetupBackButton(palette: PortalPalette, onClick: () -> Unit) {
  */
 @Composable
 internal fun StepDots(count: Int, index: Int, palette: PortalPalette, modifier: Modifier = Modifier) {
-    val at by animateFloatAsState(
+    if (count <= 0) return
+    val at = animateFloatAsState(
         targetValue = index.toFloat(),
         animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 260f),
         label = "step dots",
@@ -242,15 +249,16 @@ internal fun StepDots(count: Int, index: Int, palette: PortalPalette, modifier: 
             .size(width, dot)
             .semantics { contentDescription = "Step ${index + 1} of $count" },
     ) {
+        val current = at.value
         val d = dot.toPx()
         val b = bar.toPx()
         val g = gap.toPx()
         var x = 0f
         for (i in 0 until count) {
             // 1 on the current dot, easing to 0 one dot away.
-            val near = (1f - kotlin.math.abs(at - i)).coerceIn(0f, 1f)
+            val near = (1f - kotlin.math.abs(current - i)).coerceIn(0f, 1f)
             val w = d + (b - d) * near
-            val done = i < at
+            val done = i < current
             val color = when {
                 near > 0f -> lerpColor(palette.textMuted.copy(alpha = 0.45f), palette.accent, near)
                 done -> palette.textMuted.copy(alpha = 0.8f)
@@ -279,11 +287,15 @@ internal fun SetupLinkButton(
 ) {
     val tap = remember { MutableInteractionSource() }
     val pressed by tap.collectIsPressedAsState()
-    val press by animateFloatAsState(if (pressed) 1f else 0f, tween(110), label = "link press")
+    val press = animateFloatAsState(if (pressed) 1f else 0f, tween(110), label = "link press")
     Box(
         modifier = modifier
+            .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(50))
-            .background(palette.textPrimary.copy(alpha = 0.07f * press))
+            .drawBehind {
+                val p = press.value
+                if (p > 0.001f) drawRect(palette.pressedFill.copy(alpha = palette.pressedFill.alpha * p))
+            }
             .clickable(interactionSource = tap, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,

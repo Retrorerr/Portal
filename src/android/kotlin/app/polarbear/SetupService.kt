@@ -36,28 +36,38 @@ class SetupService : Service() {
             // Android refused (for example a start from the background on 12+).
             // Setup still runs while Portal is open; nothing else depends on it.
             Log.w(TAG, "setup foreground service refused", e)
+            synchronized(stateLock) { running = false }
             stopSelf()
             return START_NOT_STICKY
         }
-        instance = this
+        val shouldStop = synchronized(stateLock) {
+            instance = this
+            !running
+        }
         // Setup may have ended between startForegroundService() and now; only
         // after startForeground() may the service stop without crashing.
-        if (!running) finish()
+        if (shouldStop) finish()
         // A killed process restarts setup itself when Portal opens again.
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
-        if (instance === this) instance = null
+        synchronized(stateLock) {
+            if (instance === this) instance = null
+        }
         super.onDestroy()
     }
 
     // Android 15 caps dataSync services at six hours a day.
     override fun onTimeout(startId: Int, fgsType: Int) {
+        synchronized(stateLock) { running = false }
         finish()
     }
 
     private fun finish() {
+        synchronized(stateLock) {
+            if (instance === this) instance = null
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } else {
@@ -73,10 +83,11 @@ class SetupService : Service() {
         private const val NOTIFICATION_ID = 1001
         private const val NOTIFICATION_PERMISSION_REQUEST = 1001
 
+        private val stateLock = Any()
         @Volatile private var running = false
         @Volatile private var lastState: ComposeOverlay.InstallUiState? = null
-        @Volatile private var lastShownPercent = -1
-        @Volatile private var lastShownMessage = ""
+        private var lastShownPercent = -1
+        private var lastShownMessage = ""
         @Volatile private var portalVisible = true
 
         /**
@@ -101,11 +112,18 @@ class SetupService : Service() {
          * of sitting on 99%.
          */
         fun setPortalVisible(context: Context, visible: Boolean) {
-            portalVisible = visible
-            val state = lastState ?: return
-            if (!running) return
-            lastShownMessage = friendlyStatus(state)
-            notify(context.applicationContext, buildNotification(context.applicationContext, state))
+            val stateToNotify: ComposeOverlay.InstallUiState? = synchronized(stateLock) {
+                portalVisible = visible
+                val state = lastState ?: return
+                if (!running) return
+                val status = friendlyStatus(state)
+                if (status == lastShownMessage) return
+                lastShownMessage = status
+                state
+            }
+            if (stateToNotify != null) {
+                notify(context.applicationContext, buildNotification(context.applicationContext, stateToNotify))
+            }
         }
 
         private fun needsPortalOpen(state: ComposeOverlay.InstallUiState?): Boolean =
@@ -114,37 +132,53 @@ class SetupService : Service() {
 
         /** Follow the native install state: run while installing, stop otherwise. */
         fun sync(context: Context, state: ComposeOverlay.InstallUiState) {
-            lastState = state
             val app = context.applicationContext
-            if (state.running) {
-                if (!running) {
-                    running = true
-                    lastShownPercent = state.progress
-                    lastShownMessage = state.message
-                    try {
-                        ensureChannel(app)
-                        val intent = Intent(app, SetupService::class.java)
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            app.startForegroundService(intent)
-                        } else {
-                            app.startService(intent)
-                        }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "could not start the setup foreground service", e)
-                        running = false
+            var shouldStart = false
+            var shouldNotify = false
+            var shouldStop = false
+            synchronized(stateLock) {
+                lastState = state
+                if (state.running) {
+                    val status = friendlyStatus(state)
+                    if (!running) {
+                        running = true
+                        lastShownPercent = state.progress
+                        lastShownMessage = status
+                        shouldStart = true
+                    } else if (state.progress != lastShownPercent || status != lastShownMessage) {
+                        // Only whole-percent or wording changes reach the shade.
+                        lastShownPercent = state.progress
+                        lastShownMessage = status
+                        shouldNotify = true
                     }
-                } else if (state.progress != lastShownPercent || friendlyStatus(state) != lastShownMessage) {
-                    // Only whole-percent or wording changes reach the shade.
-                    lastShownPercent = state.progress
-                    lastShownMessage = friendlyStatus(state)
-                    notify(app, buildNotification(app, state))
+                } else if (running) {
+                    running = false
+                    shouldStop = true
                 }
-            } else if (running) {
+            }
+            if (shouldStart) {
+                try {
+                    ensureChannel(app)
+                    val intent = Intent(app, SetupService::class.java)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        app.startForegroundService(intent)
+                    } else {
+                        app.startService(intent)
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "could not start the setup foreground service", e)
+                    synchronized(stateLock) { running = false }
+                }
+            } else if (shouldNotify) {
+                notify(app, buildNotification(app, state))
+            } else if (shouldStop) {
                 // Never stopService() here: a service that has not reached
                 // startForeground() yet would crash the app. A started one is
                 // stopped now; one still starting stops itself in onStartCommand.
-                running = false
-                mainHandler.post { if (!running) instance?.finish() }
+                mainHandler.post {
+                    val active = synchronized(stateLock) { if (!running) instance else null }
+                    active?.finish()
+                }
             }
         }
 
@@ -196,7 +230,7 @@ class SetupService : Service() {
             val percent = state?.progress ?: 0
             val title = if (needsPortalOpen(state)) "Almost done · tap to open Portal" else "Installing Portal · $percent%"
             return builder
-                .setSmallIcon(context.applicationInfo.icon)
+                .setSmallIcon(portalNotificationSmallIcon(context))
                 .setContentTitle(title)
                 .setContentText(friendlyStatus(state))
                 .setProgress(100, percent, state == null)

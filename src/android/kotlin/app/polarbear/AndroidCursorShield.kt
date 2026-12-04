@@ -11,6 +11,7 @@ import android.view.PointerIcon
 import android.view.View
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
+import android.widget.FrameLayout
 import androidx.annotation.RequiresApi
 
 /**
@@ -33,7 +34,9 @@ import androidx.annotation.RequiresApi
  * event, but over the desktop's own window (its Presentation, or Portal moved
  * there) that window is the one under the arrow: it hands its events here
  * through [offer] while arming and shows the empty icon for the rest of the
- * grab ([hidesArrow]). Where no Portal window is under the arrow, tries soon
+ * grab ([hidesArrow], [ArrowHidingFrame]). Portal's activity on the tablet
+ * does the same when the first motion reaches it before this window is
+ * touchable. Where no Portal window is under the arrow, tries soon
  * stop: each hands the mouse to Android for a moment, which would make the
  * desktop cursor stutter. A press that starts while arming ends on the window
  * that got it, so the service takes the mouse back once the buttons are up.
@@ -161,6 +164,7 @@ internal class AndroidCursorShield(context: Context, private val forward: (Motio
             // once, and the next plain motion tries again.
             Log.i(TAG, "Touch reached the shield")
             takeBack()
+            return false
         }
         return true
     }
@@ -192,6 +196,7 @@ internal class AndroidCursorShield(context: Context, private val forward: (Motio
     fun close() {
         arming = false
         view.removeCallbacks(giveUp)
+        view.removeCallbacks(takeBackWhenUp)
         if (active === this) active = null
         if (!added) return
         added = false
@@ -219,7 +224,44 @@ internal class AndroidCursorShield(context: Context, private val forward: (Motio
         /** Windows Android's arrow may rest on show the empty icon while a routed grab holds the mouse. */
         fun hidesArrow(): Boolean = active != null
 
+        /** True only during the brief handoff while the shield is arming. */
+        fun isArming(): Boolean = active?.arming == true
+
         /** See [offer]; false without a routed grab. */
         fun offerToActive(event: MotionEvent, from: String): Boolean = active?.offer(event, from) ?: false
+    }
+}
+
+/**
+ * Root of a Portal window Android's arrow may rest on: Portal's activity, or
+ * the desktop's Presentation on a monitor. While a routed grab holds the mouse
+ * it shows the empty icon whatever view lies under the arrow.
+ *
+ * Android takes its icon from the window the mouse event reached. A window
+ * that hands an event to [AndroidCursorShield.offer] while the shield arms
+ * stands in for the shield, so its icon must be the shield's: otherwise a
+ * view that asks for the arrow (the phone's touchpad page does) keeps
+ * Android's arrow beside KWin's cursor for the rest of the grab. That happens
+ * whenever the first motion lands before Android has made the shield
+ * touchable.
+ */
+internal open class ArrowHidingFrame(context: Context) : FrameLayout(context) {
+    private val empty = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        PointerIcon.getSystemIcon(context, PointerIcon.TYPE_NULL)
+    } else null
+
+    override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? {
+        if (!hidesArrow()) return super.onResolvePointerIcon(event, pointerIndex)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && AndroidCursorShield.isArming()) {
+            Log.i(TAG, "Empty icon requested on display ${display?.displayId}")
+        }
+        return empty
+    }
+
+    companion object {
+        private const val TAG = "PortalCursorShield"
+
+        fun hidesArrow(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            AndroidCursorShield.hidesArrow()
     }
 }

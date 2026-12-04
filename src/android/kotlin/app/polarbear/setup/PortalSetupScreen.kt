@@ -59,6 +59,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -185,14 +186,14 @@ fun PortalSetupScreen(
     // Debug preview only: present setup as that of a new workspace so named.
     previewWorkspace: String? = null,
 ) {
-    var appearance by remember { mutableStateOf(AppearanceMode.System) }
+    var appearance by rememberSaveable { mutableStateOf(AppearanceMode.System) }
     // What is painted. It trails [appearance] by the capture of one frame so
     // the theme reveal can freeze the old theme before the repaint.
-    var paintedAppearance by remember { mutableStateOf(AppearanceMode.System) }
-    var interfaceSize by remember { mutableStateOf(InterfaceSize.Balanced) }
+    var paintedAppearance by rememberSaveable { mutableStateOf(AppearanceMode.System) }
+    var interfaceSize by rememberSaveable { mutableStateOf(InterfaceSize.Balanced) }
     val cardBounds = remember { mutableStateOf(Rect.Zero) }
     var rootOrigin by remember { mutableStateOf(Offset.Zero) }
-    var optionalAppIds by remember { mutableStateOf(DEFAULT_OPTIONAL_APP_IDS) }
+    var optionalAppIds by rememberSaveable(stateSaver = StringSetSaver) { mutableStateOf(DEFAULT_OPTIONAL_APP_IDS) }
     var lastPress by remember { mutableStateOf(Offset.Unspecified) }
     val realInstallState by ComposeOverlay.installState()
     val diagnosticsExport by ComposeOverlay.diagnosticsExportState()
@@ -221,6 +222,17 @@ fun PortalSetupScreen(
         else -> SetupPhase.Configure
     }
     var beginAccepted by remember { mutableStateOf(false) }
+    var retrySubmitted by remember { mutableStateOf(false) }
+    var retryRejected by remember { mutableStateOf(false) }
+    LaunchedEffect(phase, nativeInstallState.error) {
+        if (phase != SetupPhase.Configure) beginAccepted = false
+        if (phase != SetupPhase.Failed) {
+            retrySubmitted = false
+            retryRejected = false
+        } else {
+            retryRejected = false
+        }
+    }
     // Only a native-persisted plan survives process death. Keep this local
     // snapshot solely for truthful in-process progress presentation; never
     // regenerate a plan from the visual defaults after a restart.
@@ -251,9 +263,13 @@ fun PortalSetupScreen(
     var setupArchAur by rememberSaveable { mutableStateOf(false) }
     val selectedDistro = if (previewOnly) previewDistro else workspaces.activeDistro
     val isArch = selectedDistro == Workspaces.DISTRO_ARCH
+    var catalogVersion by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) { if (!previewOnly) Workspaces.refresh() }
     LaunchedEffect(selectedDistro) {
-        if (!previewOnly) OptionalAppCatalog.refresh()
+        if (!previewOnly) {
+            OptionalAppCatalog.refresh()
+            catalogVersion++
+        }
     }
     val workspace = if (previewOnly) {
         previewWorkspace?.let {
@@ -352,22 +368,33 @@ fun PortalSetupScreen(
             } else {
                 installSubmissionError = "Portal didn’t accept these install settings. Please try again."
             }
-        } else if (phase == SetupPhase.Failed) {
+        } else if (phase == SetupPhase.Failed && !retrySubmitted && !retryRejected) {
             // Retry re-attaches only to the durable native plan. In particular,
             // a recreated Compose tree must not turn its visual defaults into a
             // new installation request.
             installSubmissionError = null
-            if (!ComposeOverlay.retryInstall()) {
-                installSubmissionError = "Portal couldn’t resume the saved installation. Please try again."
+            if (ComposeOverlay.retryInstall()) {
+                retrySubmitted = true
+            } else {
+                retryRejected = true
+                // Keep any specific native explanation intact rather than
+                // replacing it with a generic prompt to tap Try again.
+                if (nativeInstallState.error.isNullOrBlank()) {
+                    installSubmissionError = "Portal couldn’t resume this saved installation automatically."
+                }
             }
         }
     }
-    val palette = resolvePalette(paintedAppearance)
+    // ThemeReveal carries the radial transition between dark and light, so
+    // the palette itself switches crisply on the captured frame instead of
+    // fighting the reveal with 27 independent color animations.
+    val palette = resolvePalette(paintedAppearance, animate = false)
     val veil = LocalPortalVeil.current
     SideEffect { veil.ink = palette.textPrimary }
     val capacity = rememberStorageCapacity()
     val checklistApplies = remember { setupChecklistApplies(context) }
-    val icons by rememberAppIcons(APP_ICON_IDS)
+    val iconIds = remember(selectedDistro, catalogVersion) { APP_ICON_IDS }
+    val icons by rememberAppIcons(iconIds)
     val reveal = rememberThemeReveal()
     val revealScope = rememberCoroutineScope()
     val systemDark = isSystemInDarkTheme()
@@ -378,7 +405,13 @@ fun PortalSetupScreen(
             AppearanceMode.Dark -> true
             AppearanceMode.Light -> false
         }
-        if (becomesDark == palette.isDark) {
+        val paintedDark = when (paintedAppearance) {
+            AppearanceMode.System -> systemDark
+            AppearanceMode.Dark -> true
+            AppearanceMode.Light -> false
+        }
+        if (becomesDark == paintedDark) {
+            reveal.cancel()
             paintedAppearance = mode
         } else {
             reveal.play(revealScope, from = lastPress) { paintedAppearance = mode }
@@ -389,11 +422,6 @@ fun PortalSetupScreen(
         AppearanceMode.Dark -> true
         AppearanceMode.Light -> false
     }
-
-    // Which way the stages are moving, for the direction they slide.
-    var lastShown by remember { mutableStateOf(shown) }
-    val forward = shown.ordinal >= lastShown.ordinal
-    SideEffect { lastShown = shown }
 
     val canGoBack = shown == SetupStage.Look || shown == SetupStage.Apps ||
         (shown == SetupStage.Prepare && phase == SetupPhase.Configure)
@@ -411,6 +439,8 @@ fun PortalSetupScreen(
     }
     SetupBackHandler(enabled = canGoBack, onBack = goBack)
 
+    var cardCorner by remember { mutableStateOf(PortalDimens.SurfaceCorner) }
+    PortalTheme(mode = paintedAppearance, animate = false) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -427,8 +457,11 @@ fun PortalSetupScreen(
             palette = palette,
             cardBounds = { cardBounds.value.translate(-rootOrigin) },
             readyPrelude = phase == SetupPhase.Ready && !showPrepare,
+            cardCorner = cardCorner,
         )
         SetupCard(palette = palette, cardBounds = cardBounds) { metrics ->
+            val corner = if (metrics.compact) 28.dp else PortalDimens.SurfaceCorner
+            SideEffect { if (cardCorner != corner) cardCorner = corner }
             Column(Modifier.fillMaxSize()) {
                 SetupTopBar(
                     palette = palette,
@@ -443,7 +476,7 @@ fun PortalSetupScreen(
                 SharedTransitionLayout(Modifier.weight(1f)) {
                     AnimatedContent(
                         targetState = shown,
-                        transitionSpec = { stageTransition(forward) },
+                        transitionSpec = { stageTransition(targetState.ordinal >= initialState.ordinal) },
                         contentAlignment = Alignment.TopCenter,
                         label = "setup stage",
                     ) { current ->
@@ -490,6 +523,7 @@ fun PortalSetupScreen(
                                 },
                                 capacity = capacity,
                                 icons = icons,
+                                catalogVersion = catalogVersion,
                                 error = installSubmissionError,
                                 workspace = workspace,
                                 onInstall = beginLocalInstall,
@@ -507,6 +541,7 @@ fun PortalSetupScreen(
                                 desktopReady = desktopReady || scriptedDesktopReady,
                                 checklist = checklistApplies,
                                 preview = previewOnly,
+                                retryAvailable = !retryRejected,
                                 onTryAgain = beginLocalInstall,
                                 onExportDiagnostics = if (previewOnly) null else ComposeOverlay::exportDiagnostics,
                                 exportStatus = diagnosticsExport?.message,
@@ -518,7 +553,13 @@ fun PortalSetupScreen(
             }
         }
     }
+    }
 }
+
+private val StringSetSaver = listSaver<Set<String>, String>(
+    save = { it.toList() },
+    restore = { it.toSet() },
+)
 
 /**
  * The setup card on the ambient background: sized for the screen (see
@@ -600,6 +641,7 @@ internal fun PortalAmbientBackground(
     palette: PortalPalette,
     cardBounds: () -> Rect,
     readyPrelude: Boolean,
+    cardCorner: Dp = PortalDimens.SurfaceCorner,
 ) {
     val finalLayerAlpha = remember { Animatable(1f) }
     // While the desktop is on a monitor, nothing of it is under the veil on this
@@ -614,7 +656,7 @@ internal fun PortalAmbientBackground(
             finalLayerAlpha.snapTo(target)
         }
         if (readyPrelude) {
-            Log.i(PREVIEW_TAG, "ambient veil settled at final compositing alpha=$READY_BACKGROUND_ALPHA")
+            Log.i(PREVIEW_TAG, "ambient veil settled at final compositing alpha=$target")
         }
     }
     // Live desktop frost: once the veil may be lifted, the desktop's own
@@ -645,10 +687,12 @@ internal fun PortalAmbientBackground(
         val scenePx = remember(density, maxWidth, maxHeight) {
             with(density) { IntSize(maxWidth.toPx().toInt(), maxHeight.toPx().toInt()) }
         }
-        PlasmaFrostBackdrop(
-            snapshot = { snapshot.value },
-            opacity = { frost.value },
-        )
+        if (readyPrelude) {
+            PlasmaFrostBackdrop(
+                snapshot = { snapshot.value },
+                opacity = { frost.value },
+            )
+        }
         PortalAmbientFragments(
             background = { palette.background.copy(alpha = lerp(1f, tint, frost.value)) },
             ink = { palette.fragmentInk },
@@ -656,6 +700,7 @@ internal fun PortalAmbientBackground(
             cardBounds = cardBounds,
             scenePx = scenePx,
             scatter = readyPrelude,
+            cardCorner = cardCorner,
         )
     }
 }
@@ -791,18 +836,19 @@ internal fun BeginInstallButton(
 ) {
     val tap = remember { MutableInteractionSource() }
     val pressed by tap.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
+    val pressScale = animateFloatAsState(
         targetValue = if (enabled && pressed) 0.985f else 1f,
         animationSpec = tween(110),
         label = "press",
     )
     // Light dips slightly while pressed; quick and restrained, no bounce.
-    val dip by animateFloatAsState(
+    val dip = animateFloatAsState(
         targetValue = if (enabled && pressed) 0.8f else 1f,
         animationSpec = tween(110),
         label = "pressDip",
     )
     val outer = (if (centered) Modifier.fillMaxWidth() else Modifier).then(modifier)
+    val buttonShape = remember { RoundedCornerShape(26.dp) }
     BoxWithConstraints(
         modifier = outer,
         contentAlignment = Alignment.Center,
@@ -810,7 +856,11 @@ internal fun BeginInstallButton(
         val buttonWidth = (if (centered) maxWidth * 0.8f else maxWidth)
             .coerceAtMost(PortalDimens.BeginMaxWidth)
         val buttonHeight = PortalDimens.BeginHeight
-        val glowMargin = 56.dp
+        // Tighter margin on compact buttons so the halo fades cleanly before
+        // reaching the setup card's bottom border.
+        val glowMargin = if (buttonWidth < 270.dp) 38.dp else 52.dp
+        val bloomFactor = if (palette.isDark) 1f else 0.7f
+        val shaderFactor = if (palette.isDark) 1f else 0.72f
         // Explicit visual stack, bottom to top: faint static bloom, animated
         // upstream shader, opaque button. The static layer never paints over
         // the animation.
@@ -829,7 +879,7 @@ internal fun BeginInstallButton(
                     .portalBloom(
                         glow = palette.glow,
                         cornerRadius = 26.dp,
-                        intensity = dip * (if (palette.isDark) 1f else 0.7f),
+                        intensity = { dip.value * bloomFactor },
                         tightAlpha = 0.22f,
                         broadAlpha = 0.06f,
                     ),
@@ -842,31 +892,27 @@ internal fun BeginInstallButton(
                 buttonWidth = buttonWidth,
                 buttonHeight = buttonHeight,
                 margin = glowMargin,
-                glowAlpha = dip * (if (palette.isDark) 1f else 0.72f),
+                glowAlpha = { dip.value * shaderFactor },
             )
             Box(
                 modifier = Modifier
                     .size(buttonWidth, buttonHeight)
                     .graphicsLayer {
-                        scaleX = pressScale
-                        scaleY = pressScale
+                        val s = pressScale.value
+                        scaleX = s
+                        scaleY = s
                     }
-                    .clip(RoundedCornerShape(26.dp))
+                    .clip(buttonShape)
                     .background(palette.buttonInterior)
-                    .border(1.dp, palette.buttonOutline, RoundedCornerShape(26.dp))
-                    .then(
-                        if (enabled) {
-                            Modifier.clickable(
-                                interactionSource = tap,
-                                indication = null,
-                                role = Role.Button,
-                                onClick = {
-                                    Log.d(PREVIEW_TAG, "compose-setup-preview: $label pressed")
-                                    onBeginInstall()
-                                },
-                            )
-                        } else {
-                            Modifier
+                    .border(1.dp, palette.buttonOutline, buttonShape)
+                    .clickable(
+                        enabled = enabled,
+                        interactionSource = tap,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = {
+                            Log.d(PREVIEW_TAG, "compose-setup-preview: $label pressed")
+                            onBeginInstall()
                         },
                     ),
                 contentAlignment = Alignment.Center,

@@ -272,8 +272,9 @@ object ComposeOverlay {
     private val removalRequested = AtomicBoolean(false)
     private val recoveryDismissRequested = AtomicBoolean(false)
     private val readyPreludeActive = AtomicBoolean(false)
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var container: FrameLayout? = null
-    private var composeView: ComposeView? = null
+    @Volatile private var composeView: ComposeView? = null
     private var launchIntroResolved = false
     // Return-to-Plasma mode for already-installed launches: same overlay
     // host, same transition, same veil — only the content screen differs.
@@ -353,7 +354,7 @@ object ComposeOverlay {
         if (ready && changed) {
             Log.i(TAG, "native desktop READY latched; Compose overlay remains attached")
         }
-        android.os.Handler(android.os.Looper.getMainLooper()).post {
+        mainHandler.post {
             val isReady = ready && desktopReadyLatched.get()
             if (isReady) {
                 if (changed) Workspaces.refresh()
@@ -385,14 +386,12 @@ object ComposeOverlay {
                 DesktopSettle.cancel()
                 desktopSettled = false
             }
-            SessionControls.desktopReadyChanged(ready)
-        }
-        composeView?.post {
             desktopReadyState.value = desktopReadyLatched.get() && desktopSettled
+            SessionControls.desktopReadyChanged(ready)
             SessionControls.overlayChanged()
             // Recover the intended Ready translucency after an underlying
             // runtime error temporarily restored the safety charcoal.
-            if (ready && readyPreludeActive.get()) {
+            if (isReady && readyPreludeActive.get()) {
                 applyReadyHost(container, active = true)
             }
         }
@@ -418,7 +417,7 @@ object ComposeOverlay {
             complete = complete,
         )
         installStateSnapshot = next
-        composeView?.post { installStateValue.value = installStateSnapshot }
+        mainHandler.post { installStateValue.value = installStateSnapshot }
         appContext?.let { SetupService.sync(it, next) }
     }
 
@@ -467,7 +466,7 @@ object ComposeOverlay {
     @JvmStatic fun onDiagnosticsExportResult(ok: Boolean, message: String) {
         if (!ok) Log.w(TAG, "diagnostics export failed: $message")
         val next = DiagnosticsExportUiState(running = false, message = message)
-        composeView?.post { diagnosticsExportValue.value = next } ?: run { diagnosticsExportValue.value = next }
+        mainHandler.post { diagnosticsExportValue.value = next }
     }
 
     /** Publish native repair availability/progress without coupling it to install completion. */
@@ -484,7 +483,7 @@ object ComposeOverlay {
             error = error,
         )
         anlandRepairStateSnapshot = next
-        composeView?.post { anlandRepairStateValue.value = anlandRepairStateSnapshot }
+        mainHandler.post { anlandRepairStateValue.value = anlandRepairStateSnapshot }
     }
 
     /** Subscribe to the update state shown on the Return screen. */
@@ -558,7 +557,7 @@ object ComposeOverlay {
                 .toList(),
         )
         systemUpdateStateSnapshot = next
-        composeView?.post { systemUpdateStateValue.value = systemUpdateStateSnapshot }
+        mainHandler.post { systemUpdateStateValue.value = systemUpdateStateSnapshot }
     }
 
     /** Subscribe to the app manager's per-app state (keyed by app ID). */
@@ -580,7 +579,7 @@ object ComposeOverlay {
             }
             .toMap()
         optionalAppsSnapshot = next
-        composeView?.post { optionalAppsValue.value = optionalAppsSnapshot }
+        mainHandler.post { optionalAppsValue.value = optionalAppsSnapshot }
     }
 
     /** Ask the native app manager to install or remove one app. */
@@ -682,7 +681,7 @@ object ComposeOverlay {
             STATE_ERROR -> {
                 updateDesktopReady(false)
                 revealCommitted.set(false)
-                composeView?.post {
+                mainHandler.post {
                     applyReadyHost(container, active = false)
                 }
             }
@@ -740,7 +739,10 @@ object ComposeOverlay {
             // immediately while Compose returns its veil to rest.
             container?.animate()?.cancel()
             container?.alpha = 1f
-            container?.setBackgroundColor(PORTAL_CHARCOAL)
+            revealCommitted.set(false)
+            if (!this.sessionMode) {
+                container?.setBackgroundColor(app.polarbear.setup.PortalColors.windowBackgroundArgb(activity))
+            }
             ackShown()
             return
         }
@@ -762,8 +764,11 @@ object ComposeOverlay {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT,
                 )
-                // Same charcoal as the splash and the setup UI from pixel one.
-                setBackgroundColor(if (sessionMode) 0x00000000 else PORTAL_CHARCOAL)
+                // Match the active theme surface from pixel one (dark charcoal or light cream).
+                setBackgroundColor(
+                    if (sessionMode) 0x00000000
+                    else app.polarbear.setup.PortalColors.windowBackgroundArgb(activity),
+                )
                 isClickable = true
                 isFocusable = true
                 isFocusableInTouchMode = true
@@ -776,31 +781,35 @@ object ComposeOverlay {
             }
             // Lifecycle/SavedState/ViewModel owners resolve from the window
             // decor (real AppCompatActivity owners); nothing is tagged here.
-            view.setContent { app.polarbear.setup.components.PortalUiDensity {
-                PortalLaunchTransition(
-                    playIntro = !sessionMode && !launchIntroResolved,
-                    splashRemoved = systemSplashRemovedState.value,
-                    desktopReady = desktopReadyState.value,
-                    onContentPreDraw = { markFirstFrameReady() },
-                    onIntroResolved = { launchIntroResolved = true },
-                    onReadyPreludeChanged = { active ->
-                        val changed = readyPreludeActive.getAndSet(active) != active
-                        // Setup Ready owns this transition; native Ready only
-                        // controls gesture availability. The ambient layer
-                        // owns the fragment blur and composites at 0.83; the
-                        // transparent host lets the live SurfaceView show through.
-                        applyReadyHost(frame, active)
-                        if (active && changed) {
-                            Log.i(TAG, "setup READY prelude; overlay host transparent for live SurfaceView")
-                        }
-                    },
-                    onRevealCommitted = { acknowledgeRevealCommitted() },
-                    onRevealFinished = { removeNow() },
-                    isReturn = returnMode,
-                    sessionControls = sessionMode,
-                    dismissSignal = dismissSignal.value,
-                )
-            } }
+            view.setContent {
+                app.polarbear.setup.PortalTheme {
+                    app.polarbear.setup.components.PortalUiDensity {
+                        PortalLaunchTransition(
+                            playIntro = !sessionMode && !launchIntroResolved,
+                            splashRemoved = systemSplashRemovedState.value,
+                            desktopReady = desktopReadyState.value,
+                            onContentPreDraw = { markFirstFrameReady() },
+                            onIntroResolved = { launchIntroResolved = true },
+                            onReadyPreludeChanged = { active ->
+                                val changed = readyPreludeActive.getAndSet(active) != active
+                                // Setup Ready owns this transition; native Ready only
+                                // controls gesture availability. The ambient layer
+                                // owns the fragment blur and composites at 0.83; the
+                                // transparent host lets the live SurfaceView show through.
+                                applyReadyHost(frame, active)
+                                if (active && changed) {
+                                    Log.i(TAG, "setup READY prelude; overlay host transparent for live SurfaceView")
+                                }
+                            },
+                            onRevealCommitted = { acknowledgeRevealCommitted() },
+                            onRevealFinished = { removeNow() },
+                            isReturn = returnMode,
+                            sessionControls = sessionMode,
+                            dismissSignal = dismissSignal.value,
+                        )
+                    }
+                }
+            }
             // Sibling above the native SurfaceView in the SAME window: no
             // second window is created and the SurfaceView is untouched.
             host.addView(
@@ -914,7 +923,7 @@ object ComposeOverlay {
             Log.i(TAG, "overlay removed; native surface undisturbed")
             acknowledgeOverlayRemoved()
             if (reopenFiles && portal != null) {
-                android.os.Handler(android.os.Looper.getMainLooper()).post { SessionControls.requestFiles(portal) }
+                mainHandler.post { SessionControls.requestFiles(portal) }
             }
         }
     }
@@ -928,8 +937,10 @@ object ComposeOverlay {
     }
 
     private fun applyReadyHost(frame: FrameLayout?, active: Boolean) {
-        frame?.setBackgroundColor(if (active) 0x00000000 else PORTAL_CHARCOAL)
+        val target = frame ?: return
+        target.setBackgroundColor(
+            if (active) 0x00000000
+            else app.polarbear.setup.PortalColors.windowBackgroundArgb(target.context),
+        )
     }
-
-    private val PORTAL_CHARCOAL = 0xFF191B1C.toInt()
 }

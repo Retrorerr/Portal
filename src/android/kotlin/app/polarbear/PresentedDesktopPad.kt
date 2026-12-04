@@ -81,9 +81,12 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -103,7 +106,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import app.polarbear.setup.AppearanceMode
+import app.polarbear.gaming.Gamepad
+import app.polarbear.setup.LocalPortalPalette
 import app.polarbear.setup.PortalColors
 import app.polarbear.setup.PortalPalette
 import app.polarbear.setup.PortalTheme
@@ -113,7 +117,6 @@ import app.polarbear.setup.components.PortalEmphasizedDecelerate
 import app.polarbear.setup.components.PortalGlyph
 import app.polarbear.setup.components.PortalIcon
 import app.polarbear.setup.components.PortalUiDensity
-import app.polarbear.setup.resolvePalette
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -144,7 +147,7 @@ internal class PresentedDesktopPad(
         button = ::button,
         scroll = { h, v, finished -> DesktopControlActivity.nativeControlFingerScroll(h, v, finished, timeNs) },
         pinch = { phase, scale -> DesktopControlActivity.nativeControlPinch(phase.ordinal, scale, timeNs) },
-        screenUnitsPerMm = resources.displayMetrics.let { (it.xdpi + it.ydpi) / 2f } / MM_PER_INCH,
+        screenUnitsPerMm = Gamepad.mmOf(resources.displayMetrics),
     )
 
     // A tap holds its press briefly, waiting for a drag or double click.
@@ -229,10 +232,13 @@ internal class PresentedDesktopPad(
     private fun PadContent() {
         PortalTheme {
             PortalUiDensity {
-                val palette = resolvePalette(AppearanceMode.System)
+                val palette = LocalPortalPalette.current
                 val density = LocalDensity.current
                 val top = with(density) { safe.top.toDp() }
                 val bottom = with(density) { safe.bottom.toDp() }
+                val startInset = with(density) { safe.left.toDp() }
+                val endInset = with(density) { safe.right.toDp() }
+                val shortLandscape = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 440
                 // Arriving: the desktop as this screen last showed it shrinks into
                 // the monitor chip while the pad fills in around it (with no copy
                 // of it, the pad fades in and the chip drops in); then the buttons
@@ -260,7 +266,7 @@ internal class PresentedDesktopPad(
                 // screen covered it), until it is handed back here.
                 LaunchedEffect(Unit) {
                     snapshotFlow {
-                        val take = mouseWanted && pointerConnected && focused && rise.value > 0f && !leaving &&
+                        val take = mouseWanted && pointerConnected && focused && buttonsShown && !leaving &&
                             !SessionControls.utilityOpen.value && !DisplaySetup.isShowing() &&
                             SessionControls.desktopTakesInput.value &&
                             !grab.grabbed && !grab.asksAboutTouch
@@ -357,7 +363,7 @@ internal class PresentedDesktopPad(
                 ) {
                     MonitorChip(
                         palette,
-                        Modifier.align(Alignment.TopCenter).padding(top = top + 20.dp, start = 24.dp, end = 24.dp)
+                        Modifier.align(Alignment.TopCenter).padding(top = top + 20.dp, start = startInset + 24.dp, end = endInset + 24.dp)
                             .onGloballyPositioned { chipBounds = it.boundsInRoot() }
                             .graphicsLayer {
                                 // Carried in, its name shows once the picture has become the chip.
@@ -366,9 +372,10 @@ internal class PresentedDesktopPad(
                                 translationY = if (carried) 0f else (1f - rise.value) * -14.dp.toPx()
                             },
                     )
+                    val noteVisible = grab.asksAboutTouch || grab.failure != null || grab.showsReleaseKeys
                     AnimatedVisibility(
-                        guide && !touched && settled && !leaving && !controllerShown,
-                        Modifier.align(Alignment.Center).padding(horizontal = 24.dp)
+                        guide && !touched && settled && !leaving && !controllerShown && !(shortLandscape && noteVisible),
+                        Modifier.align(Alignment.Center).padding(start = startInset + 24.dp, end = endInset + 24.dp)
                             .graphicsLayer { alpha = chrome.value },
                         enter = fadeIn(tween(scaled(420), delayMillis = scaled(if (carried) 520 else 240), easing = PortalEmphasizedDecelerate)) +
                             scaleIn(tween(scaled(520), delayMillis = scaled(if (carried) 520 else 240), easing = PortalEmphasized), initialScale = 0.96f),
@@ -381,7 +388,8 @@ internal class PresentedDesktopPad(
                         GestureGuide(palette)
                     }
                     Column(
-                        Modifier.align(Alignment.BottomCenter).padding(bottom = bottom + 28.dp)
+                        Modifier.align(Alignment.BottomCenter)
+                            .padding(start = startInset, end = endInset, bottom = bottom + if (shortLandscape) 16.dp else 28.dp)
                             .graphicsLayer {
                                 val gone = out.value
                                 alpha = rise.value * chrome.value * (1f - gone) * touchpad.value
@@ -564,6 +572,12 @@ internal class PresentedDesktopPad(
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
         focused = hasWindowFocus
+        if (!hasWindowFocus) {
+            removeCallbacks(gestureTimer)
+            gestures.reset()
+            releaseButtons()
+            fingers.lift()
+        }
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
@@ -716,7 +730,9 @@ internal class DesktopSnapshot private constructor() {
                 main.post { settle(null, "no desktop to copy") }
                 return snapshot
             }
-            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val sampleW = (width / 2).coerceAtLeast(2)
+            val sampleH = (height / 2).coerceAtLeast(2)
+            val bitmap = Bitmap.createBitmap(sampleW, sampleH, Bitmap.Config.ARGB_8888)
             val giveUp = Runnable { settle(null, "gave up") }
             main.postDelayed(giveUp, WAIT_MS)
             try {
@@ -727,6 +743,9 @@ internal class DesktopSnapshot private constructor() {
             } catch (_: IllegalArgumentException) {
                 main.removeCallbacks(giveUp)
                 main.post { settle(null, "surface refused") }
+            } catch (_: IllegalStateException) {
+                main.removeCallbacks(giveUp)
+                main.post { settle(null, "surface invalid") }
             }
             return snapshot
         }
@@ -766,15 +785,32 @@ private class Fingers {
         revision++
     }
 
+    private val glowPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    private val glowMatrix = android.graphics.Matrix()
+    private var glowShaderColor = 0
+
     fun draw(scope: DrawScope, accent: Color, glow: Float) {
         if (revision < 0 || glow <= 0.01f) return
-        val radius = with(scope) { 46.dp.toPx() }
-        for (i in 0 until count) {
-            val center = Offset(xs[i], ys[i])
-            scope.drawCircle(
-                Brush.radialGradient(listOf(accent.copy(alpha = 0.20f * glow), accent.copy(alpha = 0f)), center, radius),
-                radius, center,
+        val rgb = accent.toArgb() and 0x00FFFFFF
+        if (glowShaderColor != (rgb or 0xFF000000.toInt())) {
+            glowShaderColor = rgb or 0xFF000000.toInt()
+            glowPaint.shader = android.graphics.RadialGradient(
+                0f, 0f, 1f,
+                intArrayOf(rgb or (0x33 shl 24), rgb),
+                floatArrayOf(0f, 1f),
+                android.graphics.Shader.TileMode.CLAMP,
             )
+        }
+        val radius = with(scope) { 46.dp.toPx() }
+        glowPaint.alpha = (255f * glow).toInt().coerceIn(0, 255)
+        scope.drawIntoCanvas { canvas ->
+            val native = canvas.nativeCanvas
+            for (i in 0 until count) {
+                glowMatrix.setScale(radius, radius)
+                glowMatrix.postTranslate(xs[i], ys[i])
+                glowPaint.shader?.setLocalMatrix(glowMatrix)
+                native.drawCircle(xs[i], ys[i], radius, glowPaint)
+            }
         }
     }
 
@@ -799,11 +835,11 @@ internal fun PadButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) 0.91f else 1f, spring(dampingRatio = 0.82f, stiffness = 650f), label = "pad button press")
-    val fill by animateColorAsState(
+    val scale = animateFloatAsState(if (interactive && pressed) 0.91f else 1f, spring(dampingRatio = 0.82f, stiffness = 650f), label = "pad button press")
+    val fill = animateColorAsState(
         when {
             accent -> palette.accent
-            pressed -> palette.selectionHighlight
+            interactive && pressed -> palette.pressedFill
             else -> palette.surfaceTop
         },
         tween(180, easing = PortalEmphasized), label = "pad button fill",
@@ -816,9 +852,13 @@ internal fun PadButton(
     PadButtonFace(glyph, label, ink,
         modifier.size(size)
             .onGloballyPositioned(onPlaced)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .graphicsLayer { val s = scale.value; scaleX = s; scaleY = s }
             .shadow(PadButtonElevation, CircleShape, ambientColor = palette.pillShadow, spotColor = palette.pillShadow)
-            .clip(CircleShape).background(palette.background).background(fill)
+            .clip(CircleShape)
+            .drawBehind {
+                drawRect(palette.background)
+                drawRect(fill.value)
+            }
             .border(1.dp, palette.surfaceBorder, CircleShape)
             .then(action))
 }
@@ -887,12 +927,19 @@ private fun GestureTile(gesture: PadGesture, index: Int, palette: PortalPalette)
         play.animateTo(1f, tween(1100, easing = FastOutSlowInEasing))
     }
     Column(
-        Modifier.width(64.dp).semantics(mergeDescendants = true) { contentDescription = gesture.description },
+        Modifier.widthIn(min = 64.dp, max = 78.dp).semantics(mergeDescendants = true) { contentDescription = gesture.description },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Canvas(Modifier.size(52.dp)) { drawGesture(gesture, play.value, palette.accent, palette.textMuted) }
         Spacer(Modifier.height(8.dp))
-        Text(gesture.label, color = palette.textMuted, fontSize = 11.5.sp, textAlign = TextAlign.Center, maxLines = 1)
+        Text(
+            gesture.label,
+            color = palette.textMuted,
+            fontSize = 11.5.sp,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

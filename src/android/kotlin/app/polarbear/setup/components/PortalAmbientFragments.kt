@@ -26,11 +26,13 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import app.polarbear.setup.APERTURE_PATH
 import app.polarbear.setup.THRESHOLD_PATH
 import app.polarbear.setup.PortalColors
 import app.polarbear.setup.PortalDimens
+import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -38,11 +40,18 @@ import kotlin.math.hypot
 import kotlin.math.sin
 
 private const val SCENE_SCALE = 0.25f
+private const val STRONG_SCALE = 0.25f
 private const val TAU = (PI * 2).toFloat()
 private const val SCATTER_DURATION_MS = 720
-// Drift clock step: every frame at 60 Hz, every 2nd at 120 Hz, every 3rd at 144 Hz.
-private const val AMBIENT_FRAME_MS = 15L
+// Drift clock step: shapes move <0.5 quarter-res px per 32ms under heavy blur.
+private const val AMBIENT_FRAME_MS = 32L
 private const val TAG = "PortalAmbient"
+
+private class FrostMaskCache(
+    var bounds: Rect = Rect.Zero,
+    var unit: Float = 0f,
+    var cornerPx: Float = 0f,
+)
 
 private data class Drift(
     val start: Float, val end: Float, val orange: Boolean,
@@ -148,10 +157,16 @@ private class LoopPath private constructor(
 
     /** Position at arc distance s (px, wraps). Dense samples make the linear blend invisible. */
     fun position(s: Float): Offset {
+        if (total <= 0f || count < 2) return Offset.Zero
         var dist = s % total
         if (dist < 0f) dist += total
-        var j = 0
-        while (j < count - 2 && cum[j + 1] < dist) j++
+        var lo = 0
+        var hi = count - 2
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (cum[mid + 1] < dist) lo = mid + 1 else hi = mid
+        }
+        val j = lo
         val span = cum[j + 1] - cum[j]
         val f = if (span > 0f) ((dist - cum[j]) / span).coerceIn(0f, 1f) else 0f
         return Offset(xs[j] + (xs[j + 1] - xs[j]) * f, ys[j] + (ys[j + 1] - ys[j]) * f)
@@ -172,11 +187,12 @@ fun PortalAmbientFragments(
     cardBounds: () -> Rect,
     scenePx: IntSize,
     scatter: Boolean,
+    cardCorner: Dp = PortalDimens.SurfaceCorner,
 ) {
     // Modern Pad path. Older devices keep the ordinary backdrop/light without
     // trying to instantiate RuntimeShader (no new dependency or CPU blur fallback).
     if (Build.VERSION.SDK_INT >= 33) {
-        AmbientScene(background, ink, gains, cardBounds, scenePx, scatter)
+        AmbientScene(background, ink, gains, cardBounds, scenePx, scatter, cardCorner)
     } else {
         Canvas(Modifier.fillMaxSize()) { drawRect(background()) }
     }
@@ -191,7 +207,9 @@ private fun AmbientScene(
     cardBounds: () -> Rect,
     scenePx: IntSize,
     scatter: Boolean,
+    cardCorner: Dp,
 ) {
+    val resumed by rememberIsResumed()
     val paths = remember {
         val aperture = PathParser().parsePathString(APERTURE_PATH).toPath()
         val threshold = PathParser().parsePathString(THRESHOLD_PATH).toPath()
@@ -203,30 +221,25 @@ private fun AmbientScene(
     }
     val centers = remember(paths) { paths.map { it.getBounds().center } }
     val stroke = remember { Stroke(54f) }
-    // Drift clock, advanced at most every AMBIENT_FRAME_MS. Each tick
-    // re-records the scene and re-runs both full-screen blurs; the drift is
-    // ~100 px/s of heavily blurred shapes, so 45-60 even updates per second
-    // look the same as 144 and cost a third. The scatter runs at full rate.
+    // Drift clock paced at ~30 FPS and paused while backgrounded or scattered.
     var clockMs by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(Unit) {
-        if (!ValueAnimator.areAnimatorsEnabled()) return@LaunchedEffect
-        val start = withFrameMillis { it }
-        var shown = start
+    LaunchedEffect(scatter, resumed) {
+        if (scatter || !resumed || !ValueAnimator.areAnimatorsEnabled()) return@LaunchedEffect
+        var last = withFrameMillis { it }
         while (true) {
-            withFrameMillis { now ->
-                if (now - shown >= AMBIENT_FRAME_MS) {
-                    shown = now
-                    clockMs = now - start
-                }
-            }
+            delay(AMBIENT_FRAME_MS)
+            val now = withFrameMillis { it }
+            val delta = (now - last).coerceIn(0L, 120L)
+            clockMs += delta
+            last = now
         }
     }
     // Loops are built in real scene pixels (keyed on size, so rotation
     // rebuilds them) for exact arc-length uniformity. One clock per fragment;
     // the loop duration sets its mean speed, preserving the previous
     // relative ratios through paceSec.
-    val sceneW = scenePx.width * SCENE_SCALE
-    val sceneH = scenePx.height * SCENE_SCALE
+    val sceneW = (scenePx.width * SCENE_SCALE).coerceAtLeast(1f)
+    val sceneH = (scenePx.height * SCENE_SCALE).coerceAtLeast(1f)
     val minDim = minOf(sceneW, sceneH).coerceAtLeast(1f)
     val loops = remember(scenePx) {
         DRIFTS.map { LoopPath.forSeed(it.seed, sceneW, sceneH) }
@@ -241,13 +254,14 @@ private fun AmbientScene(
     fun driftPhase(index: Int): Float = (clockMs % loopMs[index]).toFloat() / loopMs[index] * TAU
     val scatterProgress = remember { Animatable(0f) }
     var scatterOrigins by remember(scenePx) { mutableStateOf<List<ScatterOrigin>?>(null) }
-    LaunchedEffect(scatter, loops) {
+    LaunchedEffect(scatter) {
         if (!scatter) {
             scatterProgress.stop()
             scatterProgress.snapTo(0f)
             scatterOrigins = null
             return@LaunchedEffect
         }
+        if (scatterProgress.value >= 1f) return@LaunchedEffect
 
         scatterProgress.stop()
         scatterProgress.snapTo(0f)
@@ -294,23 +308,42 @@ private fun AmbientScene(
     val source = rememberGraphicsLayer()
     val surrounding = rememberGraphicsLayer()
     val frosted = rememberGraphicsLayer()
-    val unit = LocalDensity.current.density * SCENE_SCALE
-    val radius = with(LocalDensity.current) { PortalDimens.SurfaceCorner.toPx() } * SCENE_SCALE
+    val density = LocalDensity.current
+    val unit = density.density * SCENE_SCALE
+    val strongUnit = density.density * STRONG_SCALE
+    val radiusStrong = with(density) { cardCorner.toPx() } * STRONG_SCALE
     // One AGSL crossfade mask shared by the frosted pass. It carries no
     // colour of its own: it only outputs the strong scene scaled by the
     // rounded-card influence, leaving the soft scene underneath to show
     // through everywhere else.
-    val shader = remember { RuntimeShader(FROST_FIELD) }
-    val softBlur = remember(unit) { RenderEffect.createBlurEffect(16f * unit, 16f * unit, Shader.TileMode.CLAMP).asComposeRenderEffect() }
-    val strongBlur = remember(unit) { RenderEffect.createBlurEffect(100f * unit, 100f * unit, Shader.TileMode.CLAMP) }
-    // Only layout changes rebuild the mask effect. Moving fragments
-    // invalidate the display list, not the compiled shader or its uniform snapshot.
-    var lastBounds = remember { Rect.Zero }
-    var lastUnit = remember { 0f }
+    val shader = remember {
+        runCatching { RuntimeShader(FROST_FIELD) }
+            .onFailure { Log.e(TAG, "Frost field shader failed to compile", it) }
+            .getOrNull()
+    }
+    val softBlur = remember(unit) {
+        RenderEffect.createBlurEffect(16f * unit, 16f * unit, Shader.TileMode.CLAMP).asComposeRenderEffect()
+    }
+    val strongBlur = remember(strongUnit) {
+        RenderEffect.createBlurEffect(100f * strongUnit, 100f * strongUnit, Shader.TileMode.CLAMP)
+    }
+    // Mutable holder survives recomposition so only layout changes rebuild the mask effect.
+    val maskCache = remember { FrostMaskCache() }
     Canvas(Modifier.fillMaxSize()) {
+        if (size.width < 2f || size.height < 2f) {
+            drawRect(background())
+            return@Canvas
+        }
+        val scatterAmount = scatterProgress.value.coerceIn(0f, 1f)
+        if (scatter && scatterAmount >= 1f) {
+            // Once all fragments have scattered away, skip both blur passes completely.
+            drawRect(background())
+            return@Canvas
+        }
         val sceneWidth = size.width * SCENE_SCALE
         val sceneHeight = size.height * SCENE_SCALE
-        source.record(size = androidx.compose.ui.unit.IntSize(ceil(sceneWidth).toInt(), ceil(sceneHeight).toInt())) {
+        val sourceSize = IntSize(ceil(sceneWidth).toInt().coerceAtLeast(2), ceil(sceneHeight).toInt().coerceAtLeast(2))
+        source.record(size = sourceSize) {
             // Complete opaque source scene: exact background colour first,
             // then the seven fragments. Both blur passes operate on this
             // same full scene, so a fragment-free region is identical
@@ -322,7 +355,6 @@ private fun AmbientScene(
             val gain = gains()
             val base = minOf(sceneWidth, sceneHeight)
             val capturedScatter = scatterOrigins
-            val scatterAmount = scatterProgress.value.coerceIn(0f, 1f)
             DRIFTS.forEachIndexed { index, drift ->
                 // Uniform forward glide along the loop: constant speed, so
                 // the piece can neither stop nor reverse — heading only ever
@@ -372,24 +404,36 @@ private fun AmbientScene(
         // soft surroundings. Once measured, the masked chain below replaces
         // this (and is only rebuilt when the field itself changes).
         surrounding.renderEffect = softBlur
-        surrounding.record(size = source.size) { drawLayer(source) }
-        scale(1f / SCENE_SCALE, 1f / SCENE_SCALE, Offset.Zero) { drawLayer(surrounding) }
+        surrounding.record(size = sourceSize) { drawLayer(source) }
+        scale(size.width / sourceSize.width, size.height / sourceSize.height, Offset.Zero) { drawLayer(surrounding) }
 
         val bounds = cardBounds()
-        if (!bounds.isEmpty) {
-            if (bounds != lastBounds || unit != lastUnit) {
-                shader.setFloatUniform("card", bounds.left * SCENE_SCALE, bounds.top * SCENE_SCALE,
-                    bounds.right * SCENE_SCALE, bounds.bottom * SCENE_SCALE)
-                shader.setFloatUniform("corner", radius)
-                shader.setFloatUniform("feather", 190f * unit)
+        if (!bounds.isEmpty && shader != null) {
+            val strongW = ceil(size.width * STRONG_SCALE).toInt().coerceAtLeast(2)
+            val strongH = ceil(size.height * STRONG_SCALE).toInt().coerceAtLeast(2)
+            if (bounds != maskCache.bounds || strongUnit != maskCache.unit || radiusStrong != maskCache.cornerPx) {
+                shader.setFloatUniform(
+                    "card",
+                    bounds.left * STRONG_SCALE,
+                    bounds.top * STRONG_SCALE,
+                    bounds.right * STRONG_SCALE,
+                    bounds.bottom * STRONG_SCALE,
+                )
+                shader.setFloatUniform("corner", radiusStrong)
+                shader.setFloatUniform("feather", 190f * strongUnit)
                 frosted.renderEffect = RenderEffect.createChainEffect(
-                    RenderEffect.createRuntimeShaderEffect(shader, "scene"), strongBlur,
+                    RenderEffect.createRuntimeShaderEffect(shader, "scene"),
+                    strongBlur,
                 ).asComposeRenderEffect()
-                lastBounds = bounds
-                lastUnit = unit
+                maskCache.bounds = bounds
+                maskCache.unit = strongUnit
+                maskCache.cornerPx = radiusStrong
             }
-            frosted.record(size = source.size) { drawLayer(source) }
-            scale(1f / SCENE_SCALE, 1f / SCENE_SCALE, Offset.Zero) { drawLayer(frosted) }
+            val downScale = STRONG_SCALE / SCENE_SCALE
+            frosted.record(size = IntSize(strongW, strongH)) {
+                scale(downScale, downScale, Offset.Zero) { drawLayer(source) }
+            }
+            scale(size.width / strongW, size.height / strongH, Offset.Zero) { drawLayer(frosted) }
         }
     }
 }

@@ -4,14 +4,13 @@ package app.polarbear.setup.components
 // that glides between options. The pill moves like a drop of liquid: its
 // leading edge springs ahead and the trailing edge follows, so it stretches
 // toward the new option and settles back to size. Both edges are critically
-// damped (no bounce). Text colour cross-fades with the movement.
+// damped (no bounce). Text colour cross-fades with the movement without
+// recomposing on animation frames.
 
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -20,30 +19,38 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.polarbear.setup.PortalPalette
-import androidx.compose.animation.core.spring
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.graphicsLayer
+import kotlin.math.roundToInt
+
+private val TrackShape = RoundedCornerShape(24.dp)
+private val PillShape = RoundedCornerShape(20.dp)
+private val LeadingSpring = spring<Dp>(dampingRatio = 1f, stiffness = 1_100f)
+private val TrailingSpring = spring<Dp>(dampingRatio = 1f, stiffness = 300f)
 
 @Composable
 fun <T> SlidingSegmentedControl(
@@ -56,96 +63,109 @@ fun <T> SlidingSegmentedControl(
     height: Dp = 48.dp,
     enabled: Boolean = true,
 ) {
-    val trackShape = RoundedCornerShape(24.dp)
-    val pillShape = RoundedCornerShape(20.dp)
+    if (options.isEmpty()) return
     val inset = 4.dp
+    val sheen = remember(palette.selectionHighlight) {
+        Brush.verticalGradient(listOf(palette.selectionHighlight, Color.Transparent))
+    }
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .height(height)
-            .clip(trackShape)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.55f }
+            .clip(TrackShape)
             .background(palette.trackFill)
-            .border(1.dp, palette.surfaceBorder, trackShape),
+            .border(1.dp, palette.surfaceBorder, TrackShape),
     ) {
-        val segmentWidth = (maxWidth - inset * 2) / options.size
+        val trackInner = (maxWidth - inset * 2).coerceAtLeast(1.dp)
+        val segmentWidth = trackInner / options.size
         val selectedIndex = options.indexOf(selected).coerceAtLeast(0)
         val previousIndex = remember { intArrayOf(selectedIndex) }
         val movingRight = remember(selectedIndex) {
             (selectedIndex >= previousIndex[0]).also { previousIndex[0] = selectedIndex }
         }
-        val leading = spring<Dp>(dampingRatio = 1f, stiffness = 1_100f)
-        val trailing = spring<Dp>(dampingRatio = 1f, stiffness = 300f)
         val targetLeft = inset + segmentWidth * selectedIndex
-        val pillLeft by animateDpAsState(
+        val pillLeftState = animateDpAsState(
             targetValue = targetLeft,
-            animationSpec = if (movingRight) trailing else leading,
+            animationSpec = if (movingRight) TrailingSpring else LeadingSpring,
             label = "segment left edge",
         )
-        val pillRight by animateDpAsState(
+        val pillRightState = animateDpAsState(
             targetValue = targetLeft + segmentWidth,
-            animationSpec = if (movingRight) leading else trailing,
+            animationSpec = if (movingRight) LeadingSpring else TrailingSpring,
             label = "segment right edge",
         )
-        val pillWidth = (pillRight - pillLeft).coerceAtLeast(0.dp)
-        // Stretching thins the drop a little, as surface tension would.
-        val stretch = ((pillWidth - segmentWidth) / segmentWidth).coerceIn(0f, 1f)
+        // Animated bounds are read in layout/graphicsLayer only: zero recompositions during slide.
         Box(
             modifier = Modifier
-                .offset(x = pillLeft)
-                .width(pillWidth)
-                .graphicsLayer { scaleY = 1f - 0.1f * stretch }
+                .layout { measurable, constraints ->
+                    val leftPx = pillLeftState.value.toPx()
+                    val rightPx = pillRightState.value.toPx()
+                    val widthPx = (rightPx - leftPx).roundToInt().coerceAtLeast(0)
+                    val placeable = measurable.measure(
+                        Constraints.fixed(widthPx, constraints.maxHeight.coerceAtLeast(0)),
+                    )
+                    layout(constraints.maxWidth, constraints.maxHeight) {
+                        placeable.placeRelative(leftPx.roundToInt(), 0)
+                    }
+                }
+                .graphicsLayer {
+                    val segPx = segmentWidth.toPx().coerceAtLeast(1f)
+                    val pillW = (pillRightState.value - pillLeftState.value).toPx().coerceAtLeast(0f)
+                    val stretch = ((pillW - segPx) / segPx).coerceIn(0f, 1f)
+                    scaleY = 1f - 0.1f * stretch
+                }
                 .padding(vertical = inset)
                 .fillMaxHeight()
-                .shadow(6.dp, pillShape, ambientColor = palette.pillShadow, spotColor = palette.pillShadow)
-                .clip(pillShape)
-                .background(palette.selectionPill),
-        ) {
-            // Faint top highlight for subtle selected-state depth.
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                palette.selectionHighlight,
-                                Color.Transparent,
-                            ),
-                        ),
-                    ),
-            )
-        }
-        Row(modifier = Modifier.fillMaxSize()) {
+                .shadow(6.dp, PillShape, ambientColor = palette.pillShadow, spotColor = palette.pillShadow)
+                .clip(PillShape)
+                .background(palette.selectionPill)
+                .drawBehind { drawRect(sheen) },
+        )
+        Row(modifier = Modifier.fillMaxSize().selectableGroup()) {
             options.forEachIndexed { index, option ->
                 val interaction = remember { MutableInteractionSource() }
                 val isSelected = option == selected
-                // Each label lights exactly as much as the pill covers it, so
-                // the text brightens under the glass as it slides past.
                 val segmentLeft = inset + segmentWidth * index
-                val covered = (
-                    (minOf(pillRight, segmentLeft + segmentWidth) - maxOf(pillLeft, segmentLeft)) /
-                        segmentWidth
-                    ).coerceIn(0f, 1f)
-                val textColor = lerp(palette.optionText, palette.selectionText, covered)
+                val segmentRight = segmentLeft + segmentWidth
+                val textStyle = remember(isSelected) {
+                    TextStyle(
+                        fontSize = 14.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clip(trackShape)
-                        .clickable(
+                        .clip(TrackShape)
+                        .selectable(
+                            selected = isSelected,
                             enabled = enabled,
                             interactionSource = interaction,
                             indication = null,
                             role = Role.RadioButton,
                             onClick = { onSelect(option) },
-                        ),
+                        )
+                        .padding(horizontal = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
+                    // Each label lights exactly as much as the pill covers it, read in draw phase.
+                    BasicText(
                         text = label(option),
-                        fontSize = 14.sp,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = textColor,
-                    )                }
+                        style = textStyle,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        color = {
+                            val left = pillLeftState.value
+                            val right = pillRightState.value
+                            val overlap = (minOf(right, segmentRight) - maxOf(left, segmentLeft)).value
+                            val covered = (overlap / segmentWidth.value.coerceAtLeast(1e-3f)).coerceIn(0f, 1f)
+                            lerp(palette.optionText, palette.selectionText, covered)
+                        },
+                    )
+                }
             }
         }
     }

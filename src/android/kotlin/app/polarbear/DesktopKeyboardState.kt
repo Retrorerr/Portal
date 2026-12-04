@@ -5,6 +5,7 @@ internal data class DesktopKey(val label: String, val code: Int, val shifted: St
 
 internal object DesktopKeyboardLayout {
     val modifiers = setOf(42, 54, 29, 56, 125, 100)
+    val lockKeys = setOf(58, 69, 70)
     val numbers = "1234567890".mapIndexed { i, c -> DesktopKey(c.toString(), i + 2, "!@#$%^&*()"[i].toString()) }
     private fun letters(text: String, codes: List<Int>) = text.mapIndexed { i, c -> DesktopKey(c.toString(), codes[i], c.uppercase()) }
     val letters = listOf(
@@ -51,7 +52,7 @@ internal class DesktopKeyboardState(private val send: (Int, Boolean) -> Unit, pr
             modifier.held = true; modifier.used = false
             if (pressed.any { it !in modifiers }) { modifier.used = true; down(code) }
         } else {
-            if (code in setOf(58, 69, 70) && !locks.add(code)) locks.remove(code)
+            if (code in DesktopKeyboardLayout.lockKeys && !locks.add(code)) locks.remove(code)
             modifiers.forEach { (key, state) ->
                 if (state.held || state.latch > 0) {
                     if (state.held) state.used = true

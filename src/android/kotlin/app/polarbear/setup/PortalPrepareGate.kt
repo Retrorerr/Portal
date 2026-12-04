@@ -32,7 +32,7 @@ internal fun PortalPrepareGate(
     // Debug preview: behaves as if the setting were off and unreadable.
     preview: Boolean = false,
 ) {
-    val palette = resolvePalette(AppearanceMode.System)
+    val palette = LocalPortalPalette.current
     val veil = LocalPortalVeil.current
     SideEffect { veil.ink = palette.textPrimary }
     val cardBounds = remember { mutableStateOf(Rect.Zero) }

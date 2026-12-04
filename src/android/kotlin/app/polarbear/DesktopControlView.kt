@@ -54,7 +54,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.polarbear.setup.AppearanceMode
+import app.polarbear.setup.LocalPortalPalette
 import app.polarbear.setup.PortalPalette
 import app.polarbear.setup.PortalTheme
 import app.polarbear.setup.components.PortalEmphasizedAccelerate
@@ -63,7 +63,6 @@ import app.polarbear.setup.components.PortalGlyph
 import app.polarbear.setup.components.PortalIcon
 import app.polarbear.setup.components.PortalUiDensity
 import app.polarbear.setup.components.openAccessibilitySettings
-import app.polarbear.setup.resolvePalette
 
 /**
  * The tablet controls for a desktop on another display.
@@ -193,7 +192,8 @@ internal class DesktopControlView(
         setContent {
             PortalTheme {
                 PortalUiDensity {
-                    val palette = resolvePalette(AppearanceMode.System)
+                    val palette = LocalPortalPalette.current
+                    val compactPhone = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 440
                     // TabletEdge is where this device sits beside the monitor.
                     val atLeft = host.portalDisplays.tabletEdge == TabletEdge.Right
                     val presence = remember { Animatable(0f) }
@@ -271,7 +271,7 @@ internal class DesktopControlView(
                                     scaleOut(tween(160, easing = PortalEmphasizedAccelerate), targetScale = 0.9f, transformOrigin = origin),
                                 label = "control note",
                             ) {
-                                NoteCard(palette, Modifier.widthIn(max = 240.dp)) {
+                                NoteCard(palette, Modifier.widthIn(max = if (compactPhone) 186.dp else 240.dp)) {
                                     when (val shown = lastNote[0]) {
                                         ControlNote.Touch -> TurnOnTouch(palette)
                                         ControlNote.Keys -> ReleaseKeys(palette)
@@ -479,6 +479,9 @@ internal class DesktopControlView(
 
     private fun dispatchCaptured(event: MotionEvent): Boolean {
         if (!captured || routed) return false
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && event.isFromSource(InputDevice.SOURCE_TOUCHPAD)) {
+            requestUnbufferedDispatch(event)
+        }
         timeNs = eventTimeNs(event)
         val handled = pointer.dispatch(event)
         scheduleTouchpadTimer()
@@ -677,7 +680,9 @@ internal class DesktopControlView(
         carryHint = false
         captured = false
         waiting = false
-        TabletGrab.active = false
+        if (TabletGrab.routed == null || TabletGrab.routed === routedInput) {
+            TabletGrab.active = false
+        }
         removeCallbacks(captureTimeout)
         removeCallbacks(touchpadTimer)
         if (hasPointerCapture()) releasePointerCapture()
@@ -706,6 +711,7 @@ internal class DesktopControlView(
 
     override fun onDetachedFromWindow() {
         attached.remove(this)
+        removeCallbacks(returnTimeout)
         inputManager?.unregisterInputDeviceListener(devices)
         dispose()
         super.onDetachedFromWindow()
@@ -753,6 +759,7 @@ internal class DesktopControlView(
          * touchpad bit rules the event out whatever else it carries.
          */
         fun isDirectTouch(event: MotionEvent): Boolean {
+            if (event.pointerCount <= 0) return false
             if (event.isFromSource(InputDevice.SOURCE_MOUSE) || event.isFromSource(InputDevice.SOURCE_TOUCHPAD) ||
                 event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)
             ) return false
@@ -766,7 +773,7 @@ internal class DesktopControlView(
 
 /** What the note beside the controls' buttons, or above the touchpad's, says. */
 internal sealed interface ControlNote {
-    class Failure(val text: String) : ControlNote
+    data class Failure(val text: String) : ControlNote
     object Keys : ControlNote
     object Touch : ControlNote
 }

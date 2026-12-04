@@ -57,7 +57,9 @@ object GamepadBridge {
     /** The touch pad is rumbling now: a press tick would cut the rumble short. */
     fun touchRumbling(): Boolean = SystemClock.uptimeMillis() < touchRumbleUntil
     private val known = HashSet<Int>()
+    private val heldKeys = HashMap<Int, MutableSet<Int>>()
     private val axisValues = FloatArray(AXES.size)
+    private val neutralAxes = FloatArray(AXES.size)
 
     fun attach(context: Context) {
         if (appContext != null) return
@@ -70,6 +72,7 @@ object GamepadBridge {
                     override fun onInputDeviceAdded(deviceId: Int) = Unit
                     override fun onInputDeviceChanged(deviceId: Int) = Unit
                     override fun onInputDeviceRemoved(deviceId: Int) {
+                        heldKeys.remove(deviceId)
                         if (known.remove(deviceId)) removed(deviceId)
                     }
                 },
@@ -87,7 +90,23 @@ object GamepadBridge {
             (sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
     }
 
-    private fun desktopInFront(): Boolean = !ComposeOverlay.isShowing()
+    private fun desktopInFront(): Boolean = !SessionControls.blocksDesktopInput()
+
+    /** Releases every held button and centres sticks on focus loss or pause. */
+    fun releaseAll() {
+        if (heldKeys.isEmpty() && known.isEmpty()) return
+        try {
+            for ((deviceId, keys) in heldKeys) {
+                for (keyCode in keys) nativeKey(deviceId, keyCode, false)
+            }
+            heldKeys.clear()
+            for (deviceId in known) {
+                nativeAxes(deviceId, neutralAxes)
+            }
+        } catch (_: UnsatisfiedLinkError) {
+            heldKeys.clear()
+        }
+    }
 
     /** Activity.dispatchKeyEvent hook: true when the guest took the key. */
     fun dispatchKey(event: KeyEvent): Boolean {
@@ -104,7 +123,15 @@ object GamepadBridge {
         if (down && event.repeatCount > 0) return true
         return try {
             known.add(event.deviceId)
-            nativeKey(event.deviceId, event.keyCode, down)
+            val handled = nativeKey(event.deviceId, event.keyCode, down)
+            if (handled) {
+                if (down) {
+                    heldKeys.getOrPut(event.deviceId) { HashSet() }.add(event.keyCode)
+                } else {
+                    heldKeys[event.deviceId]?.remove(event.keyCode)
+                }
+            }
+            handled
         } catch (e: UnsatisfiedLinkError) {
             false
         }
@@ -173,13 +200,23 @@ object GamepadBridge {
                     return
                 }
                 val combined = CombinedVibration.startParallel()
-                ids.forEachIndexed { index, id ->
-                    val level = amplitudes[minOf(index, 1)].coerceIn(0, 255)
+                var added = false
+                if (ids.size == 1) {
+                    val level = amplitudes.max().coerceIn(0, 255)
                     if (level > 0) {
-                        combined.addVibrator(id, VibrationEffect.createOneShot(length, level))
+                        combined.addVibrator(ids[0], VibrationEffect.createOneShot(length, level))
+                        added = true
+                    }
+                } else {
+                    ids.forEachIndexed { index, id ->
+                        val level = amplitudes[minOf(index, 1)].coerceIn(0, 255)
+                        if (level > 0) {
+                            combined.addVibrator(id, VibrationEffect.createOneShot(length, level))
+                            added = true
+                        }
                     }
                 }
-                manager.vibrate(combined.combine())
+                if (added) manager.vibrate(combined.combine())
             } else {
                 @Suppress("DEPRECATION")
                 rumbleVibrator(device.vibrator, amplitudes.max(), length)

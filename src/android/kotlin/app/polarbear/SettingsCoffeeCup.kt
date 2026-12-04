@@ -50,7 +50,7 @@ internal fun SettingsCoffeeCup(visible: Boolean, palette: PortalPalette) {
         return
     }
 
-    val steam by rememberInfiniteTransition(label = "coffee steam").animateFloat(
+    val steam = rememberInfiniteTransition(label = "coffee steam").animateFloat(
         0f, 1f, infiniteRepeatable(tween(2200, easing = LinearEasing)), label = "steam phase",
     )
     Spacer(slot.graphicsLayer {
@@ -75,7 +75,7 @@ internal fun SettingsCoffeeCup(visible: Boolean, palette: PortalPalette) {
             palette.textMuted.copy(alpha = 0.7f * fade)
         }
         onDrawBehind {
-            val phase = steam
+            val phase = steam.value
             drawSteam(phase, 7.2f * unit, unit, steamColors)
             drawSteam(phase + 0.45f, 11.8f * unit, unit, steamColors)
             drawArc(

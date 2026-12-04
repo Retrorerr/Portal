@@ -32,6 +32,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -39,23 +40,27 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -114,10 +119,12 @@ internal fun InstallStatusPanel(
     /** The export's latest line, and whether it is still going. */
     exportStatus: String? = null,
     exportRunning: Boolean = false,
+    /** Explicit distro label when previewing or installing a non-active workspace. */
+    distroLabelOverride: String? = null,
 ) {
     val failed = phase == SetupPhase.Failed
     val ready = phase == SetupPhase.Ready
-    val distroLabel = app.polarbear.Workspaces.state.value.activeWorkspace()?.distroLabel ?: "Debian"
+    val distroLabel = distroLabelOverride ?: app.polarbear.Workspaces.state.value.activeWorkspace()?.distroLabel ?: "Debian"
     val step = installStep(if (ready) 100 else nativeProgress, message, distroLabel)
     val activeIndex = if (ready) INSTALL_STEP_TITLES.size else step.index
 
@@ -144,12 +151,12 @@ internal fun InstallStatusPanel(
         failed -> { label = pausedLabel(step.index); figure = null }
         else -> { label = step.label; figure = step.figure }
     }
-    // A phrase on its way out keeps the last figure it showed.
-    val figures = remember { mutableStateMapOf<String, String>() }
+    // Plain non-state map caches the last figure of outgoing phrases without mutating snapshot state during composition.
+    val figures = remember { HashMap<String, String>(8) }
     if (label != null && figure != null) figures[label] = figure
     val working = !ready && !failed
     val labelColor = when {
-        working && step.waiting -> palette.accent
+        working && step.waiting -> palette.accentText
         else -> palette.textSecondary
     }
 
@@ -166,7 +173,10 @@ internal fun InstallStatusPanel(
                 palette = palette,
             )
             Spacer(Modifier.height(if (narrow) 22.dp else 26.dp))
-            val percent = (progressState.value.coerceIn(0f, 1f) * 100f).roundToInt()
+            // Only recompose percentage readout when the rounded integer changes.
+            val percent by remember(progressState) {
+                derivedStateOf { (progressState.value.coerceIn(0f, 1f) * 100f).roundToInt() }
+            }
             val percentText: @Composable () -> Unit = {
                 RollingText(
                     text = "$percent%",
@@ -417,43 +427,61 @@ private fun FailureFooter(
         Spacer(Modifier.height(3.dp))
         FooterText("Your choices and everything already downloaded are kept.", palette.textMuted)
         if (onExportDiagnostics != null) {
+            Spacer(Modifier.height(4.dp))
             // For a bug report: the same archive the recovery screen exports.
-            Text(
+            FailureLink(
                 text = "Export diagnostics →",
-                modifier = Modifier
-                    .padding(top = 8.dp)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        enabled = !exportRunning,
-                        role = Role.Button,
-                        onClick = onExportDiagnostics,
-                    ),
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
-                fontWeight = FontWeight.Medium,
-                color = palette.textMuted.copy(alpha = if (exportRunning) 0.45f else 0.9f),
+                enabled = !exportRunning,
+                palette = palette,
+                onClick = onExportDiagnostics,
             )
             if (exportStatus != null) {
-                FooterText(exportStatus, palette.textMuted, Modifier.padding(top = 2.dp))
+                FooterText(exportStatus, palette.textMuted, Modifier.padding(top = 2.dp, bottom = 2.dp))
             }
             val context = androidx.compose.ui.platform.LocalContext.current
-            Text(
+            FailureLink(
                 text = "Report this on GitHub →",
-                modifier = Modifier
-                    .padding(top = 8.dp)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        role = Role.Button,
-                        onClick = { app.polarbear.PortalReport.reportFailure(context, errorMessage) },
-                    ),
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
-                fontWeight = FontWeight.Medium,
-                color = palette.textMuted.copy(alpha = 0.9f),
+                enabled = true,
+                palette = palette,
+                onClick = { app.polarbear.PortalReport.reportFailure(context, errorMessage) },
             )
         }
+    }
+}
+
+private val FailureLinkShape = RoundedCornerShape(10.dp)
+
+@Composable
+private fun FailureLink(text: String, enabled: Boolean, palette: PortalPalette, onClick: () -> Unit) {
+    val interactions = remember { MutableInteractionSource() }
+    val pressed by interactions.collectIsPressedAsState()
+    val scale = animateFloatAsState(if (pressed && enabled) 0.97f else 1f, tween(110), label = "failure link scale")
+    Box(
+        modifier = Modifier
+            .heightIn(min = 42.dp)
+            .graphicsLayer {
+                scaleX = scale.value
+                scaleY = scale.value
+                alpha = if (!enabled) 0.45f else if (pressed) 0.7f else 0.92f
+            }
+            .clip(FailureLinkShape)
+            .clickable(
+                interactionSource = interactions,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(vertical = 8.dp, horizontal = 2.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(
+            text = text,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            fontWeight = FontWeight.Medium,
+            color = palette.textMuted,
+        )
     }
 }
 
@@ -469,12 +497,21 @@ private fun StepTrack(
     narrow: Boolean,
     palette: PortalPalette,
 ) {
-    val cycle = rememberInfiniteTransition(label = "step glyph").animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(STEP_GLYPH_PERIOD_MS, easing = LinearEasing), RepeatMode.Restart),
-        label = "step glyph time",
-    )
+    // Only keep an infinite transition alive while a step is actively moving.
+    val cycle: State<Float> = if (moving) {
+        rememberInfiniteTransition(label = "step glyph").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(STEP_GLYPH_PERIOD_MS, easing = LinearEasing), RepeatMode.Restart),
+            label = "step glyph time",
+        )
+    } else {
+        remember { mutableFloatStateOf(STEP_GLYPH_REST) }
+    }
+    val scratchPath = remember { Path() }
+    val clipScratch = remember { Path() }
+    val partialPath = remember { Path() }
+    val measure = remember { PathMeasure() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -488,7 +525,7 @@ private fun StepTrack(
         INSTALL_STEP_TITLES.forEachIndexed { index, title ->
             val done = index < activeIndex
             val current = index == activeIndex
-            val strength by animateFloatAsState(
+            val strength = animateFloatAsState(
                 targetValue = if (done || current) 1f else 0.42f,
                 animationSpec = tween(420, easing = PortalEmphasized),
                 label = "step strength",
@@ -498,19 +535,18 @@ private fun StepTrack(
                     val radius = size.minDimension / 2f
                     when {
                         done -> {
-                            drawCircle(PortalColors.Orange, radius)
-                            val tick = Path().apply {
-                                moveTo(size.width * 0.29f, size.height * 0.52f)
-                                lineTo(size.width * 0.44f, size.height * 0.67f)
-                                lineTo(size.width * 0.72f, size.height * 0.36f)
-                            }
-                            drawPath(tick, PortalColors.Ivory, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
+                            drawCircle(palette.accent, radius)
+                            scratchPath.reset()
+                            scratchPath.moveTo(size.width * 0.29f, size.height * 0.52f)
+                            scratchPath.lineTo(size.width * 0.44f, size.height * 0.67f)
+                            scratchPath.lineTo(size.width * 0.72f, size.height * 0.36f)
+                            drawPath(scratchPath, palette.buttonInterior, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
                         }
                         current && failed -> drawCircle(palette.accent, radius - 1.dp.toPx(), style = Stroke(2.dp.toPx()))
                         current -> {
-                            drawCircle(PortalColors.Orange.copy(alpha = 0.16f), radius)
+                            drawCircle(palette.accent.copy(alpha = 0.16f), radius)
                             // Read here, in the draw phase: the glyph never recomposes the track.
-                            drawStepGlyph(index, if (moving) cycle.value else STEP_GLYPH_REST)
+                            drawStepGlyph(index, cycle.value, palette.accent, scratchPath, clipScratch, partialPath, measure)
                         }
                         else -> drawCircle(
                             palette.textPrimary.copy(alpha = 0.16f),
@@ -529,7 +565,7 @@ private fun StepTrack(
                 ) {
                     Text(
                         text = title,
-                        modifier = Modifier.padding(start = 8.dp).graphicsLayer { alpha = strength },
+                        modifier = Modifier.padding(start = 8.dp).graphicsLayer { alpha = strength.value },
                         fontSize = 13.sp,
                         fontWeight = if (current) FontWeight.SemiBold else FontWeight.Medium,
                         color = palette.textPrimary,
@@ -539,7 +575,7 @@ private fun StepTrack(
             }
             if (index < INSTALL_STEP_TITLES.lastIndex) {
                 // The connector fills as its step completes.
-                val filled by animateFloatAsState(
+                val filled = animateFloatAsState(
                     targetValue = if (done) 1f else 0f,
                     animationSpec = tween(620, easing = PortalEmphasized),
                     label = "step connector",
@@ -558,11 +594,12 @@ private fun StepTrack(
                         strokeWidth = size.height,
                         cap = StrokeCap.Round,
                     )
-                    if (filled > 0f) {
+                    val f = filled.value
+                    if (f > 0f) {
                         drawLine(
-                            color = PortalColors.Orange.copy(alpha = 0.7f),
+                            color = palette.accent.copy(alpha = 0.7f),
                             start = Offset(0f, y),
-                            end = Offset(size.width * filled, y),
+                            end = Offset(size.width * f, y),
                             strokeWidth = size.height,
                             cap = StrokeCap.Round,
                         )
@@ -578,45 +615,57 @@ private const val STEP_GLYPH_PERIOD_MS = 1_800
 /** Where a glyph rests when there is nothing to act out: whole and visible. */
 private const val STEP_GLYPH_REST = 0.5f
 
+private val UNPACK_LAYER_LENGTHS = floatArrayOf(1f, 0.7f, 0.88f)
+
 /**
  * The current step's glyph at loop time [t] (0..1), drawn in an 18dp disc:
  * an arrow dropping in (Download), layers sliding out (Unpack), a cog turning
  * (Set up), a tick drawing itself (Finish).
  */
-private fun DrawScope.drawStepGlyph(index: Int, t: Float) {
+private fun DrawScope.drawStepGlyph(
+    index: Int,
+    t: Float,
+    ink: Color,
+    scratchPath: Path,
+    clipScratch: Path,
+    partialPath: Path,
+    measure: PathMeasure,
+) {
     val u = size.minDimension
     val c = center
-    val stroke = Stroke(1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-    val ink = PortalColors.Orange
+    val strokeWidth = 1.6.dp.toPx()
+    val stroke = Stroke(strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
     when (index) {
         0 -> {
             // Falls through the disc, fading in at the top and out at the bottom.
             val y = c.y + u * 0.2f * (PortalEmphasized.transform(t) * 2f - 1f)
             val alpha = sin(PI.toFloat() * t).coerceIn(0f, 1f)
-            val arrow = Path().apply {
-                moveTo(c.x, y - u * 0.17f)
-                lineTo(c.x, y + u * 0.17f)
-                moveTo(c.x - u * 0.13f, y + u * 0.04f)
-                lineTo(c.x, y + u * 0.17f)
-                lineTo(c.x + u * 0.13f, y + u * 0.04f)
-            }
-            clipPath(Path().apply { addOval(Rect(c, u * 0.42f)) }) {
-                drawPath(arrow, ink.copy(alpha = alpha), style = stroke)
+            scratchPath.reset()
+            scratchPath.moveTo(c.x, y - u * 0.17f)
+            scratchPath.lineTo(c.x, y + u * 0.17f)
+            scratchPath.moveTo(c.x - u * 0.13f, y + u * 0.04f)
+            scratchPath.lineTo(c.x, y + u * 0.17f)
+            scratchPath.lineTo(c.x + u * 0.13f, y + u * 0.04f)
+            clipScratch.reset()
+            clipScratch.addOval(Rect(c, u * 0.42f))
+            clipPath(clipScratch) {
+                drawPath(scratchPath, ink.copy(alpha = alpha), style = stroke)
             }
         }
         1 -> {
             // Three layers slide out one after another, then clear together.
             val fade = 1f - ((t - 0.8f) / 0.2f).coerceIn(0f, 1f)
             val left = c.x - u * 0.2f
-            listOf(1f, 0.7f, 0.88f).forEachIndexed { row, length ->
+            for (row in UNPACK_LAYER_LENGTHS.indices) {
+                val length = UNPACK_LAYER_LENGTHS[row]
                 val grown = PortalEmphasized.transform(((t - row * 0.12f) / 0.42f).coerceIn(0f, 1f))
-                if (grown <= 0f) return@forEachIndexed
+                if (grown <= 0f) continue
                 val y = c.y + (row - 1) * u * 0.17f
                 drawLine(
                     color = ink.copy(alpha = fade * grown),
                     start = Offset(left, y),
                     end = Offset(left + u * 0.4f * length * grown, y),
-                    strokeWidth = stroke.width,
+                    strokeWidth = strokeWidth,
                     cap = StrokeCap.Round,
                 )
             }
@@ -633,7 +682,7 @@ private fun DrawScope.drawStepGlyph(index: Int, t: Float) {
                         color = ink,
                         start = Offset(c.x + dx * u * 0.22f, c.y + dy * u * 0.22f),
                         end = Offset(c.x + dx * u * 0.3f, c.y + dy * u * 0.3f),
-                        strokeWidth = stroke.width,
+                        strokeWidth = strokeWidth,
                         cap = StrokeCap.Round,
                     )
                 }
@@ -641,17 +690,16 @@ private fun DrawScope.drawStepGlyph(index: Int, t: Float) {
         }
         else -> {
             // Draws itself, holds, and lets go before the next stroke.
-            val tick = Path().apply {
-                moveTo(size.width * 0.29f, size.height * 0.52f)
-                lineTo(size.width * 0.44f, size.height * 0.67f)
-                lineTo(size.width * 0.72f, size.height * 0.36f)
-            }
-            val measure = PathMeasure().apply { setPath(tick, false) }
+            scratchPath.reset()
+            scratchPath.moveTo(size.width * 0.29f, size.height * 0.52f)
+            scratchPath.lineTo(size.width * 0.44f, size.height * 0.67f)
+            scratchPath.lineTo(size.width * 0.72f, size.height * 0.36f)
+            measure.setPath(scratchPath, false)
             val drawn = PortalEmphasized.transform((t / 0.55f).coerceIn(0f, 1f))
             val fade = 1f - ((t - 0.82f) / 0.18f).coerceIn(0f, 1f)
-            val partial = Path()
-            if (drawn > 0f && measure.getSegment(0f, measure.length * drawn, partial, true)) {
-                drawPath(partial, ink.copy(alpha = fade), style = stroke)
+            partialPath.reset()
+            if (drawn > 0f && measure.getSegment(0f, measure.length * drawn, partialPath, true)) {
+                drawPath(partialPath, ink.copy(alpha = fade), style = stroke)
             }
         }
     }
@@ -664,15 +712,18 @@ private fun ProgressTrack(
     failed: Boolean,
     palette: PortalPalette,
 ) {
-    // A slow glint travels the filled track: the bar reads as alive even
-    // while a long step holds the percentage still.
-    val glint by rememberInfiniteTransition(label = "progress glint").animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1_700, delayMillis = 900, easing = PortalEmphasized), RepeatMode.Restart),
-        label = "glint position",
-    )
-    val fill by animateFloatAsState(if (failed) 0.45f else 1f, tween(420), label = "progress fill strength")
+    // Only keep the glint transition running while actively progressing.
+    val glintState: State<Float> = if (moving) {
+        rememberInfiniteTransition(label = "progress glint").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(1_700, delayMillis = 900, easing = PortalEmphasized), RepeatMode.Restart),
+            label = "glint position",
+        )
+    } else {
+        remember { mutableFloatStateOf(0f) }
+    }
+    val fillState = animateFloatAsState(if (failed) 0.45f else 1f, tween(420), label = "progress fill strength")
     Canvas(
         Modifier
             .fillMaxWidth()
@@ -685,13 +736,13 @@ private fun ProgressTrack(
         if (width <= 0f) return@Canvas
         val fillRadius = CornerRadius(minOf(size.height / 2f, width / 2f))
         drawRoundRect(
-            color = PortalColors.Orange.copy(alpha = fill),
+            color = palette.accent.copy(alpha = fillState.value),
             size = Size(width, size.height),
             cornerRadius = fillRadius,
         )
         if (moving && progress < 1f) {
             val band = 120.dp.toPx()
-            val centre = -band + (size.width + band * 2f) * glint
+            val centre = -band + (size.width + band * 2f) * glintState.value
             drawRoundRect(
                 brush = Brush.horizontalGradient(
                     0f to Color.Transparent,

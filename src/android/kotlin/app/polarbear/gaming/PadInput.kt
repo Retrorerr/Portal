@@ -65,7 +65,7 @@ internal class PadInput(
         internal var sector = -1
     }
 
-    private val fingers = Array(MAX_FINGERS) { Finger() }
+    internal val fingers = Array(MAX_FINGERS) { Finger() }
     var fingerCount = 0
         private set
 
@@ -154,7 +154,7 @@ internal class PadInput(
     }
 
     /** Lets go of every finger from [source] that is not [present]: Android dropped its UP. */
-    fun dropMissing(source: Any, time: Long, present: (Int) -> Boolean) {
+    inline fun dropMissing(source: Any, time: Long, present: (Int) -> Boolean) {
         // From the end: a lift moves the last finger into the freed place.
         for (index in fingerCount - 1 downTo 0) {
             val finger = fingers[index]
@@ -408,6 +408,7 @@ internal class PadInput(
             ax = 0f; ay = 0f; amount = 0f
             clicked = false
             atRim = false
+            lastTap = Long.MIN_VALUE / 2
         }
     }
 

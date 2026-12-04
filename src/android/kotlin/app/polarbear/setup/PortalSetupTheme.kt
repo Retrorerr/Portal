@@ -5,6 +5,8 @@ package app.polarbear.setup
 // Dark is the primary target; light stays coherent. Appearance follows the
 // Android system theme unless the user picks Dark/Light for preview.
 
+import android.content.Context
+import android.content.res.Configuration
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -18,6 +20,8 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
@@ -37,10 +41,12 @@ data class PortalPalette(
     val trackFill: Color,
     val selectionPill: Color,
     val selectionHighlight: Color,
+    val pressedFill: Color,
     val selectionText: Color,
     val optionText: Color,
     val accent: Color,
     val accentSoft: Color,
+    val accentText: Color,
     val buttonInterior: Color,
     val buttonOutline: Color,
     val glow: Color,
@@ -63,8 +69,12 @@ object PortalColors {
     val Charcoal = Color(0xFF191B1C)
     val Ivory = Color(0xFFF1EBDD)
     val Orange = Color(0xFFF07949)
+    val Cream = Color(0xFFF4EEE1)
 
-    fun dark(): PortalPalette = PortalPalette(
+    const val CharcoalArgb: Int = 0xFF191B1C.toInt()
+    const val CreamArgb: Int = 0xFFF4EEE1.toInt()
+
+    private val DarkPalette = PortalPalette(
         background = Charcoal,
         surfaceTop = Color(0x16F1EBDD),
         surfaceBottom = Color(0x0BF1EBDD),
@@ -76,10 +86,12 @@ object PortalColors {
         trackFill = Color(0x08F1EBDD),
         selectionPill = Color(0xA8F07949),
         selectionHighlight = Color(0x14FFFFFF),
+        pressedFill = Color(0x1EF1EBDD),
         selectionText = Ivory,
         optionText = Color(0x99CFC6B8),
         accent = Orange,
         accentSoft = Orange,
+        accentText = Orange,
         buttonInterior = Color(0xFF191B1C),
         buttonOutline = Color(0x66F07949),
         glow = Orange,
@@ -95,24 +107,28 @@ object PortalColors {
         isDark = true,
     )
 
-    fun light(): PortalPalette = PortalPalette(
-        background = Color(0xFFF4EEE1),
+    private val LightPalette = PortalPalette(
+        background = Cream,
         surfaceTop = Color(0x99FFFFFF),
         surfaceBottom = Color(0x7FFDFBF4),
-        surfaceBorder = Color(0x0F191B1C),
+        surfaceBorder = Color(0x16191B1C),
         surfaceShadow = Color(0x14191B1C),
         textPrimary = Color(0xFF222425),
         textSecondary = Color(0xFF4C4E4E),
-        textMuted = Color(0xFF76716B),
+        // Darkened for WCAG AA readability on cream and frosted white cards.
+        textMuted = Color(0xFF635E58),
         trackFill = Color(0x0A191B1C),
         // A sheet of paper lifted off the track: the orange tint read as
         // salmon on cream, and charcoal text stays crisp on white.
         selectionPill = Color(0xFFFFFDF8),
         selectionHighlight = Color(0x00FFFFFF),
+        pressedFill = Color(0x14191B1C),
         selectionText = Color(0xFF222425),
-        optionText = Color(0xFF7C766E),
+        optionText = Color(0xFF67615A),
         accent = Orange,
         accentSoft = Orange,
+        // Warm burnt ember for small text on cream/paper (>= 5.1:1 contrast).
+        accentText = Color(0xFFB8471B),
         buttonInterior = Color(0xFF1E2021),
         buttonOutline = Color(0x5CF07949),
         glow = Color(0xFFF07949),
@@ -129,16 +145,29 @@ object PortalColors {
         pillShadow = Color(0x24191B1C),
         isDark = false,
     )
+
+    fun dark(): PortalPalette = DarkPalette
+
+    fun light(): PortalPalette = LightPalette
+
+    fun windowBackgroundArgb(context: Context): Int {
+        val night = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        return if (night) CharcoalArgb else CreamArgb
+    }
 }
 
+val LocalPortalPalette = compositionLocalOf { PortalColors.dark() }
+
 @Composable
-fun resolvePalette(mode: AppearanceMode): PortalPalette {
+fun resolvePalette(mode: AppearanceMode, animate: Boolean = true): PortalPalette {
     val systemDark = isSystemInDarkTheme()
     val target = when (mode) {
         AppearanceMode.Dark -> PortalColors.dark()
         AppearanceMode.Light -> PortalColors.light()
         AppearanceMode.System -> if (systemDark) PortalColors.dark() else PortalColors.light()
     }
+    if (!animate) return target
     return target.copy(
         background = animateColorAsState(target.background, tween(360, easing = PortalEmphasized), label = "theme background").value,
         surfaceTop = animateColorAsState(target.surfaceTop, tween(360, easing = PortalEmphasized), label = "theme surfaceTop").value,
@@ -151,10 +180,12 @@ fun resolvePalette(mode: AppearanceMode): PortalPalette {
         trackFill = animateColorAsState(target.trackFill, tween(360, easing = PortalEmphasized), label = "theme trackFill").value,
         selectionPill = animateColorAsState(target.selectionPill, tween(360, easing = PortalEmphasized), label = "theme selectionPill").value,
         selectionHighlight = animateColorAsState(target.selectionHighlight, tween(360, easing = PortalEmphasized), label = "theme selectionHighlight").value,
+        pressedFill = animateColorAsState(target.pressedFill, tween(360, easing = PortalEmphasized), label = "theme pressedFill").value,
         selectionText = animateColorAsState(target.selectionText, tween(360, easing = PortalEmphasized), label = "theme selectionText").value,
         optionText = animateColorAsState(target.optionText, tween(360, easing = PortalEmphasized), label = "theme optionText").value,
         accent = animateColorAsState(target.accent, tween(360, easing = PortalEmphasized), label = "theme accent").value,
         accentSoft = animateColorAsState(target.accentSoft, tween(360, easing = PortalEmphasized), label = "theme accentSoft").value,
+        accentText = animateColorAsState(target.accentText, tween(360, easing = PortalEmphasized), label = "theme accentText").value,
         buttonInterior = animateColorAsState(target.buttonInterior, tween(360, easing = PortalEmphasized), label = "theme buttonInterior").value,
         buttonOutline = animateColorAsState(target.buttonOutline, tween(360, easing = PortalEmphasized), label = "theme buttonOutline").value,
         glow = animateColorAsState(target.glow, tween(360, easing = PortalEmphasized), label = "theme glow").value,
@@ -180,46 +211,50 @@ fun resolvePalette(mode: AppearanceMode): PortalPalette {
 @Composable
 internal fun PortalTheme(
     mode: AppearanceMode = AppearanceMode.System,
+    animate: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    val palette = resolvePalette(mode)
-    val colors = if (palette.isDark) {
-        darkColorScheme(
-            primary = palette.accent,
-            onPrimary = palette.background,
-            secondary = palette.accent,
-            onSecondary = palette.background,
-            background = palette.background,
-            onBackground = palette.textPrimary,
-            surface = palette.background,
-            onSurface = palette.textPrimary,
-            surfaceVariant = palette.background,
-            onSurfaceVariant = palette.textMuted,
-            outline = palette.surfaceBorder,
-            error = Color(0xFFFF6B5E),
-            onError = palette.background,
-            scrim = Color.Black,
-        )
-    } else {
-        lightColorScheme(
-            primary = palette.accent,
-            onPrimary = Color.White,
-            secondary = palette.accent,
-            onSecondary = palette.background,
-            background = palette.background,
-            onBackground = palette.textPrimary,
-            surface = palette.background,
-            onSurface = palette.textPrimary,
-            surfaceVariant = palette.background,
-            onSurfaceVariant = palette.textMuted,
-            outline = palette.surfaceBorder,
-            error = Color(0xFFB3261E),
-            onError = Color.White,
-            scrim = palette.background,
-        )
+    val palette = resolvePalette(mode, animate = animate)
+    val colors = remember(palette.isDark, palette.accent, palette.accentText, palette.background, palette.textPrimary, palette.textMuted, palette.surfaceBorder) {
+        if (palette.isDark) {
+            darkColorScheme(
+                primary = palette.accent,
+                onPrimary = palette.background,
+                secondary = palette.accent,
+                onSecondary = palette.background,
+                background = palette.background,
+                onBackground = palette.textPrimary,
+                surface = palette.background,
+                onSurface = palette.textPrimary,
+                surfaceVariant = palette.background,
+                onSurfaceVariant = palette.textMuted,
+                outline = palette.surfaceBorder,
+                error = Color(0xFFFF6B5E),
+                onError = palette.background,
+                scrim = Color.Black,
+            )
+        } else {
+            lightColorScheme(
+                primary = palette.accentText,
+                onPrimary = Color.White,
+                secondary = palette.accentText,
+                onSecondary = palette.background,
+                background = palette.background,
+                onBackground = palette.textPrimary,
+                surface = palette.background,
+                onSurface = palette.textPrimary,
+                surfaceVariant = palette.background,
+                onSurfaceVariant = palette.textMuted,
+                outline = palette.surfaceBorder,
+                error = Color(0xFFB3261E),
+                onError = Color.White,
+                scrim = palette.background,
+            )
+        }
     }
     MaterialTheme(colorScheme = colors) {
         CompositionLocalProvider(
+            LocalPortalPalette provides palette,
             LocalContentColor provides palette.textPrimary,
             LocalTextStyle provides TextStyle.Default,
             content = content,

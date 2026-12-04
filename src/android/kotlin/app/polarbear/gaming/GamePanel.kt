@@ -37,16 +37,22 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -89,6 +95,7 @@ import app.polarbear.QuietButton
 import app.polarbear.SettingsDivider
 import app.polarbear.SettingsGroup
 import app.polarbear.SettingsRowText
+import app.polarbear.SettingsSectionHeading
 import app.polarbear.SettingsToggle
 import app.polarbear.UtilitySettingsCard
 import app.polarbear.UtilitySettingsWidth
@@ -128,6 +135,7 @@ fun GamePanel(onClosed: () -> Unit) {
         if (closing && visible.isIdle && !visible.currentState) onClosed()
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
+        val cardWidth = minOf((maxWidth - 32.dp).coerceAtLeast(1.dp), UtilitySettingsWidth)
         val maxCardHeight = (maxHeight - 24.dp).coerceAtLeast(1.dp)
         AnimatedVisibility(
             visibleState = visible,
@@ -148,7 +156,9 @@ fun GamePanel(onClosed: () -> Unit) {
         }
         AnimatedVisibility(
             visibleState = visible,
-            modifier = Modifier.align(Alignment.TopCenter),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)),
             enter = slideInVertically(tween(420, easing = PortalEmphasized)) { -it / 5 } +
                 fadeIn(tween(260, easing = PortalEmphasizedDecelerate)) +
                 scaleIn(tween(420, easing = PortalEmphasized), initialScale = 0.96f),
@@ -156,10 +166,22 @@ fun GamePanel(onClosed: () -> Unit) {
                 fadeOut(tween(180, easing = PortalEmphasizedAccelerate)) +
                 scaleOut(tween(220, easing = PortalEmphasizedAccelerate), targetScale = 0.97f),
         ) {
-            Box(Modifier.padding(top = 12.dp, start = 16.dp, end = 16.dp).widthIn(max = UtilitySettingsWidth)
-                .fillMaxWidth().heightIn(max = maxCardHeight).gameCard(palette, RoundedCornerShape(CardCorner))) {
-                GameSettingsContent(palette, UtilitySettingsWidth, maxCardHeight,
-                    onBack = { TouchControls.closePanel() }, onEditController = { TouchControls.startEditing() })
+            val shape = remember { RoundedCornerShape(CardCorner) }
+            Box(
+                Modifier
+                    .padding(top = 12.dp, start = 16.dp, end = 16.dp, bottom = 12.dp)
+                    .widthIn(max = UtilitySettingsWidth)
+                    .fillMaxWidth()
+                    .heightIn(max = maxCardHeight)
+                    .gameCard(palette, shape),
+            ) {
+                GameSettingsContent(
+                    palette,
+                    cardWidth,
+                    maxCardHeight,
+                    onBack = { TouchControls.closePanel() },
+                    onEditController = { TouchControls.startEditing() },
+                )
             }
         }
     }
@@ -209,13 +231,14 @@ internal fun GameSettingsContent(palette: PortalPalette, width: Dp, maxHeight: D
             }, transitionSpec = { fadeIn(tween(220)).togetherWith(fadeOut(tween(120))) }, label = "game status") { status -> Text(
             text = status,
             fontSize = 12.sp,
+            lineHeight = 16.sp,
             fontWeight = FontWeight.Medium,
             color = palette.textMuted,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         ) }
     }) {
-        SectionHeading("On-screen controller", palette)
+        SettingsSectionHeading("On-screen controller", palette)
         SettingsGroup(palette) {
             SettingsToggle(
                 title = "Show controller",
@@ -230,7 +253,7 @@ internal fun GameSettingsContent(palette: PortalPalette, width: Dp, maxHeight: D
                 palette = palette,
                 onChange = { TouchControls.toggleController() },
             )
-            SettingsDivider(GamePalette)
+            SettingsDivider(palette)
             if (presenting) {
                 val room = rememberSizeRoom(wholeScreen = true)
                 val size = min(screenScale, room)
@@ -254,7 +277,7 @@ internal fun GameSettingsContent(palette: PortalPalette, width: Dp, maxHeight: D
                     onFinished = { TouchControls.updateLayout(TouchControls.layout.value, persist = true) },
                 )
                 FloatingSizeRow("Size", layout, palette)
-                SettingsDivider(GamePalette)
+                SettingsDivider(palette)
                 NavRow(
                     title = "Edit layout",
                     subtitle = if (TouchControls.appLayout.value) "Using this game's own layout" else "Move, resize and hide controls",
@@ -263,67 +286,70 @@ internal fun GameSettingsContent(palette: PortalPalette, width: Dp, maxHeight: D
             }
         }
 
-        SectionHeading("Feel", palette)
+        SettingsSectionHeading("Feel", palette)
         SettingsGroup(palette) {
             SettingsToggle("Button vibration", "A tap you can feel on every press", haptics, palette) {
                 TouchControls.setHaptics(it)
             }
-            SettingsDivider(GamePalette)
+            SettingsDivider(palette)
             SettingsToggle("Rumble", "The $noun vibrates when a game rumbles", rumble, palette) {
                 TouchControls.setRumble(it)
             }
-            SettingsDivider(GamePalette)
+            SettingsDivider(palette)
             SettingsToggle("Analog triggers", "Press LT and RT lower down to press harder", analog, palette) {
                 TouchControls.setAnalogTriggers(it)
             }
         }
 
-        SectionHeading("Game settings", palette)
+        SettingsSectionHeading("Game settings", palette)
         SettingsGroup(palette) {
             val id = appId
             AnimatedVisibility(id != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
                 Column {
-                SettingsToggle(
-                    title = "Only for this game",
-                    subtitle = if (ownSettings) "${gameName ?: "This game"} keeps its own settings" else "Off: every game shares these settings",
-                    checked = ownSettings,
-                    palette = palette,
-                ) { own ->
-                    if (id != null) GameSettings.setAppConfig(context, id, own)
-                    ownSettings = own
-                }
-                SettingsDivider(GamePalette)
+                    SettingsToggle(
+                        title = "Only for this game",
+                        subtitle = if (ownSettings) "${gameName ?: "This game"} keeps its own settings" else "Off: every game shares these settings",
+                        checked = ownSettings,
+                        palette = palette,
+                    ) { own ->
+                        if (id != null) GameSettings.setAppConfig(context, id, own)
+                        ownSettings = own
+                    }
+                    SettingsDivider(palette)
                 }
             }
+            val vramOptions = remember { listOf(2048, 3072, 4096, 6144, 8192) }
             OptionRow(
                 title = "Video memory",
                 subtitle = "What Windows games are told the GPU has",
-                options = listOf(2048, 3072, 4096, 6144, 8192),
+                options = vramOptions,
                 selected = config.vramMb,
                 label = { "${it / 1024f}".removeSuffix(".0") + " GB" },
                 palette = palette,
             ) { update(config.copy(vramMb = it)) }
-            SettingsDivider(GamePalette)
+            SettingsDivider(palette)
+            val fpsOptions = remember { listOf(0, 30, 45, 60, 90, 120) }
             OptionRow(
                 title = "Frame-rate cap",
                 subtitle = "Steadier pacing and less heat (DirectX games)",
-                options = listOf(0, 30, 45, 60, 90, 120),
+                options = fpsOptions,
                 selected = config.fpsLimit,
                 label = { if (it == 0) "Off" else "$it" },
                 palette = palette,
             ) { update(config.copy(fpsLimit = it)) }
-            SettingsDivider(GamePalette)
+            SettingsDivider(palette)
             SettingsToggle("Frame-rate counter", "DXVK's FPS readout in the corner", config.hud, palette) {
                 update(config.copy(hud = it))
             }
         }
 
-        SectionHeading("Compatibility", palette)
+        SettingsSectionHeading("Compatibility", palette)
         SettingsGroup(palette) {
+            val protonOptions = remember { listOf("", "stable", "experimental") }
             OptionRow(
                 title = "Proton",
                 subtitle = "Which installed Proton for ARM64 runs Windows games",
-                options = listOf("", "stable", "experimental"),
+                options = protonOptions,
                 selected = config.proton,
                 label = {
                     when (it) {
@@ -335,16 +361,17 @@ internal fun GameSettingsContent(palette: PortalPalette, width: Dp, maxHeight: D
                 },
                 palette = palette,
             ) { update(config.copy(proton = it)) }
-            SettingsDivider(GamePalette)
+            SettingsDivider(palette)
+            val wow64Options = remember { listOf("", "box64") }
             OptionRow(
                 title = "32-bit Windows code",
                 subtitle = "Translator for 32-bit games and launchers",
-                options = listOf("", "box64"),
+                options = wow64Options,
                 selected = config.wow64,
                 label = { if (it == "box64") "Box64" else "FEX" },
                 palette = palette,
             ) { update(config.copy(wow64 = it)) }
-            SettingsDivider(GamePalette)
+            SettingsDivider(palette)
             SettingsToggle("FEX code cache", "Keep translated x86 code between runs for faster starts", config.fexCache, palette) {
                 update(config.copy(fexCache = it))
             }
@@ -364,12 +391,15 @@ internal fun GameSettingsContent(palette: PortalPalette, width: Dp, maxHeight: D
 @Composable
 fun EditBar() {
     val palette = GamePalette
-    val shape = RoundedCornerShape(CardCorner)
+    val shape = remember { RoundedCornerShape(CardCorner) }
     val layout by TouchControls.layout
     val selected by TouchControls.selectedState
     val appId by TouchControls.appId
     val gameName by TouchControls.gameName
     val appLayout by TouchControls.appLayout
+    val configuration = LocalConfiguration.current
+    val compactWidth = configuration.screenWidthDp < 420
+    val maxBarHeight = (configuration.screenHeightDp.dp * 0.56f).coerceIn(148.dp, 360.dp)
     var confirmReset by remember { mutableStateOf(false) }
     LaunchedEffect(confirmReset) {
         if (confirmReset) {
@@ -379,22 +409,30 @@ fun EditBar() {
     }
     Column(
         modifier = Modifier
+            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
             .padding(top = 12.dp, start = 16.dp, end = 16.dp)
             .widthIn(max = EditBarWidth)
+            .heightIn(max = maxBarHeight)
             .gameCard(palette, shape)
-            .padding(start = 18.dp, end = 14.dp, top = 14.dp, bottom = 10.dp),
+            .padding(start = 18.dp, end = 14.dp, top = 12.dp, bottom = 10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Edit controller", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+            Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                Text("Edit controller", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    text = "Drag to move. Tap a control to resize or hide it.",
+                    text = "Drag to move. Tap a control to resize or hide.",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                     color = palette.textMuted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            QuietButton(if (confirmReset) "Tap to reset" else "Reset", palette) {
+            QuietButton(
+                text = if (confirmReset) (if (compactWidth) "Confirm" else "Tap to reset") else "Reset",
+                palette = palette,
+                animateLabel = false,
+            ) {
                 if (confirmReset) {
                     confirmReset = false
                     TouchControls.resetLayout()
@@ -405,59 +443,61 @@ fun EditBar() {
             Spacer(Modifier.width(8.dp))
             QuietButton("Done", palette, accent = true) { TouchControls.stopEditing() }
         }
-        val control = selected
-        AnimatedContent(control, transitionSpec = { fadeIn(tween(220, delayMillis = 60)).togetherWith(fadeOut(tween(120))) }, label = "selected control") { control ->
-        if (control != null) {
-            Column {
-            val state = layout.element(control)
-            Spacer(Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = control.title,
-                    modifier = Modifier.weight(1f),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.accent,
-                )
-                QuietButton(if (state.visible) "Hide" else "Show", palette) {
-                    TouchControls.setElementVisible(control, !state.visible)
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+            val control = selected
+            AnimatedContent(control, transitionSpec = { fadeIn(tween(220, delayMillis = 60)).togetherWith(fadeOut(tween(120))) }, label = "selected control") { item ->
+                if (item != null) {
+                    Column {
+                        val state = layout.element(item)
+                        Spacer(Modifier.height(6.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = item.title,
+                                modifier = Modifier.weight(1f),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.accent,
+                            )
+                            QuietButton(if (state.visible) "Hide" else "Show", palette) {
+                                TouchControls.setElementVisible(item, !state.visible)
+                            }
+                        }
+                        SliderRow(
+                            title = "${item.title} size",
+                            value = state.scale,
+                            range = ControllerLayout.MIN_ELEMENT_SCALE..ControllerLayout.MAX_ELEMENT_SCALE,
+                            valueText = "${(state.scale * 100).roundToInt()}%",
+                            palette = palette,
+                            onChange = { TouchControls.setElementScale(item, it, persist = false) },
+                            onFinished = { TouchControls.updateLayout(TouchControls.layout.value, persist = true) },
+                        )
+                    }
                 }
             }
-            SliderRow(
-                title = "${control.title} size",
-                value = state.scale,
-                range = ControllerLayout.MIN_ELEMENT_SCALE..ControllerLayout.MAX_ELEMENT_SCALE,
-                valueText = "${(state.scale * 100).roundToInt()}%",
-                palette = palette,
-                onChange = { TouchControls.setElementScale(control, it, persist = false) },
-                onFinished = { TouchControls.updateLayout(TouchControls.layout.value, persist = true) },
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Box(Modifier.weight(1f)) {
+                    SliderRow(
+                        title = "Opacity",
+                        value = layout.opacity,
+                        range = ControllerLayout.MIN_OPACITY..1f,
+                        valueText = "${(layout.opacity * 100).roundToInt()}%",
+                        palette = palette,
+                        onChange = { TouchControls.updateLayout(layout.copy(opacity = it), persist = false) },
+                        onFinished = { TouchControls.updateLayout(TouchControls.layout.value, persist = true) },
+                    )
+                }
+                Box(Modifier.weight(1f)) {
+                    FloatingSizeRow("Overall size", layout, palette)
+                }
             }
-        }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Box(Modifier.weight(1f)) {
-                SliderRow(
-                    title = "Opacity",
-                    value = layout.opacity,
-                    range = ControllerLayout.MIN_OPACITY..1f,
-                    valueText = "${(layout.opacity * 100).roundToInt()}%",
+            AnimatedVisibility(appId != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                SettingsToggle(
+                    title = "Layout only for ${gameName ?: "this game"}",
+                    subtitle = if (appLayout) "Other games keep the shared layout" else "Off: every game shares this layout",
+                    checked = appLayout,
                     palette = palette,
-                    onChange = { TouchControls.updateLayout(layout.copy(opacity = it), persist = false) },
-                    onFinished = { TouchControls.updateLayout(TouchControls.layout.value, persist = true) },
-                )
+                ) { TouchControls.setAppLayout(it) }
             }
-            Box(Modifier.weight(1f)) {
-                FloatingSizeRow("Overall size", layout, palette)
-            }
-        }
-        AnimatedVisibility(appId != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-            SettingsToggle(
-                title = "Layout only for ${gameName ?: "this game"}",
-                subtitle = if (appLayout) "Other games keep the shared layout" else "Off: every game shares this layout",
-                checked = appLayout,
-                palette = palette,
-            ) { TouchControls.setAppLayout(it) }
         }
     }
 }
@@ -492,19 +532,6 @@ private fun FloatingSizeRow(title: String, layout: ControllerLayout, palette: Po
 }
 
 @Composable
-private fun SectionHeading(text: String, palette: PortalPalette) {
-    Text(
-        text = text.uppercase(),
-        modifier = Modifier.padding(start = 4.dp, top = 20.dp, bottom = 8.dp),
-        color = palette.textMuted.copy(alpha = 0.8f),
-        fontSize = 10.sp,
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = 1.3.sp,
-        maxLines = 1,
-    )
-}
-
-@Composable
 private fun NavRow(title: String, subtitle: String?, palette: PortalPalette, onClick: () -> Unit) {
     Row(
         modifier = Modifier
@@ -516,12 +543,9 @@ private fun NavRow(title: String, subtitle: String?, palette: PortalPalette, onC
         SettingsRowText(title, subtitle, palette, Modifier.weight(1f).padding(end = 12.dp))
         Canvas(Modifier.size(width = 8.dp, height = 14.dp)) {
             val stroke = 1.8.dp.toPx()
-            val path = Path().apply {
-                moveTo(stroke, stroke)
-                lineTo(size.width - stroke, size.height / 2f)
-                lineTo(stroke, size.height - stroke)
-            }
-            drawPath(path, palette.textMuted, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            val mid = Offset(size.width - stroke, size.height / 2f)
+            drawLine(palette.textMuted, Offset(stroke, stroke), mid, stroke, StrokeCap.Round)
+            drawLine(palette.textMuted, mid, Offset(stroke, size.height - stroke), stroke, StrokeCap.Round)
         }
     }
 }
@@ -615,7 +639,7 @@ private fun PortalSlider(
         val corner = CornerRadius(thickness / 2f)
         drawRoundRect(palette.textMuted.copy(alpha = 0.2f), Offset(start, cy - thickness / 2f), Size(end - start, thickness), corner)
         drawRoundRect(palette.accent, Offset(start, cy - thickness / 2f), Size(x - start, thickness), corner)
-        drawCircle(Color(0x55000000), radius + 1.5.dp.toPx(), Offset(x, cy + 1.dp.toPx()))
+        drawCircle(palette.pillShadow, radius + 1.5.dp.toPx(), Offset(x, cy + 1.dp.toPx()))
         drawCircle(palette.textPrimary, radius, Offset(x, cy))
     }
 }
@@ -638,19 +662,22 @@ private fun <T> OptionRow(
         val enabled = LocalUtilityContentActive.current
         val fontScale = LocalDensity.current.fontScale
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val controlWidth = maxOf(maxWidth, ((choices.maxOf { label(it).length } * 7f * fontScale + 24f) * choices.size).dp)
-        Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState(), enabled = enabled)) {
-        SlidingSegmentedControl(
-            modifier = Modifier.width(controlWidth),
-            options = choices,
-            selected = selected,
-            onSelect = { if (enabled) onSelect(it) },
-            label = label,
-            palette = palette,
-            height = 44.dp,
-            enabled = enabled,
-        )
-        }
+            val longest = choices.maxOf { label(it).length }
+            val minSegment = (longest * 6.4f * fontScale + 18f).dp
+            val controlWidth = maxOf(maxWidth, minSegment * choices.size)
+            val scrollState = rememberScrollState()
+            Box(Modifier.fillMaxWidth().horizontalScroll(scrollState, enabled = enabled)) {
+                SlidingSegmentedControl(
+                    modifier = Modifier.width(controlWidth),
+                    options = choices,
+                    selected = selected,
+                    onSelect = { if (enabled) onSelect(it) },
+                    label = label,
+                    palette = palette,
+                    height = 42.dp,
+                    enabled = enabled,
+                )
+            }
         }
     }
 }

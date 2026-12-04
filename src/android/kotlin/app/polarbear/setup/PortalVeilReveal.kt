@@ -50,6 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -68,9 +69,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlin.math.abs
 import android.os.SystemClock
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableIntStateOf
@@ -83,6 +89,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import app.polarbear.setup.components.LocalPortalVeil
 import app.polarbear.setup.components.PortalEmphasizedDecelerate
 import app.polarbear.setup.components.PortalVeilMotion
+import app.polarbear.setup.components.rememberIsResumed
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
@@ -118,7 +125,8 @@ internal fun PortalRevealVeil(
 ) {
     val density = LocalDensity.current
     val densityScale = density.density
-    val lifecycle = (LocalContext.current as LifecycleOwner).lifecycle
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val resumed by rememberIsResumed()
     val motion = remember { PortalVeilMotion() }
     var displacement by motion::gesture
     var effectStrength by remember { mutableFloatStateOf(0f) }
@@ -153,13 +161,13 @@ internal fun PortalRevealVeil(
         }
     }
 
-    LaunchedEffect(eligible, hintPaused) {
-        if (!eligible) return@LaunchedEffect
+    LaunchedEffect(eligible, hintPaused, resumed) {
+        if (!eligible || !resumed) return@LaunchedEffect
         if (hintPaused) {
             hintJob[0]?.cancel()
             hintJob[0] = null
             if (ValueAnimator.areAnimatorsEnabled()) {
-                Animatable(motion.hint).animateTo(0f,tween(280,easing = PortalEmphasizedDecelerate)) { motion.hint = value }
+                Animatable(motion.hint).animateTo(0f, tween(280, easing = PortalEmphasizedDecelerate)) { motion.hint = value }
             } else motion.hint = 0f
             return@LaunchedEffect
         }
@@ -266,25 +274,60 @@ internal fun PortalRevealVeil(
         }
     }
 
+    val lastDismissHandled = remember { intArrayOf(dismissSignal) }
     LaunchedEffect(dismissSignal, eligible) {
-        if (dismissSignal > 0 && eligible && !commitInFlight[0] && motion.height > 0f) {
-            settleJob[0]?.cancel(); hintJob[0]?.cancel()
-            commitReveal(motion.height, 0f)
+        if (dismissSignal != lastDismissHandled[0]) {
+            lastDismissHandled[0] = dismissSignal
+            if (dismissSignal > 0 && eligible && !commitInFlight[0] && motion.height > 0f) {
+                settleJob[0]?.cancel(); hintJob[0]?.cancel(); motion.hint = 0f
+                commitReveal(motion.height, 0f)
+            }
+        }
+    }
+
+    fun settleBackToRest() {
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            effectStrength = 0f
+            displacement = 0f
+            return
+        }
+        settleJob[0] = animationScope.launch {
+            coroutineScope {
+                launch {
+                    Animatable(effectStrength).animateTo(0f, tween(160)) {
+                        effectStrength = value
+                    }
+                }
+                Animatable(displacement).animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = 420f,
+                    ),
+                ) {
+                    displacement = value.coerceAtLeast(0f)
+                }
+            }
+            displacement = 0f
+            effectStrength = 0f
         }
     }
 
     val gesture = Modifier.pointerInput(eligible, densityScale) {
         if (!eligible) return@pointerInput
         val velocityThresholdPx = COMMIT_VELOCITY_DP_PER_SECOND * densityScale
-        val fullHeight = size.height.toFloat().coerceAtLeast(1f)
         awaitEachGesture {
             val down = awaitFirstDown(
                 requireUnconsumed = false,
                 pass = PointerEventPass.Initial,
             )
+            // Any touch on the veil (including scrolling cards) quiets the idle hint.
+            lastTouchMs[0] = SystemClock.uptimeMillis()
             if (commitInFlight[0] || motion.excludes(down.position)) {
                 return@awaitEachGesture
             }
+            // Read current viewport height per gesture so rotation never leaves stale travel bounds.
+            val fullHeight = size.height.toFloat().coerceAtLeast(1f)
 
             val velocityTracker = VelocityTracker().apply {
                 addPosition(down.uptimeMillis, down.position)
@@ -293,7 +336,6 @@ internal fun PortalRevealVeil(
             settleJob[0] = null
             // Take over an idle hint mid-breath: fold its lift into the
             // gesture so the veil never jumps under the finger.
-            lastTouchMs[0] = SystemClock.uptimeMillis()
             hintJob[0]?.cancel()
             hintJob[0] = null
             if (motion.hint != 0f) {
@@ -343,7 +385,11 @@ internal fun PortalRevealVeil(
                 if (!change.pressed) break
             }
 
-            if (!dragging) return@awaitEachGesture
+            if (!dragging) {
+                // If a tap interrupted an idle hint breath, settle the folded displacement back to rest.
+                if (displacement > 0f || effectStrength > 0f) settleBackToRest()
+                return@awaitEachGesture
+            }
             val upwardVelocity = if (cancelled) 0f else {
                 (-velocityTracker.calculateVelocity().y).coerceAtLeast(0f)
             }
@@ -356,31 +402,9 @@ internal fun PortalRevealVeil(
 
             if (commit) {
                 commitReveal(fullHeight, upwardVelocity)
-            } else if (!ValueAnimator.areAnimatorsEnabled()) {
-                effectStrength = 0f
-                displacement = 0f
             } else {
                 Log.i(TAG, "reveal cancelled; veil returning to rest")
-                settleJob[0] = animationScope.launch {
-                    coroutineScope {
-                        launch {
-                            Animatable(effectStrength).animateTo(0f, tween(160)) {
-                                effectStrength = value
-                            }
-                        }
-                        Animatable(displacement).animateTo(
-                            targetValue = 0f,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = 420f,
-                            ),
-                        ) {
-                            displacement = value.coerceAtLeast(0f)
-                        }
-                    }
-                    displacement = 0f
-                    effectStrength = 0f
-                }
+                settleBackToRest()
             }
         }
     }
@@ -472,7 +496,7 @@ internal fun effectStrengthFor(upwardVelocityPx: Float, density: Float): Float {
 private fun PortalHomeGestureAffordance(ink: Color, sweepKey: Int, onEnter: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) 0.96f else 1f, spring(dampingRatio = 0.86f, stiffness = 550f), label = "veil affordance press")
+    val scale = animateFloatAsState(if (pressed) 0.96f else 1f, spring(dampingRatio = 0.86f, stiffness = 550f), label = "veil affordance press")
     val sweep = remember { Animatable(0f) }
     val sweepLayer = rememberPortalAffordanceSweepLayer { sweep.value }
 
@@ -490,11 +514,16 @@ private fun PortalHomeGestureAffordance(ink: Color, sweepKey: Int, onEnter: () -
 
     Column(
         modifier = Modifier
-            .navigationBarsPadding()
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout))
             .padding(bottom = 16.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clickable(interactionSource = interaction, indication = null, role = androidx.compose.ui.semantics.Role.Button,
-                onClickLabel = "Enter Portal", onClick = onEnter)
+            .graphicsLayer { scaleX = scale.value; scaleY = scale.value }
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = androidx.compose.ui.semantics.Role.Button,
+                onClickLabel = "Enter Portal",
+                onClick = onEnter,
+            )
             .padding(horizontal = 16.dp, vertical = 8.dp)
             .then(sweepLayer),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -523,6 +552,12 @@ private fun PortalHomeGestureAffordance(ink: Color, sweepKey: Int, onEnter: () -
  * velocity scalar and a lower-edge falloff rather than a pointer-local field.
  * See third_party/android-agsl-shader-playground.
  */
+private class FeatherBrushCache(
+    var height: Float = -1f,
+    var band: Float = -1f,
+    var brush: Brush? = null,
+)
+
 @Composable
 private fun rememberPortalVeilMotionLayer(
     motion: PortalVeilMotion,
@@ -530,27 +565,27 @@ private fun rememberPortalVeilMotionLayer(
 ): Modifier {
     val density = LocalDensity.current
     val maxSmearPx = with(density) { MAX_SMEAR.toPx() }
-    val shader = if (Build.VERSION.SDK_INT >= 33) remember { RuntimeShader(VEIL_MOTION_SHADER) } else null
-    val effect = if (Build.VERSION.SDK_INT >= 33 && shader != null) {
-        remember(shader) { createVeilMotionEffect(shader) }
+    val shader = if (Build.VERSION.SDK_INT >= 33) {
+        remember { runCatching { RuntimeShader(VEIL_MOTION_SHADER) }.getOrNull() }
     } else null
+    val featherCache = remember { FeatherBrushCache() }
 
     return Modifier
         .graphicsLayer {
             translationY = -motion.lift
-            // The leading edge feathers only while lifted; at rest the veil is
-            // an ordinary layer and composites at no extra cost.
-            compositingStrategy = if (motion.featherBand > 0.5f) {
+            // Only allocate a fullscreen Offscreen FBO when actively lifted enough to feather.
+            compositingStrategy = if (motion.featherBand > 1f) {
                 CompositingStrategy.Offscreen
             } else {
                 CompositingStrategy.Auto
             }
             val amount = strength().coerceIn(0f, 1f)
-            if (shader != null && effect != null && amount > 0.001f) {
+            if (Build.VERSION.SDK_INT >= 33 && shader != null && amount > 0.005f && size.width > 1f && size.height > 1f) {
                 shader.setFloatUniform("size", size.width, size.height)
                 shader.setFloatUniform("strength", amount)
                 shader.setFloatUniform("maxSmear", maxSmearPx)
-                renderEffect = effect
+                // Android 13+ snapshots RuntimeShader uniforms at RenderEffect creation time.
+                renderEffect = createVeilMotionEffect(shader)
             } else {
                 renderEffect = null
             }
@@ -558,13 +593,11 @@ private fun rememberPortalVeilMotionLayer(
         .drawWithContent {
             drawContent()
             val band = motion.featherBand
-            if (band > 0.5f) {
-                // Eased alpha falloff: glass thins into the sharp desktop
-                // instead of ending at a hard line. The frost inside the veil
-                // already lightens its blur over a wider band above this, so
-                // blur and opacity fall away together (progressive blur).
-                drawRect(
-                    brush = Brush.verticalGradient(
+            if (band > 1f) {
+                val brush = if (featherCache.brush != null && featherCache.height == size.height && featherCache.band == band) {
+                    featherCache.brush!!
+                } else {
+                    Brush.verticalGradient(
                         0f to Color.Black,
                         0.35f to Color.Black.copy(alpha = 0.86f),
                         0.65f to Color.Black.copy(alpha = 0.5f),
@@ -572,9 +605,22 @@ private fun rememberPortalVeilMotionLayer(
                         1f to Color.Transparent,
                         startY = size.height - band,
                         endY = size.height,
-                    ),
-                    blendMode = BlendMode.DstIn,
-                )
+                    ).also {
+                        featherCache.height = size.height
+                        featherCache.band = band
+                        featherCache.brush = it
+                    }
+                }
+                val stripTop = (size.height - band).coerceAtLeast(0f)
+                val stripHeight = (size.height - stripTop).coerceAtLeast(0f)
+                if (stripHeight > 0f) {
+                    drawRect(
+                        brush = brush,
+                        topLeft = Offset(0f, stripTop),
+                        size = Size(size.width, stripHeight),
+                        blendMode = BlendMode.DstIn,
+                    )
+                }
             }
         }
 }
@@ -588,21 +634,16 @@ private fun rememberPortalAffordanceSweepLayer(progress: () -> Float): Modifier 
     val density = LocalDensity.current
     val maxShiftPx = with(density) { 1.6.dp.toPx() }
     val shader = if (Build.VERSION.SDK_INT >= 33) {
-        remember { RuntimeShader(AFFORDANCE_SWEEP_SHADER) }
-    } else null
-    val effect = if (Build.VERSION.SDK_INT >= 33 && shader != null) {
-        remember(shader) {
-            RenderEffect.createRuntimeShaderEffect(shader, "inputShader").asComposeRenderEffect()
-        }
+        remember { runCatching { RuntimeShader(AFFORDANCE_SWEEP_SHADER) }.getOrNull() }
     } else null
 
     return Modifier.graphicsLayer {
         val phase = progress().coerceIn(0f, 1f)
-        if (shader != null && effect != null && phase > 0.001f && phase < 0.999f) {
+        if (Build.VERSION.SDK_INT >= 33 && shader != null && phase > 0.002f && phase < 0.998f && size.width > 1f && size.height > 1f) {
             shader.setFloatUniform("size", size.width, size.height)
             shader.setFloatUniform("progress", phase)
             shader.setFloatUniform("maxShift", maxShiftPx)
-            renderEffect = effect
+            renderEffect = createVeilMotionEffect(shader)
         } else {
             renderEffect = null
         }

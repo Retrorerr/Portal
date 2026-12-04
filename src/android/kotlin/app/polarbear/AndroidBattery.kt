@@ -65,7 +65,8 @@ internal object AndroidBattery {
     }
 
     private fun publish(context: Context, intent: Intent) {
-        val timeToFull = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+        val timeToFull = if (plugged != 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             runCatching {
                 (context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager)
                     ?.computeChargeTimeRemaining()
@@ -79,7 +80,7 @@ internal object AndroidBattery {
                 level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1),
                 scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1),
                 status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN),
-                plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0),
+                plugged = plugged,
                 temperature = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1),
                 voltage = intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1),
                 technology = intent.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY),

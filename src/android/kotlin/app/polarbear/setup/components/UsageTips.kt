@@ -29,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -134,8 +135,8 @@ fun UsageTips(
     var controlsDismissed by remember { mutableStateOf(prefs.getBoolean(PREF_CONTROLS_DISMISSED, false)) }
     var filesDismissed by remember { mutableStateOf(prefs.getBoolean(PREF_FILES_DISMISSED, false)) }
     // Decided once: a tip completed while the card is up stays, showing done.
-    val keysTip = remember { keyServiceState(context) != KeyServiceState.On }
-    val filesTip = remember { !allFilesGranted() }
+    val keysTip = rememberSaveable { keys != KeyServiceState.On }
+    val filesTip = rememberSaveable { !filesGranted }
     val controlsShown = !controlsDismissed
     val keysShown = keysTip && !keysDismissed
     val filesShown = filesTip && !filesDismissed
@@ -156,7 +157,7 @@ fun UsageTips(
             .clip(shape)
             .background(palette.trackFill)
             .border(1.dp, palette.surfaceBorder, shape)
-            .padding(horizontal = 24.dp, vertical = 20.dp),
+            .padding(horizontal = 20.dp, vertical = 16.dp),
     ) {
         Text(
             text = "Tips",

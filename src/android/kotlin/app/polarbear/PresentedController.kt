@@ -33,6 +33,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
@@ -51,7 +52,7 @@ import app.polarbear.gaming.Gamepad
 import app.polarbear.gaming.GamepadView
 import app.polarbear.gaming.PadColors
 import app.polarbear.gaming.PadSink
-import app.polarbear.setup.AppearanceMode
+import app.polarbear.setup.LocalPortalPalette
 import app.polarbear.setup.PortalColors
 import app.polarbear.setup.PortalPalette
 import app.polarbear.setup.PortalTheme
@@ -61,7 +62,6 @@ import app.polarbear.setup.components.PortalEmphasizedDecelerate
 import app.polarbear.setup.components.PortalGlyph
 import app.polarbear.setup.components.PortalIcon
 import app.polarbear.setup.components.PortalUiDensity
-import app.polarbear.setup.resolvePalette
 
 /**
  * The touchpad page's Controller ([PresentedDesktopPad]): the whole screen as
@@ -89,6 +89,8 @@ internal class PresentedController(
     /** Showing, or on its way in. Compose-observable. */
     private var wanted by mutableStateOf(false)
 
+    fun isShowing(): Boolean = wanted
+
     /** Comes in over the page; the screen turns sideways first. */
     fun show() {
         val pad = gamepad ?: create()
@@ -97,12 +99,14 @@ internal class PresentedController(
         screen?.visibility = View.VISIBLE
         chip?.visibility = View.VISIBLE
         pad.show(waitForTurn = turnSideways())
+        SessionControls.overlayChanged()
     }
 
     /** Goes, and the screen may turn back. */
     fun hide() {
         wanted = false
         restoreOrientation()
+        SessionControls.overlayChanged()
         val pad = gamepad ?: return
         pad.hide {
             // Shown again meanwhile.
@@ -187,7 +191,7 @@ internal class PresentedController(
     private fun Layer() {
         PortalTheme {
             PortalUiDensity {
-                val palette = resolvePalette(AppearanceMode.System)
+                val palette = LocalPortalPalette.current
                 val colors = palette.padColors()
                 LaunchedEffect(colors) { gamepad?.colors = colors }
                 // Game settings can change while it shows, from the page that opens over it.
@@ -254,16 +258,26 @@ private fun ChipAction(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) 0.92f else 1f, spring(dampingRatio = 0.82f, stiffness = 650f), label = "chip press")
-    val fill by animateColorAsState(if (pressed) palette.selectionHighlight else Color.Transparent,
-        tween(180, easing = PortalEmphasized), label = "chip fill")
+    val scale = animateFloatAsState(if (pressed) 0.92f else 1f, spring(dampingRatio = 0.82f, stiffness = 650f), label = "chip press")
+    val fill = animateColorAsState(
+        if (pressed) palette.pressedFill else Color.Transparent,
+        tween(180, easing = PortalEmphasized),
+        label = "chip fill",
+    )
     Row(
         Modifier.height(40.dp)
             .onGloballyPositioned(onPlaced)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(RoundedCornerShape(50)).background(fill)
-            .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button,
-                onClickLabel = description, onClick = onClick)
+            .graphicsLayer { scaleX = scale.value; scaleY = scale.value }
+            .clip(ChipActionShape)
+            .drawBehind { drawRect(fill.value) }
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClickLabel = description,
+                onClick = onClick,
+            )
             .semantics(mergeDescendants = true) { contentDescription = description }
             .padding(horizontal = if (label != null) 14.dp else 11.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -275,6 +289,8 @@ private fun ChipAction(
         }
     }
 }
+
+private val ChipActionShape = RoundedCornerShape(50)
 
 /** Portal's palette as the controller paints it: the touchpad page's own buttons. */
 private fun PortalPalette.padColors() = PadColors(

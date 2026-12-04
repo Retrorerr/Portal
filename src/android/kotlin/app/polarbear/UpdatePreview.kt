@@ -88,6 +88,7 @@ object UpdatePreview {
     }
 
     private fun begin(includeApp: Boolean): Boolean {
+        main.removeCallbacksAndMessages(null)
         val withApp = has("app") && includeApp
         steps = buildList {
             if (has("driver")) add(Step("driver", "Graphics driver"))
@@ -144,7 +145,8 @@ object UpdatePreview {
         }
         // Like the coordinator, report the run before returning.
         publish(ComposeOverlay.SYSTEM_UPDATE_RUNNING, 1, "Closing Plasma…", scenario)
-        script.forEachIndexed { index, (progress, message, change) ->
+        for (index in 1 until script.size) {
+            val (progress, message, change) = script[index]
             main.postDelayed({
                 change()
                 publish(ComposeOverlay.SYSTEM_UPDATE_RUNNING, progress, message, scenario)
