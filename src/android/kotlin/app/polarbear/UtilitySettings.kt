@@ -50,11 +50,13 @@ private val SettingsGroupShape = RoundedCornerShape(16.dp)
 private val QuietButtonShape = RoundedCornerShape(50)
 
 /**
- * The key held for F1–F12 on the number row (function_keys.rs): an Alt key,
- * which every keyboard has. An earlier Search or Caps Lock choice reads as Off.
+ * The key held for F1–F12 on the number row (function_keys.rs): Right Ctrl,
+ * which shortcuts never tell from Left Ctrl, or an Alt key, which every
+ * keyboard has. An earlier Search or Caps Lock choice reads as Off.
  */
 internal enum class FunctionKeyModifier(val label: String, val evdevCode: Int) {
     Off("Off", 0),
+    RightCtrl("Right Ctrl", 97),
     RightAlt("Right Alt", 100),
     LeftAlt("Left Alt", 56),
 }
@@ -105,7 +107,7 @@ internal fun PortalSettingsContent(
             SettingsRowText(
                 title = "Physical function keys",
                 subtitle = if (modifier == FunctionKeyModifier.Off) {
-                    "Hold an Alt key with 1–0, minus or equals for F1–F12."
+                    "Hold Right Ctrl or an Alt key with 1–0, minus or equals for F1–F12."
                 } else {
                     "Hold ${modifier.label} with 1–0, minus or equals for F1–F12. A strip shows the F keys while you hold it."
                 },

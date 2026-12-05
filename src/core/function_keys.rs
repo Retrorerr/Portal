@@ -9,19 +9,25 @@
 //! and turned digits into F keys until something reset it. Android computes the
 //! meta state from the keyboard itself, before any of that filtering.
 //!
-//! Only the Alt keys are offered: every keyboard has them. Search is missing
-//! from many keyboards (and OxygenOS takes Search+key chords before apps and
-//! accessibility services see them); Caps Lock has no held state in Android.
+//! The Alt keys are offered because every keyboard has them, and Right Ctrl
+//! because desktop shortcuts never tell it from Left Ctrl. Some keyboards
+//! cannot report a number key while both Alts are held (the OnePlus Pad 3
+//! keyboard sends only 5, 6 and minus), so Alt+F keys need a Right Ctrl layer
+//! there. Search is missing from many keyboards (and OxygenOS takes
+//! Search+key chords before apps and accessibility services see them); Caps
+//! Lock has no held state in Android.
 
 pub const KEY_LEFTALT: u32 = 56;
 pub const KEY_RIGHTALT: u32 = 100;
+pub const KEY_RIGHTCTRL: u32 = 97;
 
 /// Layer keys the setting may choose. Each one is reserved while selected.
-pub const LAYER_KEYS: [u32; 2] = [KEY_RIGHTALT, KEY_LEFTALT];
+pub const LAYER_KEYS: [u32; 3] = [KEY_RIGHTCTRL, KEY_RIGHTALT, KEY_LEFTALT];
 
 /// `android.view.KeyEvent` meta state bits.
 pub const META_ALT_LEFT_ON: u32 = 0x10;
 pub const META_ALT_RIGHT_ON: u32 = 0x20;
+pub const META_CTRL_RIGHT_ON: u32 = 0x4000;
 
 /// Evdev codes of F1…F12 (F11 and F12 are not contiguous with F1…F10).
 pub const FUNCTION_SCANCODES: [u32; 12] = [59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 87, 88];
@@ -43,6 +49,7 @@ fn layer_mask(layer: u32) -> u32 {
     match layer {
         KEY_LEFTALT => META_ALT_LEFT_ON,
         KEY_RIGHTALT => META_ALT_RIGHT_ON,
+        KEY_RIGHTCTRL => META_CTRL_RIGHT_ON,
         _ => 0,
     }
 }
@@ -152,10 +159,122 @@ mod tests {
     const KEY_F1: u32 = 59;
     const KEY_F12: u32 = 88;
     const KEY_LEFTSHIFT: u32 = 42;
+    const KEY_LEFTCTRL: u32 = 29;
     const META_SHIFT_ON: u32 = 0x1;
+    const META_ALT_ON: u32 = 0x2;
+    const META_SHIFT_LEFT_ON: u32 = 0x40;
+    const META_CTRL_ON: u32 = 0x1000;
+    const META_CTRL_LEFT_ON: u32 = 0x2000;
 
     fn held(layer: u32) -> u32 {
         layer_mask(layer)
+    }
+
+    /// The Android meta state while `key` is held, as the Pad keyboard
+    /// reports it (the side bit and the shared bit).
+    fn meta_of(key: u32) -> u32 {
+        match key {
+            KEY_LEFTALT => META_ALT_ON | META_ALT_LEFT_ON,
+            KEY_RIGHTALT => META_ALT_ON | META_ALT_RIGHT_ON,
+            KEY_LEFTCTRL => META_CTRL_ON | META_CTRL_LEFT_ON,
+            KEY_RIGHTCTRL => META_CTRL_ON | META_CTRL_RIGHT_ON,
+            KEY_LEFTSHIFT => META_SHIFT_ON | META_SHIFT_LEFT_ON,
+            _ => 0,
+        }
+    }
+
+    /// Hold `modifier`, then the layer key, tap `digit`, and let go in the
+    /// same order. Returns every key transition the guest gets.
+    fn chord(layer: u32, modifier: u32, digit: u32) -> Vec<(u32, bool)> {
+        let mut keys = FunctionKeys::default();
+        let mut held: Vec<u32> = Vec::new();
+        let mut out = Vec::new();
+        let mut send = |held: &[u32], code: u32, pressed: bool| {
+            // Android's meta state covers every modifier held at the time.
+            let meta = held.iter().fold(0, |meta, &key| meta | meta_of(key));
+            if let Some(code) = keys.translate(layer, code, pressed, meta) {
+                out.push((code, pressed));
+            }
+        };
+        for key in [modifier, layer] {
+            held.push(key);
+            send(&held, key, true);
+        }
+        send(&held, digit, true);
+        send(&held, digit, false);
+        for key in [modifier, layer] {
+            held.retain(|&other| other != key);
+            send(&held, key, false);
+        }
+        out
+    }
+
+    #[test]
+    fn modifiers_combine_with_every_layer_key() {
+        const KEY_4: u32 = 5;
+        let (f4, f5, f12) = (62, 63, KEY_F12);
+        for layer in LAYER_KEYS {
+            let alt = if layer == KEY_LEFTALT {
+                KEY_RIGHTALT
+            } else {
+                KEY_LEFTALT
+            };
+            // Alt+F4 closes the focused window.
+            assert_eq!(
+                chord(layer, alt, KEY_4),
+                vec![(alt, true), (f4, true), (f4, false), (alt, false)],
+                "Alt+F4 with layer {layer}"
+            );
+            assert_eq!(
+                chord(layer, KEY_LEFTSHIFT, KEY_5),
+                vec![
+                    (KEY_LEFTSHIFT, true),
+                    (f5, true),
+                    (f5, false),
+                    (KEY_LEFTSHIFT, false)
+                ],
+                "Shift+F5 with layer {layer}"
+            );
+            assert_eq!(
+                chord(layer, KEY_LEFTCTRL, KEY_EQUAL),
+                vec![
+                    (KEY_LEFTCTRL, true),
+                    (f12, true),
+                    (f12, false),
+                    (KEY_LEFTCTRL, false)
+                ],
+                "Ctrl+F12 with layer {layer}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_other_ctrl_is_not_the_layer() {
+        // With Right Ctrl as the layer key, Left Ctrl alone keeps Ctrl+digit.
+        let mut keys = FunctionKeys::default();
+        let left = meta_of(KEY_LEFTCTRL);
+        assert_eq!(
+            keys.translate(KEY_RIGHTCTRL, KEY_LEFTCTRL, true, left),
+            Some(KEY_LEFTCTRL)
+        );
+        assert_eq!(
+            keys.translate(KEY_RIGHTCTRL, KEY_1, true, left),
+            Some(KEY_1)
+        );
+        assert_eq!(
+            keys.translate(KEY_RIGHTCTRL, KEY_1, false, left),
+            Some(KEY_1)
+        );
+        // And Right Ctrl is an ordinary Ctrl while an Alt key is the layer.
+        let right = meta_of(KEY_RIGHTCTRL);
+        assert_eq!(
+            keys.translate(KEY_RIGHTALT, KEY_RIGHTCTRL, true, right),
+            Some(KEY_RIGHTCTRL)
+        );
+        assert_eq!(
+            keys.translate(KEY_RIGHTALT, KEY_1, true, right),
+            Some(KEY_1)
+        );
     }
 
     #[test]
@@ -297,6 +416,8 @@ mod tests {
     fn only_listed_layer_keys_are_accepted() {
         assert_eq!(layer_key(KEY_RIGHTALT), KEY_RIGHTALT);
         assert_eq!(layer_key(KEY_LEFTALT), KEY_LEFTALT);
+        assert_eq!(layer_key(KEY_RIGHTCTRL), KEY_RIGHTCTRL);
+        assert_eq!(layer_key(KEY_LEFTCTRL), 0); // every Ctrl shortcut needs one Ctrl
         assert_eq!(layer_key(58), 0); // Caps Lock: Android has no "held" state for it
         assert_eq!(layer_key(125), 0); // Search: OxygenOS takes its chords
         assert_eq!(layer_key(30), 0);
