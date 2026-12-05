@@ -69,7 +69,10 @@ const HEARTBEAT_NS: u64 = 1_000_000_000;
 /// 144 Hz for every isolated hint (clock, tray widgets).
 const DAMAGE_BURST_NS: u64 = 20_000_000;
 /// Rendered frames closer together than this belong to one animation.
-const FRAME_STREAK_GAP_NS: u64 = 50_000_000;
+/// 24 fps video (41.67 ms) with one vsync of jitter at 120 Hz lands on
+/// 50.0 ms (6 vsyncs), so 65 ms keeps 24 fps content in its streak while
+/// staying well below cursor blink (500 ms) and idle heartbeats (1000 ms).
+const FRAME_STREAK_GAP_NS: u64 = 65_000_000;
 /// Rendered frames for this long count as an animation, which keeps the
 /// high-refresh display mode while the user interacts. Damage hints are no
 /// evidence: a page that only asks for frame callbacks hints every frame
