@@ -71,6 +71,23 @@ else:
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(self.calls(tmp), [['override', '--system', '--unset-env=GALLIUM_DRIVER']])
 
+    def test_kgsl_env_v2_adds_explicit_sync_heuristic_without_reapplying_v1(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self.setup_case(tmp, '[Environment]\nFD_KGSL_ENABLE_DMABUF=1\n')
+            state = Path(tmp) / 'state'
+            state.mkdir()
+            (state / 'environment-v1').write_text('1\n')
+            result = subprocess.run(
+                ['/bin/sh', '-c', FUNCTIONS + '\nflatpak_kgsl_env_default "$1"', 'test', str(state)],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                self.calls(tmp),
+                [['override', '--system', '--env=disable_explicit_sync_heuristic=true']],
+            )
+            self.assertTrue((state / 'environment-v2').exists())
+
 
 if __name__ == '__main__':
     unittest.main()

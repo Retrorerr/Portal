@@ -178,7 +178,9 @@ flatpak_env_defaults() {
 
 flatpak_kgsl_env_default() {
 	flatpak_env_defaults "$1/environment-v1" \
-		FD_FORCE_KGSL=1 FD_KGSL_ENABLE_DMABUF=1 TURNIP_KMD=kgsl
+		FD_FORCE_KGSL=1 FD_KGSL_ENABLE_DMABUF=1 TURNIP_KMD=kgsl || return 1
+	flatpak_env_defaults "$1/environment-v2" \
+		disable_explicit_sync_heuristic=true
 }
 
 # Portal's KGSL Mesa for Flatpak apps: org.freedesktop.Platform.GL.portal,

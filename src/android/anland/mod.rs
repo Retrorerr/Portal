@@ -240,6 +240,14 @@ pub fn guest_mesa_env() -> Vec<(String, String)> {
         ("FD_FORCE_KGSL".into(), "1".into()),
         // PR #85 opt-in: expose linear dma-buf import/export on KGSL.
         ("FD_KGSL_ENABLE_DMABUF".into(), "1".into()),
+        // Keep KGSL implicit sync on for the whole session. Freedreno turns it
+        // off for a pipe after its first submit with a sync-file fence (Mesa
+        // 26.3: in or out, 27: in only). KWin exports an out-fence for every
+        // Anland frame, so with ANLAND_SKIP_IMPLICIT_SYNC_WAIT it sampled
+        // client buffers the client's GPU had not finished, and output
+        // buffers kept the stale content (Firefox strips that flickered
+        // between frames). Mesa KGSL patch 0008 does the same for new layers.
+        ("disable_explicit_sync_heuristic".into(), "true".into()),
         ("TURNIP_KMD".into(), "kgsl".into()),
         ("XWAYLAND_FORCE_KGSL_SURFACELESS".into(), "1".into()),
         // Flatpak apps get Portal's KGSL Mesa through the
@@ -358,6 +366,7 @@ pub fn validate_launch_contract() -> anyhow::Result<()> {
         ("GALLIUM_DRIVER", "freedreno"),
         ("FD_FORCE_KGSL", "1"),
         ("FD_KGSL_ENABLE_DMABUF", "1"),
+        ("disable_explicit_sync_heuristic", "true"),
         ("TURNIP_KMD", "kgsl"),
         ("XWAYLAND_FORCE_KGSL_SURFACELESS", "1"),
         // Firefox runs natively on Wayland; see guest_mesa_env.

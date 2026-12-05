@@ -480,6 +480,10 @@ fn anland_hardware_acceleration_is_default_with_explicit_software_fallback() {
         !ANLAND_ENV_SOURCE[env_fn..next_item].contains("ANLAND_NO_DRM_DEVICE"),
         "hardware must be the default session environment"
     );
+    assert!(
+        ANLAND_ENV_SOURCE[env_fn..next_item].contains("disable_explicit_sync_heuristic"),
+        "KGSL implicit sync must not be disabled by Freedreno's explicit-sync heuristic"
+    );
 }
 
 #[test]
