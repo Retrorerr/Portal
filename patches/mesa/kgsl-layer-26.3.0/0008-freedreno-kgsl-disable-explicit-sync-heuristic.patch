@@ -1,0 +1,36 @@
+From 7cbcf1906d860ca8237f4eaa52b221b7ff465a25 Mon Sep 17 00:00:00 2001
+From: Retrorerr <116828772+Retrorerr@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 09:44:30 +0000
+Subject: [PATCH] freedreno/kgsl: disable the explicit-sync heuristic
+
+Freedreno's submit path assumes that the first submit using an in-fence or
+native out-fence means the whole pipe uses explicit sync, and permanently
+sets pipe->no_implicit_sync = true. On Portal's Anland compositor path, KWin
+requests an EGLNativeFence on frame 1 to pass to SurfaceFlinger while client
+buffers still rely on dma-buf implicit sync; flipping pipe->no_implicit_sync
+caused KGSL's flush_submit_list() (patch 0001) to skip implicit_in_fence()
+and sample unfinished client buffers, and stopped shared-BO submits from
+flushing immediately in clients that create native fences.
+
+Disable the explicit-sync heuristic on KGSL devices so dma-buf implicit sync
+stays active regardless of native fence use.
+---
+ src/freedreno/drm/kgsl/kgsl_device.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/src/freedreno/drm/kgsl/kgsl_device.c b/src/freedreno/drm/kgsl/kgsl_device.c
+index 76bd7de..54108b4 100644
+--- a/src/freedreno/drm/kgsl/kgsl_device.c
++++ b/src/freedreno/drm/kgsl/kgsl_device.c
+@@ -34,6 +34,11 @@ kgsl_device_new(int fd)
+     util_queue_init(&dev->submit_queue, "sq", 8, 1, 0, NULL);
+ 
+     dev->bo_size = sizeof(struct kgsl_bo);
++    /* Creating a native out-fence (e.g. KWin handing an EGLNativeFence to
++     * SurfaceFlinger) must not disable dma-buf implicit sync for other shared
++     * BOs on this pipe: KGSL Wayland clients still rely on implicit fences.
++     */
++    fd_device_disable_explicit_sync_heuristic(dev);
+ 
+     return dev;
+ }
