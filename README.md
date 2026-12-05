@@ -68,6 +68,16 @@ Keep several separate Linux setups on one device, each with its own apps, files 
 
 <!-- screenshot: Workspaces card -->
 
+### Arch Linux (experimental)
+
+When you create a workspace, you can pick Arch Linux ARM instead of Debian. It comes with Plasma 6.8 and installs apps with `pacman`, and it can set up `yay` for the AUR. KWin, Mesa and Xwayland come from Portal's own pacman repository, so the desktop and your apps still get the GPU. `sudo pacman -Syu` upgrades everything while the desktop keeps running. Arch needs a Snapdragon GPU.
+
+<p align="center">
+  <img src="docs/screenshots/arch-rice.webp" width="860" alt="Arch Linux ARM on a OnePlus Pad 3: fastfetch with the Arch logo, cava, VSCodium and btop tiled on the Plasma desktop" />
+</p>
+
+<p align="center"><sub>Arch Linux ARM on a OnePlus Pad 3, at 144 Hz on the Adreno 830</sub></p>
+
 ### GPU acceleration
 
 Plasma's compositor draws on the device's Adreno GPU and hands each frame straight to Android's display. There's no VNC and no extra copy in between. Firefox, Chromium, Electron and Flatpak apps get GPU acceleration too.
