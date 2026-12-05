@@ -1432,6 +1432,19 @@ static long handle_##name(const tawcroot_syscall_args *args,             \
 			(narg) > 5 ? args->f : 0);                        \
 }
 
+/* Fake root keeps the owner's rwx on the directories it chmods. Real
+ * root ignores a directory's mode, but every guest process is the app
+ * uid on the host, so a mode without owner write locked the guest's
+ * root (and Portal, which owns the rootfs) out of it: Arch systemd's
+ * tmpfiles `z / 555` made the rootfs top directory read-only for
+ * Portal's own setup marker. Files keep their exact mode (their x bits
+ * mean something to every user); directories have no record store
+ * (PRoot parity), so stat shows the owner bits. */
+static unsigned long fake_root_dir_mode(unsigned long mode)
+{
+	return tawcroot_identity_euid() == 0 ? mode | S_IRWXU : mode;
+}
+
 /* mkdirat: like the kernel, an existing name in a read-only part of the
  * view is EEXIST, not EROFS (bubblewrap ensures its mount points exist
  * with mkdir and only accepts EEXIST, e.g. --ro-bind / / --proc /proc). */
@@ -1568,7 +1581,9 @@ static long handle_fchmodat2(const tawcroot_syscall_args *args, ucontext_t *uc)
 		char path[64]; size_t n = 0;
 		result = tawc_str_append(path, sizeof path, &n, "/proc/self/fd/");
 		if (!result) result = tawc_str_append_dec(path, sizeof path, &n, fd);
-		if (!result) result = TAWC_RAW(TAWC_SYS_fchmodat, AT_FDCWD, (long)path, args->c, 0, 0, 0);
+		if (!result) result = TAWC_RAW(TAWC_SYS_fchmodat, AT_FDCWD, (long)path,
+					       S_ISDIR(st.st_mode) ? fake_root_dir_mode(args->c) : args->c,
+					       0, 0, 0);
 	}
 	if (owned) tawc_close(fd);
 	return result;
@@ -1587,7 +1602,12 @@ static long handle_fchmodat(const tawcroot_syscall_args *args, ucontext_t *uc)
 			      TAWCROOT_PATH_INTENT_WRITE, &t);
 	if (e) return e;
 	const char *p = t.is_root ? "." : t.path;
-	long rv = TAWC_RAW(TAWC_SYS_fchmodat, t.fd, (long)p, args->c, 0, 0, 0);
+	unsigned long mode = args->c;
+	struct stat st;
+	if (TAWC_RAW(TAWC_SYS_fstatat, t.fd, (long)p, (long)&st, 0, 0, 0) == 0 &&
+	    S_ISDIR(st.st_mode))
+		mode = fake_root_dir_mode(mode);
+	long rv = TAWC_RAW(TAWC_SYS_fchmodat, t.fd, (long)p, mode, 0, 0, 0);
 	if ((rv == TAWC_EPERM || rv == TAWC_EACCES) &&
 	    tawcroot_identity_euid() == 0)
 		return 0;
@@ -1862,7 +1882,12 @@ static long handle_fchmod(const tawcroot_syscall_args *args, ucontext_t *uc)
 	 * before the fake-root swallow — root gets EROFS on a real RO fs
 	 * too. */
 	if (fd_in_ro_bind(fd, 1)) return TAWC_EROFS;
-	long rv = TAWC_RAW(TAWC_SYS_fchmod, fd, args->b, 0, 0, 0, 0);
+	unsigned long mode = args->b;
+	struct stat st;
+	if (TAWC_RAW(TAWC_SYS_fstat, fd, (long)&st, 0, 0, 0, 0) == 0 &&
+	    S_ISDIR(st.st_mode))
+		mode = fake_root_dir_mode(mode);
+	long rv = TAWC_RAW(TAWC_SYS_fchmod, fd, mode, 0, 0, 0, 0);
 	if ((rv == TAWC_EPERM || rv == TAWC_EACCES) &&
 	    tawcroot_identity_euid() == 0)
 		return 0;
