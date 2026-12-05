@@ -11,7 +11,7 @@ directory inside Debian 13 (trixie) on a native ARM64 runner.
 | --- | --- |
 | Debian KWin 6.3.6 | `kwin_6.3.6.orig.tar.xz`, SHA-256 `27f2205f06d58f1d1f480d2a94ae24022c2f95b9c1fdc5a549f8e143713fce12` |
 | lfdevs Debian packaging with the Anland backend | [lfdevs/kwin](https://github.com/lfdevs/kwin) tag `anland-5.13-debian-4_6.3.6-95`, commit `beea4c3d22f08100b1b3acda1bd502e87bb1a347` |
-| Portal patches | `0001-*.patch` to `0014-*.patch` here, appended to the lfdevs quilt series |
+| Portal patches | `0001-*.patch` to `0015-*.patch` here, appended to the lfdevs quilt series |
 
 The lfdevs tag is the source of the `kwin` 4:6.3.6-95 packages installed in
 Portal's guest (lfdevs/anland-termux release 5.13.3, pinned in
@@ -91,6 +91,14 @@ Portal's guest (lfdevs/anland-termux release 5.13.3, pinned in
   `<files>/gfx-snapshot`), and by itself when the per-buffer wait is in place
   and a frame begins on an unfinished buffer. Portal's own frame ring
   (`src/android/anland/flight.rs`) uses the same clock.
+* `0015` skips `beginFrame()`/`paintPass()`/`endFrame()` in
+  `WaylandCompositor::composite()` when `surfaceDamage` is empty (a client
+  asked only for a frame callback), avoiding wasted full-output GPU renders
+  into cancelled buffers and keeping each buffer's accumulated damage intact
+  until a real frame paints; defers `resumeRendering()` on reconnect until the
+  first `onBufferReady()` so KWin never composites before a buffer is selected;
+  and fences any skipped GPU writes (`set_skipped_render_fence()`) as defense
+  in depth.
 
 The library is linked without `-Bsymbolic`, as Debian builds it, which
 `assets/guest-arm64/anland-damage.c` relies on to interpose KWin's repaint

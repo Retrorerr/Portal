@@ -1,0 +1,158 @@
+From 9bb071da683b0fcbdb281114baf7ae9cd3d4e0a3 Mon Sep 17 00:00:00 2001
+From: Retrorerr <116828772+Retrorerr@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 09:44:31 +0000
+Subject: [PATCH] Skip rendering on empty damage and fence skipped writes
+
+When a client only asks for a wl_surface.frame callback, prePaintPass()
+leaves surfaceDamage empty. WaylandCompositor::composite() still called
+primaryLayer->beginFrame(), paintPass(), and endFrame(): AnlandEglLayer
+repainted the selected buffer's accumulated damage on the GPU (often the
+whole output) only for doEndFrame() to see empty damagedDeviceRegion,
+discard the render fence, and report REFRESH_DONE_SKIPPED with fd=-1. That
+burned half of KWin's GPU work on discarded frames and cancelled buffers
+with unfenced GPU writes still in flight.
+
+Skip beginFrame(), paintPass(), and endFrame() in WaylandCompositor when
+surfaceDamage is empty, leaving m_accumDamage untouched so the selected
+buffer keeps its owed damage until a real frame paints; present() still
+reports REFRESH_DONE_SKIPPED and framePass() still delivers frame callbacks.
+
+On reconnect, keep the render loop inhibited until the first onBufferReady()
+selects a buffer, so KWin never composites before m_consumerReady is true
+and never drops the initial full-output addRepaint(infiniteRegion()) before
+the first select.
+
+As defense in depth, if AnlandEglLayer::doEndFrame() is ever reached with
+empty damagedDeviceRegion and non-empty renderedDeviceRegion, flush and pass
+a completion fence alongside REFRESH_DONE_SKIPPED so the consumer's
+cancelBuffer keeps the buffer fenced until GPU writes complete.
+---
+ src/backends/anland/anland_backend.cpp     |  8 ++++---
+ src/backends/anland/anland_egl_backend.cpp | 25 ++++++++++++++++++----
+ src/backends/anland/display_producer.c     |  8 +++++++
+ src/backends/anland/display_producer.h     |  5 +++++
+ src/compositor_wayland.cpp                 |  2 +-
+ 5 files changed, 40 insertions(+), 8 deletions(-)
+
+diff --git a/src/backends/anland/anland_backend.cpp b/src/backends/anland/anland_backend.cpp
+index 42a55fe..acb4d9d 100644
+--- a/src/backends/anland/anland_backend.cpp
++++ b/src/backends/anland/anland_backend.cpp
+@@ -581,6 +581,10 @@ void AnlandBackend::onBufferReady()
+ 
+     m_consumerReady = true;
+ 
++    // Uninhibit the render loop on the first buffer select after reconnect so
++    // KWin never composites before a consumer buffer is actually selected.
++    m_outputs[0]->resumeRendering();
++
+     // Buffer-ready is our frame-completion signal: complete the in-flight frame
+     // (if any) and schedule the next one, keeping the render cycle paced by the
+     // consumer rather than a timer.
+@@ -719,11 +723,9 @@ void AnlandBackend::onReconnectTimer()
+     if (m_inFallback) {
+         return;
+     }
+-    m_outputs[0]->resumeRendering();
+-    qCDebug(KWIN_ANLAND) << "reconnect: render loop resumed";
+     if (layer) {
+         layer->addRepaint(infiniteRegion());
+-        qCDebug(KWIN_ANLAND) << "reconnect: repaint scheduled";
++        qCDebug(KWIN_ANLAND) << "reconnect: full repaint armed for first select";
+     }
+ }
+ 
+diff --git a/src/backends/anland/anland_egl_backend.cpp b/src/backends/anland/anland_egl_backend.cpp
+index 1353bad..af56f1e 100644
+--- a/src/backends/anland/anland_egl_backend.cpp
++++ b/src/backends/anland/anland_egl_backend.cpp
+@@ -218,7 +218,6 @@ std::optional<OutputLayerBeginFrameInfo> AnlandEglLayer::doBeginFrame()
+ 
+ bool AnlandEglLayer::doEndFrame(const QRegion &renderedDeviceRegion, const QRegion &damagedDeviceRegion, OutputFrame *frame)
+ {
+-    glFlush(); // flush pending rendering commands into the dmabuf.
+     // Every other buffer now owes this frame's damage, which doBeginFrame()
+     // repaints the next time the consumer selects that buffer. No buffer needs
+     // a catch-up frame of its own: a frame with nothing to paint is not rendered
+@@ -233,12 +232,30 @@ bool AnlandEglLayer::doEndFrame(const QRegion &renderedDeviceRegion, const QRegi
+     if (damagedDeviceRegion.isEmpty()) {
+         // Nothing changed since the last rendered frame (a client asked only
+         // for a frame callback), and that frame is the one the consumer
+-        // shows: report this one as skipped rather than present a copy. The
+-        // repaint owed by this buffer is done either way.
+-        discard_render_fence(m_display);
++        // shows: report this one as skipped rather than present a copy.
++        if (renderedDeviceRegion.isEmpty()) {
++            // No GPU commands were submitted for this buffer.
++            discard_render_fence(m_display);
++            GfxRecorder::noteCompositeEnd(m_currentIndex, damagedDeviceRegion, true);
++            return true;
++        }
++        // Defense in depth: if accumulated damage still generated GPU writes
++        // into m_currentIndex, flush and pass a completion fence alongside the
++        // skip notice so cancelBuffer keeps the dma-buf fenced until those
++        // writes complete.
++        glFlush();
++        EGLNativeFence fence{m_backend->openglContext()->displayObject()};
++        if (fence.isValid()) {
++            set_skipped_render_fence(m_display, fence.takeFileDescriptor().take());
++        } else {
++            glFinish();
++            discard_render_fence(m_display);
++        }
+         GfxRecorder::noteCompositeEnd(m_currentIndex, damagedDeviceRegion, true);
+         return true;
+     }
++
++    glFlush(); // flush pending rendering commands into the dmabuf.
+     GfxRecorder::noteCompositeEnd(m_currentIndex, damagedDeviceRegion, false);
+ 
+     // Instead of CPU-blocking on glFinish, create a fence for the just-submitted
+diff --git a/src/backends/anland/display_producer.c b/src/backends/anland/display_producer.c
+index 7105105..7471b47 100644
+--- a/src/backends/anland/display_producer.c
++++ b/src/backends/anland/display_producer.c
+@@ -257,6 +257,14 @@ void set_render_fence(display_ctx *ctx, int fence_fd)
+     ctx->frame_rendered = true;
+ }
+ 
++void set_skipped_render_fence(display_ctx *ctx, int fence_fd)
++{
++    if (ctx->pending_render_fence >= 0)
++        close(ctx->pending_render_fence);
++    ctx->pending_render_fence = fence_fd;
++    ctx->frame_rendered = false;
++}
++
+ void discard_render_fence(display_ctx *ctx)
+ {
+     if (ctx->pending_render_fence >= 0) {
+diff --git a/src/backends/anland/display_producer.h b/src/backends/anland/display_producer.h
+index 4d2fef8..628b3c8 100644
+--- a/src/backends/anland/display_producer.h
++++ b/src/backends/anland/display_producer.h
+@@ -35,6 +35,11 @@ int  get_screen_info(display_ctx *ctx, uint32_t *width, uint32_t *height, uint32
+  * that never reaches it is reported to the consumer as REFRESH_DONE_SKIPPED. */
+ void set_render_fence(display_ctx *ctx, int fence_fd);
+ 
++/* Stash a GPU completion fence for a frame that had no new scene damage
++ * (reported as REFRESH_DONE_SKIPPED) but still emitted GPU writes into the
++ * selected buffer to catch up accumulated damage. Takes ownership of fence_fd. */
++void set_skipped_render_fence(display_ctx *ctx, int fence_fd);
++
+ /* Drop the stashed fence of a frame that no consumer buffer was selected for, so
+  * it cannot be sent with (or mark as rendered) a later frame. */
+ void discard_render_fence(display_ctx *ctx);
+diff --git a/src/compositor_wayland.cpp b/src/compositor_wayland.cpp
+index 683bc60..c0346f0 100644
+--- a/src/compositor_wayland.cpp
++++ b/src/compositor_wayland.cpp
+@@ -430,7 +430,7 @@ void WaylandCompositor::composite(RenderLoop *renderLoop)
+             primaryLayer->notifyNoScanoutCandidate();
+         }
+ 
+-        if (!directScanout) {
++        if (!directScanout && !surfaceDamage.isEmpty()) {
+             primaryLayer->setTargetRect(QRect(QPoint(0, 0), output->modeSize()));
+             if (auto beginInfo = primaryLayer->beginFrame()) {
+                 auto &[renderTarget, repaint] = beginInfo.value();
