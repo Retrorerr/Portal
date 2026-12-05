@@ -537,6 +537,7 @@ impl RuntimeArtifact {
         let mut marker = identity;
         marker.push_str(INSTALLATION_MARKER);
         marker.push('\n');
+        restore_owner_access(root)?;
         write_atomic(&root.join(READY_MARKER), marker.as_bytes())?;
         self.validate_compatible(root)?;
         if let Some(base) = root.parent() {
@@ -1534,6 +1535,33 @@ impl Read for FollowReader {
     }
 }
 
+/// Give the rootfs owner (Portal's own uid) back read, write and search
+/// access to a rootfs directory. The rootfs top directory is the guest's `/`,
+/// and a fake-root chmod reaches the real directory: Arch's systemd ships
+/// `z / 555` (tmpfiles.d/root.conf), which pacman's tmpfiles hook applies
+/// after installs. Real root ignores the missing write bit, but Portal does
+/// not, so it could no longer write its markers there.
+pub fn restore_owner_access(directory: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let metadata = match fs::symlink_metadata(directory) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let mode = metadata.permissions().mode() & 0o7777;
+        if metadata.is_dir() && mode & 0o700 != 0o700 {
+            fs::set_permissions(directory, fs::Permissions::from_mode(mode | 0o700))?;
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = directory;
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 fn same_file(file: &fs::File, path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
@@ -1691,11 +1719,33 @@ fn remove_path_synced(path: &Path) -> anyhow::Result<()> {
     }
     let metadata = fs::symlink_metadata(path)?;
     if metadata.file_type().is_dir() {
-        fs::remove_dir_all(path)?;
+        remove_dir_tree(path)?;
     } else {
         fs::remove_file(path)?;
     }
     sync_parent_directory(path)
+}
+
+/// `remove_dir_all` that also removes a tree whose directories a guest
+/// chmod left without owner write (an old runtime with Arch's `/` at 555).
+fn remove_dir_tree(path: &Path) -> io::Result<()> {
+    if fs::remove_dir_all(path).is_ok() {
+        return Ok(());
+    }
+    let mut pending = vec![path.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        if restore_owner_access(&directory).is_ok() {
+            if let Ok(entries) = fs::read_dir(&directory) {
+                pending.extend(
+                    entries
+                        .flatten()
+                        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                        .map(|entry| entry.path()),
+                );
+            }
+        }
+    }
+    fs::remove_dir_all(path)
 }
 
 fn next_available_path(base: &Path, prefix: &str) -> PathBuf {
@@ -1959,6 +2009,24 @@ mod tests {
         fs::write(&path, b"durable").unwrap();
         sync_parent_directory(&path).unwrap();
         sync_directory(temp.path()).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn installation_marker_is_written_after_the_guest_made_its_root_read_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let (artifact, archive) = fixture(temp.path(), "read-only-root-v1");
+        let root = temp.path().join("runtime-B");
+        extract_image(&artifact, &archive, &root);
+        // systemd-tmpfiles' `z / 555`, applied through the guest engine.
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o555)).unwrap();
+
+        artifact.mark_installation_complete(&root).unwrap();
+
+        assert!(artifact.is_bootable(&root));
+        let mode = fs::metadata(&root).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o755);
     }
 
     #[test]

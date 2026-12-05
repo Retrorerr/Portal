@@ -1400,6 +1400,9 @@ fn validate_firefox_anland_config(fs_root: &Path) -> anyhow::Result<()> {
 }
 
 fn sync_guest_session_directories(fs_root: &Path) -> anyhow::Result<()> {
+    // A guest chmod of `/` (Arch's tmpfiles `z / 555`) also locks Portal and
+    // the guest's root out of the rootfs top directory; undo it each launch.
+    crate::core::provisioning::restore_owner_access(fs_root)?;
     // Normally created by systemd-tmpfiles, which does not run in PRoot.
     // KWin refuses to start Xwayland without this socket directory, and
     // Debian's ksmserver still needs that X connection in a Wayland session.
