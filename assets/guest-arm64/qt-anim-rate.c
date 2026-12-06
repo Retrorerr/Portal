@@ -4,7 +4,7 @@
  * Versioned entry points keep Qt 5 and Qt 6 separate even when a host
  * loads one globally and another via a RTLD_LOCAL plugin (VLC's shape).
  * Unknown Qt releases keep their native timer; private APIs are used only
- * for the tested 5.15 and 6.8 series. Qt 4/7 and non-Qt processes are inert.
+ * for the tested 5.15 and 6.8..6.12 series. Qt 4/7 and non-Qt processes are inert.
  *
  * Reproduce with scripts/build_qt_animation.py. The symbol-version map is
  * required. Both versions are non-default and version index 2 is empty:
@@ -33,12 +33,12 @@ extern int atoi(const char *);
 struct runtime {
     const char *tag, *private_tag, *version;
     const char *libraries[3];
-    int major, minor, tuned;
+    int major, min_minor, max_minor, tuned;
 };
 static struct runtime qt5 = {"Qt_5", "Qt_5_PRIVATE_API", "_Z8qVersionv",
-    {"libQt5Core.so.5", "libQt5Gui.so.5", "libQt5Widgets.so.5"}, 5, 15, 0};
+    {"libQt5Core.so.5", "libQt5Gui.so.5", "libQt5Widgets.so.5"}, 5, 15, 15, 0};
 static struct runtime qt6 = {"Qt_6", "Qt_6_PRIVATE_API", "qVersion",
-    {"libQt6Core.so.6", "libQt6Gui.so.6", "libQt6Widgets.so.6"}, 6, 8, 0};
+    {"libQt6Core.so.6", "libQt6Gui.so.6", "libQt6Widgets.so.6"}, 6, 8, 12, 0};
 
 /* Stable public prefix of glibc's dl_phdr_info on the shipped 64-bit ABIs.
  * No Qt headers or DT_NEEDED libraries enter the preload. */
@@ -117,7 +117,10 @@ static int tested_version(struct runtime *rt)
         return 0;
     int major = atoi(p);
     while (*p >= '0' && *p <= '9') ++p;
-    return *p == '.' && major == rt->major && atoi(p + 1) == rt->minor;
+    if (*p != '.')
+        return 0;
+    int minor = atoi(p + 1);
+    return major == rt->major && minor >= rt->min_minor && minor <= rt->max_minor;
 }
 
 static void tune(struct runtime *rt)

@@ -156,7 +156,7 @@ internal fun UtilityRoundtable(
         moving = moving,
         parked = parked,
     )
-    val hasFrost by remember(frost) { derivedStateOf { frost.current != null } }
+    val hasFrost by remember(frost) { derivedStateOf { frost.current != null && !frost.parkedOut } }
     val surfaceBase = animateColorAsState(
         palette.background.copy(alpha = if (hasFrost) PortalFrostStyle.tint(palette.isDark) else 0.96f),
         tween(320, easing = PortalEmphasized),

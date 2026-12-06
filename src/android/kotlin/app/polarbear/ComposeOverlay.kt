@@ -105,6 +105,8 @@ object ComposeOverlay {
     @JvmStatic external fun nativeSetActiveWorkspaceDistro(distro: String): String?
     /** Record whether Arch setup should install AUR tooling (base-devel, git, yay). */
     @JvmStatic external fun nativeSetArchAurSetup(enabled: Boolean)
+    /** Record whether Arch setup should install and enable Caelestia Shell. */
+    @JvmStatic external fun nativeSetArchCaelestiaSetup(enabled: Boolean)
 
     /** Native workspace switcher bridge; the state lives in Workspaces. */
     @JvmStatic fun updateWorkspacesState(json: String) {

@@ -70,14 +70,22 @@ const HEARTBEAT_NS: u64 = 1_000_000_000;
 const DAMAGE_BURST_NS: u64 = 20_000_000;
 /// Rendered frames closer together than this belong to one animation.
 /// 24 fps video (41.67 ms) with one vsync of jitter at 120 Hz lands on
-/// 50.0 ms (6 vsyncs), so 65 ms keeps 24 fps content in its streak while
-/// staying well below cursor blink (500 ms) and idle heartbeats (1000 ms).
-const FRAME_STREAK_GAP_NS: u64 = 65_000_000;
+/// 50.0 ms (6 vsyncs), and a QML Loader frame on first drawer open can take
+/// 60-80 ms; 90 ms keeps both in their streak while staying well below
+/// cursor blink (500 ms) and idle heartbeats (1000 ms).
+const FRAME_STREAK_GAP_NS: u64 = 90_000_000;
 /// Rendered frames for this long count as an animation, which keeps the
-/// high-refresh display mode while the user interacts. Damage hints are no
+/// high-refresh display mode while the user interacts. 35 ms (3-5 frames)
+/// locks in peak refresh immediately at the start of short 350-500 ms spring
+/// curves instead of dropping back to 60 Hz mid-animation. Damage hints are no
 /// evidence: a page that only asks for frame callbacks hints every frame
 /// while KWin renders nothing.
-const FRAME_STREAK_HIGH_REFRESH_NS: u64 = 100_000_000;
+const FRAME_STREAK_HIGH_REFRESH_NS: u64 = 35_000_000;
+/// Extra peak-refresh grace granted on explicit user input (on top of
+/// `HIGH_REFRESH_HOLD_NS`), totalling 500 ms: covers a full tap-triggered
+/// spring animation even across a cold QML load while still releasing well
+/// before OxygenOS's ~800 ms idle-drop decision.
+const INPUT_HIGH_REFRESH_LEAD_NS: u64 = 200_000_000;
 /// How long the window keeps its high-refresh display-mode request after
 /// demand lapses (see `display_mode_request`), counted from the latest input
 /// or rendered frame of an interactive animation. OxygenOS decides once,
@@ -106,6 +114,14 @@ const INTERACTIVE_HOLD_NS: u64 = 3_000_000_000;
 /// the session, so `gamepad` reports them here.
 static PAD_INPUT_NS: AtomicU64 = AtomicU64::new(0);
 static PAD_ENGAGED: AtomicBool = AtomicBool::new(false);
+/// Cumulative non-overlapping GPU render time (ns) observed via KGSL sync
+/// fences. Read by `guest_procfs` to publish `/sys/class/drm/card0/device/gpu_busy_percent`.
+static GPU_BUSY_TOTAL_NS: AtomicU64 = AtomicU64::new(0);
+
+/// Cumulative non-overlapping GPU busy duration in nanoseconds.
+pub fn gpu_busy_total_ns() -> u64 {
+    GPU_BUSY_TOTAL_NS.load(Ordering::Relaxed)
+}
 /// KWin damage hints are arriving from the running KWin. While they are, they
 /// carry every visible change and the CPU sampler stays out of presentation
 /// demand. Surface suspends and rebinds leave it set: the same KWin stays, and
@@ -459,8 +475,12 @@ fn kick(inner: &Arc<Inner>, burst_ms: u64) {
     let now = sys::now_ns();
     let until = now.wrapping_add(burst_ms.wrapping_mul(1_000_000));
     // The display-mode request follows the input itself, not the burst: see
-    // `HIGH_REFRESH_HOLD_NS`. Frames the input causes extend it.
-    inner.high_refresh_until_ns.fetch_max(now, Ordering::AcqRel);
+    // `HIGH_REFRESH_HOLD_NS` and `INPUT_HIGH_REFRESH_LEAD_NS`. Frames the
+    // input causes extend it further.
+    inner.high_refresh_until_ns.fetch_max(
+        now.wrapping_add(INPUT_HIGH_REFRESH_LEAD_NS),
+        Ordering::AcqRel,
+    );
     inner.full_rate_until_ns.fetch_max(until, Ordering::AcqRel);
     if sys::extend_demand_until(&inner.demand_until_ns, until) {
         let _ = sys::eventfd_write(&inner.wake, 1);
@@ -2342,6 +2362,7 @@ fn render_loop(inner: Arc<Inner>) {
     // completion timestamps via SYNC_IOC_FILE_INFO without blocking.
     let mut inflight_fences: std::collections::VecDeque<(u64, u64, OwnedFd)> =
         std::collections::VecDeque::with_capacity(8);
+    let mut last_gpu_done_ns: u64 = 0;
     // Maps ANativeWindowBuffer* address -> frame_seq last queued into that slot,
     // so when SurfaceFlinger releases the slot we learn the actual presentation
     // timestamp of the superseding frame (prev_seq + 1).
@@ -2506,6 +2527,7 @@ fn render_loop(inner: Arc<Inner>) {
             &mut win_gpu_us,
             &mut win_gpu_max_us,
             &mut win_gpu_count,
+            &mut last_gpu_done_ns,
         );
         follow_transform_hint(&inner, sys::now_ns());
         // Window-level display-mode request follows interactive demand (plus
@@ -3150,7 +3172,15 @@ fn reap_inflight_gpu_fences(
     win_gpu_us: &mut u64,
     win_gpu_max_us: &mut u64,
     win_gpu_count: &mut u64,
+    last_gpu_done_ns: &mut u64,
 ) {
+    let mut record_busy = |queued_ns: u64, done_ns: u64| {
+        let busy_start = queued_ns.max(*last_gpu_done_ns);
+        if done_ns > busy_start {
+            GPU_BUSY_TOTAL_NS.fetch_add(done_ns - busy_start, Ordering::Relaxed);
+            *last_gpu_done_ns = done_ns;
+        }
+    };
     let count = inflight.len();
     for _ in 0..count {
         let Some((seq, queued_ns, fd)) = inflight.pop_front() else {
@@ -3164,12 +3194,14 @@ fn reap_inflight_gpu_fences(
                 expected_present_ns,
                 period_ns,
             );
+            record_busy(queued_ns, gpu_done_ns);
             let gpu_us = gpu_done_ns.saturating_sub(queued_ns) / 1000;
             *win_gpu_us += gpu_us;
             *win_gpu_max_us = (*win_gpu_max_us).max(gpu_us);
             *win_gpu_count += 1;
         } else if matches!(sys::poll_readable(&fd, 0), Ok(true)) {
             pacer.frame_gpu_completed(seq, now_ns, deadline_ns, expected_present_ns, period_ns);
+            record_busy(queued_ns, now_ns);
             let gpu_us = now_ns.saturating_sub(queued_ns) / 1000;
             *win_gpu_us += gpu_us;
             *win_gpu_max_us = (*win_gpu_max_us).max(gpu_us);

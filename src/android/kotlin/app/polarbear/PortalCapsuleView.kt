@@ -51,6 +51,7 @@ internal class PortalCapsuleView(
     private var chord = false
     private var dragEligible = false
     private var touchOwned = false
+    private var hoverOwned = false
     private var settledPage: UtilityPage? = null
     private val inputOwner = Any()
     private var presentationId by mutableIntStateOf(0)
@@ -349,15 +350,40 @@ internal class PortalCapsuleView(
             ?: PointerIcon.getSystemIcon(context, PointerIcon.TYPE_ARROW)
     }
 
+    private fun clearHover(sourceEvent: MotionEvent) {
+        if (!hoverOwned) return
+        hoverOwned = false
+        val exit = MotionEvent.obtain(sourceEvent)
+        exit.action = MotionEvent.ACTION_HOVER_EXIT
+        try {
+            super.dispatchGenericMotionEvent(exit)
+        } finally {
+            exit.recycle()
+        }
+    }
+
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
-        if (page == UtilityPage.Keyboard && !keyboardBounds.contains(event.x,event.y)) return false
-        if (!SessionControls.isUtilityVisible() && (dockHidden || !hubBounds.contains(event.x,event.y))) return false
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_HOVER_ENTER || action == MotionEvent.ACTION_HOVER_MOVE || action == MotionEvent.ACTION_HOVER_EXIT) {
+            val inside = ownsPointerAt(event.x, event.y)
+            if (!inside || action == MotionEvent.ACTION_HOVER_EXIT) {
+                clearHover(event)
+                return false
+            }
+            hoverOwned = true
+            return super.dispatchGenericMotionEvent(event)
+        }
+        if (!ownsPointerAt(event.x, event.y)) return false
         return super.dispatchGenericMotionEvent(event)
     }
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             touchOwned = ownsPointerAt(event.x, event.y)
-            if (!touchOwned) return false
+            if (!touchOwned) {
+                clearHover(event)
+                if (composition.hasFocus()) composition.clearFocus()
+                return false
+            }
         }
         if (!touchOwned) return false
         val result = super.dispatchTouchEvent(event)
@@ -447,7 +473,10 @@ internal class PortalCapsuleView(
     private fun recycleTracker() { tracker?.recycle(); tracker = null }
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
-        if (!hasWindowFocus) SessionControls.resetDesktopKeyboard()
+        if (!hasWindowFocus) {
+            hoverOwned = false
+            SessionControls.resetDesktopKeyboard()
+        }
     }
     /** Gives the refresh rate back once the controls have stayed still for [REFRESH_HOLD_MS]. */
     private val refreshRelease = Runnable { applyFrameRate(false) }
@@ -476,7 +505,7 @@ internal class PortalCapsuleView(
         requestPage(UtilityPage.Dock)
         // Gone before a page closed back into its button: the button shows again.
         TouchControls.padStandIn.value = null
-        ready = false; dragging = false; freeMotion = false; touchOwned = false
+        ready = false; dragging = false; freeMotion = false; touchOwned = false; hoverOwned = false
         dragEligible = false; chord = false
         hubBounds.setEmpty(); keyboardBounds.setEmpty(); updateGestureExclusion()
         releaseInput()
