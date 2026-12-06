@@ -412,6 +412,15 @@ object Workspaces {
         }
     }
 
+    /** Record whether Arch first-run setup should install and enable Caelestia Shell. */
+    fun setArchCaelestiaSetup(enabled: Boolean) {
+        try {
+            ComposeOverlay.nativeSetArchCaelestiaSetup(enabled)
+        } catch (_: UnsatisfiedLinkError) {
+            Log.e(TAG, "nativeSetArchCaelestiaSetup unavailable")
+        }
+    }
+
     /**
      * Copy the desktop into the running workspace's preview, then run [then]
      * on the main thread whether or not the copy worked.

@@ -1137,42 +1137,95 @@ pub fn prepare_electron_launchers_for_setup(apps: &[OptionalApp]) -> anyhow::Res
     Ok(())
 }
 
-/// Install the AUR build toolchain (`base-devel`, `git`, `yay`) during Arch
-/// first-run setup when the user opted in.
-pub fn install_arch_aur_for_setup(report: SetupAppsProgress) -> anyhow::Result<()> {
-    report(0.05, "Setting up AUR (refreshing package lists)".to_owned());
+/// Install optional Arch first-run extras (`base-devel`/`git`/`yay` for AUR
+/// and/or `caelestia-kde` + `quickshell` for Caelestia Shell) in one pacman
+/// transaction, then configure Caelestia if selected.
+pub fn install_arch_extras_for_setup(
+    install_aur: bool,
+    install_caelestia: bool,
+    report: SetupAppsProgress,
+) -> anyhow::Result<()> {
+    if !install_aur && !install_caelestia {
+        return Ok(());
+    }
+    let label = match (install_aur, install_caelestia) {
+        (true, true) => "Setting up AUR and Caelestia Shell",
+        (true, false) => "Setting up AUR",
+        (false, true) => "Setting up Caelestia Shell",
+        (false, false) => unreachable!(),
+    };
+    let mut packages: Vec<&str> = Vec::new();
+    if install_aur {
+        packages.extend(["base-devel", "git", "yay"]);
+    }
+    if install_caelestia {
+        packages.extend(["caelestia-kde", "quickshell"]);
+    }
+    let cmd = format!("pacman -Syu --noconfirm --needed {}", packages.join(" "));
+    report(0.05, format!("{label} (refreshing package lists)"));
     let progress = Arc::new(Mutex::new(0.05f32));
     let cb_report = report.clone();
-    run_pacman_lines(
-        "pacman -Syu --noconfirm --needed base-devel git yay",
-        move |line| {
-            let trimmed = line.trim();
-            let next = if trimmed.starts_with(":: Retrieving packages")
-                || trimmed.starts_with("downloading ")
-            {
-                Some((0.35f32, "Setting up AUR (downloading)"))
-            } else if trimmed.starts_with("installing ") || trimmed.starts_with("upgrading ") {
-                Some((0.75f32, "Setting up AUR (installing)"))
-            } else {
-                None
-            };
-            if let Some((fraction, message)) = next {
-                if let Ok(mut guard) = progress.lock() {
-                    if fraction > *guard {
-                        *guard = fraction;
-                        cb_report(*guard, message.to_owned());
-                    }
+    let label_owned = label.to_owned();
+    run_pacman_lines(&cmd, move |line| {
+        let trimmed = line.trim();
+        let next = if trimmed.starts_with(":: Retrieving packages")
+            || trimmed.starts_with("downloading ")
+        {
+            Some((0.35f32, format!("{label_owned} (downloading)")))
+        } else if trimmed.starts_with("installing ") || trimmed.starts_with("upgrading ") {
+            Some((0.75f32, format!("{label_owned} (installing)")))
+        } else {
+            None
+        };
+        if let Some((fraction, message)) = next {
+            if let Ok(mut guard) = progress.lock() {
+                if fraction > *guard {
+                    *guard = fraction;
+                    cb_report(*guard, message);
                 }
             }
-        },
-    )?;
+        }
+    })?;
     let installed = installed_pacman_packages(&root().join("var/lib/pacman/local"));
-    for required in ["base-devel", "fakeroot", "git", "yay"] {
+    if install_aur {
+        for required in ["base-devel", "fakeroot", "git", "yay"] {
+            anyhow::ensure!(
+                installed.contains(required),
+                "Arch AUR package {required} is not installed after pacman completed"
+            );
+        }
+    }
+    if install_caelestia {
+        for required in ["caelestia-kde", "quickshell"] {
+            anyhow::ensure!(
+                installed.contains(required),
+                "Caelestia package {required} is not installed after pacman completed"
+            );
+        }
+        report(0.90, "Configuring Caelestia Shell".to_owned());
+        let output = PRootRuntime::active().execute(
+            ProcessSpec::new("/usr/local/lib/portal/portal-setup-caelestia")
+                .with_env("HOME", "/root")
+                .with_env(
+                    "PATH",
+                    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                ),
+            None,
+            None,
+        );
         anyhow::ensure!(
-            installed.contains(required),
-            "Arch AUR package {required} is not installed after pacman completed"
+            output.status.success(),
+            "portal-setup-caelestia exited with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
         );
     }
-    report(1.0, "AUR ready".to_owned());
+    let ready = match (install_aur, install_caelestia) {
+        (true, true) => "AUR and Caelestia Shell ready",
+        (true, false) => "AUR ready",
+        (false, true) => "Caelestia Shell ready",
+        (false, false) => unreachable!(),
+    };
+    report(1.0, ready.to_owned());
     Ok(())
 }

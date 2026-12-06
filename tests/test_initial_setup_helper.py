@@ -126,6 +126,8 @@ class LauncherPlanTests(unittest.TestCase):
             minimal_proof = dict(proof, app_ids="", launcher_urls="", widget_ids="")
             with mock.patch.object(helper, "parse_key_values", return_value=minimal_proof):
                 self.assertFalse(helper.proof_matches(proof_path, minimal_plan))
+                with mock.patch.object(helper, "using_caelestia_shell", return_value=True):
+                    self.assertTrue(helper.proof_matches(proof_path, minimal_plan))
 
     def test_panel_readback_rejects_stale_attempt_result(self):
         plan = {

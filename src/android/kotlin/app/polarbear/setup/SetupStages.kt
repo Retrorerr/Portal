@@ -429,6 +429,8 @@ internal fun StageScope.AppsStage(
     onSelectDistro: (String) -> Unit,
     setupArchAur: Boolean,
     onToggleArchAur: () -> Unit,
+    setupArchCaelestia: Boolean,
+    onToggleArchCaelestia: () -> Unit,
     selectedIds: Set<String>,
     onToggle: (String) -> Unit,
     capacity: StorageCapacity?,
@@ -480,9 +482,21 @@ internal fun StageScope.AppsStage(
             ) { archSelected ->
                 Column(Modifier.fillMaxWidth()) {
                     if (archSelected) {
+                        SetupSectionLabel(text = "Desktop shell", palette = palette)
+                        Spacer(Modifier.height(9.dp))
+                        ArchOptionCard(
+                            title = "Use Caelestia Shell",
+                            subtitle = "Material You Quickshell desktop with KWin blur, Overview and launcher instead of the default Plasma panel.",
+                            checked = setupArchCaelestia,
+                            onToggle = onToggleArchCaelestia,
+                            palette = palette,
+                        )
+                        Spacer(Modifier.height(14.dp))
                         SetupSectionLabel(text = "AUR", palette = palette)
                         Spacer(Modifier.height(9.dp))
-                        ArchAurOptionCard(
+                        ArchOptionCard(
+                            title = "Set up AUR automatically",
+                            subtitle = "Installs base-devel, git and yay so you can install any AUR package right away.",
                             checked = setupArchAur,
                             onToggle = onToggleArchAur,
                             palette = palette,
@@ -1270,16 +1284,18 @@ private fun SetupDistroOption(
     }
 }
 
-/** Opt-in automatic AUR setup (base-devel, git, yay) for Arch workspaces. */
+/** Opt-in Arch workspace setup card (e.g. Caelestia Shell or AUR tooling). */
 @Composable
-private fun ArchAurOptionCard(
+private fun ArchOptionCard(
+    title: String,
+    subtitle: String,
     checked: Boolean,
     onToggle: () -> Unit,
     palette: PortalPalette,
 ) {
     val tap = remember { MutableInteractionSource() }
     val pressed by tap.collectIsPressedAsState()
-    val pressScale = animateFloatAsState(if (pressed) 0.985f else 1f, tween(110), label = "arch aur press")
+    val pressScale = animateFloatAsState(if (pressed) 0.985f else 1f, tween(110), label = "arch option press")
     val fill = animateColorAsState(
         if (checked) {
             palette.accent.copy(alpha = if (palette.isDark) 0.12f else 0.10f)
@@ -1287,12 +1303,12 @@ private fun ArchAurOptionCard(
             palette.trackFill
         },
         tween(220),
-        label = "arch aur fill",
+        label = "arch option fill",
     )
     val ring = animateColorAsState(
         if (checked) palette.accent else palette.surfaceBorder,
         tween(220),
-        label = "arch aur ring",
+        label = "arch option ring",
     )
     val shape = remember { RoundedCornerShape(20.dp) }
     Row(
@@ -1328,14 +1344,14 @@ private fun ArchAurOptionCard(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "Set up AUR automatically",
+                text = title,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.textPrimary,
             )
             Spacer(Modifier.height(3.dp))
             Text(
-                text = "Installs base-devel, git and yay so you can install any AUR package right away.",
+                text = subtitle,
                 fontSize = 12.sp,
                 lineHeight = 16.sp,
                 color = palette.textMuted,

@@ -802,3 +802,22 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetArchAurSetup(
         let _ = std::fs::remove_file(&marker);
     }
 }
+
+/// JNI: record whether Arch first-run setup should install and enable
+/// Caelestia Shell (`caelestia-kde`).
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetArchCaelestiaSetup(
+    _env: JNIEnv,
+    _class: JObject,
+    enabled: jboolean,
+) {
+    let marker = config::workspace_dir().join(workspaces::ARCH_CAELESTIA_SETUP_FILE);
+    if enabled != 0 {
+        if let Some(parent) = marker.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&marker, "1\n");
+    } else {
+        let _ = std::fs::remove_file(&marker);
+    }
+}

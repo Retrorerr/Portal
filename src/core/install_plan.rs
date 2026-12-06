@@ -638,6 +638,29 @@ pub fn validate_initial_setup_proof_for(
     attempt_id: &str,
     distro: crate::core::distro::GuestDistro,
 ) -> anyhow::Result<(u32, f64)> {
+    validate_initial_setup_proof_for_shell(
+        contents,
+        plan,
+        launcher_apps,
+        appearance,
+        attempt_id,
+        distro,
+        true,
+    )
+}
+
+/// Validate a first-run setup proof for either Plasma (which requires
+/// non-empty taskbar `widget_ids`) or an alternate desktop shell such as
+/// Caelestia (where `plasmashell` does not run and `widget_ids` is empty).
+pub fn validate_initial_setup_proof_for_shell(
+    contents: &str,
+    plan: &InstallPlan,
+    launcher_apps: &[OptionalApp],
+    appearance: AppliedAppearance,
+    attempt_id: &str,
+    distro: crate::core::distro::GuestDistro,
+    require_plasma_widgets: bool,
+) -> anyhow::Result<(u32, f64)> {
     anyhow::ensure!(
         launcher_apps
             .iter()
@@ -749,10 +772,12 @@ pub fn validate_initial_setup_proof_for(
             .collect::<anyhow::Result<Vec<_>>>()?;
         parsed
     };
-    anyhow::ensure!(
-        !widget_ids.is_empty(),
-        "Initial setup proof does not validate the Plasma taskbar launchers"
-    );
+    if require_plasma_widgets {
+        anyhow::ensure!(
+            !widget_ids.is_empty(),
+            "Initial setup proof does not validate the Plasma taskbar launchers"
+        );
+    }
     anyhow::ensure!(
         fields["output_id"]
             .bytes()
@@ -1403,6 +1428,16 @@ mod tests {
             "55-66"
         )
         .is_err());
+        assert!(validate_initial_setup_proof_for_shell(
+            &missing_widget,
+            &plan,
+            plan.selected_apps(),
+            AppliedAppearance::Dark,
+            "55-66",
+            crate::core::distro::GuestDistro::ArchArm,
+            false,
+        )
+        .is_ok());
     }
 
     #[test]

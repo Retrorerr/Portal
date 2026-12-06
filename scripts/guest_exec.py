@@ -96,30 +96,39 @@ class Session:
         ps = subprocess.check_output(['adb', '-s', serial, 'shell', 'ps -A -o PID,PPID,NAME'], text=True)
         table = {row[0]: row for line in ps.splitlines()[1:] if len(row := line.split()) == 3}
         pid = None
-        # Stable may also have plasmashell. Accept only descendants of Debug.
-        for candidate, row in table.items():
-            if row[2] != 'plasmashell':
-                continue
-            parent, visited = candidate, set()
-            while parent in table and parent not in visited:
-                if parent == str(record['host_pid']):
-                    pid = candidate
+        # Stable may also have plasmashell/quickshell. Accept only descendants of Debug.
+        shell_names = ('plasmashell', 'quickshell')
+        for shell_name in shell_names:
+            for candidate, row in table.items():
+                if row[2] != shell_name:
+                    continue
+                parent, visited = candidate, set()
+                while parent in table and parent not in visited:
+                    if parent == str(record['host_pid']):
+                        pid = candidate
+                        break
+                    visited.add(parent)
+                    parent = table[parent][1]
+                if pid:
                     break
-                visited.add(parent)
-                parent = table[parent][1]
+            if pid:
+                break
         environ = None
         if not pid:
             # A shell KCrash restarted after a crash is reparented to init.
             # run-as can read only Debug's own processes, never Stable's.
-            for candidate, row in table.items():
-                if row[2] == 'plasmashell' and row[1] == '1':
-                    try:
-                        environ = read(f'/proc/{candidate}/environ')
-                    except subprocess.CalledProcessError:
-                        continue
-                    if environ:
-                        pid = candidate
-                        break
+            for shell_name in shell_names:
+                for candidate, row in table.items():
+                    if row[2] == shell_name and row[1] == '1':
+                        try:
+                            environ = read(f'/proc/{candidate}/environ')
+                        except subprocess.CalledProcessError:
+                            continue
+                        if environ:
+                            pid = candidate
+                            break
+                if pid:
+                    break
         if not pid:
             raise RuntimeError('No live Portal Debug desktop for this launch record; open its desktop first')
         env = parse_environment(environ or read(f'/proc/{pid}/environ'))

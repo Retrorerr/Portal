@@ -261,6 +261,7 @@ fun PortalSetupScreen(
     val workspaces by Workspaces.state
     var previewDistro by rememberSaveable { mutableStateOf(Workspaces.DISTRO_DEBIAN) }
     var setupArchAur by rememberSaveable { mutableStateOf(false) }
+    var setupArchCaelestia by rememberSaveable { mutableStateOf(false) }
     val selectedDistro = if (previewOnly) previewDistro else workspaces.activeDistro
     val isArch = selectedDistro == Workspaces.DISTRO_ARCH
     var catalogVersion by remember { mutableIntStateOf(0) }
@@ -345,6 +346,7 @@ fun PortalSetupScreen(
         } else if (phase == SetupPhase.Configure && !beginAccepted) {
             installSubmissionError = null
             Workspaces.setArchAurSetup(isArch && setupArchAur)
+            Workspaces.setArchCaelestiaSetup(isArch && setupArchCaelestia)
             val chosenApps = if (isArch) emptySet() else optionalAppIds
             val planResult = runCatching {
                 InstallPlan.fromSelections(
@@ -517,6 +519,8 @@ fun PortalSetupScreen(
                                 onSelectDistro = selectDistro,
                                 setupArchAur = setupArchAur,
                                 onToggleArchAur = { setupArchAur = !setupArchAur },
+                                setupArchCaelestia = setupArchCaelestia,
+                                onToggleArchCaelestia = { setupArchCaelestia = !setupArchCaelestia },
                                 selectedIds = optionalAppIds,
                                 onToggle = { id ->
                                     optionalAppIds = if (id in optionalAppIds) optionalAppIds - id else optionalAppIds + id
@@ -536,7 +540,13 @@ fun PortalSetupScreen(
                                 message = nativeInstallState.message,
                                 errorMessage = installSubmissionError
                                     ?: nativeInstallState.error?.takeIf { it.isNotBlank() },
-                                summary = acceptedPlan?.let { planSummary(it, archAur = if (isArch) setupArchAur else null) },
+                                summary = acceptedPlan?.let {
+                                    planSummary(
+                                        it,
+                                        archAur = if (isArch) setupArchAur else null,
+                                        archCaelestia = if (isArch) setupArchCaelestia else null,
+                                    )
+                                },
                                 startedAt = installStartedAt,
                                 desktopReady = desktopReady || scriptedDesktopReady,
                                 checklist = checklistApplies,
@@ -784,9 +794,14 @@ private suspend fun playScriptedInstall(
 
 /**
  * What the user picked, echoed under the install progress. Arch has no extra
- * apps to pick; `archAur` says whether the AUR is being set up instead.
+ * apps to pick; `archAur` and `archCaelestia` say which Arch setup options are
+ * enabled instead.
  */
-private fun planSummary(plan: InstallPlan, archAur: Boolean? = null): String {
+private fun planSummary(
+    plan: InstallPlan,
+    archAur: Boolean? = null,
+    archCaelestia: Boolean? = null,
+): String {
     val appearance = when (plan.appearance) {
         AppearanceMode.System -> "Match Android"
         AppearanceMode.Dark -> "Dark"
@@ -794,7 +809,10 @@ private fun planSummary(plan: InstallPlan, archAur: Boolean? = null): String {
     }
     val apps = plan.selectedAppIds.size
     val extras = if (archAur != null) {
-        if (archAur) "AUR with yay" else "pacman only"
+        buildList {
+            if (archCaelestia == true) add("Caelestia Shell")
+            add(if (archAur) "AUR with yay" else "pacman only")
+        }.joinToString(" · ")
     } else when (apps) {
         0 -> "no extra apps"
         1 -> "1 extra app"

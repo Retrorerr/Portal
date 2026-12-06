@@ -24,6 +24,8 @@ PANEL_RESULT_RELATIVE_PATH = Path(".local/state/localdesktop/panel-launchers-res
 STATE_RELATIVE_DIR = Path(".local/state/localdesktop")
 KWAIN_OUTPUT_CONFIG = Path(".config/kwinoutputconfig.json")
 KDEGLOBALS = Path(".config/kdeglobals")
+DESKTOP_SHELL_PATH = Path("/var/lib/localdesktop/desktop-shell")
+CAELESTIA_SHELL_QML = Path("/etc/xdg/quickshell/caelestia/shell.qml")
 RUNTIME_COMPLETE_MARKER = Path("/.portal-runtime-complete")
 INSTALLATION_MARKER_KIND = "portal-installation-v1"
 PANEL_RESULT_GROUP = "PortalInitialSetup"
@@ -552,6 +554,40 @@ def wait_for_scale(output_name, expected):
     raise ApplyError("KScreen live output and persisted KWin scale did not converge")
 
 
+def using_caelestia_shell():
+    try:
+        choice = DESKTOP_SHELL_PATH.read_text(encoding="ascii").strip()
+    except OSError:
+        return False
+    return choice == "caelestia" and CAELESTIA_SHELL_QML.is_file()
+
+
+def wait_for_quickshell():
+    deadline = time.monotonic() + MAX_PANEL_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        result = subprocess.run(
+            ["pgrep", "-x", "quickshell"],
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            return
+        time.sleep(0.5)
+    raise ApplyError("Caelestia shell (quickshell) did not start within deadline")
+
+
+def apply_caelestia_scheme(appearance):
+    if not Path("/usr/bin/caelestia").is_file():
+        return
+    try:
+        run_checked(
+            ["caelestia", "scheme", "set", "-n", "dynamic", "-m", appearance],
+            timeout=20,
+        )
+    except ApplyError as error:
+        log(f"caelestia-scheme-warning mode={appearance} error={str(error)[:200]}")
+
+
 def proof_matches(path, plan):
     try:
         proof = parse_key_values(path, EXPECTED_PROOF_KEYS)
@@ -574,7 +610,9 @@ def proof_matches(path, plan):
     expected_urls = ",".join(launcher_urls(app_ids))
     if proof["launcher_urls"] != expected_urls:
         return False
-    widget_ids = parse_widget_ids(proof["widget_ids"], require_nonempty=True)
+    widget_ids = parse_widget_ids(
+        proof["widget_ids"], require_nonempty=not using_caelestia_shell()
+    )
     return widget_ids is not None
 
 
@@ -624,41 +662,46 @@ def apply():
                 raise ApplyError(f"selected app desktop entry is missing: {app_id}")
         if not (Path("/usr/share/applications") / "org.kde.konsole.desktop").is_file():
             raise ApplyError("Konsole desktop entry is missing")
-        prepare_panel_result_path(panel_result_path)
-        script = build_panel_launcher_script(plan, app_ids, panel_result_path)
-        dbus_arguments = [
-            "qdbus6",
-            "org.kde.plasmashell",
-            "/PlasmaShell",
-            "org.kde.PlasmaShell.evaluateScript",
-            script,
-        ]
-        panel_deadline = time.monotonic() + MAX_PANEL_WAIT_SECONDS
-        last_panel_error = None
-        widget_ids = None
-        while time.monotonic() < panel_deadline:
-            try:
-                run_checked(
-                    dbus_arguments,
-                    timeout=max(1, panel_deadline - time.monotonic()),
-                )
-            except ApplyError as error:
-                # XDG autostart may run before the default panel/applets
-                # are ready. Retry the idempotent Plasma API operation for
-                # this bounded window; retain the real last error if it
-                # never becomes available.
-                last_panel_error = error
-            widget_ids = read_panel_launcher_result(plan, app_ids, panel_result_path)
-            if widget_ids is not None:
-                break
-            time.sleep(0.5)
-        if widget_ids is None:
-            if last_panel_error is not None:
-                raise ApplyError(
-                    "Plasma did not validate the selected taskbar launchers: "
-                    f"{last_panel_error}"
-                ) from last_panel_error
-            raise ApplyError("Plasma did not validate the selected taskbar launchers")
+        caelestia_shell = using_caelestia_shell()
+        if caelestia_shell:
+            wait_for_quickshell()
+            widget_ids = ""
+        else:
+            prepare_panel_result_path(panel_result_path)
+            script = build_panel_launcher_script(plan, app_ids, panel_result_path)
+            dbus_arguments = [
+                "qdbus6",
+                "org.kde.plasmashell",
+                "/PlasmaShell",
+                "org.kde.PlasmaShell.evaluateScript",
+                script,
+            ]
+            panel_deadline = time.monotonic() + MAX_PANEL_WAIT_SECONDS
+            last_panel_error = None
+            widget_ids = None
+            while time.monotonic() < panel_deadline:
+                try:
+                    run_checked(
+                        dbus_arguments,
+                        timeout=max(1, panel_deadline - time.monotonic()),
+                    )
+                except ApplyError as error:
+                    # XDG autostart may run before the default panel/applets
+                    # are ready. Retry the idempotent Plasma API operation for
+                    # this bounded window; retain the real last error if it
+                    # never becomes available.
+                    last_panel_error = error
+                widget_ids = read_panel_launcher_result(plan, app_ids, panel_result_path)
+                if widget_ids is not None:
+                    break
+                time.sleep(0.5)
+            if widget_ids is None:
+                if last_panel_error is not None:
+                    raise ApplyError(
+                        "Plasma did not validate the selected taskbar launchers: "
+                        f"{last_panel_error}"
+                    ) from last_panel_error
+                raise ApplyError("Plasma did not validate the selected taskbar launchers")
 
         if plan["appearance"] == "dark":
             lookandfeel = "org.kde.breezedark.desktop"
@@ -692,6 +735,10 @@ def apply():
         ):
             raise ApplyError("appearance/output readback changed before proof commit")
         write_proof(proof_path, plan, output_id, observed_scale, widget_ids)
+        if caelestia_shell:
+            # Run after KDE ColorScheme readback & proof commit because
+            # Caelestia switches kdeglobals ColorScheme to Matugen.
+            apply_caelestia_scheme(plan["appearance"])
         log(
             f"proof-written attempt={plan['attempt_id']} output={output_id} "
             f"requested={plan['scale']} observed={format(observed_scale, '.12g')} "

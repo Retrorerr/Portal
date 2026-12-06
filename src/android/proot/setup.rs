@@ -17,8 +17,8 @@ use crate::{
         config::{rootfs, APP_FILES_ROOT, DESKTOP_USER},
         guest_browser as browser, guest_sudo,
         install_plan::{
-            validate_initial_setup_proof_for, AppearanceChoice, AppliedAppearance, InstallPlan,
-            InstallPlanState, OptionalApp, PersistedInstallPlan, INSTALL_PLAN_FILE,
+            validate_initial_setup_proof_for_shell, AppearanceChoice, AppliedAppearance,
+            InstallPlan, InstallPlanState, OptionalApp, PersistedInstallPlan, INSTALL_PLAN_FILE,
         },
         provisioning::{InstallOperationState, ProvisioningPhase, ProvisioningSnapshot},
     },
@@ -180,6 +180,9 @@ export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --enable-wayland-ime --wayland-text-input
 "#;
 const PLASMA_LAUNCHER: &str = include_str!("../../../assets/localdesktop-startplasma.sh");
 const PORTAL_PING: &str = include_str!("../../../assets/portal-ping.sh");
+const PORTAL_SYSTEMD_RUN: &str = include_str!("../../../assets/portal-systemd-run.sh");
+const PORTAL_SYSTEMD_CAT: &str = include_str!("../../../assets/portal-systemd-cat.sh");
+const PORTAL_SETUP_CAELESTIA: &str = include_str!("../../../assets/portal-setup-caelestia.sh");
 const PLASMASHELL_SUPERVISOR: &str =
     include_str!("../../../assets/localdesktop-plasmashell-supervisor.sh");
 const RECOVERY_LAUNCHER: &str = include_str!("../../../assets/localdesktop-recovery.sh");
@@ -1024,13 +1027,16 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
     }
     let distro = crate::core::config::active_distro();
     if !distro.supports_apt_updates() {
-        let aur_marker =
-            crate::core::config::workspace_dir().join(crate::core::workspaces::ARCH_AUR_SETUP_FILE);
-        if aur_marker.is_file() {
+        let workspace = crate::core::config::workspace_dir();
+        let aur_marker = workspace.join(crate::core::workspaces::ARCH_AUR_SETUP_FILE);
+        let caelestia_marker = workspace.join(crate::core::workspaces::ARCH_CAELESTIA_SETUP_FILE);
+        let want_aur = aur_marker.is_file();
+        let want_caelestia = caelestia_marker.is_file();
+        if want_aur || want_caelestia {
             let (from, to) = stage_span("optional-apps", options);
             let report = options.progress.clone();
             let reached = Arc::new(std::sync::atomic::AtomicU16::new(from));
-            let aur_report: super::optional_apps::SetupAppsProgress =
+            let extras_report: super::optional_apps::SetupAppsProgress =
                 Arc::new(move |done, message| {
                     let progress = from + (f32::from(to - from) * done.clamp(0.0, 1.0)) as u16;
                     let progress = reached
@@ -1043,23 +1049,30 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
                     ));
                 });
             return Some(thread::spawn(move || -> anyhow::Result<()> {
-                let mut result =
-                    super::optional_apps::install_arch_aur_for_setup(aur_report.clone());
+                let mut result = super::optional_apps::install_arch_extras_for_setup(
+                    want_aur,
+                    want_caelestia,
+                    extras_report.clone(),
+                );
                 if let Err(error) = &result {
-                    log::warn!("Arch AUR setup failed, trying once more: {error:#}");
+                    log::warn!("Arch extras setup failed, trying once more: {error:#}");
                     thread::sleep(Duration::from_secs(3));
-                    result = super::optional_apps::install_arch_aur_for_setup(aur_report);
+                    result = super::optional_apps::install_arch_extras_for_setup(
+                        want_aur,
+                        want_caelestia,
+                        extras_report,
+                    );
                 }
-                match result {
-                    Ok(()) => {
-                        let _ = fs::remove_file(&aur_marker);
-                    }
-                    Err(error) => {
-                        log::warn!(
-                            "Arch AUR setup did not finish; user can run `sudo pacman -Syu --needed base-devel git yay` later: {error:#}"
-                        );
-                        let _ = fs::remove_file(&aur_marker);
-                    }
+                if let Err(error) = result {
+                    log::warn!(
+                        "Arch extras setup did not finish (aur={want_aur}, caelestia={want_caelestia}); leaving stock Plasma intact: {error:#}"
+                    );
+                }
+                if want_aur {
+                    let _ = fs::remove_file(&aur_marker);
+                }
+                if want_caelestia {
+                    let _ = fs::remove_file(&caelestia_marker);
                 }
                 Ok(())
             }));
@@ -1541,6 +1554,14 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
         &fs_root.join("usr/local/bin/localdesktop-plasmashell-supervisor"),
         PLASMASHELL_SUPERVISOR,
     );
+    write_executable(
+        &fs_root.join("usr/local/bin/systemd-run"),
+        PORTAL_SYSTEMD_RUN,
+    );
+    write_executable(
+        &fs_root.join("usr/local/bin/systemd-cat"),
+        PORTAL_SYSTEMD_CAT,
+    );
     let shell_autostart = fs_root.join("etc/xdg/autostart/org.kde.plasmashell.desktop");
     // Supervision is a robustness layer, not a requirement: a distro update
     // that reshapes this entry must leave the stock shell starting, not
@@ -1564,6 +1585,10 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
     write_executable(
         &fs_root.join("usr/local/lib/portal/portal-flatpak-bwrap"),
         PORTAL_FLATPAK_BWRAP,
+    );
+    write_executable(
+        &fs_root.join("usr/local/lib/portal/portal-setup-caelestia"),
+        PORTAL_SETUP_CAELESTIA,
     );
     sync_arch_deb_installer(fs_root);
     sync_system_services(fs_root);
@@ -5613,6 +5638,16 @@ fn read_appearance_proof(path: &Path) -> anyhow::Result<Option<String>> {
     Ok(Some(contents))
 }
 
+fn is_caelestia_desktop_shell(root: &Path) -> bool {
+    let choice = fs::read_to_string(root.join("var/lib/localdesktop/desktop-shell"))
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default();
+    choice == "caelestia"
+        && root
+            .join("etc/xdg/quickshell/caelestia/shell.qml")
+            .is_file()
+}
+
 fn verify_initial_preferences_proof(
     root: &Path,
     plan: &InstallPlan,
@@ -5623,13 +5658,14 @@ fn verify_initial_preferences_proof(
     let Some(contents) = read_appearance_proof(&initial_appearance_proof_path(root))? else {
         return Ok(false);
     };
-    validate_initial_setup_proof_for(
+    validate_initial_setup_proof_for_shell(
         &contents,
         plan,
         launcher_apps,
         appearance,
         attempt_id,
         crate::core::config::active_distro(),
+        !is_caelestia_desktop_shell(root),
     )?;
     Ok(true)
 }
