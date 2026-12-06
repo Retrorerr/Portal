@@ -76,11 +76,14 @@ export DEB_BUILD_MAINT_OPTIONS=hardening=+all
 eval "$(dpkg-buildflags --export=sh)"
 debian/rules override_dh_auto_configure
 builddir=$(find . -maxdepth 1 -type d -name 'obj-*' | head -n 1)
-cmake --build "$builddir" --target kwin --parallel "$(nproc)"
+cmake --build "$builddir" --target kwin kwin_wayland --parallel "$(nproc)"
 
 library=$(find "$builddir" -name libkwin.so.6.3.6 -type f | head -n 1)
+binary=$(find "$builddir" -name kwin_wayland -type f -executable | head -n 1)
 mkdir -p "$OUT"
 strip --strip-unneeded -o "$OUT/libkwin.so.6.3.6" "$library"
+strip --strip-unneeded -o "$OUT/kwin_wayland" "$binary"
+chmod 755 "$OUT/kwin_wayland"
 mv "$work/source.tar.xz" "$OUT/kwin-anland-6.3.6-$VARIANT-source.tar.xz"
-(cd "$OUT" && sha256sum libkwin.so.6.3.6 "kwin-anland-6.3.6-$VARIANT-source.tar.xz" > SHA256SUMS)
+(cd "$OUT" && sha256sum libkwin.so.6.3.6 kwin_wayland "kwin-anland-6.3.6-$VARIANT-source.tar.xz" > SHA256SUMS)
 cat "$OUT/SHA256SUMS"

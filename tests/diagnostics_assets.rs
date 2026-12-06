@@ -118,13 +118,14 @@ fn crash_handler_reports_before_the_programs_own_handler() {
 #[test]
 fn plasmashell_supervisor_captures_crashes_and_adopts_kcrash_restarts() {
     assert!(PLASMASHELL_SUPERVISOR.contains("/usr/local/lib/localdesktop-crash-handler.so"));
-    assert!(PLASMASHELL_SUPERVISOR.contains(
-        "LOCALDESKTOP_CRASH_LOG=\"$trace\" LOCALDESKTOP_CRASH_EXE=/usr/bin/plasmashell"
-    ));
+    assert!(PLASMASHELL_SUPERVISOR
+        .contains("LOCALDESKTOP_CRASH_LOG=\"$trace\" LOCALDESKTOP_CRASH_EXE=\"$shell_bin\""));
+    assert!(PLASMASHELL_SUPERVISOR.contains("shell_bin=/usr/bin/plasmashell"));
+    assert!(PLASMASHELL_SUPERVISOR.contains("shell_proc=plasmashell"));
     assert!(PLASMASHELL_SUPERVISOR.contains("plasmashell-backtrace.log"));
     // A KCrash restart runs outside the loop: watch it, never start a rival
     // that exits 0 and ends supervision.
-    assert!(PLASMASHELL_SUPERVISOR.contains("pgrep -o -x plasmashell"));
+    assert!(PLASMASHELL_SUPERVISOR.contains("pgrep -o -x \"$shell_proc\""));
     assert!(PLASMASHELL_SUPERVISOR
         .contains("if [ \"$status\" -eq 0 ] && [ -z \"$(running_shell)\" ]; then"));
 }

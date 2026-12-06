@@ -66,11 +66,15 @@ jobs:
       - name: Build
         run: portal/patches/kwin/anland-6.3.6/build.sh portal out "${{ github.event.inputs.variant || 'portal' }}"
 
-      - name: Compare with the library in the APK
+      - name: Compare with the binaries in the APK
         if: ${{ (github.event.inputs.variant || 'portal') == 'portal' }}
         run: |
-          echo "built:   $(sha256sum < out/libkwin.so.6.3.6)"
-          echo "shipped: $(sha256sum < portal/assets/kwin-anland-arm64/libkwin.so.6.3.6)"
+          echo "built libkwin:        $(sha256sum < out/libkwin.so.6.3.6)"
+          echo "shipped libkwin:      $(sha256sum < portal/assets/kwin-anland-arm64/libkwin.so.6.3.6)"
+          echo "built kwin_wayland:   $(sha256sum < out/kwin_wayland)"
+          if [ -f portal/assets/kwin-anland-arm64/kwin_wayland ]; then
+            echo "shipped kwin_wayland: $(sha256sum < portal/assets/kwin-anland-arm64/kwin_wayland)"
+          fi
 
       - uses: actions/upload-artifact@v7
         with:
