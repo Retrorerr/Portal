@@ -6,8 +6,12 @@ use std::io::Read;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use jni::objects::JString;
+use jni::JNIEnv;
+use winit::platform::android::activity::AndroidApp;
 
 use crate::core::drm_nodes;
 use crate::core::guest_procfs::{
@@ -101,7 +105,7 @@ pub fn session_binds() -> Vec<BindMount> {
         .collect();
 
     let app = crate::android::utils::application_context::get_application_context().android_app;
-    let hw = crate::android::utils::ndk::device_hardware_info(&app);
+    let hw = device_hardware_info(&app);
 
     if let Some(bind) = prepare_cpuinfo_bind(&dir, &hw) {
         binds.push(bind);
@@ -136,10 +140,55 @@ fn active_interface() -> String {
         .unwrap_or_else(|| "eth0".into())
 }
 
-fn prepare_cpuinfo_bind(
-    dir: &Path,
-    hw: &crate::android::utils::ndk::DeviceHardwareInfo,
-) -> Option<BindMount> {
+#[derive(Debug, Clone, Default)]
+struct DeviceHardwareInfo {
+    soc_manufacturer: String,
+    soc_model: String,
+    hardware: String,
+    manufacturer: String,
+    model: String,
+    display_id: String,
+}
+
+fn read_build_field(env: &mut JNIEnv, field: &str) -> String {
+    let raw = env
+        .get_static_field("android/os/Build", field, "Ljava/lang/String;")
+        .and_then(|value| value.l());
+    let Ok(obj) = raw else {
+        let _ = env.exception_clear();
+        return String::new();
+    };
+    if obj.is_null() {
+        return String::new();
+    }
+    let jstr = JString::from(obj);
+    let out = env
+        .get_string(&jstr)
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let _ = env.exception_clear();
+    out
+}
+
+fn device_hardware_info(android_app: &AndroidApp) -> DeviceHardwareInfo {
+    static INFO: OnceLock<DeviceHardwareInfo> = OnceLock::new();
+    INFO.get_or_init(|| {
+        crate::android::utils::ndk::run_in_jvm(
+            |env, _| DeviceHardwareInfo {
+                soc_manufacturer: read_build_field(env, "SOC_MANUFACTURER"),
+                soc_model: read_build_field(env, "SOC_MODEL"),
+                hardware: read_build_field(env, "HARDWARE"),
+                manufacturer: read_build_field(env, "MANUFACTURER"),
+                model: read_build_field(env, "MODEL"),
+                display_id: read_build_field(env, "DISPLAY"),
+            },
+            android_app.clone(),
+        )
+    })
+    .clone()
+}
+
+fn prepare_cpuinfo_bind(dir: &Path, hw: &DeviceHardwareInfo) -> Option<BindMount> {
     let soc = procfs::format_soc_name(&hw.soc_manufacturer, &hw.soc_model, &hw.hardware)?;
     let host_cpuinfo = fs::read_to_string("/proc/cpuinfo").ok()?;
     let rendered = procfs::render_cpuinfo(&host_cpuinfo, &soc)?;
@@ -279,7 +328,7 @@ fn prepare_hwmon_bind() -> Option<BindMount> {
     any.then(|| BindMount::new(hwmon_root, "/sys/class/hwmon"))
 }
 
-fn prepare_dmi_bind(hw: &crate::android::utils::ndk::DeviceHardwareInfo) -> Option<BindMount> {
+fn prepare_dmi_bind(hw: &DeviceHardwareInfo) -> Option<BindMount> {
     if fs::read_dir("/sys/class/dmi/id").is_ok() {
         return None;
     }
