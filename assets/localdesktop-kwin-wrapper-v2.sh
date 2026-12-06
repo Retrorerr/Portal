@@ -60,6 +60,7 @@ anland_mode=0
 if [ -n "${ANLAND_SOCKET:-}" ]; then
     anland_mode=1
 fi
+kwin_bin=/usr/bin/kwin_wayland
 arch_native=0
 # os-release names the distribution; pacman alone does not (Debian packages
 # it as pacman-package-manager, Arch packages dpkg).
@@ -132,6 +133,10 @@ else
             && [ "$(wc -c < "$kwin_anland_dir/libkwin.so.6.3.6" 2>/dev/null || echo 0)" -ge 1000000 ] \
             && [ -r "$kwin_anland_dir/libkwin.so.6" ]; then
             export LD_LIBRARY_PATH="$kwin_anland_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            if [ -x "$kwin_anland_dir/kwin_wayland" ] \
+                && [ "$(wc -c < "$kwin_anland_dir/kwin_wayland" 2>/dev/null || echo 0)" -ge 500000 ]; then
+                kwin_bin="$kwin_anland_dir/kwin_wayland"
+            fi
         else
             printf 'kwin_variant=%s status=incomplete-lib falling back to stock\n' \
                 "$kwin_variant" >> "$log_file"
@@ -142,7 +147,7 @@ else
         "$kwin_variant" "$kwin_anland_dir" >> "$log_file"
     # Exact binaries mapped for this run (post-mortem A/B attribution).
     if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum /usr/bin/kwin_wayland >> "$log_file" 2>/dev/null || true
+        sha256sum "$kwin_bin" >> "$log_file" 2>/dev/null || true
         if [ "$kwin_variant" != "stock" ]; then
             sha256sum "$kwin_anland_dir/libkwin.so.6.3.6" >> "$log_file" 2>/dev/null || true
         else
@@ -439,7 +444,7 @@ run_real_kwin() {
         case " $* " in
             *" --anland "*) ;;
             *)
-                if /usr/bin/kwin_wayland --help 2>/dev/null | grep -qF -- '--anland'; then
+                if "$kwin_bin" --help 2>/dev/null | grep -qF -- '--anland'; then
                     set -- "$@" --anland
                 else
                     printf 'anland backend via env only (binary lacks --anland)\n' >> "$log_file"
@@ -451,7 +456,7 @@ run_real_kwin() {
     # method bridge, Xwayland, session helpers) inherit its stdout, and a
     # pipeline waits until all of them close it. A crashed KWin then went
     # unreported until the host gave up on the session.
-    /usr/bin/kwin_wayland --no-lockscreen --inputmethod /usr/local/bin/portal-ime-bridge "$@" > >(tee -a "$log_file") 2>&1
+    "$kwin_bin" --no-lockscreen --inputmethod /usr/local/bin/portal-ime-bridge "$@" > >(tee -a "$log_file") 2>&1
     return $?
 }
 

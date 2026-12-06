@@ -266,6 +266,9 @@ const KWIN_LIBRARY: CompressedPayload = compressed_payload!("kwin-debian-arm64/l
 /// modified. Synced idempotently on every launch (restart/reinstall persist).
 const KWIN_ANLAND_LIBRARY: CompressedPayload =
     compressed_payload!("kwin-anland-arm64/libkwin.so.6.3.6");
+/// Matching `kwin_wayland` executable for Debian Anland sessions, linking
+/// Portal's patched built-in effects (such as Dual Kawase blur caching/pacing).
+const KWIN_ANLAND_BINARY: CompressedPayload = compressed_payload!("kwin-anland-arm64/kwin_wayland");
 /// Portal's default XWayland: pinned lfdevs 461772ae (2:24.1.6-91) plus
 /// Portal 0006 and 0007 (package 2:24.1.6-91portal3). 0006 stops the KGSL
 /// stale frame-callback recovery leaking a window-sized buffer each time it
@@ -4440,6 +4443,22 @@ fn sync_kwin_anland_overlay_inner(fs_root: &Path, verify_bytes: bool) -> anyhow:
     if !fresh {
         write_guest_binary_result(&kwin_library, &KWIN_ANLAND_LIBRARY)?;
         mark_payload_current(&kwin_library, &KWIN_ANLAND_LIBRARY);
+    }
+    let kwin_binary = kwin_dir.join("kwin_wayland");
+    let binary_fresh = if verify_bytes {
+        KWIN_ANLAND_BINARY.matches_file(&kwin_binary)
+    } else {
+        payload_is_current(&kwin_binary, &KWIN_ANLAND_BINARY)
+    };
+    if !binary_fresh {
+        let tmp = kwin_dir.join("kwin_wayland.tmp");
+        super::payload::write_file(&tmp, &KWIN_ANLAND_BINARY)?;
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
+        fs::rename(&tmp, &kwin_binary)?;
+        if let Some(parent) = kwin_binary.parent() {
+            crate::core::mesa_layer::sync_dir_best_effort(parent);
+        }
+        mark_payload_current(&kwin_binary, &KWIN_ANLAND_BINARY);
     }
     // Atomic symlink swap (temp + rename): KWin must never observe a
     // half-deployed soname chain if a launch races a previous update. This

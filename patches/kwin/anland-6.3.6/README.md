@@ -125,12 +125,12 @@ patches/kwin/anland-6.3.6/build.sh . out
 
 ## Updating the APK
 
-Copy the artifact's `libkwin.so.6.3.6` to
-`assets/kwin-anland-arm64/libkwin.so.6.3.6`. Portal syncs it on every launch to
-`/usr/local/lib/portal-anland/` (`sync_kwin_anland_overlay` in
-`src/android/proot/setup.rs`); the KWin wrapper puts that directory first on
-`LD_LIBRARY_PATH` for Anland sessions only. QPainter sessions keep using
-`assets/kwin-debian-arm64`.
+Copy the artifact's `libkwin.so.6.3.6` and `kwin_wayland` (which statically
+links built-in effects such as `blur`) to `assets/kwin-anland-arm64/`. Portal
+syncs both on every launch to `/usr/local/lib/portal-anland/`
+(`sync_kwin_anland_overlay` in `src/android/proot/setup.rs`); the KWin wrapper
+puts that directory first on `LD_LIBRARY_PATH` and launches its `kwin_wayland`
+for Anland sessions only. QPainter sessions keep using `assets/kwin-debian-arm64`.
 
 To move to a newer lfdevs release, update the tag and commit in `build.sh`,
 rebase the Portal patches onto it, and rebuild.
