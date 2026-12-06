@@ -20,11 +20,42 @@
 
 /* dirfd + dirfd-relative path of a translated target. `dirfd < 0` or a
  * NULL/empty `rel` disables record lookup (fd-only calls like fstat
- * pass NULL — the record exists only path-side). */
+ * pass NULL — the record exists only path-side). `sys_owner` marks a
+ * path translated into a root-owned system tree (`/`, `/usr`, `/etc`,
+ * etc.); `fd_check >= 0` lets fd-only or dirfd-passthrough calls
+ * resolve the guest path on demand for the same check. */
 struct fakeown_path_ctx {
 	int         dirfd;
 	const char *rel;
+	int         sys_owner;
+	int         fd_check;
 };
+
+/* True when a folded guest path relative to `/` lies in a root-owned
+ * system hierarchy (`/`, `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`,
+ * `/etc`, `/opt`, `/boot`, `/root`). Unrecorded app-owned files in
+ * these trees report 0:0 to dropped identities instead of euid:egid,
+ * matching a real Linux desktop (e.g. KWin plugins that require system
+ * binaries in /usr/bin to be root-owned). Explicit chown records still
+ * take precedence. */
+static inline int tawcroot_fakeown_rel_is_system(const char *rel)
+{
+	if (!rel) return 0;
+	while (*rel == '/') rel++;
+	if (rel[0] == '\0') return 1;
+	static const char *const roots[] = {
+		"usr", "bin", "sbin", "lib", "lib64",
+		"etc", "opt", "boot", "root",
+	};
+	for (size_t i = 0; i < sizeof roots / sizeof roots[0]; i++) {
+		const char *p = rel;
+		const char *t = roots[i];
+		while (*t && *p == *t) { p++; t++; }
+		if (*t == '\0' && (*p == '\0' || *p == '/'))
+			return 1;
+	}
+	return 0;
+}
 
 /* The parsed record file: one bare octal line, then two decimal lines. */
 struct fakeown_rec {

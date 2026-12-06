@@ -44,15 +44,25 @@
 //! alone. Opening the node still needs the `drmshim.so` preload, which
 //! answers the DRM version query Mesa uses to pick its kgsl winsys.
 
-#[cfg(unix)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Host path of the kgsl device whose number the fake node reports.
 pub const KGSL_DEVICE: &str = "/dev/kgsl-3d0";
 
 /// Name of the render node inside the fake `/dev/dri`.
 pub const RENDER_NODE_NAME: &str = "renderD128";
+
+/// Relative path under `<base>/sysfs/class-drm` for the standard Linux DRM
+/// GPU utilization sysfs attribute (`0..=100`). Keeping it under `card0/device`
+/// without a `/dev/dri/card0` node or udev `uevent`/`dev` files lets monitors
+/// (Caelestia, btop, Plasma System Monitor) read GPU load while leaving libdrm
+/// and sd-device focused solely on `renderD128`.
+pub const GPU_BUSY_PERCENT_REL: &str = "card0/device/gpu_busy_percent";
+
+/// Host path of the live `gpu_busy_percent` file under a fake-drm base dir.
+pub fn gpu_busy_percent_path(base: &Path) -> PathBuf {
+    base.join("sysfs/class-drm").join(GPU_BUSY_PERCENT_REL)
+}
 
 /// Split a Linux `dev_t` into `(major, minor)` (glibc/bionic `major`/`minor`).
 pub fn dev_major_minor(rdev: u64) -> (u32, u32) {
@@ -144,9 +154,13 @@ pub fn build_fake_drm_tree(base: &Path, kgsl_rdev: u64) -> std::io::Result<FakeD
     let uevent_file = sysfs_dir.join("uevent");
     let class_dir = sysfs_dir.join("class-drm");
     let class_node = class_dir.join(RENDER_NODE_NAME);
+    let busy_file = class_dir.join(GPU_BUSY_PERCENT_REL);
     fs::create_dir_all(&dri_dir)?;
     fs::create_dir_all(&drm_dir)?;
     fs::create_dir_all(&class_node)?;
+    if let Some(parent) = busy_file.parent() {
+        fs::create_dir_all(parent)?;
+    }
 
     let ensure_link = |target: &str, link: &Path| -> std::io::Result<()> {
         if fs::read_link(link).ok().as_deref() != Some(Path::new(target)) {
@@ -174,6 +188,9 @@ pub fn build_fake_drm_tree(base: &Path, kgsl_rdev: u64) -> std::io::Result<FakeD
         &guest_sysfs_device_dir(major, minor),
         &class_node.join("device"),
     )?;
+    if !busy_file.is_file() {
+        fs::write(&busy_file, "0\n")?;
+    }
 
     Ok(FakeDrmBinds {
         dri_dir,

@@ -3,11 +3,16 @@
 
 use std::fs::{self, File};
 use std::io::Read;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::core::guest_procfs::{self as procfs, CpuAccount, HostCpuAccount, IdleSample, ProcessSample};
+use crate::core::drm_nodes;
+use crate::core::guest_procfs::{
+    self as procfs, CpuAccount, HostCpuAccount, IdleSample, ProcessSample, ThermalZoneKind,
+};
 use crate::core::runtime::BindMount;
 use crate::core::steam_processes::SteamScan;
 
@@ -17,9 +22,40 @@ static HOST: Mutex<Option<HostCpuAccount>> = Mutex::new(None);
 /// Steam detection from the latest pass, for the touch controls.
 static STEAM: Mutex<Option<SteamScan>> = Mutex::new(None);
 static NETWORK_ROUTES: Mutex<()> = Mutex::new(());
+/// Active Android network interface name for `/proc/net/dev`.
+static ACTIVE_INTERFACE: Mutex<String> = Mutex::new(String::new());
+/// Whether Portal bound a generated `/proc/net/dev` in this session.
+static HAS_NET_DEV: AtomicBool = AtomicBool::new(false);
+/// Discovered `/sys/class/thermal/thermal_zone*/temp` files for virtual hwmon.
+static THERMAL_ZONES: Mutex<ThermalZones> = Mutex::new(ThermalZones::empty());
+/// Previous `(monotonic_secs, cumulative_gpu_busy_ns)` sample for `gpu_busy_percent`.
+static GPU_BUSY_SAMPLE: Mutex<Option<(f64, u64)>> = Mutex::new(None);
+
+#[derive(Default)]
+struct ThermalZones {
+    cpu: Vec<PathBuf>,
+    gpu: Vec<PathBuf>,
+    has_cpu_hwmon: bool,
+    has_gpu_hwmon: bool,
+}
+
+impl ThermalZones {
+    const fn empty() -> Self {
+        Self {
+            cpu: Vec::new(),
+            gpu: Vec::new(),
+            has_cpu_hwmon: false,
+            has_gpu_hwmon: false,
+        }
+    }
+}
 
 fn directory() -> PathBuf {
     Path::new(crate::core::config::APP_FILES_ROOT).join("fake-proc")
+}
+
+fn sys_directory() -> PathBuf {
+    Path::new(crate::core::config::APP_FILES_ROOT).join("fake-sys")
 }
 
 /// Bind the guest route view and any other /proc files Android hides.
@@ -41,10 +77,19 @@ pub fn session_binds() -> Vec<BindMount> {
     for (name, contents) in procfs::SYSCTLS {
         write(&dir, name, contents);
     }
-    let (release, version) = uname();
+    let (release, version, nodename) = uname();
     write(&dir, "version", &procfs::render_version(&release, &version));
-    refresh();
-    procfs::FILES
+    write(
+        &dir,
+        "osrelease",
+        &procfs::render_sysctl_line(&release, "unknown"),
+    );
+    write(
+        &dir,
+        "hostname",
+        &procfs::render_sysctl_line(&nodename, "localhost"),
+    );
+    let mut binds: Vec<BindMount> = procfs::FILES
         .iter()
         .filter(|(_, guest)| fs::File::open(guest).is_err())
         .chain(
@@ -53,7 +98,233 @@ pub fn session_binds() -> Vec<BindMount> {
                 .filter(|(name, _)| dir.join(name).is_file()),
         )
         .map(|(name, guest)| BindMount::new(dir.join(name), *guest))
-        .collect()
+        .collect();
+
+    let app = crate::android::utils::application_context::get_application_context().android_app;
+    let hw = crate::android::utils::ndk::device_hardware_info(&app);
+
+    if let Some(bind) = prepare_cpuinfo_bind(&dir, &hw) {
+        binds.push(bind);
+    }
+    if let Some(bind) = prepare_net_dev_bind(&dir, &app) {
+        binds.push(bind);
+    }
+    if let Some(bind) = prepare_hwmon_bind() {
+        binds.push(bind);
+    }
+    if let Some(bind) = prepare_dmi_bind(&hw) {
+        binds.push(bind);
+    }
+    if let Some(bind) = prepare_dev_block_bind() {
+        binds.push(bind);
+    }
+
+    if let Ok(mut sample) = GPU_BUSY_SAMPLE.lock() {
+        *sample = clock_secs(libc::CLOCK_MONOTONIC)
+            .map(|now| (now, crate::android::anland::consumer::gpu_busy_total_ns()));
+    }
+    refresh();
+    binds
+}
+
+fn active_interface() -> String {
+    ACTIVE_INTERFACE
+        .lock()
+        .ok()
+        .map(|iface| iface.clone())
+        .filter(|iface| !iface.is_empty())
+        .unwrap_or_else(|| "eth0".into())
+}
+
+fn prepare_cpuinfo_bind(
+    dir: &Path,
+    hw: &crate::android::utils::ndk::DeviceHardwareInfo,
+) -> Option<BindMount> {
+    let soc = procfs::format_soc_name(&hw.soc_manufacturer, &hw.soc_model, &hw.hardware)?;
+    let host_cpuinfo = fs::read_to_string("/proc/cpuinfo").ok()?;
+    let rendered = procfs::render_cpuinfo(&host_cpuinfo, &soc)?;
+    write(dir, "cpuinfo", &rendered);
+    Some(BindMount::new(dir.join("cpuinfo"), "/proc/cpuinfo"))
+}
+
+fn prepare_net_dev_bind(
+    dir: &Path,
+    app: &winit::platform::android::activity::AndroidApp,
+) -> Option<BindMount> {
+    HAS_NET_DEV.store(false, Ordering::Release);
+    if fs::File::open("/proc/net/dev").is_ok() {
+        return None;
+    }
+    let counters = crate::android::utils::ndk::network_traffic_counters(app)?;
+    write(
+        dir,
+        "net_dev",
+        &procfs::render_net_dev(&active_interface(), counters),
+    );
+    HAS_NET_DEV.store(true, Ordering::Release);
+    Some(BindMount::new(dir.join("net_dev"), "/proc/net/dev"))
+}
+
+fn ensure_symlink(target: &str, link: &Path) -> std::io::Result<()> {
+    if fs::read_link(link).ok().as_deref() != Some(Path::new(target)) {
+        let _ = fs::remove_file(link);
+        symlink(target, link)?;
+    }
+    Ok(())
+}
+
+fn read_zone_temp(path: &Path) -> Option<i64> {
+    fs::read_to_string(path).ok()?.trim().parse::<i64>().ok()
+}
+
+fn max_zone_temp(paths: &[PathBuf]) -> Option<i64> {
+    let readings: Vec<i64> = paths
+        .iter()
+        .filter_map(|path| read_zone_temp(path))
+        .collect();
+    procfs::pick_max_temp_mdeg(&readings)
+}
+
+fn discover_thermal_zones() -> ThermalZones {
+    let mut zones = ThermalZones::default();
+    let Ok(entries) = fs::read_dir("/sys/class/thermal") else {
+        return zones;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with("thermal_zone") {
+            continue;
+        }
+        let dir = entry.path();
+        let Ok(zone_type) = fs::read_to_string(dir.join("type")) else {
+            continue;
+        };
+        let temp_path = dir.join("temp");
+        if read_zone_temp(&temp_path)
+            .and_then(|v| procfs::pick_max_temp_mdeg(&[v]))
+            .is_none()
+        {
+            continue;
+        }
+        match procfs::classify_thermal_zone(&zone_type) {
+            Some(ThermalZoneKind::Cpu) => zones.cpu.push(temp_path),
+            Some(ThermalZoneKind::Gpu) => zones.gpu.push(temp_path),
+            Some(ThermalZoneKind::Battery) | None => {}
+        }
+    }
+    zones
+}
+
+fn prepare_hwmon_bind() -> Option<BindMount> {
+    if fs::read_dir("/sys/class/hwmon").is_ok() {
+        if let Ok(mut slot) = THERMAL_ZONES.lock() {
+            *slot = ThermalZones::default();
+        }
+        return None;
+    }
+    let mut zones = discover_thermal_zones();
+    if zones.cpu.is_empty() && zones.gpu.is_empty() {
+        if let Ok(mut slot) = THERMAL_ZONES.lock() {
+            *slot = ThermalZones::default();
+        }
+        return None;
+    }
+    let hwmon_root = sys_directory().join("hwmon");
+    if let Err(error) = fs::create_dir_all(&hwmon_root) {
+        log::warn!("fake /sys/class/hwmon could not be created: {error}");
+        return None;
+    }
+
+    let hwmon0 = hwmon_root.join("hwmon0");
+    if let Some(temp) = max_zone_temp(&zones.cpu) {
+        if fs::create_dir_all(&hwmon0).is_ok() {
+            write(&hwmon0, "name", "coretemp\n");
+            write(&hwmon0, "temp1_label", "Package id 0\n");
+            rewrite_path(&hwmon0.join("temp1_input"), &format!("{temp}\n"));
+            zones.has_cpu_hwmon = true;
+        }
+    } else {
+        let _ = fs::remove_dir_all(&hwmon0);
+    }
+
+    let hwmon1 = hwmon_root.join("hwmon1");
+    if let Some(temp) = max_zone_temp(&zones.gpu) {
+        let pci_dir = hwmon_root.join(".pci");
+        let pci_bus = pci_dir.join("pci");
+        let pci_dev = pci_dir.join("0000:00:00.0");
+        if fs::create_dir_all(&pci_bus).is_ok()
+            && fs::create_dir_all(&pci_dev).is_ok()
+            && fs::create_dir_all(&hwmon1).is_ok()
+            && ensure_symlink("/sys/class/hwmon/.pci/pci", &pci_dev.join("subsystem")).is_ok()
+            && ensure_symlink("/sys/class/hwmon/.pci/0000:00:00.0", &hwmon1.join("device")).is_ok()
+        {
+            let name = if crate::android::anland::kgsl_available() {
+                "adreno\n"
+            } else {
+                "gpu\n"
+            };
+            write(&hwmon1, "name", name);
+            write(&hwmon1, "temp1_label", "edge\n");
+            rewrite_path(&hwmon1.join("temp1_input"), &format!("{temp}\n"));
+            zones.has_gpu_hwmon = true;
+        }
+    } else {
+        let _ = fs::remove_dir_all(&hwmon1);
+    }
+
+    let any = zones.has_cpu_hwmon || zones.has_gpu_hwmon;
+    if let Ok(mut slot) = THERMAL_ZONES.lock() {
+        *slot = zones;
+    }
+    any.then(|| BindMount::new(hwmon_root, "/sys/class/hwmon"))
+}
+
+fn prepare_dmi_bind(hw: &crate::android::utils::ndk::DeviceHardwareInfo) -> Option<BindMount> {
+    if fs::read_dir("/sys/class/dmi/id").is_ok() {
+        return None;
+    }
+    let dmi_dir = sys_directory().join("dmi/id");
+    if fs::create_dir_all(&dmi_dir).is_err() {
+        return None;
+    }
+    let mut wrote = false;
+    for (file, value) in [
+        ("sys_vendor", hw.manufacturer.trim()),
+        ("product_name", hw.model.trim()),
+        ("bios_version", hw.display_id.trim()),
+    ] {
+        if !value.is_empty() && !value.eq_ignore_ascii_case("unknown") {
+            write(&dmi_dir, file, &format!("{value}\n"));
+            wrote = true;
+        }
+    }
+    wrote.then(|| BindMount::new(dmi_dir, "/sys/class/dmi/id"))
+}
+
+fn prepare_dev_block_bind() -> Option<BindMount> {
+    use std::os::unix::fs::MetadataExt;
+    if fs::read_dir("/sys/dev/block").is_ok() {
+        return None;
+    }
+    let meta = fs::metadata(crate::core::config::APP_FILES_ROOT).ok()?;
+    let (maj, min) = drm_nodes::dev_major_minor(meta.dev());
+    let mountinfo = fs::read_to_string("/proc/self/mountinfo").ok()?;
+    procfs::parse_mount_block_dev_for_dev(&mountinfo, maj, min)?;
+    let block_dir = sys_directory().join("dev-block");
+    let disk_dir = block_dir.join(".disk/sda");
+    fs::create_dir_all(&disk_dir).ok()?;
+    let link_name = format!("{maj}:{min}");
+    if let Ok(entries) = fs::read_dir(&block_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            if s != ".disk" && s != link_name {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    ensure_symlink("/sys/dev/block/.disk/sda", &block_dir.join(&link_name)).ok()?;
+    Some(BindMount::new(block_dir, "/sys/dev/block"))
 }
 
 /// Android uses per-network routing tables. Expose the active network's
@@ -62,6 +333,15 @@ pub fn sync_network_routes(routes: &[procfs::NetworkRoute]) {
     let Ok(_guard) = NETWORK_ROUTES.lock() else {
         return;
     };
+    if let Some(iface) = routes
+        .iter()
+        .map(|r| r.interface.trim())
+        .find(|iface| !iface.is_empty() && *iface != "lo")
+    {
+        if let Ok(mut slot) = ACTIVE_INTERFACE.lock() {
+            *slot = iface.to_owned();
+        }
+    }
     let dir = directory();
     if let Err(error) = fs::create_dir_all(&dir) {
         log::warn!("guest routes directory could not be created: {error}");
@@ -96,6 +376,64 @@ pub fn refresh() {
     account.update_threads(&threads);
     write_cpu(account, Some(&account.cpu_secs(clock_ticks())));
     rewrite("loadavg", &procfs::render_loadavg(account, last_pid));
+    drop(guard);
+    refresh_net_dev();
+    refresh_hwmon();
+    refresh_gpu_busy();
+}
+
+fn refresh_net_dev() {
+    if !HAS_NET_DEV.load(Ordering::Acquire) {
+        return;
+    }
+    let app = crate::android::utils::application_context::get_application_context().android_app;
+    if let Some(counters) = crate::android::utils::ndk::network_traffic_counters(&app) {
+        rewrite(
+            "net_dev",
+            &procfs::render_net_dev(&active_interface(), counters),
+        );
+    }
+}
+
+fn refresh_hwmon() {
+    let Ok(zones) = THERMAL_ZONES.lock() else {
+        return;
+    };
+    let hwmon_root = sys_directory().join("hwmon");
+    if zones.has_cpu_hwmon {
+        if let Some(temp) = max_zone_temp(&zones.cpu) {
+            rewrite_path(&hwmon_root.join("hwmon0/temp1_input"), &format!("{temp}\n"));
+        }
+    }
+    if zones.has_gpu_hwmon {
+        if let Some(temp) = max_zone_temp(&zones.gpu) {
+            rewrite_path(&hwmon_root.join("hwmon1/temp1_input"), &format!("{temp}\n"));
+        }
+    }
+}
+
+fn refresh_gpu_busy() {
+    let path = drm_nodes::gpu_busy_percent_path(
+        &Path::new(crate::core::config::APP_FILES_ROOT).join("fake-drm"),
+    );
+    if !path.is_file() {
+        return;
+    }
+    let Some(now) = clock_secs(libc::CLOCK_MONOTONIC) else {
+        return;
+    };
+    let total_ns = crate::android::anland::consumer::gpu_busy_total_ns();
+    let Ok(mut slot) = GPU_BUSY_SAMPLE.lock() else {
+        return;
+    };
+    let percent = match slot.replace((now, total_ns)) {
+        Some((prev_secs, prev_ns)) if now > prev_secs => {
+            let elapsed_ns = ((now - prev_secs) * 1e9) as u64;
+            procfs::gpu_busy_percent(total_ns.saturating_sub(prev_ns), elapsed_ns)
+        }
+        _ => 0,
+    };
+    rewrite_path(&path, &format!("{percent}\n"));
 }
 
 /// Rewrite `/proc/stat` and `/proc/uptime` from fresh cpuidle readings
@@ -122,10 +460,18 @@ fn write_cpu(account: &CpuAccount, guest_cpu_secs: Option<&[f64]>) {
     }
     let cpus = std::thread::available_parallelism().map_or(1, |count| count.get());
     let ticks = clock_ticks();
-    let wall = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |elapsed| elapsed.as_secs_f64());
+    let wall = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |elapsed| elapsed.as_secs_f64());
     let boot_time = (wall - uptime).max(0.0) as u64;
-    rewrite("uptime", &procfs::render_uptime(uptime, cpus, account, host, ticks));
-    rewrite("stat", &procfs::render_stat(uptime, cpus, boot_time, account, host, ticks));
+    rewrite(
+        "uptime",
+        &procfs::render_uptime(uptime, cpus, account, host, ticks),
+    );
+    rewrite(
+        "stat",
+        &procfs::render_stat(uptime, cpus, boot_time, account, host, ticks),
+    );
 }
 
 /// cpuidle totals of the online CPUs; none where the kernel has no cpuidle
@@ -135,8 +481,18 @@ fn sample_idle() -> Vec<IdleSample> {
     let read = |path: PathBuf| fs::read_to_string(path).ok()?.trim().parse::<u64>().ok();
     let online = fs::read_to_string(format!("{CPU}/online")).unwrap_or_default();
     let sample = |cpu| {
-        let (mut sample, mut states) = (IdleSample { cpu, idle_us: 0, entries: 0 }, 0);
-        for state in fs::read_dir(format!("{CPU}/cpu{cpu}/cpuidle")).ok()?.flatten() {
+        let (mut sample, mut states) = (
+            IdleSample {
+                cpu,
+                idle_us: 0,
+                entries: 0,
+            },
+            0,
+        );
+        for state in fs::read_dir(format!("{CPU}/cpu{cpu}/cpuidle"))
+            .ok()?
+            .flatten()
+        {
             if state.file_name().to_string_lossy().starts_with("state") {
                 sample.idle_us += read(state.path().join("time"))?;
                 sample.entries += read(state.path().join("usage"))?;
@@ -145,25 +501,35 @@ fn sample_idle() -> Vec<IdleSample> {
         }
         (states > 0).then_some(sample)
     };
-    procfs::parse_cpu_list(&online).into_iter().filter_map(sample).collect()
+    procfs::parse_cpu_list(&online)
+        .into_iter()
+        .filter_map(sample)
+        .collect()
 }
 
 /// Update a live file in place: procps (`top`, `vmstat`) opens `/proc/stat`
 /// once and rewinds it for each sample, so a file replaced by rename would
 /// leave it reading the first sample forever.
 fn rewrite(name: &str, contents: &str) {
+    rewrite_path(&directory().join(name), contents);
+}
+
+fn rewrite_path(path: &Path, contents: &str) {
     use std::os::unix::fs::FileExt;
     let result = fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
-        .open(directory().join(name))
+        .open(path)
         .and_then(|file| {
             file.write_all_at(contents.as_bytes(), 0)?;
             file.set_len(contents.len() as u64)
         });
     if let Err(error) = result {
-        log::debug!("fake /proc/{name} could not be updated: {error}");
+        log::debug!(
+            "fake proc/sys file {} could not be updated: {error}",
+            path.display()
+        );
     }
 }
 
@@ -210,12 +576,19 @@ fn sample_processes() -> (Vec<ProcessSample>, Vec<ProcessSample>, SteamScan) {
             samples.push(sample);
         }
         path.truncate(base);
-        for task in fs::read_dir(format!("{path}/task")).into_iter().flatten().flatten() {
+        for task in fs::read_dir(format!("{path}/task"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
             let Some(tid) = task.file_name().to_str().and_then(|tid| tid.parse().ok()) else {
                 continue;
             };
             text.clear();
-            if File::open(task.path().join("stat")).and_then(|mut file| file.read_to_string(&mut text)).is_ok() {
+            if File::open(task.path().join("stat"))
+                .and_then(|mut file| file.read_to_string(&mut text))
+                .is_ok()
+            {
                 threads.extend(procfs::parse_process_stat(tid, &text));
             }
         }
@@ -265,10 +638,10 @@ fn clock_ticks() -> u64 {
     }
 }
 
-fn uname() -> (String, String) {
+fn uname() -> (String, String, String) {
     let mut name: libc::utsname = unsafe { std::mem::zeroed() };
     if unsafe { libc::uname(&mut name) } != 0 {
-        return ("unknown".into(), "#1 SMP".into());
+        return ("unknown".into(), "#1 SMP".into(), "localhost".into());
     }
     let field = |raw: &[libc::c_char]| {
         let bytes: Vec<u8> = raw
@@ -278,5 +651,9 @@ fn uname() -> (String, String) {
             .collect();
         String::from_utf8_lossy(&bytes).into_owned()
     };
-    (field(&name.release), field(&name.version))
+    (
+        field(&name.release),
+        field(&name.version),
+        field(&name.nodename),
+    )
 }

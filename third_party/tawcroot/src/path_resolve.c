@@ -22,6 +22,7 @@
 #include <stddef.h>
 
 #include "errno_neg.h"
+#include "fakeown.h"
 #include "io.h"
 #include "linkstore.h"
 #include "path.h"
@@ -280,9 +281,10 @@ long tawcroot_path_resolve_symlinks_tok(char *suf, size_t cap,
 							TAWCROOT_PATH_SCRATCH_SIZE,
 							&pos, suf + comp_end);
 					if (te) return te;
+					int sys_tok = tawcroot_fakeown_rel_is_system(suf);
 					long ce = tawc_str_copy(suf, cap, tmp);
 					if (ce < 0) return ce;
-					*token_hit = 1;
+					*token_hit = sys_tok ? 2 : 1;
 					return 0;
 				}
 			}

@@ -28,6 +28,7 @@
 #include <stdint.h>
 
 #include "errno_neg.h"
+#include "fakeown.h"
 #include "io.h"
 #include "path.h"
 #include "path_oracle.h"
@@ -305,9 +306,10 @@ tawcroot_path_result tawcroot_path_translate_with_ctx(
 	tawcroot_path_mode mode, tawcroot_path_intent intent)
 {
 	tawcroot_path_result r;
-	r.err     = 0;
-	r.base_fd = -1;
-	r.ro      = 0;
+	r.err       = 0;
+	r.base_fd   = -1;
+	r.ro        = 0;
+	r.sys_owner = 0;
 
 	/* Final bind route, for the RO check at `done`. Only the LAST
 	 * route_through_binds outcome matters — a memo/symlink walk may
@@ -430,7 +432,8 @@ resolve:
 			if (sfd <= 0 && ctx->store_upgrade)
 				sfd = ctx->store_upgrade();
 			if (sfd > 0) {
-				r.base_fd = sfd;
+				r.base_fd   = sfd;
+				r.sys_owner = (token_hit == 2);
 				goto done;
 			}
 			r.err = TAWC_ENOENT;
@@ -466,6 +469,10 @@ done:
 			return r;
 		}
 		r.ro = ro;
+		if (matched)
+			r.sys_owner = tawcroot_fakeown_rel_is_system(matched->dst);
+		else if (r.base_fd == ctx->rootfs_base_fd)
+			r.sys_owner = tawcroot_fakeown_rel_is_system(out_suffix);
 	}
 	if (dir_marker) {
 		long ae = append_dir_slash(out_suffix, out_cap);

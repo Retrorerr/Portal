@@ -60,6 +60,8 @@ typedef struct {
 	                  * fidelity consumers (statfs ST_RDONLY, linkat's
 	                  * src EXDEV) — NEVER for enforcement, which
 	                  * already happened inside the translator. */
+	int   sys_owner; /* 1 → resolved guest path lies in a root-owned
+	                  * system tree (`/`, `/usr`, `/etc`, etc.). */
 } tawcroot_path_result;
 
 /* Resolution mode — see notes/tawcroot/path-translation.md §"Translation rules" for the

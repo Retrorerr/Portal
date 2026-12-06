@@ -1,6 +1,7 @@
-use jni::objects::{JObject, JObjectArray, JValue};
+use jni::objects::{JObject, JObjectArray, JString, JValue};
 use jni::sys::{_jobject, JNIInvokeInterface_};
 use jni::{JNIEnv, JavaVM};
+use std::sync::OnceLock;
 use winit::platform::android::activity::AndroidApp;
 
 use crate::core::android_integration::{
@@ -709,6 +710,91 @@ pub fn is_active_network_metered(android_app: &AndroidApp) -> bool {
             env.call_method(&manager, "isActiveNetworkMetered", "()Z", &[])
                 .and_then(|value| value.z())
                 .unwrap_or(true)
+        },
+        android_app.clone(),
+    )
+}
+
+/// Static hardware identity fields from `android.os.Build` for `/proc/cpuinfo`
+/// and `/sys/class/dmi/id`.
+#[derive(Debug, Clone, Default)]
+pub struct DeviceHardwareInfo {
+    pub soc_manufacturer: String,
+    pub soc_model: String,
+    pub hardware: String,
+    pub manufacturer: String,
+    pub model: String,
+    pub display_id: String,
+}
+
+fn read_build_field(env: &mut JNIEnv, field: &str) -> String {
+    let raw = env
+        .get_static_field("android/os/Build", field, "Ljava/lang/String;")
+        .and_then(|value| value.l());
+    let Ok(obj) = raw else {
+        let _ = env.exception_clear();
+        return String::new();
+    };
+    if obj.is_null() {
+        return String::new();
+    }
+    let jstr = JString::from(obj);
+    let out = env
+        .get_string(&jstr)
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let _ = env.exception_clear();
+    out
+}
+
+/// Read Android `Build` hardware/SoC identity once per app process.
+pub fn device_hardware_info(android_app: &AndroidApp) -> DeviceHardwareInfo {
+    static INFO: OnceLock<DeviceHardwareInfo> = OnceLock::new();
+    INFO.get_or_init(|| {
+        run_in_jvm(
+            |env, _| DeviceHardwareInfo {
+                soc_manufacturer: read_build_field(env, "SOC_MANUFACTURER"),
+                soc_model: read_build_field(env, "SOC_MODEL"),
+                hardware: read_build_field(env, "HARDWARE"),
+                manufacturer: read_build_field(env, "MANUFACTURER"),
+                model: read_build_field(env, "MODEL"),
+                display_id: read_build_field(env, "DISPLAY"),
+            },
+            android_app.clone(),
+        )
+    })
+    .clone()
+}
+
+/// Device-wide network byte and packet totals from `android.net.TrafficStats`.
+/// Returns `None` when the device reports `TrafficStats.UNSUPPORTED` (-1).
+pub fn network_traffic_counters(
+    android_app: &AndroidApp,
+) -> Option<crate::core::guest_procfs::NetworkCounters> {
+    run_in_jvm(
+        |env, _| {
+            let mut call_long = |method: &str| -> Option<i64> {
+                let res = env
+                    .call_static_method("android/net/TrafficStats", method, "()J", &[])
+                    .and_then(|value| value.j());
+                if res.is_err() {
+                    let _ = env.exception_clear();
+                }
+                res.ok()
+            };
+            let rx_bytes = call_long("getTotalRxBytes")?;
+            let tx_bytes = call_long("getTotalTxBytes")?;
+            if rx_bytes < 0 || tx_bytes < 0 {
+                return None;
+            }
+            let rx_packets = call_long("getTotalRxPackets").unwrap_or(0).max(0) as u64;
+            let tx_packets = call_long("getTotalTxPackets").unwrap_or(0).max(0) as u64;
+            Some(crate::core::guest_procfs::NetworkCounters {
+                rx_bytes: rx_bytes as u64,
+                rx_packets,
+                tx_bytes: tx_bytes as u64,
+                tx_packets,
+            })
         },
         android_app.clone(),
     )

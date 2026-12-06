@@ -20,12 +20,14 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// Files Portal generates, relative to its fake-proc directory, with the
 /// guest path each is bound over.
-pub const FILES: [(&str, &str); 11] = [
+pub const FILES: [(&str, &str); 13] = [
     ("stat", "/proc/stat"),
     ("uptime", "/proc/uptime"),
     ("loadavg", "/proc/loadavg"),
     ("vmstat", "/proc/vmstat"),
     ("version", "/proc/version"),
+    ("osrelease", "/proc/sys/kernel/osrelease"),
+    ("hostname", "/proc/sys/kernel/hostname"),
     ("cap_last_cap", "/proc/sys/kernel/cap_last_cap"),
     ("overflowuid", "/proc/sys/kernel/overflowuid"),
     ("overflowgid", "/proc/sys/kernel/overflowgid"),
@@ -50,7 +52,9 @@ pub struct NetworkRoute {
 /// Linux's legacy route files use little-endian hex for IPv4 addresses
 /// and network-order hex for IPv6 addresses.
 pub fn render_network_routes(routes: &[NetworkRoute]) -> (String, String) {
-    let mut v4 = String::from("Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n");
+    let mut v4 = String::from(
+        "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n",
+    );
     let mut v6 = String::new();
     for route in routes {
         let iface = &route.interface;
@@ -66,7 +70,9 @@ pub fn render_network_routes(routes: &[NetworkRoute]) -> (String, String) {
                     None => Ipv4Addr::UNSPECIFIED,
                     _ => continue,
                 };
-                let mask = u32::MAX.checked_shl(32 - u32::from(route.prefix)).unwrap_or(0);
+                let mask = u32::MAX
+                    .checked_shl(32 - u32::from(route.prefix))
+                    .unwrap_or(0);
                 let dst = u32::from_le_bytes(dst.octets());
                 let gateway = u32::from_le_bytes(gateway.octets());
                 let mask = u32::from_le_bytes(mask.to_be_bytes());
@@ -198,7 +204,10 @@ impl CpuAccount {
         let mut next = HashMap::with_capacity(threads.len());
         for thread in threads {
             let previous = self.threads.get(&(thread.pid, thread.start)).copied();
-            next.insert((thread.pid, thread.start), thread.cpu_ticks.max(previous.unwrap_or(0)));
+            next.insert(
+                (thread.pid, thread.start),
+                thread.cpu_ticks.max(previous.unwrap_or(0)),
+            );
             if let (Some(previous), Some(cpu @ ..1024)) = (previous, thread.processor) {
                 if self.cpu_ticks.len() <= cpu {
                     self.cpu_ticks.resize(cpu + 1, 0);
@@ -211,7 +220,10 @@ impl CpuAccount {
 
     /// Guest CPU seconds credited to each CPU so far.
     pub fn cpu_secs(&self, ticks_per_sec: u64) -> Vec<f64> {
-        self.cpu_ticks.iter().map(|ticks| *ticks as f64 / ticks_per_sec.max(1) as f64).collect()
+        self.cpu_ticks
+            .iter()
+            .map(|ticks| *ticks as f64 / ticks_per_sec.max(1) as f64)
+            .collect()
     }
 }
 
@@ -365,7 +377,9 @@ impl HostCpuAccount {
         // surplus to the silent CPUs by their spare capacity.
         let online = (0..self.cores.len()).filter(|cpu| self.cores[*cpu].online);
         let surplus: f64 = online.clone().map(|cpu| (share(cpu) - 1.0).max(0.0)).sum();
-        let silent: Vec<usize> = online.filter(|cpu| self.cores[*cpu].resolved_at < now).collect();
+        let silent: Vec<usize> = online
+            .filter(|cpu| self.cores[*cpu].resolved_at < now)
+            .collect();
         let spare: f64 = silent.iter().map(|cpu| 1.0 - share(*cpu).min(1.0)).sum();
         for cpu in silent {
             let base = share(cpu).min(1.0);
@@ -430,7 +444,11 @@ pub fn render_stat(
     let mut text = format!("cpu  {busy} 0 0 {idle} 0 0 0 0 0 0\n");
     for cpu in 0..cpus as u64 {
         let share = |value: u64| value / cpus as u64 + u64::from(cpu < value % cpus as u64);
-        text.push_str(&format!("cpu{cpu} {} 0 0 {} 0 0 0 0 0 0\n", share(busy), share(idle)));
+        text.push_str(&format!(
+            "cpu{cpu} {} 0 0 {} 0 0 0 0 0 0\n",
+            share(busy),
+            share(idle)
+        ));
     }
     text.push_str(&stat_tail(boot_time_secs, account));
     text
@@ -442,7 +460,12 @@ fn host_stat_lines(host: &HostCpuAccount, ticks_per_sec: u64) -> String {
     let busy: u64 = host.cores.iter().map(|core| ticks(core.busy)).sum();
     let idle: u64 = host.cores.iter().map(|core| ticks(core.idle)).sum();
     let mut text = format!("cpu  {busy} 0 0 {idle} 0 0 0 0 0 0\n");
-    for (cpu, core) in host.cores.iter().enumerate().filter(|(_, core)| core.online) {
+    for (cpu, core) in host
+        .cores
+        .iter()
+        .enumerate()
+        .filter(|(_, core)| core.online)
+    {
         let (busy, idle) = (ticks(core.busy), ticks(core.idle));
         text.push_str(&format!("cpu{cpu} {busy} 0 0 {idle} 0 0 0 0 0 0\n"));
     }
@@ -474,12 +497,198 @@ pub fn render_version(release: &str, version: &str) -> String {
     format!("Linux version {release} (android@localhost) (Android clang) {version}\n")
 }
 
+/// `/proc/sys/kernel/osrelease` and `/proc/sys/kernel/hostname` from `uname`.
+pub fn render_sysctl_line(value: &str, fallback: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        format!("{fallback}\n")
+    } else {
+        format!("{trimmed}\n")
+    }
+}
+
+/// Device-wide network byte and packet counters for `/proc/net/dev`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NetworkCounters {
+    pub rx_bytes: u64,
+    pub rx_packets: u64,
+    pub tx_bytes: u64,
+    pub tx_packets: u64,
+}
+
+/// Linux `/proc/net/dev` with loopback and one active interface.
+pub fn render_net_dev(interface: &str, counters: NetworkCounters) -> String {
+    let iface = interface.trim();
+    let iface = if iface.is_empty()
+        || iface == "lo"
+        || iface.contains(':')
+        || iface.chars().any(char::is_whitespace)
+    {
+        "eth0"
+    } else {
+        iface
+    };
+    format!(
+        "Inter-|   Receive                                                |  Transmit\n\
+         \x20face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n\
+         \x20   lo:       0       0    0    0    0     0          0         0        0       0    0    0    0     0       0          0\n\
+         {iface:>6}: {:>7} {:>7}    0    0    0     0          0         0 {:>8} {:>7}    0    0    0     0       0          0\n",
+        counters.rx_bytes, counters.rx_packets, counters.tx_bytes, counters.tx_packets,
+    )
+}
+
+/// Human-readable SoC name from Android `Build` fields for `/proc/cpuinfo`.
+pub fn format_soc_name(manufacturer: &str, model: &str, hardware: &str) -> Option<String> {
+    fn clean(s: &str) -> Option<&str> {
+        let t = s.trim();
+        (!t.is_empty() && !t.eq_ignore_ascii_case("unknown")).then_some(t)
+    }
+    let vendor = clean(manufacturer).map(|v| {
+        if v.eq_ignore_ascii_case("QTI") {
+            "Qualcomm"
+        } else {
+            v
+        }
+    });
+    let model = clean(model);
+    let hardware = clean(hardware);
+    match (vendor, model) {
+        (Some(v), Some(m)) => {
+            if m.len() >= v.len() && m[..v.len()].eq_ignore_ascii_case(v) {
+                Some(m.to_owned())
+            } else {
+                Some(format!("{v} {m}"))
+            }
+        }
+        (None, Some(m)) => Some(m.to_owned()),
+        (Some(v), None) => Some(hardware.map_or_else(|| v.to_owned(), |h| format!("{v} {h}"))),
+        (None, None) => hardware.map(str::to_owned),
+    }
+}
+
+/// Add a `model name` line to each CPU stanza of an arm64 `/proc/cpuinfo`
+/// that lacks one, preserving all kernel fields verbatim.
+pub fn render_cpuinfo(host_cpuinfo: &str, model_name: &str) -> Option<String> {
+    let model = model_name.trim();
+    if model.is_empty() {
+        return None;
+    }
+    let has_model_name = host_cpuinfo.lines().any(|line| {
+        line.split_once(':')
+            .is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case("model name"))
+    });
+    if has_model_name {
+        return None;
+    }
+    let mut out = String::with_capacity(host_cpuinfo.len() + 256);
+    let mut saw_processor = false;
+    for line in host_cpuinfo.lines() {
+        out.push_str(line);
+        out.push('\n');
+        if line
+            .split_once(':')
+            .is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case("processor"))
+        {
+            saw_processor = true;
+            let _ = writeln!(out, "model name\t: {model}");
+        }
+    }
+    saw_processor.then_some(out)
+}
+
+/// Thermal zone category for populating virtual `/sys/class/hwmon` sensors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThermalZoneKind {
+    Cpu,
+    Gpu,
+    Battery,
+}
+
+/// Classify a `/sys/class/thermal/thermal_zone*/type` string.
+pub fn classify_thermal_zone(zone_type: &str) -> Option<ThermalZoneKind> {
+    let lower = zone_type.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    if lower == "battery" || lower.starts_with("battery-") || lower.starts_with("battery_") {
+        return Some(ThermalZoneKind::Battery);
+    }
+    if lower.starts_with("gpu") || lower == "g3d" || lower.starts_with("g3d-") {
+        return Some(ThermalZoneKind::Gpu);
+    }
+    if lower.starts_with("cpu")
+        || lower.starts_with("big-cluster")
+        || lower.starts_with("mid-cluster")
+        || lower.starts_with("little-cluster")
+    {
+        return Some(ThermalZoneKind::Cpu);
+    }
+    None
+}
+
+/// Pick the hottest sane millidegree-Celsius reading (1 °C..=150 °C).
+pub fn pick_max_temp_mdeg(readings: &[i64]) -> Option<i64> {
+    readings
+        .iter()
+        .copied()
+        .filter(|&v| (1_000..=150_000).contains(&v))
+        .max()
+}
+
+/// Find a `/dev/block/...` source path in `/proc/self/mountinfo` whose
+/// `major:minor` matches the guest rootfs backing filesystem.
+pub fn parse_mount_block_dev_for_dev(
+    mountinfo: &str,
+    target_maj: u32,
+    target_min: u32,
+) -> Option<String> {
+    for line in mountinfo.lines() {
+        let Some((left, right)) = line.split_once(" - ") else {
+            continue;
+        };
+        let mut left_fields = left.split_whitespace();
+        let _id = left_fields.next()?;
+        let _parent = left_fields.next()?;
+        let maj_min = left_fields.next()?;
+        let Some((maj_s, min_s)) = maj_min.split_once(':') else {
+            continue;
+        };
+        let (Ok(maj), Ok(min)) = (maj_s.parse::<u32>(), min_s.parse::<u32>()) else {
+            continue;
+        };
+        if maj != target_maj || min != target_min {
+            continue;
+        }
+        let mut right_fields = right.split_whitespace();
+        let _fstype = right_fields.next()?;
+        let source = right_fields.next()?;
+        if source.starts_with("/dev/block/") {
+            return Some(source.to_owned());
+        }
+    }
+    None
+}
+
+/// Convert non-overlapping GPU busy duration over a wall window into `0..=100`.
+pub fn gpu_busy_percent(busy_ns: u64, elapsed_ns: u64) -> u8 {
+    if elapsed_ns == 0 {
+        return 0;
+    }
+    ((u128::from(busy_ns) * 100) / u128::from(elapsed_ns)).min(100) as u8
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn sample(pid: u32, start: u64, cpu_ticks: u64) -> ProcessSample {
-        ProcessSample { pid, start, cpu_ticks, runnable: false, processor: None }
+        ProcessSample {
+            pid,
+            start,
+            cpu_ticks,
+            runnable: false,
+            processor: None,
+        }
     }
 
     #[test]
@@ -557,24 +766,46 @@ mod tests {
         let per_cpu_busy: u64 = text
             .lines()
             .filter(|line| line.starts_with("cpu") && !line.starts_with("cpu "))
-            .map(|line| line.split_whitespace().nth(1).unwrap().parse::<u64>().unwrap())
+            .map(|line| {
+                line.split_whitespace()
+                    .nth(1)
+                    .unwrap()
+                    .parse::<u64>()
+                    .unwrap()
+            })
             .sum();
         assert_eq!(per_cpu_busy, 801);
-        assert_eq!(text.lines().filter(|line| line.starts_with("cpu")).count(), 9);
+        assert_eq!(
+            text.lines().filter(|line| line.starts_with("cpu")).count(),
+            9
+        );
         assert!(text.contains("\nbtime 1700000000\n"));
     }
 
     #[test]
     fn uptime_and_loadavg_are_well_formed() {
         let mut account = CpuAccount::default();
-        account.update(50.0, &[ProcessSample { runnable: true, ..sample(3, 1, 1000) }]);
+        account.update(
+            50.0,
+            &[ProcessSample {
+                runnable: true,
+                ..sample(3, 1, 1000)
+            }],
+        );
         let host = HostCpuAccount::default();
-        assert_eq!(render_uptime(50.0, 4, &account, &host, 100), "50.00 190.00\n");
+        assert_eq!(
+            render_uptime(50.0, 4, &account, &host, 100),
+            "50.00 190.00\n"
+        );
         assert_eq!(render_loadavg(&account, 77), "1.00 1.00 1.00 1/1 77\n");
     }
 
     fn idle(cpu: usize, idle_us: u64, entries: u64) -> IdleSample {
-        IdleSample { cpu, idle_us, entries }
+        IdleSample {
+            cpu,
+            idle_us,
+            entries,
+        }
     }
 
     fn host_stat(host: &HostCpuAccount) -> String {
@@ -585,19 +816,34 @@ mod tests {
     fn lines(host: &HostCpuAccount, names: &[&str]) -> Vec<(u64, u64)> {
         let text = host_stat(host);
         let ticks = |name| {
-            let line = text.lines().find(|line| line.split(' ').next() == Some(name)).unwrap();
-            let fields: Vec<u64> = line.split_whitespace().skip(1).map(|f| f.parse().unwrap()).collect();
+            let line = text
+                .lines()
+                .find(|line| line.split(' ').next() == Some(name))
+                .unwrap();
+            let fields: Vec<u64> = line
+                .split_whitespace()
+                .skip(1)
+                .map(|f| f.parse().unwrap())
+                .collect();
             (fields[0], fields[3])
         };
         names.iter().map(|name| ticks(*name)).collect()
     }
 
     /// (busy, idle) ticks each named line gains over `passes`.
-    fn gains(host: &mut HostCpuAccount, names: &[&str], passes: impl FnOnce(&mut HostCpuAccount)) -> Vec<(u64, u64)> {
+    fn gains(
+        host: &mut HostCpuAccount,
+        names: &[&str],
+        passes: impl FnOnce(&mut HostCpuAccount),
+    ) -> Vec<(u64, u64)> {
         let before = lines(host, names);
         passes(host);
         let after = lines(host, names);
-        before.iter().zip(after).map(|(b, a)| (a.0 - b.0, a.1 - b.1)).collect()
+        before
+            .iter()
+            .zip(after)
+            .map(|(b, a)| (a.0 - b.0, a.1 - b.1))
+            .collect()
     }
 
     #[test]
@@ -607,7 +853,10 @@ mod tests {
         host.update(100.0, &[idle(0, 60_000_000, 10), idle(1, 90_000_000, 5)]);
         assert_eq!(lines(&host, &["cpu0"]), [(4000, 6000)]);
         host.update(101.0, &[idle(0, 60_250_000, 30), idle(1, 90_900_000, 9)]);
-        assert_eq!(lines(&host, &["cpu0", "cpu"]), [(4075, 6025), (5085, 15115)]);
+        assert_eq!(
+            lines(&host, &["cpu0", "cpu"]),
+            [(4075, 6025), (5085, 15115)]
+        );
         // An offline CPU has no line, and its gap counts as neither.
         host.update(102.0, &[idle(0, 61_000_000, 31)]);
         assert!(!host_stat(&host).contains("\ncpu1 "));
@@ -643,7 +892,9 @@ mod tests {
             host.presume(10.0, &[0.0; 2]);
             host.update(12.0, &silent);
             host.presume(12.0, &guest);
-            gains(&mut host, &["cpu0", "cpu1"], |host| host.update(13.0, &silent))
+            gains(&mut host, &["cpu0", "cpu1"], |host| {
+                host.update(13.0, &silent)
+            })
         };
         // cpu0 slept; cpu1 ran guest threads part of the time and Android's
         // own work the rest, which the guest's share cannot show.
@@ -680,8 +931,116 @@ mod tests {
         let mut account = CpuAccount::default();
         account.update_threads(&[thread(5, 1000, 7), thread(6, 40, 2)]);
         account.update_threads(&[thread(5, 1200, 7), thread(6, 50, 3)]);
-        assert_eq!(account.cpu_secs(100), [0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 2.0]);
+        assert_eq!(
+            account.cpu_secs(100),
+            [0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 2.0]
+        );
         let line = "5 (a b) R 1 2 3 4 5 6 7 8 9 10 70 30 0 0 20 0 9 0 4242 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 17 6 0";
         assert_eq!(parse_process_stat(5, line).unwrap().processor, Some(6));
+    }
+
+    #[test]
+    fn kernel_osrelease_and_hostname_are_rendered_with_newline() {
+        assert!(FILES.contains(&("osrelease", "/proc/sys/kernel/osrelease")));
+        assert!(FILES.contains(&("hostname", "/proc/sys/kernel/hostname")));
+        assert_eq!(
+            render_sysctl_line("6.6.118-android15", "unknown"),
+            "6.6.118-android15\n"
+        );
+        assert_eq!(render_sysctl_line("", "localhost"), "localhost\n");
+        assert_eq!(render_sysctl_line("  pad3 \n", "localhost"), "pad3\n");
+    }
+
+    #[test]
+    fn renders_net_dev_in_linux_proc_format() {
+        let text = render_net_dev(
+            "wlan0",
+            NetworkCounters {
+                rx_bytes: 123_456,
+                rx_packets: 789,
+                tx_bytes: 654_321,
+                tx_packets: 321,
+            },
+        );
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 4);
+        assert!(lines[2].trim_start().starts_with("lo:"));
+        let (iface, rest) = lines[3].split_once(':').unwrap();
+        assert_eq!(iface.trim(), "wlan0");
+        let fields: Vec<u64> = rest
+            .split_whitespace()
+            .map(|f| f.parse().unwrap())
+            .collect();
+        assert_eq!(fields.len(), 16);
+        assert_eq!(fields[0], 123_456);
+        assert_eq!(fields[1], 789);
+        assert_eq!(fields[8], 654_321);
+        assert_eq!(fields[9], 321);
+        // Rejects empty/loopback/malformed interface names cleanly.
+        assert!(render_net_dev("lo", NetworkCounters::default()).contains("eth0:"));
+        assert!(render_net_dev("bad iface", NetworkCounters::default()).contains("eth0:"));
+    }
+
+    #[test]
+    fn formats_soc_name_and_injects_cpuinfo_model_name() {
+        assert_eq!(
+            format_soc_name("QTI", "SM8750P", "qcom").as_deref(),
+            Some("Qualcomm SM8750P")
+        );
+        assert_eq!(
+            format_soc_name("Google", "Google Tensor G4", "tokay").as_deref(),
+            Some("Google Tensor G4")
+        );
+        assert_eq!(
+            format_soc_name("unknown", "unknown", "qcom").as_deref(),
+            Some("qcom")
+        );
+
+        let arm64 = "processor\t: 0\nBogoMIPS\t: 38.40\n\nprocessor\t: 1\nBogoMIPS\t: 38.40\n";
+        let rendered = render_cpuinfo(arm64, "Qualcomm SM8750P").unwrap();
+        assert_eq!(
+            rendered.matches("model name\t: Qualcomm SM8750P\n").count(),
+            2
+        );
+        // Leaves cpuinfo alone when the kernel already provides model name.
+        assert!(render_cpuinfo(&rendered, "Other").is_none());
+    }
+
+    #[test]
+    fn classifies_thermal_zones_and_filters_outliers() {
+        assert_eq!(
+            classify_thermal_zone("cpu-0-0-0"),
+            Some(ThermalZoneKind::Cpu)
+        );
+        assert_eq!(
+            classify_thermal_zone("cpuss-1-0"),
+            Some(ThermalZoneKind::Cpu)
+        );
+        assert_eq!(classify_thermal_zone("gpuss-5"), Some(ThermalZoneKind::Gpu));
+        assert_eq!(classify_thermal_zone("g3d"), Some(ThermalZoneKind::Gpu));
+        assert_eq!(
+            classify_thermal_zone("battery"),
+            Some(ThermalZoneKind::Battery)
+        );
+        assert_eq!(classify_thermal_zone("socd"), None);
+        assert_eq!(
+            pick_max_temp_mdeg(&[25, -1000, 58_300, 62_900, 999_999]),
+            Some(62_900)
+        );
+        assert_eq!(pick_max_temp_mdeg(&[25, 0]), None);
+    }
+
+    #[test]
+    fn parses_backing_mount_block_device_and_gpu_busy_percent() {
+        let mountinfo = "17 1 254:63 / / ro,relatime - erofs /dev/block/dm-63 ro\n\
+                         22 17 254:124 / /data/data/app.polarbear rw - f2fs /dev/block/dm-124 rw\n";
+        assert_eq!(
+            parse_mount_block_dev_for_dev(mountinfo, 254, 124).as_deref(),
+            Some("/dev/block/dm-124")
+        );
+        assert_eq!(parse_mount_block_dev_for_dev(mountinfo, 99, 1), None);
+        assert_eq!(gpu_busy_percent(500_000_000, 2_000_000_000), 25);
+        assert_eq!(gpu_busy_percent(3_000_000_000, 2_000_000_000), 100);
+        assert_eq!(gpu_busy_percent(100, 0), 0);
     }
 }

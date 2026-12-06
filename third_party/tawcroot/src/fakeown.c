@@ -60,6 +60,7 @@
 #include "fakeown.h"
 #include "identity.h"
 #include "io.h"
+#include "path.h"
 #include "path_scratch.h"
 #include "raw_sys.h"
 #include "sysnr.h"
@@ -396,7 +397,34 @@ void tawcroot_fakeown_decorate(const struct fakeown_path_ctx *ctx,
 		return;
 	}
 	if (disk_uid == tawcroot_owner_host_uid()) {
-		/* A dropped identity sees its own IDs on app-owned files. */
+		if (ctx) {
+			if (ctx->sys_owner) {
+				*uid_out = 0;
+				*gid_out = 0;
+				return;
+			}
+			if (ctx->fd_check >= 0) {
+				TAWCROOT_PATH_SCRATCH_AUTO(scratch);
+				char *gabs = scratch->buf[0];
+				long gn = tawcroot_fd_to_guest_abs(
+					ctx->fd_check, gabs,
+					TAWCROOT_PATH_SCRATCH_SIZE);
+				if (gn > 0 && gabs[0] == '/') {
+					int sys = (gn == 1 && ctx->rel &&
+						   ctx->rel[0] != '\0')
+						? tawcroot_fakeown_rel_is_system(
+							ctx->rel)
+						: tawcroot_fakeown_rel_is_system(
+							gabs + 1);
+					if (sys) {
+						*uid_out = 0;
+						*gid_out = 0;
+						return;
+					}
+				}
+			}
+		}
+		/* A dropped identity sees its own IDs on user app-owned files. */
 		*uid_out = euid;
 		*gid_out = egid;
 		return;
