@@ -27,6 +27,10 @@ private val EXTRACTED = Regex("""Extracting (.+?) runtime: (\d+) entries""")
 private val STAGE = Regex("""(?:Configuring Portal \(|Portal setup stage complete: )([a-z0-9-]+)""")
 private val APP = Regex("""Installing optional app (\d+) of (\d+): (.+) \((downloading|installing)\)""")
 private val STEAM_CLIENT = Regex("""Downloading Steam client(?:: (\d+) / (\d+) MB)?""")
+private val ARCH_EXTRAS_DL = Regex("""Setting up (AUR and Caelestia Shell|Caelestia Shell|AUR): downloading (\d+) / (\d+) MB""")
+private val ARCH_EXTRAS_DL_OPEN = Regex("""Setting up (AUR and Caelestia Shell|Caelestia Shell|AUR): downloading \((\d+) MB\)""")
+private val ARCH_EXTRAS_INSTALL = Regex("""Setting up (AUR and Caelestia Shell|Caelestia Shell|AUR): installing (\d+) of (\d+)""")
+private val ARCH_EXTRAS_PHASE = Regex("""Setting up (AUR and Caelestia Shell|Caelestia Shell|AUR)(?: \(([^)]+)\))?""")
 
 fun installStep(progress: Int, message: String, distroLabel: String = "Debian"): InstallStep {
     val index = when {
@@ -61,8 +65,30 @@ fun installStep(progress: Int, message: String, distroLabel: String = "Debian"):
         val figure = if ((total.toLongOrNull() ?: 0L) > 0L) "$done of $total MB" else null
         return InstallStep(index, "Downloading Steam", figure)
     }
-    if (message.startsWith("Setting up AUR")) {
-        return InstallStep(index, "Setting up AUR")
+    ARCH_EXTRAS_DL.find(message)?.let { match ->
+        val (target, done, total) = match.destructured
+        return InstallStep(index, "Downloading $target", "$done of $total MB")
+    }
+    ARCH_EXTRAS_DL_OPEN.find(message)?.let { match ->
+        val (target, done) = match.destructured
+        return InstallStep(index, "Downloading $target", "$done MB")
+    }
+    ARCH_EXTRAS_INSTALL.find(message)?.let { match ->
+        val (target, done, total) = match.destructured
+        return InstallStep(index, "Installing $target", "$done of $total")
+    }
+    if (message.startsWith("Configuring Caelestia Shell")) {
+        return InstallStep(index, "Configuring Caelestia Shell")
+    }
+    ARCH_EXTRAS_PHASE.find(message)?.let { match ->
+        val target = match.groupValues[1]
+        val phase = match.groupValues[2]
+        val label = when (phase) {
+            "downloading" -> "Downloading $target"
+            "installing" -> "Installing $target"
+            else -> "Setting up $target"
+        }
+        return InstallStep(index, label)
     }
     if (message.startsWith("Installing optional apps")) {
         return InstallStep(index, "Getting your apps ready")

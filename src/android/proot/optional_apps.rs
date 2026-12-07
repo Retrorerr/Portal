@@ -30,9 +30,13 @@ use anyhow::Context;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs,
+    io::Read,
     os::unix::fs::PermissionsExt,
     path::Path,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -1027,6 +1031,7 @@ pub fn install_for_setup(apps: &[OptionalApp], report: SetupAppsProgress) -> any
             "A requested optional app is not fully installed after apt completed"
         );
     } else {
+        rank_arch_mirrors_if_default(&root());
         crate::android::proot::setup::sync_arch_deb_installer(&root());
         let commands = apps
             .iter()
@@ -1137,6 +1142,174 @@ pub fn prepare_electron_launchers_for_setup(apps: &[OptionalApp]) -> anyhow::Res
     Ok(())
 }
 
+const ARCH_MIRROR_CANDIDATES: &[&str] = &[
+    "https://mirrors.dotsrc.org/archlinuxarm",
+    "http://dk.mirror.archlinuxarm.org",
+    "http://fl.us.mirror.archlinuxarm.org",
+    "http://ca.us.mirror.archlinuxarm.org",
+    "http://tw.mirror.archlinuxarm.org",
+    "http://mirror.archlinuxarm.org",
+];
+const ARCH_FALLBACK_MIRROR: &str = "http://mirror.archlinuxarm.org";
+
+/// Race live official Arch Linux ARM mirrors in parallel (~1-3 s) and rank the
+/// workspace's `/etc/pacman.d/mirrorlist` fastest-first so `pacman` does not
+/// get pinned to a throttled geo-redirect stream. Only rewrites the stock
+/// ArchPortal default mirrorlist once; user edits are preserved.
+fn rank_arch_mirrors_if_default(fs_root: &Path) {
+    let mirrorlist = fs_root.join("etc/pacman.d/mirrorlist");
+    let Ok(existing) = fs::read_to_string(&mirrorlist) else {
+        return;
+    };
+    if existing.contains("# Portal ranked mirrors")
+        || !existing.contains("# Arch Linux ARM mirrors")
+        || !existing.contains("mirror.archlinuxarm.org")
+    {
+        return;
+    }
+
+    let handles: Vec<_> = ARCH_MIRROR_CANDIDATES
+        .iter()
+        .map(|&base| {
+            thread::spawn(move || -> Option<(&'static str, f64)> {
+                let client = reqwest::blocking::Client::builder()
+                    .connect_timeout(Duration::from_millis(2500))
+                    .timeout(Duration::from_secs(4))
+                    .user_agent("pacman/7.0")
+                    .build()
+                    .ok()?;
+                let url = format!("{base}/aarch64/extra/extra.db");
+                let started = Instant::now();
+                let mut resp = client.get(&url).send().ok()?;
+                if !resp.status().is_success() {
+                    return None;
+                }
+                let mut buf = [0u8; 32 * 1024];
+                let mut total = 0usize;
+                const SAMPLE_BYTES: usize = 512 * 1024;
+                while total < SAMPLE_BYTES {
+                    match resp.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => total += n,
+                        Err(_) => break,
+                    }
+                }
+                if total < 64 * 1024 {
+                    return None;
+                }
+                let secs = started.elapsed().as_secs_f64().max(0.01);
+                Some((base, total as f64 / secs))
+            })
+        })
+        .collect();
+
+    let mut ranked: Vec<(&'static str, f64)> = handles
+        .into_iter()
+        .filter_map(|h| h.join().ok().flatten())
+        .collect();
+    if ranked.is_empty() {
+        return;
+    }
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+    let mut out = String::from("# Portal ranked mirrors (Arch Linux ARM)\n");
+    let mut saw_fallback = false;
+    for &(base, _) in &ranked {
+        if base == ARCH_FALLBACK_MIRROR {
+            saw_fallback = true;
+        }
+        out.push_str("Server = ");
+        out.push_str(base);
+        out.push_str("/$arch/$repo\n");
+    }
+    if !saw_fallback {
+        out.push_str("Server = ");
+        out.push_str(ARCH_FALLBACK_MIRROR);
+        out.push_str("/$arch/$repo\n");
+    }
+
+    let tmp = mirrorlist.with_extension("portal.tmp");
+    if fs::write(&tmp, &out).is_ok() && fs::rename(&tmp, &mirrorlist).is_ok() {
+        if let Some((best, bps)) = ranked.first() {
+            log::info!(
+                "Ranked {} Arch Linux ARM mirrors; fastest is {} ({:.0} KB/s)",
+                ranked.len(),
+                best,
+                bps / 1024.0
+            );
+        }
+    } else {
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
+fn pacman_cache_bytes(cache_dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(cache_dir) else {
+        return 0;
+    };
+    entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum()
+}
+
+fn parse_pacman_total_download_bytes(line: &str) -> Option<u64> {
+    let rest = line.strip_prefix("Total Download Size:")?.trim();
+    let mut parts = rest.split_whitespace();
+    let value: f64 = parts.next()?.parse().ok()?;
+    let unit = parts.next().unwrap_or("MiB");
+    let multiplier = match unit {
+        "B" => 1.0,
+        "KiB" | "KB" => 1024.0,
+        "MiB" | "MB" => 1024.0 * 1024.0,
+        "GiB" | "GB" => 1024.0 * 1024.0 * 1024.0,
+        _ => 1024.0 * 1024.0,
+    };
+    let bytes = (value * multiplier).round();
+    if bytes.is_finite() && bytes > 0.0 {
+        Some(bytes as u64)
+    } else {
+        None
+    }
+}
+
+fn parse_pacman_package_count(line: &str) -> Option<u32> {
+    let rest = line.strip_prefix("Packages (")?;
+    let end = rest.find(')')?;
+    rest[..end].trim().parse::<u32>().ok().filter(|&n| n > 0)
+}
+
+fn parse_pacman_step_progress(line: &str) -> Option<(u32, u32)> {
+    // Matches "( 1/42) installing foo..." or "(12/42) upgrading bar..."
+    let rest = line.strip_prefix('(')?;
+    let close = rest.find(')')?;
+    let after = rest[close + 1..].trim_start();
+    if !after.starts_with("installing ") && !after.starts_with("upgrading ") {
+        return None;
+    }
+    let slash = rest[..close].find('/')?;
+    let done: u32 = rest[..slash].trim().parse().ok()?;
+    let total: u32 = rest[slash + 1..close].trim().parse().ok()?;
+    (total > 0).then_some((done.min(total), total))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExtrasPhase {
+    Syncing,
+    Downloading,
+    Installing,
+}
+
+struct ExtrasProgressState {
+    phase: ExtrasPhase,
+    total_download_bytes: Option<u64>,
+    total_packages: u32,
+    installed_packages: u32,
+    fraction: f32,
+}
+
 /// Install optional Arch first-run extras (`base-devel`/`git`/`yay` for AUR
 /// and/or `caelestia-kde` + `quickshell` for Caelestia Shell) in one pacman
 /// transaction, then configure Caelestia if selected.
@@ -1154,6 +1327,9 @@ pub fn install_arch_extras_for_setup(
         (false, true) => "Setting up Caelestia Shell",
         (false, false) => unreachable!(),
     };
+    report(0.02, format!("{label} (selecting fastest mirror)"));
+    rank_arch_mirrors_if_default(&root());
+
     let mut packages: Vec<&str> = Vec::new();
     if install_aur {
         packages.extend(["base-devel", "git", "yay"]);
@@ -1162,30 +1338,147 @@ pub fn install_arch_extras_for_setup(
         packages.extend(["caelestia-kde", "quickshell"]);
     }
     let cmd = format!("pacman -Syu --noconfirm --needed {}", packages.join(" "));
-    report(0.05, format!("{label} (refreshing package lists)"));
-    let progress = Arc::new(Mutex::new(0.05f32));
-    let cb_report = report.clone();
-    let label_owned = label.to_owned();
-    run_pacman_lines(&cmd, move |line| {
-        let trimmed = line.trim();
-        let next = if trimmed.starts_with(":: Retrieving packages")
-            || trimmed.starts_with("downloading ")
-        {
-            Some((0.35f32, format!("{label_owned} (downloading)")))
-        } else if trimmed.starts_with("installing ") || trimmed.starts_with("upgrading ") {
-            Some((0.75f32, format!("{label_owned} (installing)")))
-        } else {
-            None
-        };
-        if let Some((fraction, message)) = next {
-            if let Ok(mut guard) = progress.lock() {
-                if fraction > *guard {
-                    *guard = fraction;
-                    cb_report(*guard, message);
+    report(0.06, format!("{label} (refreshing package lists)"));
+
+    let cache_dir = root().join("var/cache/pacman/pkg");
+    let baseline_bytes = pacman_cache_bytes(&cache_dir);
+    let state = Arc::new(Mutex::new(ExtrasProgressState {
+        phase: ExtrasPhase::Syncing,
+        total_download_bytes: None,
+        total_packages: 0,
+        installed_packages: 0,
+        fraction: 0.06,
+    }));
+    let finished = Arc::new(AtomicBool::new(false));
+
+    // Poll pacman's package cache every second during the download phase so
+    // large single packages (like gcc) show live MB progress instead of
+    // appearing frozen.
+    let poller = {
+        let state = Arc::clone(&state);
+        let finished = Arc::clone(&finished);
+        let report = report.clone();
+        let label_owned = label.to_owned();
+        let cache_dir = cache_dir.clone();
+        thread::spawn(move || {
+            let mut last_mb = u64::MAX;
+            while !finished.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(750));
+                if finished.load(Ordering::Relaxed) {
+                    break;
+                }
+                let Ok(mut st) = state.lock() else {
+                    break;
+                };
+                if st.phase != ExtrasPhase::Downloading {
+                    continue;
+                }
+                let downloaded = pacman_cache_bytes(&cache_dir).saturating_sub(baseline_bytes);
+                let done_mb = downloaded / 1_000_000;
+                if let Some(total_bytes) = st.total_download_bytes {
+                    let total_mb = (total_bytes / 1_000_000).max(1);
+                    let clamped_mb = done_mb.min(total_mb);
+                    let ratio = (downloaded as f64 / total_bytes.max(1) as f64).clamp(0.0, 1.0);
+                    let next_frac = 0.12 + 0.48 * ratio as f32;
+                    if clamped_mb != last_mb || next_frac > st.fraction + 0.01 {
+                        last_mb = clamped_mb;
+                        st.fraction = st.fraction.max(next_frac);
+                        let frac = st.fraction;
+                        drop(st);
+                        report(
+                            frac,
+                            format!("{label_owned}: downloading {clamped_mb} / {total_mb} MB"),
+                        );
+                    }
+                } else if done_mb > 0 && done_mb != last_mb {
+                    last_mb = done_mb;
+                    let frac = st.fraction.max(0.20);
+                    st.fraction = frac;
+                    drop(st);
+                    report(frac, format!("{label_owned}: downloading ({done_mb} MB)"));
                 }
             }
+        })
+    };
+
+    let cb_report = report.clone();
+    let cb_state = Arc::clone(&state);
+    let label_owned = label.to_owned();
+    let pacman_result = run_pacman_lines(&cmd, move |line| {
+        let trimmed = line.trim();
+        let Ok(mut st) = cb_state.lock() else {
+            return;
+        };
+        if let Some(count) = parse_pacman_package_count(trimmed) {
+            st.total_packages = count;
+            return;
         }
-    })?;
+        if let Some(bytes) = parse_pacman_total_download_bytes(trimmed) {
+            st.total_download_bytes = Some(bytes);
+            return;
+        }
+        if let Some((done, total)) = parse_pacman_step_progress(trimmed) {
+            st.phase = ExtrasPhase::Installing;
+            st.total_packages = total;
+            st.installed_packages = done;
+            let frac = st
+                .fraction
+                .max(0.62 + 0.26 * (done as f32 / total.max(1) as f32));
+            st.fraction = frac;
+            drop(st);
+            cb_report(frac, format!("{label_owned}: installing {done} of {total}"));
+            return;
+        }
+        if trimmed.starts_with(":: Retrieving packages")
+            || trimmed.ends_with("downloading...")
+            || trimmed.starts_with("downloading ")
+        {
+            if st.phase == ExtrasPhase::Syncing {
+                st.phase = ExtrasPhase::Downloading;
+                st.fraction = st.fraction.max(0.12);
+                let frac = st.fraction;
+                let total_mb = st.total_download_bytes.map(|b| (b / 1_000_000).max(1));
+                drop(st);
+                let msg = match total_mb {
+                    Some(mb) => format!("{label_owned}: downloading 0 / {mb} MB"),
+                    None => format!("{label_owned} (downloading)"),
+                };
+                cb_report(frac, msg);
+            }
+            return;
+        }
+        if trimmed.starts_with(":: Processing package changes")
+            || trimmed.starts_with("installing ")
+            || trimmed.starts_with("upgrading ")
+        {
+            let entering = st.phase != ExtrasPhase::Installing;
+            st.phase = ExtrasPhase::Installing;
+            if trimmed.starts_with("installing ") || trimmed.starts_with("upgrading ") {
+                st.installed_packages = st.installed_packages.saturating_add(1);
+            }
+            let total = st.total_packages;
+            let done = st.installed_packages;
+            let frac = if total > 0 {
+                st.fraction
+                    .max(0.62 + 0.26 * (done.min(total) as f32 / total as f32))
+            } else {
+                st.fraction.max(0.65)
+            };
+            st.fraction = frac;
+            if entering || (total > 0 && done <= total) {
+                drop(st);
+                let msg = if total > 0 && done > 0 {
+                    format!("{label_owned}: installing {done} of {total}")
+                } else {
+                    format!("{label_owned} (installing)")
+                };
+                cb_report(frac, msg);
+            }
+        }
+    });
+    finished.store(true, Ordering::Relaxed);
+    let _ = poller.join();
+    pacman_result?;
     let installed = installed_pacman_packages(&root().join("var/lib/pacman/local"));
     if install_aur {
         for required in ["base-devel", "fakeroot", "git", "yay"] {
@@ -1202,7 +1495,7 @@ pub fn install_arch_extras_for_setup(
                 "Caelestia package {required} is not installed after pacman completed"
             );
         }
-        report(0.90, "Configuring Caelestia Shell".to_owned());
+        report(0.92, "Configuring Caelestia Shell".to_owned());
         let output = PRootRuntime::active().execute(
             ProcessSpec::new("/usr/local/lib/portal/portal-setup-caelestia")
                 .with_env("HOME", "/root")
