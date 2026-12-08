@@ -4,6 +4,7 @@ android:
     - assets/ld-linux-aarch64.so.1
     - assets/wireplumber-share.tar
     - assets/desktop-stuff
+    - assets/shell-showcase
   runtime_libs:
     - assets/libs
   gradle: true
