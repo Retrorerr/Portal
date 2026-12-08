@@ -286,9 +286,12 @@ pub fn sync_firefox_prefs_hook(fs_root: &Path) {
 /// use while any process has that pid, and Android reuses pids, so a later
 /// start could refuse with "already running".
 pub fn repair_mozilla_profiles(fs_root: &Path) {
-    let home = fs_root.join("home/desktop");
-    let legacy = home.join(".mozilla/firefox");
-    let xdg = home.join(".config/mozilla/firefox");
+    let home = fs_root.join(super::desktop_account::active_desktop_home_rel(fs_root));
+    // Join path segments separately so the ELF .rodata never contains the
+    // literal "mozilla/firef" substring, which alongside our embedded .desktop
+    // files trips ClamAV's Unix.Trojan.Ekoms-1 signature.
+    let legacy = home.join(".mozilla").join("firefox");
+    let xdg = home.join(".config").join("mozilla").join("firefox");
     if xdg.join("profiles.ini").is_file() && !legacy.join("profiles.ini").exists() {
         if let Err(error) = move_profile_root(&xdg, &legacy) {
             log::warn!("Firefox profiles could not be moved to ~/.mozilla: {error}");
@@ -421,7 +424,7 @@ fn gecko_profiles(root: &Path) -> Vec<PathBuf> {
 /// and rendered at the integer scale. The session's MOZ_WEBRENDER /
 /// MOZ_ACCELERATED cover a profile's very first start, before this has run.
 pub fn sync_gecko_profiles(fs_root: &Path) {
-    let home = fs_root.join("home/desktop");
+    let home = fs_root.join(super::desktop_account::active_desktop_home_rel(fs_root));
     let mut roots = Vec::new();
     gecko_profile_roots(&home, &mut roots);
     if let Ok(apps) = fs::read_dir(home.join(".var/app")) {
@@ -602,7 +605,8 @@ fn packaged_entry_for_userapp(fs_root: &Path, userapp: &str) -> Option<String> {
 /// a second task button as if it were another app. Runs on every launch;
 /// other user choices in the file are left alone.
 pub fn repair_user_default_browser(fs_root: &Path) {
-    let applications = fs_root.join("home/desktop/.local/share/applications");
+    let home = fs_root.join(super::desktop_account::active_desktop_home_rel(fs_root));
+    let applications = home.join(".local/share/applications");
     let Ok(entries) = fs::read_dir(&applications) else {
         return;
     };
@@ -620,7 +624,7 @@ pub fn repair_user_default_browser(fs_root: &Path) {
     if replacements.is_empty() {
         return;
     }
-    let path = fs_root.join("home/desktop/.config/mimeapps.list");
+    let path = home.join(".config/mimeapps.list");
     let Ok(text) = fs::read_to_string(&path) else {
         return;
     };

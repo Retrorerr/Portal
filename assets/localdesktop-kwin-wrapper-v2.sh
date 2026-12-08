@@ -4,6 +4,17 @@
 # denied and running every launch under gdb changes startup timing.
 set -o pipefail
 
+# Fast-path metadata queries (e.g. `kwin_wayland --version` invoked by shells
+# such as Noctalia) so stderr warnings are not merged onto stdout and kwin.log
+# is not rotated or polluted.
+for arg in "$@"; do
+    case "$arg" in
+        -v|--version|-h|--help|--help-all)
+            exec /usr/bin/kwin_wayland "$@"
+            ;;
+    esac
+done
+
 state_dir=/var/lib/localdesktop/session
 mkdir -p "$state_dir"
 log_file="$state_dir/kwin.log"

@@ -181,6 +181,8 @@ const MAIN_INSTALL_ENTRIES: &[&str] = &[
     DEFERRED_OPTIONAL_APPS_FILE,
     ARCH_AUR_SETUP_FILE,
     ARCH_CAELESTIA_SETUP_FILE,
+    ARCH_NOCTALIA_SETUP_FILE,
+    ARCH_NEXTKDE_SETUP_FILE,
 ];
 /// Optional apps the installer left for the desktop's first start.
 pub const DEFERRED_OPTIONAL_APPS_FILE: &str = "optional-apps-deferred";
@@ -190,6 +192,12 @@ pub const ARCH_AUR_SETUP_FILE: &str = "arch-setup-aur-v1";
 /// One-shot opt-in marker set during Arch setup to install and enable
 /// Caelestia Shell (`caelestia-kde` + `quickshell`) before the desktop opens.
 pub const ARCH_CAELESTIA_SETUP_FILE: &str = "arch-setup-caelestia-v1";
+/// One-shot opt-in marker set during Arch setup to install and enable
+/// Noctalia Shell (`noctalia`) before the desktop opens.
+pub const ARCH_NOCTALIA_SETUP_FILE: &str = "arch-setup-noctalia-v1";
+/// One-shot opt-in marker set during Arch setup to build and enable
+/// NextKde (`KOS` desktop shell + KWin glass effects) before the desktop opens.
+pub const ARCH_NEXTKDE_SETUP_FILE: &str = "arch-setup-nextkde-v1";
 /// Where Main's files go while they are deleted, so an interrupted delete
 /// leaves nothing that reads as an install.
 const MAIN_TRASH_DIR: &str = ".deleting-main";

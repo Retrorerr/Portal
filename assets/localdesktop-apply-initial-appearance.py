@@ -26,6 +26,9 @@ KWAIN_OUTPUT_CONFIG = Path(".config/kwinoutputconfig.json")
 KDEGLOBALS = Path(".config/kdeglobals")
 DESKTOP_SHELL_PATH = Path("/var/lib/localdesktop/desktop-shell")
 CAELESTIA_SHELL_QML = Path("/etc/xdg/quickshell/caelestia/shell.qml")
+NOCTALIA_SHELL_BIN = Path("/usr/bin/noctalia")
+NEXTKDE_SHELL_QML = Path.home() / ".config/quickshell/kos/shell.qml"
+NEXTKDE_PLATFORM_BIN = Path.home() / ".local/libexec/kos-platform"
 RUNTIME_COMPLETE_MARKER = Path("/.portal-runtime-complete")
 INSTALLATION_MARKER_KIND = "portal-installation-v1"
 PANEL_RESULT_GROUP = "PortalInitialSetup"
@@ -562,18 +565,61 @@ def using_caelestia_shell():
     return choice == "caelestia" and CAELESTIA_SHELL_QML.is_file()
 
 
-def wait_for_quickshell():
+def using_noctalia_shell():
+    try:
+        choice = DESKTOP_SHELL_PATH.read_text(encoding="ascii").strip()
+    except OSError:
+        return False
+    return choice == "noctalia" and os.access(NOCTALIA_SHELL_BIN, os.X_OK)
+
+
+def using_nextkde_shell():
+    try:
+        choice = DESKTOP_SHELL_PATH.read_text(encoding="ascii").strip()
+    except OSError:
+        return False
+    return choice == "nextkde" and NEXTKDE_SHELL_QML.is_file() and os.access(NEXTKDE_PLATFORM_BIN, os.X_OK)
+
+
+def using_alternate_shell():
+    return using_caelestia_shell() or using_noctalia_shell() or using_nextkde_shell()
+
+
+def wait_for_process(proc_name, label):
     deadline = time.monotonic() + MAX_PANEL_WAIT_SECONDS
     while time.monotonic() < deadline:
         result = subprocess.run(
-            ["pgrep", "-x", "quickshell"],
+            ["pgrep", "-x", proc_name],
             capture_output=True,
             text=True,
         )
         if result.returncode == 0 and result.stdout.strip():
             return
         time.sleep(0.5)
-    raise ApplyError("Caelestia shell (quickshell) did not start within deadline")
+    raise ApplyError(f"{label} ({proc_name}) did not start within deadline")
+
+
+def wait_for_quickshell():
+    wait_for_process("quickshell", "Caelestia shell")
+
+
+def wait_for_noctalia():
+    wait_for_process("noctalia", "Noctalia shell")
+
+
+def wait_for_nextkde():
+    deadline = time.monotonic() + MAX_PANEL_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        for proc in ("qs", "quickshell"):
+            result = subprocess.run(
+                ["pgrep", "-x", proc],
+                capture_output=True,
+                text=True,
+            )
+            if result.returncode == 0 and result.stdout.strip():
+                return
+        time.sleep(0.5)
+    raise ApplyError("NextKde shell (quickshell) did not start within deadline")
 
 
 def apply_caelestia_scheme(appearance):
@@ -586,6 +632,25 @@ def apply_caelestia_scheme(appearance):
         )
     except ApplyError as error:
         log(f"caelestia-scheme-warning mode={appearance} error={str(error)[:200]}")
+
+
+def apply_noctalia_theme(appearance):
+    if not os.access(NOCTALIA_SHELL_BIN, os.X_OK):
+        return
+    deadline = time.monotonic() + 15
+    last_error = None
+    while time.monotonic() < deadline:
+        try:
+            run_checked(
+                [str(NOCTALIA_SHELL_BIN), "msg", "theme-mode-set", appearance],
+                timeout=10,
+            )
+            return
+        except ApplyError as error:
+            last_error = error
+            time.sleep(0.5)
+    if last_error is not None:
+        log(f"noctalia-theme-warning mode={appearance} error={str(last_error)[:200]}")
 
 
 def proof_matches(path, plan):
@@ -611,7 +676,7 @@ def proof_matches(path, plan):
     if proof["launcher_urls"] != expected_urls:
         return False
     widget_ids = parse_widget_ids(
-        proof["widget_ids"], require_nonempty=not using_caelestia_shell()
+        proof["widget_ids"], require_nonempty=not using_alternate_shell()
     )
     return widget_ids is not None
 
@@ -663,8 +728,16 @@ def apply():
         if not (Path("/usr/share/applications") / "org.kde.konsole.desktop").is_file():
             raise ApplyError("Konsole desktop entry is missing")
         caelestia_shell = using_caelestia_shell()
+        noctalia_shell = using_noctalia_shell()
+        nextkde_shell = using_nextkde_shell()
         if caelestia_shell:
             wait_for_quickshell()
+            widget_ids = ""
+        elif noctalia_shell:
+            wait_for_noctalia()
+            widget_ids = ""
+        elif nextkde_shell:
+            wait_for_nextkde()
             widget_ids = ""
         else:
             prepare_panel_result_path(panel_result_path)
@@ -739,6 +812,10 @@ def apply():
             # Run after KDE ColorScheme readback & proof commit because
             # Caelestia switches kdeglobals ColorScheme to Matugen.
             apply_caelestia_scheme(plan["appearance"])
+        elif noctalia_shell:
+            # Run after KDE ColorScheme readback & proof commit because
+            # Noctalia's kcolorscheme template writes its own color scheme.
+            apply_noctalia_theme(plan["appearance"])
         log(
             f"proof-written attempt={plan['attempt_id']} output={output_id} "
             f"requested={plan['scale']} observed={format(observed_scale, '.12g')} "

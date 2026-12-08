@@ -123,6 +123,65 @@ private const val PREVIEW_TAG = "PortalComposeSetup"
 private const val READY_BACKGROUND_ALPHA = 0.83f
 internal enum class SetupPhase { Configure, Installing, Failed, Ready }
 
+/** Desktop shell offered during Arch Linux ARM setup and live veil switching. */
+internal enum class ArchDesktopShell(
+    val id: String,
+    val label: String,
+    val displayTitle: String,
+    val badge: String,
+    val summaryLabel: String?,
+    val description: String,
+    val repoLabel: String,
+    val repoUrl: String,
+) {
+    Plasma(
+        id = "plasma",
+        label = "Plasma",
+        displayTitle = "KDE Plasma 6",
+        badge = "Default",
+        summaryLabel = null,
+        description = "Classic KDE desktop panel, application launcher, system tray and widgets.",
+        repoLabel = "kde.org/plasma-desktop",
+        repoUrl = "https://kde.org/plasma-desktop/",
+    ),
+    Caelestia(
+        id = "caelestia",
+        label = "Caelestia",
+        displayTitle = "Caelestia Shell",
+        badge = "Quickshell",
+        summaryLabel = "Caelestia Shell",
+        description = "Material You desktop with curved vertical rail, KWin blur, Overview and Matugen theming.",
+        repoLabel = "github.com/caelestia-kde/caelestia",
+        repoUrl = "https://github.com/caelestia-kde/caelestia",
+    ),
+    Noctalia(
+        id = "noctalia",
+        label = "Noctalia",
+        displayTitle = "Noctalia Shell",
+        badge = "Native Wayland",
+        summaryLabel = "Noctalia Shell",
+        description = "Fast native C++/OpenGL ES shell with blurred bar, dock, launcher, clipboard and app themes.",
+        repoLabel = "github.com/noctalia-dev/noctalia",
+        repoUrl = "https://github.com/noctalia-dev/noctalia",
+    ),
+    NextKde(
+        id = "nextkde",
+        label = "NextKde",
+        displayTitle = "NextKde (KOS)",
+        badge = "Liquid Glass · ~3 min",
+        summaryLabel = "NextKde Shell",
+        description = "Liquid Glass desktop with KWin refraction effects, macOS-style dock and window controls. Built from source.",
+        repoLabel = "github.com/NextKde/NextKde",
+        repoUrl = "https://github.com/NextKde/NextKde",
+    ),
+    ;
+
+    companion object {
+        fun fromId(id: String): ArchDesktopShell =
+            entries.firstOrNull { it.id.equals(id.trim(), ignoreCase = true) } ?: Plasma
+    }
+}
+
 // Official Portal aperture geometry (assets/portal-icon-foreground.svg),
 // translated into the tight visible artwork bounds: the mark occupies
 // x[336,681] y[245,759] at 54-unit stroke, i.e. a 345x514 box once the
@@ -261,7 +320,7 @@ fun PortalSetupScreen(
     val workspaces by Workspaces.state
     var previewDistro by rememberSaveable { mutableStateOf(Workspaces.DISTRO_DEBIAN) }
     var setupArchAur by rememberSaveable { mutableStateOf(false) }
-    var setupArchCaelestia by rememberSaveable { mutableStateOf(false) }
+    var setupArchShell by rememberSaveable { mutableStateOf(ArchDesktopShell.Plasma) }
     val selectedDistro = if (previewOnly) previewDistro else workspaces.activeDistro
     val isArch = selectedDistro == Workspaces.DISTRO_ARCH
     var catalogVersion by remember { mutableIntStateOf(0) }
@@ -346,7 +405,9 @@ fun PortalSetupScreen(
         } else if (phase == SetupPhase.Configure && !beginAccepted) {
             installSubmissionError = null
             Workspaces.setArchAurSetup(isArch && setupArchAur)
-            Workspaces.setArchCaelestiaSetup(isArch && setupArchCaelestia)
+            Workspaces.setArchCaelestiaSetup(isArch && setupArchShell == ArchDesktopShell.Caelestia)
+            Workspaces.setArchNoctaliaSetup(isArch && setupArchShell == ArchDesktopShell.Noctalia)
+            Workspaces.setArchNextKdeSetup(isArch && setupArchShell == ArchDesktopShell.NextKde)
             val chosenApps = if (isArch) emptySet() else optionalAppIds
             val planResult = runCatching {
                 InstallPlan.fromSelections(
@@ -519,8 +580,10 @@ fun PortalSetupScreen(
                                 onSelectDistro = selectDistro,
                                 setupArchAur = setupArchAur,
                                 onToggleArchAur = { setupArchAur = !setupArchAur },
-                                setupArchCaelestia = setupArchCaelestia,
-                                onToggleArchCaelestia = { setupArchCaelestia = !setupArchCaelestia },
+                                setupArchShell = setupArchShell,
+                                onSelectArchShell = { setupArchShell = it },
+                                previewDark = previewDark,
+                                interfaceScale = interfaceSize.deviceScaleMultiplier.toFloat(),
                                 selectedIds = optionalAppIds,
                                 onToggle = { id ->
                                     optionalAppIds = if (id in optionalAppIds) optionalAppIds - id else optionalAppIds + id
@@ -544,7 +607,7 @@ fun PortalSetupScreen(
                                     planSummary(
                                         it,
                                         archAur = if (isArch) setupArchAur else null,
-                                        archCaelestia = if (isArch) setupArchCaelestia else null,
+                                        archShell = if (isArch) setupArchShell else null,
                                     )
                                 },
                                 startedAt = installStartedAt,
@@ -794,13 +857,13 @@ private suspend fun playScriptedInstall(
 
 /**
  * What the user picked, echoed under the install progress. Arch has no extra
- * apps to pick; `archAur` and `archCaelestia` say which Arch setup options are
+ * apps to pick; `archAur` and `archShell` say which Arch setup options are
  * enabled instead.
  */
 private fun planSummary(
     plan: InstallPlan,
     archAur: Boolean? = null,
-    archCaelestia: Boolean? = null,
+    archShell: ArchDesktopShell? = null,
 ): String {
     val appearance = when (plan.appearance) {
         AppearanceMode.System -> "Match Android"
@@ -810,7 +873,7 @@ private fun planSummary(
     val apps = plan.selectedAppIds.size
     val extras = if (archAur != null) {
         buildList {
-            if (archCaelestia == true) add("Caelestia Shell")
+            archShell?.summaryLabel?.let(::add)
             add(if (archAur) "AUR with yay" else "pacman only")
         }.joinToString(" · ")
     } else when (apps) {

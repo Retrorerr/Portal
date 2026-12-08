@@ -107,10 +107,34 @@ object ComposeOverlay {
     @JvmStatic external fun nativeSetArchAurSetup(enabled: Boolean)
     /** Record whether Arch setup should install and enable Caelestia Shell. */
     @JvmStatic external fun nativeSetArchCaelestiaSetup(enabled: Boolean)
+    /** Record whether Arch setup should install and enable Noctalia Shell. */
+    @JvmStatic external fun nativeSetArchNoctaliaSetup(enabled: Boolean)
+    /** Record whether Arch setup should build and enable NextKde Shell. */
+    @JvmStatic external fun nativeSetArchNextKdeSetup(enabled: Boolean)
+    /** Current Arch desktop shell state as JSON (active, installed, progress). */
+    @JvmStatic external fun nativeArchShellState(): String?
+    /** Switch (installing if needed) the active Arch workspace's desktop shell. */
+    @JvmStatic external fun nativeSwitchArchShell(shellId: String): Boolean
+    /** Unified Workspace Settings state (Linux user + Arch AUR) as JSON. */
+    @JvmStatic external fun nativeWorkspaceSettingsState(): String?
+    /** Rename the active workspace's Linux user and restart the desktop behind the veil. */
+    @JvmStatic external fun nativeRenameDesktopUser(username: String): Boolean
+    /** Set up AUR tooling (base-devel, git, yay) on the active Arch workspace. */
+    @JvmStatic external fun nativeSetupArchAur(): Boolean
 
     /** Native workspace switcher bridge; the state lives in Workspaces. */
     @JvmStatic fun updateWorkspacesState(json: String) {
         Workspaces.update(json)
+    }
+
+    /** Native Arch shell switcher bridge. */
+    @JvmStatic fun updateArchShellState(json: String) {
+        applyArchShellState(json)
+    }
+
+    /** Native unified Workspace Settings bridge. */
+    @JvmStatic fun updateWorkspaceSettingsState(json: String) {
+        applyWorkspaceSettingsState(json)
     }
 
     init {
@@ -255,6 +279,43 @@ object ComposeOverlay {
 
     @Volatile private var optionalAppsSnapshot: Map<String, OptionalAppUiState> = emptyMap()
     private val optionalAppsValue = mutableStateOf<Map<String, OptionalAppUiState>>(emptyMap())
+
+    data class ArchShellUiState(
+        val available: Boolean = false,
+        val active: String = "plasma",
+        val installed: Set<String> = setOf("plasma"),
+        val switching: String? = null,
+        val progress: Int = 0,
+        val message: String = "",
+        val error: String? = null,
+    ) {
+        val busy: Boolean get() = switching != null
+    }
+
+    @Volatile private var archShellSnapshot = ArchShellUiState()
+    private val archShellValue = mutableStateOf(ArchShellUiState())
+
+    data class WorkspaceSettingsUiState(
+        val username: String = "desktop",
+        val displayName: String = "Desktop",
+        val userHome: String = "/home/desktop",
+        val userRenaming: Boolean = false,
+        val userRenameTarget: String? = null,
+        val userRenameProgress: Int = 0,
+        val userRenameMessage: String = "",
+        val userRenameError: String? = null,
+        val aurAvailable: Boolean = false,
+        val aurInstalled: Boolean = false,
+        val aurBusy: Boolean = false,
+        val aurProgress: Int = 0,
+        val aurMessage: String = "",
+        val aurError: String? = null,
+    ) {
+        val anyBusy: Boolean get() = userRenaming || aurBusy
+    }
+
+    @Volatile private var workspaceSettingsSnapshot = WorkspaceSettingsUiState()
+    private val workspaceSettingsValue = mutableStateOf(WorkspaceSettingsUiState())
     // First app-owned frame handshake for the system splash: set on the
     // Compose content pre-draw (CONFIGURE and launch destination measured), or when
     // showing fails so the fallback screen can draw instead. PortalActivity
@@ -593,6 +654,151 @@ object ComposeOverlay {
     } catch (e: Exception) {
         Log.e(TAG, "nativeRequestOptionalApp failed", e)
         false
+    }
+
+    /** Subscribe to the active Arch workspace's desktop shell switcher state. */
+    @Composable
+    fun archShellState(): State<ArchShellUiState> = archShellValue
+
+    /** Refresh Arch desktop shell state from native. */
+    @JvmStatic fun refreshArchShellState() {
+        val json = try {
+            nativeArchShellState()
+        } catch (_: UnsatisfiedLinkError) {
+            Log.e(TAG, "nativeArchShellState unavailable")
+            null
+        } catch (e: Exception) {
+            Log.e(TAG, "nativeArchShellState failed", e)
+            null
+        }
+        if (json != null) applyArchShellState(json)
+    }
+
+    /** Switch (or install and switch) the active Arch workspace's desktop shell. */
+    @JvmStatic fun switchArchShell(shellId: String): Boolean = try {
+        nativeSwitchArchShell(shellId)
+    } catch (_: UnsatisfiedLinkError) {
+        Log.e(TAG, "nativeSwitchArchShell unavailable")
+        false
+    } catch (e: Exception) {
+        Log.e(TAG, "nativeSwitchArchShell failed", e)
+        false
+    }
+
+    private fun applyArchShellState(json: String) {
+        val parsed = runCatching {
+            val obj = org.json.JSONObject(json)
+            val installedArray = obj.optJSONArray("installed")
+            val installed = buildSet {
+                if (installedArray != null) {
+                    for (i in 0 until installedArray.length()) {
+                        val id = installedArray.optString(i, "")
+                        if (id.isNotBlank()) add(id)
+                    }
+                }
+                if (isEmpty()) add("plasma")
+            }
+            ArchShellUiState(
+                available = obj.optBoolean("available", false),
+                active = obj.optString("active", "plasma"),
+                installed = installed,
+                switching = obj.optString("switching", "").takeIf { !obj.isNull("switching") && it.isNotBlank() },
+                progress = obj.optInt("progress", 0).coerceIn(0, 100),
+                message = obj.optString("message", ""),
+                error = obj.optString("error", "").takeIf { !obj.isNull("error") && it.isNotBlank() },
+            )
+        }.getOrNull() ?: return
+        val wasBusy = archShellSnapshot.busy
+        archShellSnapshot = parsed
+        mainHandler.post {
+            archShellValue.value = archShellSnapshot
+            if (wasBusy && !parsed.busy && parsed.error != null) reopenWorkspaceSettings()
+        }
+    }
+
+    /**
+     * A shell switch or rename restarts the desktop, which folds the settings
+     * card away; when one fails, open the card again so its reason is seen.
+     */
+    private fun reopenWorkspaceSettings() {
+        if (activePanel == null) activePanel = app.polarbear.setup.WORKSPACE_SETTINGS_PANEL
+    }
+
+    /** Subscribe to the active workspace's unified settings state (Linux user & AUR). */
+    @Composable
+    fun workspaceSettingsState(): State<WorkspaceSettingsUiState> = workspaceSettingsValue
+
+    /** Refresh Workspace Settings state from native. */
+    @JvmStatic fun refreshWorkspaceSettingsState() {
+        val json = try {
+            nativeWorkspaceSettingsState()
+        } catch (_: UnsatisfiedLinkError) {
+            Log.e(TAG, "nativeWorkspaceSettingsState unavailable")
+            null
+        } catch (e: Exception) {
+            Log.e(TAG, "nativeWorkspaceSettingsState failed", e)
+            null
+        }
+        if (json != null) applyWorkspaceSettingsState(json)
+    }
+
+    /** Rename the active workspace's Linux user and restart its desktop behind the veil. */
+    @JvmStatic fun renameDesktopUser(username: String): Boolean = try {
+        nativeRenameDesktopUser(username)
+    } catch (_: UnsatisfiedLinkError) {
+        Log.e(TAG, "nativeRenameDesktopUser unavailable")
+        false
+    } catch (e: Exception) {
+        Log.e(TAG, "nativeRenameDesktopUser failed", e)
+        false
+    }
+
+    /** Set up AUR (base-devel, git, yay) on the active Arch workspace. */
+    @JvmStatic fun setupArchAur(): Boolean = try {
+        nativeSetupArchAur()
+    } catch (_: UnsatisfiedLinkError) {
+        Log.e(TAG, "nativeSetupArchAur unavailable")
+        false
+    } catch (e: Exception) {
+        Log.e(TAG, "nativeSetupArchAur failed", e)
+        false
+    }
+
+    private fun applyWorkspaceSettingsState(json: String) {
+        val parsed = runCatching {
+            val obj = org.json.JSONObject(json)
+            WorkspaceSettingsUiState(
+                username = obj.optString("username", "desktop").ifBlank { "desktop" },
+                displayName = obj.optString("displayName", "Desktop").ifBlank { "Desktop" },
+                userHome = obj.optString("userHome", "/home/desktop").ifBlank { "/home/desktop" },
+                userRenaming = obj.optBoolean("userRenaming", false),
+                userRenameTarget = obj.optString("userRenameTarget", "")
+                    .takeIf { !obj.isNull("userRenameTarget") && it.isNotBlank() },
+                userRenameProgress = obj.optInt("userRenameProgress", 0).coerceIn(0, 100),
+                userRenameMessage = obj.optString("userRenameMessage", ""),
+                userRenameError = obj.optString("userRenameError", "")
+                    .takeIf { !obj.isNull("userRenameError") && it.isNotBlank() },
+                aurAvailable = obj.optBoolean("aurAvailable", false),
+                aurInstalled = obj.optBoolean("aurInstalled", false),
+                aurBusy = obj.optBoolean("aurBusy", false),
+                aurProgress = obj.optInt("aurProgress", 0).coerceIn(0, 100),
+                aurMessage = obj.optString("aurMessage", ""),
+                aurError = obj.optString("aurError", "")
+                    .takeIf { !obj.isNull("aurError") && it.isNotBlank() },
+            )
+        }.getOrNull() ?: return
+        val prevUser = workspaceSettingsSnapshot.username
+        val wasRenaming = workspaceSettingsSnapshot.userRenaming
+        workspaceSettingsSnapshot = parsed
+        mainHandler.post {
+            workspaceSettingsValue.value = workspaceSettingsSnapshot
+            if (prevUser != parsed.username) {
+                FileTransfers.resetWorkspaceBrowser()
+            }
+            if (wasRenaming && !parsed.userRenaming && parsed.userRenameError != null) {
+                reopenWorkspaceSettings()
+            }
+        }
     }
 
     /** Debug builds: UpdatePreview's scripted run stands in for the coordinator. */

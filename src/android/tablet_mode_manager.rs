@@ -3,7 +3,7 @@
 //! Controls `[Input] TabletMode = on | off` in the desktop user's `kwinrc` to match the presence
 //! of external keyboard/pointer hardware on Android.
 
-use crate::core::config::DESKTOP_USER;
+use crate::core::desktop_account::active_desktop_user;
 use crate::core::runtime::LinuxRuntime;
 use crate::core::tablet_mode::update_kwinrc_tablet_mode;
 
@@ -33,7 +33,7 @@ pub fn apply_kwin_tablet_mode(has_desktop_input: bool) {
     }
     let kwinrc_path = rootfs
         .join("home")
-        .join(DESKTOP_USER)
+        .join(active_desktop_user(rootfs))
         .join(".config/kwinrc");
     let existing = std::fs::read_to_string(&kwinrc_path).unwrap_or_default();
     let updated = update_kwinrc_tablet_mode(&existing, mode);

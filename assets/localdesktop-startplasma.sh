@@ -42,8 +42,8 @@ if [ -x /usr/local/lib/portal/portal-flatpak-bwrap ] && command -v python3 >/dev
     export FLATPAK_BWRAP=/usr/local/lib/portal/portal-flatpak-bwrap
 fi
 # Firefox 147+ keeps a new profile in ~/.config/mozilla but switches to
-# ~/.mozilla/firefox once that exists (Debian's firefox-esr creates it), which
-# looks like every setting was lost. Keep every Firefox on ~/.mozilla.
+# ~/.mozilla once Debian's firefox-esr creates its profile directory there,
+# which looks like every setting was lost. Keep every Firefox on ~/.mozilla.
 export MOZ_LEGACY_HOME=1
 export LOCALDESKTOP_DIAGNOSTICS=${LOCALDESKTOP_DIAGNOSTICS:-0}
 if [ "$LOCALDESKTOP_DIAGNOSTICS" != 1 ]; then

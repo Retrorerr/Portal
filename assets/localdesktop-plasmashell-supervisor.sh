@@ -9,16 +9,35 @@ shell_choice_file=/var/lib/localdesktop/desktop-shell
 caelestia_config=/etc/xdg/quickshell/caelestia/shell.qml
 user_caelestia_autostart=${HOME:-/home/desktop}/.local/bin/caelestia-autostart.sh
 user_caelestia_service=${HOME:-/home/desktop}/.config/systemd/user/caelestia-shell.service
+noctalia_bin=/usr/bin/noctalia
+user_noctalia_service=${HOME:-/home/desktop}/.config/systemd/user/noctalia.service
+kos_home=${HOME:-/home/desktop}
+kos_platform_bin=$kos_home/.local/libexec/kos-platform
+kos_data_bin=$kos_home/.local/libexec/kos-data-service
+kos_shell_qml=$kos_home/.config/quickshell/kos/shell.qml
+kos_kwin_script=$kos_home/.local/share/kos/platform/kwin/window-bridge.js
+user_kos_service=$kos_home/.config/systemd/user/kos-shell.service
 socket=${XDG_RUNTIME_DIR:-/run/user/1000}/${WAYLAND_DISPLAY:-wayland-1}
 child=
 shell_pid=
 stopping=0
 
-caelestia_user_unit_enabled() {
+kos_qs_bin() {
+    command -v qs 2>/dev/null || command -v quickshell 2>/dev/null || echo /usr/bin/quickshell
+}
+
+kos_available() {
+    qs_exe=$(kos_qs_bin)
+    [ -x "$kos_platform_bin" ] && [ -f "$kos_shell_qml" ] && [ -x "$qs_exe" ]
+}
+
+user_unit_enabled() {
+    unit_name=$1
     user_systemd=${HOME:-/home/desktop}/.config/systemd/user
     for link in \
-        "$user_systemd/graphical-session.target.wants/caelestia-shell.service" \
-        "$user_systemd/default.target.wants/caelestia-shell.service"; do
+        "$user_systemd/graphical-session.target.wants/$unit_name" \
+        "$user_systemd/default.target.wants/$unit_name" \
+        "$user_systemd/plasma-workspace-wayland.target.wants/$unit_name"; do
         if [ -L "$link" ] || [ -f "$link" ]; then
             return 0
         fi
@@ -41,17 +60,32 @@ if [ "$shell_choice" = caelestia ]; then
         shell_kind=caelestia
         caelestia_launch_mode=user_script
     fi
+elif [ "$shell_choice" = noctalia ]; then
+    if [ -x "$noctalia_bin" ]; then
+        shell_kind=noctalia
+    fi
+elif [ "$shell_choice" = nextkde ]; then
+    if kos_available; then
+        shell_kind=nextkde
+    fi
 elif [ "$shell_choice" != plasma ]; then
-    # Honor manual upstream caelestia-kde install.sh on non-systemd Portal sessions:
-    # upstream enables caelestia-shell.service (and for source installs writes
-    # ~/.local/bin/caelestia-autostart.sh) expecting systemd --user to start it.
-    if caelestia_user_unit_enabled || [ -f "$user_caelestia_service" ]; then
+    # Honor manual upstream shell service installs on non-systemd Portal
+    # sessions (caelestia-kde install.sh, noctalia.service, or NextKde kosctl).
+    if user_unit_enabled caelestia-shell.service || [ -f "$user_caelestia_service" ]; then
         if [ -x "$user_caelestia_autostart" ]; then
             shell_kind=caelestia
             caelestia_launch_mode=user_script
         elif [ -x /usr/bin/quickshell ] && [ -f "$caelestia_config" ]; then
             shell_kind=caelestia
             caelestia_launch_mode=packaged
+        fi
+    elif user_unit_enabled noctalia.service || [ -f "$user_noctalia_service" ]; then
+        if [ -x "$noctalia_bin" ]; then
+            shell_kind=noctalia
+        fi
+    elif user_unit_enabled kos-shell.service || [ -f "$user_kos_service" ]; then
+        if kos_available; then
+            shell_kind=nextkde
         fi
     fi
 fi
@@ -74,6 +108,17 @@ if [ "$shell_kind" = caelestia ]; then
         *";quickshell.hyprland.ipc.warning=false;"*) ;;
         *) export QT_LOGGING_RULES="${QT_LOGGING_RULES:+$QT_LOGGING_RULES;}quickshell.hyprland.ipc.warning=false" ;;
     esac
+elif [ "$shell_kind" = noctalia ]; then
+    shell_bin=$noctalia_bin
+    shell_proc=noctalia
+    shell_log=$state_dir/noctalia-shell.log
+elif [ "$shell_kind" = nextkde ]; then
+    # NextKde keeps plasmashell running with ShellPackage=org.kos.desktop
+    # (wallpaper-only containment) while supervising kos-platform,
+    # kos-data-service, and the KOS Quickshell instance alongside it.
+    shell_bin=/usr/bin/plasmashell
+    shell_proc=plasmashell
+    shell_log=$state_dir/kos-shell.log
 else
     shell_bin=/usr/bin/plasmashell
     shell_proc=plasmashell
@@ -116,9 +161,27 @@ fi
 
 cliphist_text_pid=
 cliphist_image_pid=
+kos_platform_sup_pid=
+kos_data_sup_pid=
+kos_shell_sup_pid=
+
+trim_shell_log() {
+    log_path=$1
+    if [ -f "$log_path" ] && [ "$(wc -c < "$log_path" 2>/dev/null || echo 0)" -gt 2097152 ]; then
+        tail -c 1048576 "$log_path" > "$log_path.trim" 2>/dev/null && mv -f "$log_path.trim" "$log_path"
+    fi
+}
+
+# GNU nice exits 0 even when Android's sandbox denies negative niceness
+# (printing "nice: cannot set niceness: Permission denied"), so probe stderr
+# instead of exit status before wrapping shell commands.
+can_nice() {
+    command -v nice >/dev/null 2>&1 || return 1
+    [ -z "$(nice -n -5 true 2>&1)" ]
+}
 
 start_cliphist_watchers() {
-    if [ "$shell_kind" != caelestia ]; then
+    if [ "$shell_kind" != caelestia ] && [ "$shell_kind" != nextkde ]; then
         return
     fi
     if ! command -v wl-paste >/dev/null 2>&1 || ! command -v cliphist >/dev/null 2>&1; then
@@ -134,13 +197,105 @@ start_cliphist_watchers() {
     fi
 }
 
+start_nextkde_services() {
+    if [ "$shell_kind" != nextkde ]; then
+        return
+    fi
+    start_cliphist_watchers
+    kos_platform_log=$state_dir/kos-platform.log
+    kos_data_log=$state_dir/kos-data.log
+    kos_qs=$(kos_qs_bin)
+
+    if [ -z "$kos_platform_sup_pid" ] || ! kill -0 "$kos_platform_sup_pid" 2>/dev/null; then
+        (
+            ulimit -n 8192 2>/dev/null || true
+            d=1
+            while [ -S "$socket" ]; do
+                trim_shell_log "$kos_platform_log"
+                started_at=$(date +%s)
+                KOS_PLATFORM_KWIN_SCRIPT="$kos_kwin_script" \
+                    "$kos_platform_bin" daemon >> "$kos_platform_log" 2>&1
+                rc=$?
+                [ -S "$socket" ] || break
+                [ "$rc" -eq 0 ] && break
+                now_at=$(date +%s)
+                [ $((now_at - started_at)) -ge 60 ] && d=1
+                sleep "$d"
+                [ "$d" -ge 8 ] || d=$((d * 2))
+            done
+        ) &
+        kos_platform_sup_pid=$!
+    fi
+
+    if [ -x "$kos_data_bin" ] && { [ -z "$kos_data_sup_pid" ] || ! kill -0 "$kos_data_sup_pid" 2>/dev/null; }; then
+        (
+            d=1
+            while [ -S "$socket" ]; do
+                trim_shell_log "$kos_data_log"
+                started_at=$(date +%s)
+                "$kos_data_bin" >> "$kos_data_log" 2>&1
+                rc=$?
+                [ -S "$socket" ] || break
+                [ "$rc" -eq 0 ] && break
+                now_at=$(date +%s)
+                [ $((now_at - started_at)) -ge 60 ] && d=1
+                sleep "$d"
+                [ "$d" -ge 8 ] || d=$((d * 2))
+            done
+        ) &
+        kos_data_sup_pid=$!
+    fi
+
+    if [ -z "$kos_shell_sup_pid" ] || ! kill -0 "$kos_shell_sup_pid" 2>/dev/null; then
+        (
+            # Wait briefly for kos-platform.sock so KOS Shell connects on first boot.
+            w=0
+            while [ "$w" -lt 40 ] && [ -S "$socket" ] && [ ! -S "${XDG_RUNTIME_DIR:-/run/user/1000}/kos-platform.sock" ]; do
+                sleep 0.25
+                w=$((w + 1))
+            done
+            d=1
+            while [ -S "$socket" ]; do
+                trim_shell_log "$shell_log"
+                started_at=$(date +%s)
+                if can_nice; then
+                    QS_DISABLE_FILE_WATCHER=1 \
+                    MALLOC_ARENA_MAX=2 \
+                    QML2_IMPORT_PATH="$kos_home/.config/quickshell/kos:$kos_home/.local/lib/qt6/qml" \
+                        nice -n -5 "$kos_qs" --no-duplicate -c kos >> "$shell_log" 2>&1
+                else
+                    QS_DISABLE_FILE_WATCHER=1 \
+                    MALLOC_ARENA_MAX=2 \
+                    QML2_IMPORT_PATH="$kos_home/.config/quickshell/kos:$kos_home/.local/lib/qt6/qml" \
+                        "$kos_qs" --no-duplicate -c kos >> "$shell_log" 2>&1
+                fi
+                rc=$?
+                [ -S "$socket" ] || break
+                [ "$rc" -eq 0 ] && break
+                now_at=$(date +%s)
+                [ $((now_at - started_at)) -ge 60 ] && d=1
+                sleep "$d"
+                [ "$d" -ge 8 ] || d=$((d * 2))
+            done
+        ) &
+        kos_shell_sup_pid=$!
+    fi
+}
+
 stop() {
     stopping=1
-    for pid in "$child" "$shell_pid" "$cliphist_text_pid" "$cliphist_image_pid"; do
+    for pid in "$child" "$shell_pid" "$cliphist_text_pid" "$cliphist_image_pid" \
+        "$kos_platform_sup_pid" "$kos_data_sup_pid" "$kos_shell_sup_pid"; do
         if [ -n "$pid" ]; then
             kill -TERM "$pid" 2>/dev/null || true
         fi
     done
+    if [ "$shell_kind" = nextkde ]; then
+        pkill -x kos-platform 2>/dev/null || true
+        pkill -x kos-data-service 2>/dev/null || true
+        pkill -x qs 2>/dev/null || true
+        pkill -x quickshell 2>/dev/null || true
+    fi
 }
 trap stop TERM INT HUP
 
@@ -156,20 +311,30 @@ start_shell() {
         start_cliphist_watchers
         # Keep a real writable log fd (never /dev/null) so Electron/Vesktop
         # apps launched from the shell inherit valid stdio.
-        if [ -f "$shell_log" ] && [ "$(wc -c < "$shell_log" 2>/dev/null || echo 0)" -gt 2097152 ]; then
-            tail -c 1048576 "$shell_log" > "$shell_log.trim" 2>/dev/null && mv -f "$shell_log.trim" "$shell_log"
-        fi
+        trim_shell_log "$shell_log"
         if [ "$caelestia_launch_mode" = user_script ] && [ -x "$user_caelestia_autostart" ]; then
-            if command -v nice >/dev/null 2>&1 && nice -n -5 true 2>/dev/null; then
+            if can_nice; then
                 nice -n -5 "$user_caelestia_autostart" >> "$shell_log" 2>&1 &
             else
                 "$user_caelestia_autostart" >> "$shell_log" 2>&1 &
             fi
-        elif command -v nice >/dev/null 2>&1 && nice -n -5 true 2>/dev/null; then
+        elif can_nice; then
             nice -n -5 "$shell_bin" -n -p "$caelestia_config" >> "$shell_log" 2>&1 &
         else
             "$shell_bin" -n -p "$caelestia_config" >> "$shell_log" 2>&1 &
         fi
+    elif [ "$shell_kind" = noctalia ]; then
+        # Keep a real writable log fd (never /dev/null) so Electron/Vesktop
+        # apps launched from the shell inherit valid stdio.
+        trim_shell_log "$shell_log"
+        if can_nice; then
+            nice -n -5 "$shell_bin" >> "$shell_log" 2>&1 &
+        else
+            "$shell_bin" >> "$shell_log" 2>&1 &
+        fi
+    elif [ "$shell_kind" = nextkde ]; then
+        start_nextkde_services
+        /usr/bin/plasmashell &
     else
         /usr/bin/plasmashell &
     fi
@@ -192,6 +357,7 @@ pause() {
 }
 
 delay=1
+start_nextkde_services
 while [ -S "$socket" ] && [ "$stopping" -eq 0 ]; do
     started=$(date +%s)
     adopted=$(running_shell)

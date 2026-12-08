@@ -61,14 +61,19 @@ pub fn sync_sudo_access(fs_root: &Path) -> SudoAccessReport {
         Err(error) => report.failed.push((step, error)),
     };
 
+    let desktop_user = super::desktop_account::active_desktop_user(fs_root);
     let passwd = fs::read_to_string(fs_root.join("etc/passwd")).unwrap_or_default();
     record(
         "group",
-        edit_file(&fs_root.join("etc/group"), ensure_group_member),
+        edit_file(&fs_root.join("etc/group"), |text| {
+            ensure_group_member_for(text, &desktop_user)
+        }),
     );
     record(
         "gshadow",
-        edit_file(&fs_root.join("etc/gshadow"), ensure_gshadow_member),
+        edit_file(&fs_root.join("etc/gshadow"), |text| {
+            ensure_gshadow_member_for(text, &desktop_user)
+        }),
     );
     // The image ships no /etc/shadow. Installs used to get one from the apt
     // run first setup did for xdg-desktop-portal; with those packages baked
@@ -77,7 +82,7 @@ pub fn sync_sudo_access(fs_root: &Path) -> SudoAccessReport {
         "shadow",
         create_missing(&fs_root.join("etc/shadow"), 0o640).and_then(|created| {
             let edited = edit_file(&fs_root.join("etc/shadow"), |text| {
-                ensure_shadow_entries(text, &passwd, days_since_epoch())
+                ensure_shadow_entries_for(text, &passwd, &desktop_user, days_since_epoch())
             })?;
             Ok(created || edited)
         }),
@@ -154,9 +159,15 @@ fn sibling_temporary(path: &Path) -> PathBuf {
 /// `/etc/group`: make `desktop` a member of `sudo`, creating the group when
 /// it is missing. `None` when nothing needs to change.
 pub fn ensure_group_member(text: &str) -> Option<String> {
-    ensure_member(text, || {
+    ensure_group_member_for(text, DESKTOP_USER)
+}
+
+/// `/etc/group`: make `user` a member of `sudo`, creating the group when it is
+/// missing. `None` when nothing needs to change.
+pub fn ensure_group_member_for(text: &str, user: &str) -> Option<String> {
+    ensure_member(text, user, || {
         let gid = free_gid(text);
-        format!("{SUDO_GROUP}:x:{gid}:{DESKTOP_USER}")
+        format!("{SUDO_GROUP}:x:{gid}:{user}")
     })
 }
 
@@ -164,16 +175,20 @@ pub fn ensure_group_member(text: &str) -> Option<String> {
 /// already has a `sudo` entry: a missing gshadow line is harmless to sudo,
 /// and creating one would be guessing at the file's state.
 pub fn ensure_gshadow_member(text: &str) -> Option<String> {
+    ensure_gshadow_member_for(text, DESKTOP_USER)
+}
+
+pub fn ensure_gshadow_member_for(text: &str, user: &str) -> Option<String> {
     text.lines()
         .any(|line| line.split(':').next() == Some(SUDO_GROUP))
-        .then(|| ensure_member(text, String::new))
+        .then(|| ensure_member(text, user, String::new))
         .flatten()
 }
 
-/// Add `DESKTOP_USER` to the member list (the fourth field, in both
-/// `/etc/group` and `/etc/gshadow`) of the `sudo` line, or append
-/// `new_line()` when there is no such line.
-fn ensure_member(text: &str, new_line: impl FnOnce() -> String) -> Option<String> {
+/// Add `user` to the member list (the fourth field, in both `/etc/group` and
+/// `/etc/gshadow`) of the `sudo` line, or append `new_line()` when there is no
+/// such line.
+fn ensure_member(text: &str, user: &str, new_line: impl FnOnce() -> String) -> Option<String> {
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
     match lines
         .iter()
@@ -189,10 +204,10 @@ fn ensure_member(text: &str, new_line: impl FnOnce() -> String) -> Option<String
                 .split(',')
                 .filter(|member| !member.is_empty())
                 .collect();
-            if members.contains(&DESKTOP_USER) {
+            if members.contains(&user) {
                 return None;
             }
-            members.push(DESKTOP_USER);
+            members.push(user);
             let joined = members.join(",");
             fields[3] = &joined;
             lines[index] = fields.join(":");
@@ -222,8 +237,17 @@ fn free_gid(group_text: &str) -> u32 {
 /// passwd database has the account but shadow has no line for it. Existing
 /// lines are never modified. `None` when nothing needs to change.
 pub fn ensure_shadow_entries(text: &str, passwd: &str, last_change_days: u64) -> Option<String> {
+    ensure_shadow_entries_for(text, passwd, DESKTOP_USER, last_change_days)
+}
+
+pub fn ensure_shadow_entries_for(
+    text: &str,
+    passwd: &str,
+    desktop_user: &str,
+    last_change_days: u64,
+) -> Option<String> {
     let mut updated = text.to_owned();
-    for user in ["root", DESKTOP_USER] {
+    for user in ["root", desktop_user] {
         let in_passwd = passwd
             .lines()
             .any(|line| line.split(':').next() == Some(user));

@@ -163,12 +163,16 @@ fn root() -> std::path::PathBuf {
     rootfs()
 }
 
-/// Whether an install or removal owns apt right now (or is queued to).
+/// Whether an install, removal, Arch shell switch, AUR setup, or username
+/// rename owns package management or workspace state right now.
 pub fn is_busy() -> bool {
-    coordinator()
-        .lock()
-        .map(|coordinator| coordinator.worker || !coordinator.queue.is_empty())
-        .unwrap_or(true)
+    shell_switch_busy()
+        || aur_setup_busy()
+        || crate::android::proot::desktop_account::rename_busy()
+        || coordinator()
+            .lock()
+            .map(|coordinator| coordinator.worker || !coordinator.queue.is_empty())
+            .unwrap_or(true)
 }
 
 /// What this device offers, for the catalog's availability column.
@@ -580,7 +584,7 @@ fn run_pacman(command: &str, from: u16, to: u16, progress: Progress) -> anyhow::
 }
 
 fn desktop_user() -> String {
-    get_application_context().local_config.user.username
+    crate::core::desktop_account::active_desktop_user(&root())
 }
 
 /// Install one app: its guest package side, then Portal's per-app follow-up.
@@ -1184,7 +1188,7 @@ fn rank_arch_mirrors_if_default(fs_root: &Path) {
                 if !resp.status().is_success() {
                     return None;
                 }
-                let mut buf = [0u8; 32 * 1024];
+                let mut buf = vec![0u8; 32 * 1024];
                 let mut total = 0usize;
                 const SAMPLE_BYTES: usize = 512 * 1024;
                 while total < SAMPLE_BYTES {
@@ -1310,33 +1314,692 @@ struct ExtrasProgressState {
     fraction: f32,
 }
 
+/// Optional alternate desktop shell installed during Arch first-run setup or
+/// switched on the fly from the veil.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ArchDesktopShell {
+    Plasma,
+    Caelestia,
+    Noctalia,
+    NextKde,
+}
+
+impl ArchDesktopShell {
+    pub const ALL: [Self; 4] = [Self::Plasma, Self::Caelestia, Self::Noctalia, Self::NextKde];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Plasma => "plasma",
+            Self::Caelestia => "caelestia",
+            Self::Noctalia => "noctalia",
+            Self::NextKde => "nextkde",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "plasma" => Some(Self::Plasma),
+            "caelestia" => Some(Self::Caelestia),
+            "noctalia" => Some(Self::Noctalia),
+            "nextkde" => Some(Self::NextKde),
+            _ => None,
+        }
+    }
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Plasma => "KDE Plasma 6",
+            Self::Caelestia => "Caelestia Shell",
+            Self::Noctalia => "Noctalia Shell",
+            Self::NextKde => "NextKde Shell",
+        }
+    }
+
+    pub const fn setup_script(self) -> &'static str {
+        match self {
+            Self::Plasma => "/usr/local/lib/portal/portal-setup-plasma",
+            Self::Caelestia => "/usr/local/lib/portal/portal-setup-caelestia",
+            Self::Noctalia => "/usr/local/lib/portal/portal-setup-noctalia",
+            Self::NextKde => "/usr/local/lib/portal/portal-setup-nextkde",
+        }
+    }
+
+    pub fn is_installed(self, fs_root: &Path) -> bool {
+        match self {
+            Self::Plasma => true,
+            Self::Caelestia => {
+                fs_root.join("usr/bin/quickshell").is_file()
+                    && fs_root
+                        .join("etc/xdg/quickshell/caelestia/shell.qml")
+                        .is_file()
+            }
+            Self::Noctalia => fs_root.join("usr/bin/noctalia").is_file(),
+            Self::NextKde => {
+                let home = user_home(fs_root);
+                (fs_root.join("usr/bin/quickshell").is_file()
+                    || fs_root.join("usr/bin/qs").is_file())
+                    && home.join(".local/libexec/kos-platform").is_file()
+                    && home.join(".local/libexec/kos-data-service").is_file()
+                    && home.join(".config/quickshell/kos/shell.qml").is_file()
+            }
+        }
+    }
+}
+
+fn active_arch_shell(fs_root: &Path) -> ArchDesktopShell {
+    let raw =
+        fs::read_to_string(fs_root.join("var/lib/localdesktop/desktop-shell")).unwrap_or_default();
+    match ArchDesktopShell::from_id(&raw) {
+        Some(shell) if shell.is_installed(fs_root) => shell,
+        _ => ArchDesktopShell::Plasma,
+    }
+}
+
+#[derive(Default)]
+struct ArchShellSwitchState {
+    busy: bool,
+    target: Option<ArchDesktopShell>,
+    progress: u16,
+    message: String,
+    error: Option<String>,
+}
+
+static ARCH_SHELL_STATE: OnceLock<Mutex<ArchShellSwitchState>> = OnceLock::new();
+
+fn arch_shell_state() -> &'static Mutex<ArchShellSwitchState> {
+    ARCH_SHELL_STATE.get_or_init(|| Mutex::new(ArchShellSwitchState::default()))
+}
+
+/// Whether an on-the-fly Arch desktop shell switch/install is running.
+pub fn shell_switch_busy() -> bool {
+    arch_shell_state().lock().map(|st| st.busy).unwrap_or(false)
+}
+
+/// JSON snapshot of Arch desktop shell availability, active/installed shells,
+/// and any switch currently in progress for the Veil Shell card.
+pub fn arch_shell_state_json() -> String {
+    let fs_root = root();
+    let distro = crate::core::config::active_distro();
+    let available = distro == crate::core::distro::GuestDistro::ArchArm
+        && crate::core::provisioning::RuntimeArtifact::for_active_workspace().is_bootable(&fs_root);
+    let active = if available {
+        active_arch_shell(&fs_root)
+    } else {
+        ArchDesktopShell::Plasma
+    };
+    let installed: Vec<&str> = if available {
+        ArchDesktopShell::ALL
+            .into_iter()
+            .filter(|shell| shell.is_installed(&fs_root))
+            .map(ArchDesktopShell::id)
+            .collect()
+    } else {
+        vec!["plasma"]
+    };
+    let (switching, progress, message, error) = arch_shell_state()
+        .lock()
+        .map(|st| {
+            (
+                st.target.map(ArchDesktopShell::id),
+                st.progress,
+                st.message.clone(),
+                st.error.clone(),
+            )
+        })
+        .unwrap_or((None, 0, String::new(), None));
+    serde_json::json!({
+        "available": available,
+        "active": active.id(),
+        "installed": installed,
+        "switching": switching,
+        "progress": progress,
+        "message": message,
+        "error": error,
+    })
+    .to_string()
+}
+
+/// Push the current Arch desktop shell state (and unified workspace settings)
+/// to the Compose overlay.
+pub fn publish_arch_shell_state() {
+    compose_overlay::publish_arch_shell_state(&arch_shell_state_json());
+    publish_workspace_settings_state();
+}
+
+fn update_arch_shell_progress(progress: u16, message: impl Into<String>) {
+    if let Ok(mut st) = arch_shell_state().lock() {
+        st.progress = st.progress.max(progress.min(100));
+        st.message = message.into();
+    }
+    publish_arch_shell_state();
+}
+
+/// Request an on-the-fly Arch desktop shell switch (installing/building the
+/// target shell first if needed, then restarting the guest session behind the
+/// veil). Returns false when refused (reason published in `error`).
+pub fn request_arch_shell_switch(shell_id: &str) -> bool {
+    let Some(target) = ArchDesktopShell::from_id(shell_id) else {
+        log::warn!("arch-shell: ignoring unknown shell {shell_id:?}");
+        return false;
+    };
+    let fs_root = root();
+    if crate::core::config::active_distro() != crate::core::distro::GuestDistro::ArchArm
+        || !crate::core::provisioning::RuntimeArtifact::for_active_workspace().is_bootable(&fs_root)
+    {
+        return false;
+    }
+    let blocker: Option<&str> = if crate::android::proot::system_updates::update_in_progress() {
+        Some("Wait for the system update to finish first.")
+    } else if crate::android::workspace_switch::in_progress() {
+        Some("Wait for the workspace switch to finish first.")
+    } else if crate::android::proot::setup::anland_repair_running() {
+        Some("Wait for the graphics repair to finish first.")
+    } else if crate::android::proot::desktop_account::rename_busy() {
+        Some("Wait for the username change to finish first.")
+    } else if aur_setup_busy() {
+        Some("Wait for AUR setup to finish first.")
+    } else if coordinator()
+        .lock()
+        .map(|c| c.worker || !c.queue.is_empty())
+        .unwrap_or(true)
+    {
+        Some("Wait for optional app installs to finish first.")
+    } else {
+        None
+    };
+    let already_installed = target.is_installed(&fs_root);
+    {
+        let Ok(mut st) = arch_shell_state().lock() else {
+            return false;
+        };
+        if st.busy {
+            return false;
+        }
+        if let Some(reason) = blocker {
+            st.error = Some(reason.to_owned());
+            drop(st);
+            publish_arch_shell_state();
+            return false;
+        }
+        if active_arch_shell(&fs_root) == target {
+            st.error = None;
+            drop(st);
+            publish_arch_shell_state();
+            return false;
+        }
+        st.busy = true;
+        st.target = Some(target);
+        st.progress = 4;
+        st.message = if already_installed {
+            format!("Configuring {}…", target.display_name())
+        } else {
+            format!("Setting up {}…", target.display_name())
+        };
+        st.error = None;
+    }
+    publish_arch_shell_state();
+    diagnostics::host_event(
+        "arch-shell",
+        &format!(
+            "switch-start target={} installed={already_installed}",
+            target.id()
+        ),
+    );
+    let spawned = thread::Builder::new()
+        .name("arch-shell-switch".into())
+        .spawn(move || run_arch_shell_switch(target));
+    if let Err(error) = spawned {
+        log::error!("arch-shell: could not spawn worker: {error}");
+        if let Ok(mut st) = arch_shell_state().lock() {
+            st.busy = false;
+            st.target = None;
+            st.progress = 0;
+            st.message.clear();
+            st.error = Some("Portal couldn't start the shell switch.".into());
+        }
+        publish_arch_shell_state();
+        return false;
+    }
+    true
+}
+
+fn run_arch_shell_switch(target: ArchDesktopShell) {
+    let outcome = std::panic::catch_unwind(|| -> anyhow::Result<()> {
+        let _apt = crate::android::proot::system_updates::apt_lock();
+        let fs_root = root();
+        crate::android::proot::setup::sync_arch_shell_setup_scripts(&fs_root);
+        let needs_install = target != ArchDesktopShell::Plasma && !target.is_installed(&fs_root);
+        if needs_install {
+            let progress: SetupAppsProgress = Arc::new(|frac, msg| {
+                let pct = (4.0 + frac.clamp(0.0, 1.0) * 84.0).round() as u16;
+                update_arch_shell_progress(pct, msg);
+            });
+            install_arch_extras_for_setup(false, target, progress)?;
+        } else {
+            update_arch_shell_progress(35, format!("Configuring {}…", target.display_name()));
+            let output = PRootRuntime::active().execute(
+                ProcessSpec::new(target.setup_script())
+                    .with_env("HOME", "/root")
+                    .with_env(
+                        "PATH",
+                        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                    ),
+                None,
+                None,
+            );
+            anyhow::ensure!(
+                output.status.success(),
+                "{} exited with {}: {}",
+                target.setup_script(),
+                output.status,
+                log_tail(&output.stderr)
+            );
+        }
+        update_arch_shell_progress(92, format!("Restarting into {}…", target.display_name()));
+        crate::android::workspace_switch::restart_active_workspace_for_shell(target.display_name())
+            .map_err(|reason| anyhow::anyhow!("{reason}"))?;
+        Ok(())
+    })
+    .unwrap_or_else(|_| Err(anyhow::anyhow!("the shell switch worker panicked")));
+
+    match outcome {
+        Ok(()) => {
+            diagnostics::host_event(
+                "arch-shell",
+                &format!("switch-complete target={}", target.id()),
+            );
+            if let Ok(mut st) = arch_shell_state().lock() {
+                st.busy = false;
+                st.target = None;
+                st.progress = 100;
+                st.message.clear();
+                st.error = None;
+            }
+        }
+        Err(error) => {
+            let detail = format!("{error:#}");
+            log::error!("arch-shell: switch to {} failed: {detail}", target.id());
+            diagnostics::host_event(
+                "arch-shell-failed",
+                &format!("target={} {detail}", target.id()),
+            );
+            if let Ok(mut st) = arch_shell_state().lock() {
+                st.busy = false;
+                st.target = None;
+                st.progress = 0;
+                st.message.clear();
+                st.error = Some(detail);
+            }
+        }
+    }
+    publish_arch_shell_state();
+}
+
+/// JNI: current Arch desktop shell state as JSON for the Veil Shell card.
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeArchShellState(
+    env: jni::JNIEnv,
+    _class: jni::objects::JObject,
+) -> jni::sys::jstring {
+    match env.new_string(arch_shell_state_json()) {
+        Ok(value) => value.into_raw(),
+        Err(error) => {
+            log::error!("Could not allocate Arch shell state: {error}");
+            let _ = env.exception_clear();
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// JNI: switch (and install/build if needed) the active Arch workspace's
+/// desktop shell on the fly, restarting the guest session behind the veil.
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSwitchArchShell(
+    mut env: jni::JNIEnv,
+    _class: jni::objects::JObject,
+    shell_id: jni::objects::JString,
+) -> jni::sys::jboolean {
+    let Ok(id) = env.get_string(&shell_id) else {
+        let _ = env.exception_clear();
+        return 0;
+    };
+    let id = id.to_string_lossy().into_owned();
+    u8::from(request_arch_shell_switch(&id))
+}
+
+#[derive(Default)]
+struct ArchAurSetupState {
+    busy: bool,
+    progress: u16,
+    message: String,
+    error: Option<String>,
+}
+
+static ARCH_AUR_STATE: OnceLock<Mutex<ArchAurSetupState>> = OnceLock::new();
+
+fn arch_aur_state() -> &'static Mutex<ArchAurSetupState> {
+    ARCH_AUR_STATE.get_or_init(|| Mutex::new(ArchAurSetupState::default()))
+}
+
+/// Whether on-demand Arch AUR setup (`base-devel`, `git`, `yay`) is running.
+pub fn aur_setup_busy() -> bool {
+    arch_aur_state().lock().map(|st| st.busy).unwrap_or(false)
+}
+
+/// Whether AUR tooling (`base-devel`, `fakeroot`, `git`, `yay`) is already
+/// installed on the Arch workspace rooted at `fs_root`.
+pub fn is_arch_aur_installed(fs_root: &Path) -> bool {
+    if !fs_root.join("usr/bin/yay").is_file() {
+        return false;
+    }
+    // Reading every package's `desc` is ~1000 files: the answer is cached
+    // per local database, which pacman's add/remove of a package entry
+    // always touches (directory mtime).
+    static CACHE: Mutex<Option<(std::path::PathBuf, std::time::SystemTime, bool)>> =
+        Mutex::new(None);
+    let local = fs_root.join("var/lib/pacman/local");
+    let stamp = fs::metadata(&local).and_then(|meta| meta.modified()).ok();
+    if let (Some(stamp), Ok(cache)) = (stamp, CACHE.lock()) {
+        if let Some((path, cached, answer)) = cache.as_ref() {
+            if *path == local && *cached == stamp {
+                return *answer;
+            }
+        }
+    }
+    let installed = installed_pacman_packages(&local);
+    let answer = ["base-devel", "fakeroot", "git", "yay"]
+        .iter()
+        .all(|pkg| installed.contains(*pkg));
+    if let (Some(stamp), Ok(mut cache)) = (stamp, CACHE.lock()) {
+        *cache = Some((local, stamp, answer));
+    }
+    answer
+}
+
+fn update_arch_aur_progress(progress: u16, message: impl Into<String>) {
+    if let Ok(mut st) = arch_aur_state().lock() {
+        st.progress = st.progress.max(progress.min(100));
+        st.message = message.into();
+    }
+    publish_workspace_settings_state();
+}
+
+/// Start on-demand Arch AUR setup (`base-devel`, `git`, `yay`) in the
+/// background while the desktop keeps running.
+pub fn request_arch_aur_setup() -> bool {
+    let fs_root = root();
+    if crate::core::config::active_distro() != crate::core::distro::GuestDistro::ArchArm
+        || !crate::core::provisioning::RuntimeArtifact::for_active_workspace().is_bootable(&fs_root)
+    {
+        return false;
+    }
+    if is_arch_aur_installed(&fs_root) {
+        if let Ok(mut st) = arch_aur_state().lock() {
+            st.error = None;
+        }
+        publish_workspace_settings_state();
+        return false;
+    }
+    let blocker: Option<&str> = if crate::android::proot::system_updates::update_in_progress() {
+        Some("Wait for the system update to finish first.")
+    } else if crate::android::workspace_switch::in_progress() {
+        Some("Wait for the workspace switch to finish first.")
+    } else if crate::android::proot::setup::anland_repair_running() {
+        Some("Wait for the graphics repair to finish first.")
+    } else if crate::android::proot::desktop_account::rename_busy() {
+        Some("Wait for the username change to finish first.")
+    } else if shell_switch_busy() {
+        Some("Wait for the desktop shell switch to finish first.")
+    } else if coordinator()
+        .lock()
+        .map(|c| c.worker || !c.queue.is_empty())
+        .unwrap_or(true)
+    {
+        Some("Wait for optional app installs to finish first.")
+    } else {
+        None
+    };
+    {
+        let Ok(mut st) = arch_aur_state().lock() else {
+            return false;
+        };
+        if st.busy {
+            return false;
+        }
+        if let Some(reason) = blocker {
+            st.error = Some(reason.to_owned());
+            drop(st);
+            publish_workspace_settings_state();
+            return false;
+        }
+        st.busy = true;
+        st.progress = 3;
+        st.message = "Setting up AUR…".to_owned();
+        st.error = None;
+    }
+    publish_workspace_settings_state();
+    diagnostics::host_event("arch-aur", "setup-start");
+    let spawned = thread::Builder::new()
+        .name("arch-aur-setup".into())
+        .spawn(run_arch_aur_setup);
+    if let Err(error) = spawned {
+        log::error!("arch-aur: could not spawn worker: {error}");
+        if let Ok(mut st) = arch_aur_state().lock() {
+            st.busy = false;
+            st.progress = 0;
+            st.message.clear();
+            st.error = Some("Portal couldn't start AUR setup.".into());
+        }
+        publish_workspace_settings_state();
+        return false;
+    }
+    true
+}
+
+fn run_arch_aur_setup() {
+    let outcome = std::panic::catch_unwind(|| -> anyhow::Result<()> {
+        let _apt = crate::android::proot::system_updates::apt_lock();
+        let progress: SetupAppsProgress = Arc::new(|frac, msg| {
+            let pct = (3.0 + frac.clamp(0.0, 1.0) * 96.0).round() as u16;
+            update_arch_aur_progress(pct, msg);
+        });
+        install_arch_extras_for_setup(true, ArchDesktopShell::Plasma, progress)?;
+        Ok(())
+    })
+    .unwrap_or_else(|_| Err(anyhow::anyhow!("the AUR setup worker panicked")));
+
+    match outcome {
+        Ok(()) => {
+            diagnostics::host_event("arch-aur", "setup-complete");
+            if let Ok(mut st) = arch_aur_state().lock() {
+                st.busy = false;
+                st.progress = 100;
+                st.message.clear();
+                st.error = None;
+            }
+        }
+        Err(error) => {
+            let detail = format!("{error:#}");
+            log::error!("arch-aur: setup failed: {detail}");
+            diagnostics::host_event("arch-aur-failed", &detail);
+            if let Ok(mut st) = arch_aur_state().lock() {
+                st.busy = false;
+                st.progress = 0;
+                st.message.clear();
+                st.error = Some(detail);
+            }
+        }
+    }
+    publish_workspace_settings_state();
+}
+
+/// Unified Workspace Settings JSON snapshot for the Veil card: Linux user
+/// account, Arch AUR availability/status/progress, and Arch desktop shell state.
+pub fn workspace_settings_state_json() -> String {
+    let fs_root = root();
+    let distro = crate::core::config::active_distro();
+    let bootable =
+        crate::core::provisioning::RuntimeArtifact::for_active_workspace().is_bootable(&fs_root);
+    let is_arch = distro == crate::core::distro::GuestDistro::ArchArm && bootable;
+    let aur_installed = if is_arch {
+        is_arch_aur_installed(&fs_root)
+    } else {
+        false
+    };
+    let (aur_busy, aur_progress, aur_message, aur_error) = arch_aur_state()
+        .lock()
+        .map(|st| (st.busy, st.progress, st.message.clone(), st.error.clone()))
+        .unwrap_or((false, 0, String::new(), None));
+    let user = crate::android::proot::desktop_account::ui_snapshot();
+    serde_json::json!({
+        "username": user.account.login,
+        "displayName": user.account.display_name,
+        "userHome": user.account.home,
+        "userRenaming": user.busy,
+        "userRenameTarget": user.target,
+        "userRenameProgress": user.progress,
+        "userRenameMessage": user.message,
+        "userRenameError": user.error,
+        "aurAvailable": is_arch,
+        "aurInstalled": aur_installed,
+        "aurBusy": aur_busy,
+        "aurProgress": aur_progress,
+        "aurMessage": aur_message,
+        "aurError": aur_error,
+    })
+    .to_string()
+}
+
+/// Push the unified Workspace Settings snapshot to the Compose overlay.
+pub fn publish_workspace_settings_state() {
+    compose_overlay::publish_workspace_settings_state(&workspace_settings_state_json());
+}
+
+/// JNI: current Workspace Settings state (user account + AUR) as JSON.
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeWorkspaceSettingsState(
+    env: jni::JNIEnv,
+    _class: jni::objects::JObject,
+) -> jni::sys::jstring {
+    match env.new_string(workspace_settings_state_json()) {
+        Ok(value) => value.into_raw(),
+        Err(error) => {
+            log::error!("Could not allocate workspace settings state: {error}");
+            let _ = env.exception_clear();
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// JNI: rename the active workspace's Linux user (login, display name, home)
+/// and restart the desktop session cleanly behind the veil.
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeRenameDesktopUser(
+    mut env: jni::JNIEnv,
+    _class: jni::objects::JObject,
+    username: jni::objects::JString,
+) -> jni::sys::jboolean {
+    let Ok(name) = env.get_string(&username) else {
+        let _ = env.exception_clear();
+        return 0;
+    };
+    let name = name.to_string_lossy().into_owned();
+    u8::from(crate::android::proot::desktop_account::request_rename_user(
+        &name,
+    ))
+}
+
+/// JNI: install Arch AUR tooling (`base-devel`, `git`, `yay`) on the active
+/// Arch workspace while the desktop keeps running.
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetupArchAur(
+    _env: jni::JNIEnv,
+    _class: jni::objects::JObject,
+) -> jni::sys::jboolean {
+    u8::from(request_arch_aur_setup())
+}
+
+fn parse_ninja_step_progress(line: &str) -> Option<(u32, u32)> {
+    // Matches "[12/140] Building CXX object ..."
+    let rest = line.strip_prefix('[')?;
+    let close = rest.find(']')?;
+    let slash = rest[..close].find('/')?;
+    let done: u32 = rest[..slash].trim().parse().ok()?;
+    let total: u32 = rest[slash + 1..close].trim().parse().ok()?;
+    (total > 0).then_some((done.min(total), total))
+}
+
 /// Install optional Arch first-run extras (`base-devel`/`git`/`yay` for AUR
-/// and/or `caelestia-kde` + `quickshell` for Caelestia Shell) in one pacman
-/// transaction, then configure Caelestia if selected.
+/// and/or an alternate desktop shell: Caelestia, Noctalia, or NextKde) in one
+/// pacman transaction, then configure/build the selected shell.
 pub fn install_arch_extras_for_setup(
     install_aur: bool,
-    install_caelestia: bool,
+    shell: ArchDesktopShell,
     report: SetupAppsProgress,
 ) -> anyhow::Result<()> {
-    if !install_aur && !install_caelestia {
+    if !install_aur && shell == ArchDesktopShell::Plasma {
         return Ok(());
     }
-    let label = match (install_aur, install_caelestia) {
-        (true, true) => "Setting up AUR and Caelestia Shell",
-        (true, false) => "Setting up AUR",
-        (false, true) => "Setting up Caelestia Shell",
-        (false, false) => unreachable!(),
+    let label = match (install_aur, shell) {
+        (true, ArchDesktopShell::Caelestia) => "Setting up AUR and Caelestia Shell",
+        (true, ArchDesktopShell::Noctalia) => "Setting up AUR and Noctalia Shell",
+        (true, ArchDesktopShell::NextKde) => "Setting up AUR and NextKde Shell",
+        (true, ArchDesktopShell::Plasma) => "Setting up AUR",
+        (false, ArchDesktopShell::Caelestia) => "Setting up Caelestia Shell",
+        (false, ArchDesktopShell::Noctalia) => "Setting up Noctalia Shell",
+        (false, ArchDesktopShell::NextKde) => "Setting up NextKde Shell",
+        (false, ArchDesktopShell::Plasma) => unreachable!(),
     };
     report(0.02, format!("{label} (selecting fastest mirror)"));
     rank_arch_mirrors_if_default(&root());
 
     let mut packages: Vec<&str> = Vec::new();
+    let mut push_pkg = |pkg: &'static str| {
+        if !packages.contains(&pkg) {
+            packages.push(pkg);
+        }
+    };
     if install_aur {
-        packages.extend(["base-devel", "git", "yay"]);
+        for pkg in ["base-devel", "git", "yay"] {
+            push_pkg(pkg);
+        }
     }
-    if install_caelestia {
-        packages.extend(["caelestia-kde", "quickshell"]);
+    match shell {
+        ArchDesktopShell::Caelestia => {
+            for pkg in ["caelestia-kde", "quickshell"] {
+                push_pkg(pkg);
+            }
+        }
+        ArchDesktopShell::Noctalia => push_pkg("noctalia"),
+        ArchDesktopShell::NextKde => {
+            for pkg in [
+                "quickshell",
+                "cmake",
+                "ninja",
+                "gcc",
+                "go",
+                "pkgconf",
+                "gettext",
+                "extra-cmake-modules",
+                "patchelf",
+                "vulkan-headers",
+                "fcitx5",
+                "git",
+                "cliphist",
+                "wl-clipboard",
+            ] {
+                push_pkg(pkg);
+            }
+        }
+        ArchDesktopShell::Plasma => {}
     }
+    // Reserve the second half of the progress bar for NextKde's source build so
+    // the bar advances steadily instead of jumping to 88% during pacman.
+    let (dl_start, dl_span, inst_start, inst_span) = if shell == ArchDesktopShell::NextKde {
+        (0.10_f32, 0.20_f32, 0.32_f32, 0.12_f32)
+    } else {
+        (0.12_f32, 0.48_f32, 0.62_f32, 0.26_f32)
+    };
     let cmd = format!("pacman -Syu --noconfirm --needed {}", packages.join(" "));
     report(0.06, format!("{label} (refreshing package lists)"));
 
@@ -1379,7 +2042,7 @@ pub fn install_arch_extras_for_setup(
                     let total_mb = (total_bytes / 1_000_000).max(1);
                     let clamped_mb = done_mb.min(total_mb);
                     let ratio = (downloaded as f64 / total_bytes.max(1) as f64).clamp(0.0, 1.0);
-                    let next_frac = 0.12 + 0.48 * ratio as f32;
+                    let next_frac = dl_start + dl_span * ratio as f32;
                     if clamped_mb != last_mb || next_frac > st.fraction + 0.01 {
                         last_mb = clamped_mb;
                         st.fraction = st.fraction.max(next_frac);
@@ -1392,7 +2055,7 @@ pub fn install_arch_extras_for_setup(
                     }
                 } else if done_mb > 0 && done_mb != last_mb {
                     last_mb = done_mb;
-                    let frac = st.fraction.max(0.20);
+                    let frac = st.fraction.max(dl_start + dl_span * 0.20);
                     st.fraction = frac;
                     drop(st);
                     report(frac, format!("{label_owned}: downloading ({done_mb} MB)"));
@@ -1423,7 +2086,7 @@ pub fn install_arch_extras_for_setup(
             st.installed_packages = done;
             let frac = st
                 .fraction
-                .max(0.62 + 0.26 * (done as f32 / total.max(1) as f32));
+                .max(inst_start + inst_span * (done as f32 / total.max(1) as f32));
             st.fraction = frac;
             drop(st);
             cb_report(frac, format!("{label_owned}: installing {done} of {total}"));
@@ -1435,7 +2098,7 @@ pub fn install_arch_extras_for_setup(
         {
             if st.phase == ExtrasPhase::Syncing {
                 st.phase = ExtrasPhase::Downloading;
-                st.fraction = st.fraction.max(0.12);
+                st.fraction = st.fraction.max(dl_start);
                 let frac = st.fraction;
                 let total_mb = st.total_download_bytes.map(|b| (b / 1_000_000).max(1));
                 drop(st);
@@ -1460,9 +2123,9 @@ pub fn install_arch_extras_for_setup(
             let done = st.installed_packages;
             let frac = if total > 0 {
                 st.fraction
-                    .max(0.62 + 0.26 * (done.min(total) as f32 / total as f32))
+                    .max(inst_start + inst_span * (done.min(total) as f32 / total as f32))
             } else {
-                st.fraction.max(0.65)
+                st.fraction.max(inst_start + inst_span * 0.15)
             };
             st.fraction = frac;
             if entering || (total > 0 && done <= total) {
@@ -1488,36 +2151,130 @@ pub fn install_arch_extras_for_setup(
             );
         }
     }
-    if install_caelestia {
-        for required in ["caelestia-kde", "quickshell"] {
+    match shell {
+        ArchDesktopShell::Caelestia => {
+            for required in ["caelestia-kde", "quickshell"] {
+                anyhow::ensure!(
+                    installed.contains(required),
+                    "Caelestia package {required} is not installed after pacman completed"
+                );
+            }
+            report(0.92, "Configuring Caelestia Shell".to_owned());
+            let output = PRootRuntime::active().execute(
+                ProcessSpec::new("/usr/local/lib/portal/portal-setup-caelestia")
+                    .with_env("HOME", "/root")
+                    .with_env(
+                        "PATH",
+                        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                    ),
+                None,
+                None,
+            );
             anyhow::ensure!(
-                installed.contains(required),
-                "Caelestia package {required} is not installed after pacman completed"
+                output.status.success(),
+                "portal-setup-caelestia exited with {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
             );
         }
-        report(0.92, "Configuring Caelestia Shell".to_owned());
-        let output = PRootRuntime::active().execute(
-            ProcessSpec::new("/usr/local/lib/portal/portal-setup-caelestia")
-                .with_env("HOME", "/root")
-                .with_env(
-                    "PATH",
-                    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-                ),
-            None,
-            None,
-        );
-        anyhow::ensure!(
-            output.status.success(),
-            "portal-setup-caelestia exited with {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        );
+        ArchDesktopShell::Noctalia => {
+            anyhow::ensure!(
+                installed.contains("noctalia"),
+                "Noctalia package noctalia is not installed after pacman completed"
+            );
+            report(0.92, "Configuring Noctalia Shell".to_owned());
+            let output = PRootRuntime::active().execute(
+                ProcessSpec::new("/usr/local/lib/portal/portal-setup-noctalia")
+                    .with_env("HOME", "/root")
+                    .with_env(
+                        "PATH",
+                        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                    ),
+                None,
+                None,
+            );
+            anyhow::ensure!(
+                output.status.success(),
+                "portal-setup-noctalia exited with {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        ArchDesktopShell::NextKde => {
+            for required in [
+                "quickshell",
+                "cmake",
+                "ninja",
+                "go",
+                "pkgconf",
+                "extra-cmake-modules",
+            ] {
+                anyhow::ensure!(
+                    installed.contains(required),
+                    "NextKde build dependency {required} is not installed after pacman completed"
+                );
+            }
+            report(0.45, "Building NextKde Shell".to_owned());
+            let build_report = report.clone();
+            let build_frac = Arc::new(Mutex::new(0.45_f32));
+            let build_frac_cb = Arc::clone(&build_frac);
+            let output = PRootRuntime::active().execute(
+                ProcessSpec::new("/usr/local/lib/portal/portal-setup-nextkde")
+                    .with_env("HOME", "/root")
+                    .with_env(
+                        "PATH",
+                        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                    ),
+                Some(Arc::new(move |line: String| {
+                    let trimmed = line.trim();
+                    if trimmed == "PORTAL_NEXTKDE_STAGE=cloning" {
+                        if let Ok(mut f) = build_frac_cb.lock() {
+                            *f = f.max(0.46);
+                            build_report(*f, "Downloading NextKde Shell".to_owned());
+                        }
+                    } else if trimmed == "PORTAL_NEXTKDE_STAGE=building" {
+                        if let Ok(mut f) = build_frac_cb.lock() {
+                            *f = f.max(0.50);
+                            build_report(*f, "Building NextKde Shell".to_owned());
+                        }
+                    } else if trimmed == "PORTAL_NEXTKDE_STAGE=configuring" {
+                        if let Ok(mut f) = build_frac_cb.lock() {
+                            *f = f.max(0.95);
+                            build_report(*f, "Configuring NextKde Shell".to_owned());
+                        }
+                    } else if let Some((done, total)) = parse_ninja_step_progress(trimmed) {
+                        if let Ok(mut f) = build_frac_cb.lock() {
+                            let next = 0.50 + 0.43 * (done as f32 / total.max(1) as f32);
+                            if next > *f + 0.01 {
+                                *f = next;
+                                build_report(
+                                    *f,
+                                    format!("Building NextKde Shell: {done} of {total}"),
+                                );
+                            }
+                        }
+                    }
+                })),
+                None,
+            );
+            anyhow::ensure!(
+                output.status.success(),
+                "portal-setup-nextkde exited with {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        ArchDesktopShell::Plasma => {}
     }
-    let ready = match (install_aur, install_caelestia) {
-        (true, true) => "AUR and Caelestia Shell ready",
-        (true, false) => "AUR ready",
-        (false, true) => "Caelestia Shell ready",
-        (false, false) => unreachable!(),
+    let ready = match (install_aur, shell) {
+        (true, ArchDesktopShell::Caelestia) => "AUR and Caelestia Shell ready",
+        (true, ArchDesktopShell::Noctalia) => "AUR and Noctalia Shell ready",
+        (true, ArchDesktopShell::NextKde) => "AUR and NextKde Shell ready",
+        (true, ArchDesktopShell::Plasma) => "AUR ready",
+        (false, ArchDesktopShell::Caelestia) => "Caelestia Shell ready",
+        (false, ArchDesktopShell::Noctalia) => "Noctalia Shell ready",
+        (false, ArchDesktopShell::NextKde) => "NextKde Shell ready",
+        (false, ArchDesktopShell::Plasma) => unreachable!(),
     };
     report(1.0, ready.to_owned());
     Ok(())

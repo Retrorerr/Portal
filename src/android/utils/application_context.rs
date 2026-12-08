@@ -2,7 +2,7 @@ use crate::core::guest_procfs::NetworkRoute;
 use crate::core::runtime::LinuxRuntime;
 use crate::{
     android::utils::ndk::run_in_jvm,
-    core::config::{parse_config, LocalConfig, CONFIG_FILE, DESKTOP_USER},
+    core::config::{parse_config, LocalConfig, CONFIG_FILE},
 };
 use jni::{
     objects::{JObject, JString},
@@ -60,12 +60,14 @@ impl ApplicationContext {
             format!("{}{}", crate::core::config::rootfs().display(), CONFIG_FILE)
         };
         let mut local_config = parse_config(full_config_path);
-        if local_config.user.username != DESKTOP_USER {
-            log::warn!(
-                "Ignoring legacy graphical username {}; Portal Plasma uses the persistent desktop account",
+        let configured_user = crate::core::desktop_account::active_desktop_user(rootfs);
+        if local_config.user.username != configured_user {
+            log::info!(
+                "Setting active desktop username to {} (was {})",
+                configured_user,
                 local_config.user.username
             );
-            local_config.user.username = DESKTOP_USER.to_owned();
+            local_config.user.username = configured_user;
         }
         let permission_all_files_access = Self::is_all_files_access_granted(android_app);
 
@@ -245,7 +247,12 @@ impl ApplicationContext {
         run_in_jvm(
             |env, _| {
                 let locale = env
-                    .call_static_method("java/util/Locale", "getDefault", "()Ljava/util/Locale;", &[])
+                    .call_static_method(
+                        "java/util/Locale",
+                        "getDefault",
+                        "()Ljava/util/Locale;",
+                        &[],
+                    )
                     .ok()?
                     .l()
                     .ok()?;
@@ -354,4 +361,16 @@ pub fn get_application_context() -> ApplicationContext {
         .expect("Failed to read application context")
         .clone()
         .expect("ApplicationContext is not initialized. Please make sure `ApplicationContext::build(&android_app);` is called in `android_main`.");
+}
+
+/// Sync the cached active username from the active workspace's rootfs marker
+/// after a workspace switch or user rename.
+pub fn refresh_active_username() {
+    let username =
+        crate::core::desktop_account::active_desktop_user(&crate::core::config::rootfs());
+    if let Ok(mut guard) = APPLICATION_CONTEXT.write() {
+        if let Some(ctx) = guard.as_mut() {
+            ctx.local_config.user.username = username;
+        }
+    }
 }

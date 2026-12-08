@@ -371,8 +371,8 @@ pub fn launch() {
         }
         .run_with_cancel(thread_cancel.clone());
 
-        let username = crate::core::config::DESKTOP_USER.to_owned();
         let runtime = crate::android::runtime::proot::PRootRuntime::active();
+        let username = crate::core::desktop_account::active_desktop_user(runtime.rootfs_path());
         crate::android::proot::setup::sync_guest_network_config(runtime.rootfs_path());
         crate::android::battery::sync(runtime.rootfs_path());
 

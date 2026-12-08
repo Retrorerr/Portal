@@ -96,8 +96,8 @@ class Session:
         ps = subprocess.check_output(['adb', '-s', serial, 'shell', 'ps -A -o PID,PPID,NAME'], text=True)
         table = {row[0]: row for line in ps.splitlines()[1:] if len(row := line.split()) == 3}
         pid = None
-        # Stable may also have plasmashell/quickshell. Accept only descendants of Debug.
-        shell_names = ('plasmashell', 'quickshell')
+        # Stable may also have plasmashell/quickshell/qs/noctalia. Accept only descendants of Debug.
+        shell_names = ('plasmashell', 'quickshell', 'qs', 'noctalia', 'plasma_session')
         for shell_name in shell_names:
             for candidate, row in table.items():
                 if row[2] != shell_name:

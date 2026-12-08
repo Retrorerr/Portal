@@ -14,7 +14,7 @@ use crate::{
         },
     },
     core::{
-        config::{rootfs, APP_FILES_ROOT, DESKTOP_USER},
+        config::{rootfs, APP_FILES_ROOT},
         guest_browser as browser, guest_sudo,
         install_plan::{
             validate_initial_setup_proof_for_shell, AppearanceChoice, AppliedAppearance,
@@ -182,7 +182,10 @@ const PLASMA_LAUNCHER: &str = include_str!("../../../assets/localdesktop-startpl
 const PORTAL_PING: &str = include_str!("../../../assets/portal-ping.sh");
 const PORTAL_SYSTEMD_RUN: &str = include_str!("../../../assets/portal-systemd-run.sh");
 const PORTAL_SYSTEMD_CAT: &str = include_str!("../../../assets/portal-systemd-cat.sh");
+const PORTAL_SETUP_PLASMA: &str = include_str!("../../../assets/portal-setup-plasma.sh");
 const PORTAL_SETUP_CAELESTIA: &str = include_str!("../../../assets/portal-setup-caelestia.sh");
+const PORTAL_SETUP_NOCTALIA: &str = include_str!("../../../assets/portal-setup-noctalia.sh");
+const PORTAL_SETUP_NEXTKDE: &str = include_str!("../../../assets/portal-setup-nextkde.sh");
 const PLASMASHELL_SUPERVISOR: &str =
     include_str!("../../../assets/localdesktop-plasmashell-supervisor.sh");
 const RECOVERY_LAUNCHER: &str = include_str!("../../../assets/localdesktop-recovery.sh");
@@ -1033,9 +1036,22 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
         let workspace = crate::core::config::workspace_dir();
         let aur_marker = workspace.join(crate::core::workspaces::ARCH_AUR_SETUP_FILE);
         let caelestia_marker = workspace.join(crate::core::workspaces::ARCH_CAELESTIA_SETUP_FILE);
+        let noctalia_marker = workspace.join(crate::core::workspaces::ARCH_NOCTALIA_SETUP_FILE);
+        let nextkde_marker = workspace.join(crate::core::workspaces::ARCH_NEXTKDE_SETUP_FILE);
         let want_aur = aur_marker.is_file();
         let want_caelestia = caelestia_marker.is_file();
-        if want_aur || want_caelestia {
+        let want_noctalia = noctalia_marker.is_file();
+        let want_nextkde = nextkde_marker.is_file();
+        let shell = if want_nextkde {
+            super::optional_apps::ArchDesktopShell::NextKde
+        } else if want_noctalia {
+            super::optional_apps::ArchDesktopShell::Noctalia
+        } else if want_caelestia {
+            super::optional_apps::ArchDesktopShell::Caelestia
+        } else {
+            super::optional_apps::ArchDesktopShell::Plasma
+        };
+        if want_aur || shell != super::optional_apps::ArchDesktopShell::Plasma {
             let (from, to) = stage_span("optional-apps", options);
             let report = options.progress.clone();
             let reached = Arc::new(std::sync::atomic::AtomicU16::new(from));
@@ -1054,7 +1070,7 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
             return Some(thread::spawn(move || -> anyhow::Result<()> {
                 let mut result = super::optional_apps::install_arch_extras_for_setup(
                     want_aur,
-                    want_caelestia,
+                    shell,
                     extras_report.clone(),
                 );
                 if let Err(error) = &result {
@@ -1062,13 +1078,13 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
                     thread::sleep(Duration::from_secs(3));
                     result = super::optional_apps::install_arch_extras_for_setup(
                         want_aur,
-                        want_caelestia,
+                        shell,
                         extras_report,
                     );
                 }
                 if let Err(error) = result {
                     log::warn!(
-                        "Arch extras setup did not finish (aur={want_aur}, caelestia={want_caelestia}); leaving stock Plasma intact: {error:#}"
+                        "Arch extras setup did not finish (aur={want_aur}, shell={shell:?}); leaving stock Plasma intact: {error:#}"
                     );
                 }
                 if want_aur {
@@ -1076,6 +1092,12 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
                 }
                 if want_caelestia {
                     let _ = fs::remove_file(&caelestia_marker);
+                }
+                if want_noctalia {
+                    let _ = fs::remove_file(&noctalia_marker);
+                }
+                if want_nextkde {
+                    let _ = fs::remove_file(&nextkde_marker);
                 }
                 Ok(())
             }));
@@ -1589,10 +1611,7 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
         &fs_root.join("usr/local/lib/portal/portal-flatpak-bwrap"),
         PORTAL_FLATPAK_BWRAP,
     );
-    write_executable(
-        &fs_root.join("usr/local/lib/portal/portal-setup-caelestia"),
-        PORTAL_SETUP_CAELESTIA,
-    );
+    sync_arch_shell_setup_scripts(fs_root);
     sync_arch_deb_installer(fs_root);
     sync_system_services(fs_root);
     let kwin_script = fs_root.join("usr/share/kwin/scripts/portal-borderless-fullscreen");
@@ -1927,7 +1946,10 @@ fn sync_chromium_entries(fs_root: &Path) {
         &fs_root.join("usr/local/bin/localdesktop-no-sandbox-entries"),
         CHROMIUM_ENTRIES_HELPER,
     );
-    let Ok(entries) = fs::read_dir(fs_root.join("home/desktop/.local/share/applications")) else {
+    let active_user = crate::core::desktop_account::active_desktop_user(fs_root);
+    let Ok(entries) =
+        fs::read_dir(chroot_home_dir(fs_root, &active_user).join(".local/share/applications"))
+    else {
         return;
     };
     for entry in entries.flatten() {
@@ -2021,7 +2043,9 @@ fn sync_chromium_entries(fs_root: &Path) {
 /// the vendor entry they came from. Kept outside the applications directory,
 /// so a menu never lists them and an edited copy can never match by accident.
 fn record_chromium_entry(fs_root: &Path, name: &std::ffi::OsStr, entry: &str, source: &str) {
-    let directory = fs_root.join("home/desktop/.local/share/portal/chromium-entries");
+    let active_user = crate::core::desktop_account::active_desktop_user(fs_root);
+    let directory =
+        chroot_home_dir(fs_root, &active_user).join(".local/share/portal/chromium-entries");
     let mut source_name = name.to_owned();
     source_name.push(".source");
     let result = fs::create_dir_all(&directory).and_then(|()| {
@@ -2046,7 +2070,8 @@ fn record_chromium_entry(fs_root: &Path, name: &std::ffi::OsStr, entry: &str, so
 /// it has work, and only as `--refresh`, so a removed entry stays removed and
 /// an edited one stays the user's.
 fn refresh_chromium_entries(fs_root: &Path) {
-    let data = fs_root.join("home/desktop/.local/share");
+    let active_user = crate::core::desktop_account::active_desktop_user(fs_root);
+    let data = chroot_home_dir(fs_root, &active_user).join(".local/share");
     let records = data.join("portal/chromium-entries");
     let Ok(listing) = fs::read_dir(&records) else {
         return;
@@ -2072,7 +2097,7 @@ fn refresh_chromium_entries(fs_root: &Path) {
     }
     let output = PRootRuntime::new(fs_root).execute(
         ProcessSpec::new("/usr/local/bin/localdesktop-no-sandbox-entries --refresh")
-            .with_user(DESKTOP_USER),
+            .with_user(&active_user),
         None,
         None,
     );
@@ -2359,6 +2384,28 @@ User=root\n"
 fn setup_system_services(_: &SetupOptions) -> StageOutput {
     sync_system_services(&rootfs());
     None
+}
+
+/// Stage Portal's Arch desktop shell setup scripts into the guest rootfs so
+/// both first-run setup and live veil shell switches always run the latest
+/// version.
+pub(crate) fn sync_arch_shell_setup_scripts(fs_root: &Path) {
+    write_executable(
+        &fs_root.join("usr/local/lib/portal/portal-setup-plasma"),
+        PORTAL_SETUP_PLASMA,
+    );
+    write_executable(
+        &fs_root.join("usr/local/lib/portal/portal-setup-caelestia"),
+        PORTAL_SETUP_CAELESTIA,
+    );
+    write_executable(
+        &fs_root.join("usr/local/lib/portal/portal-setup-noctalia"),
+        PORTAL_SETUP_NOCTALIA,
+    );
+    write_executable(
+        &fs_root.join("usr/local/lib/portal/portal-setup-nextkde"),
+        PORTAL_SETUP_NEXTKDE,
+    );
 }
 
 /// Stage Portal's allowlisted `.deb`->pacman packager for Arch workspaces
@@ -3490,11 +3537,14 @@ pub fn prepare_desktop_login(migrate_legacy: bool) -> anyhow::Result<()> {
         distro.short_name(),
         String::from_utf8_lossy(&output.stderr)
     );
+    let active_user = crate::core::desktop_account::active_desktop_user(&rootfs());
+    let expected_home = crate::core::desktop_account::desktop_home_guest(&active_user);
     let validation = PRootRuntime::active().execute(
         ProcessSpec::new(
-            "test \"$(id -u)\" = 1000 && test \"$(id -g)\" = 1000 && test \"$HOME\" = /home/desktop && test \"$(stat -c '%u:%g:%a' /run/user/1000)\" = 1000:1000:700 && test \"$(stat -c '%u:%g:%a' /var/lib/localdesktop/session)\" = 1000:1000:700"
+            "test \"$(id -u)\" = 1000 && test \"$(id -g)\" = 1000 && test \"$HOME\" = \"$PORTAL_EXPECTED_HOME\" && test \"$(stat -c '%u:%g:%a' /run/user/1000)\" = 1000:1000:700 && test \"$(stat -c '%u:%g:%a' /var/lib/localdesktop/session)\" = 1000:1000:700"
         )
-        .with_user(DESKTOP_USER),
+        .with_user(&active_user)
+        .with_env("PORTAL_EXPECTED_HOME", &expected_home),
         None,
         None,
     );
@@ -4589,7 +4639,8 @@ fn migrate_konsole_profile(home_dir: &Path, guest_home: &str) {
 /// Start the desktop in Android's language. First install only, and only when the user has no
 /// Region & Language settings yet: after that, Plasma's settings own it.
 fn seed_plasma_locale(fs_root: &Path) {
-    let localerc = chroot_home_dir(fs_root, DESKTOP_USER).join(".config/plasma-localerc");
+    let active_user = crate::core::desktop_account::active_desktop_user(fs_root);
+    let localerc = chroot_home_dir(fs_root, &active_user).join(".config/plasma-localerc");
     if localerc.exists() {
         return;
     }
@@ -5657,14 +5708,23 @@ fn read_appearance_proof(path: &Path) -> anyhow::Result<Option<String>> {
     Ok(Some(contents))
 }
 
-fn is_caelestia_desktop_shell(root: &Path) -> bool {
+fn is_alternate_desktop_shell(root: &Path) -> bool {
     let choice = fs::read_to_string(root.join("var/lib/localdesktop/desktop-shell"))
         .map(|s| s.trim().to_owned())
         .unwrap_or_default();
-    choice == "caelestia"
-        && root
+    match choice.as_str() {
+        "caelestia" => root
             .join("etc/xdg/quickshell/caelestia/shell.qml")
-            .is_file()
+            .is_file(),
+        "noctalia" => root.join("usr/bin/noctalia").is_file(),
+        "nextkde" => chroot_home_dir(
+            root,
+            &crate::core::desktop_account::active_desktop_user(root),
+        )
+        .join(".local/libexec/kos-platform")
+        .is_file(),
+        _ => false,
+    }
 }
 
 fn verify_initial_preferences_proof(
@@ -5684,7 +5744,7 @@ fn verify_initial_preferences_proof(
         appearance,
         attempt_id,
         crate::core::config::active_distro(),
-        !is_caelestia_desktop_shell(root),
+        !is_alternate_desktop_shell(root),
     )?;
     Ok(true)
 }

@@ -905,6 +905,7 @@ impl PolarBearApp {
         let name = match result {
             crate::android::workspace_switch::SwitchResult::Switched(workspace) => {
                 crate::android::workspace_switch::point_host_libraries_at_rootfs();
+                crate::android::utils::application_context::refresh_active_username();
                 workspace.name
             }
             crate::android::workspace_switch::SwitchResult::Failed(reason) => {
@@ -925,6 +926,7 @@ impl PolarBearApp {
         crate::android::workspace_switch::publish();
         crate::android::proot::system_updates::publish_current(&self.frontend.android_app);
         crate::android::proot::optional_apps::publish_current(&self.frontend.android_app);
+        crate::android::proot::optional_apps::publish_arch_shell_state();
         true
     }
 
@@ -1529,14 +1531,15 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
             // repeat held keys, so drop Android's repeated presses here.
             let keyboard_scancode = match &event {
                 WindowEvent::KeyboardInput { event, .. } if !event.repeat => {
-                    crate::android::backend::wayland::keymap::key_event_to_scancode(event)
-                        .and_then(|code| {
+                    crate::android::backend::wayland::keymap::key_event_to_scancode(event).and_then(
+                        |code| {
                             backend.function_keys.translate(
                                 code,
                                 event.state,
                                 event.android_meta_state(),
                             )
-                        })
+                        },
+                    )
                 }
                 _ => None,
             };

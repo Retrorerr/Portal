@@ -14,9 +14,29 @@ import sys
 from pathlib import Path
 
 
-USER = "desktop"
+USER_FILE = Path("/var/lib/localdesktop/desktop-user")
+
+
+def resolve_desktop_user():
+    try:
+        raw = USER_FILE.read_text(encoding="ascii").strip()
+    except OSError:
+        return "desktop"
+    if (
+        raw
+        and raw != "root"
+        and len(raw) <= 32
+        and raw[0].isascii()
+        and raw[0].islower()
+        and all(ch.isascii() and (ch.islower() or ch.isdigit() or ch in "-_") for ch in raw)
+    ):
+        return raw
+    return "desktop"
+
+
+USER = resolve_desktop_user()
 UID = GID = 1000
-HOME = Path("/home/desktop")
+HOME = Path("/home") / USER
 ROOT_HOME = Path("/root")
 PASSWD = Path("/etc/passwd")
 GROUP = Path("/etc/group")
@@ -160,10 +180,12 @@ def prepare_account_database():
             repaired = True
     if NSS_MARKER.is_file() and not repaired:
         return
-    for database, expected in (("passwd", "desktop:x:1000:1000:"),
-                               ("group", "desktop:x:1000:")):
+    import grp
+    group_name = grp.getgrgid(GID).gr_name
+    for database, key, expected in (("passwd", USER, f"{USER}:x:1000:1000:"),
+                                    ("group", group_name, f"{group_name}:x:1000:")):
         result = subprocess.run(
-            ["/usr/sbin/runuser", "-u", USER, "--", "/usr/bin/getent", database, USER],
+            ["/usr/sbin/runuser", "-u", USER, "--", "/usr/bin/getent", database, key],
             text=True,
             capture_output=True,
             check=True,
@@ -214,11 +236,11 @@ def main():
     if os.geteuid() != 0:
         raise RuntimeError("desktop login preparation requires guest root")
     account = pwd.getpwnam(USER)
-    group = grp.getgrnam(USER)
+    group = grp.getgrgid(GID)
     if (account.pw_uid, account.pw_gid, account.pw_dir, group.gr_gid) != (
         UID, GID, str(HOME), GID
     ):
-        raise RuntimeError("desktop account identity does not match the shipped Debian image")
+        raise RuntimeError("desktop account identity does not match the configured login")
     home_prepared = MARKER.is_file()
     if home_prepared:
         if HOME.is_symlink() or not HOME.is_dir():

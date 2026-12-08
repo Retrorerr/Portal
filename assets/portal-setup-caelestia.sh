@@ -8,7 +8,15 @@ set -eu
 
 CAELESTIA_QML=/etc/xdg/quickshell/caelestia/shell.qml
 SHELL_STATE=/var/lib/localdesktop/desktop-shell
-DESKTOP_HOME=/home/desktop
+DESKTOP_USER=desktop
+if [ -r /var/lib/localdesktop/desktop-user ]; then
+    configured_user=$(tr -d ' \t\r\n' < /var/lib/localdesktop/desktop-user 2>/dev/null || true)
+    case "$configured_user" in
+        ""|root|*[^a-z0-9_-]*) ;;
+        *) DESKTOP_USER=$configured_user ;;
+    esac
+fi
+DESKTOP_HOME="/home/$DESKTOP_USER"
 
 if [ ! -x /usr/bin/quickshell ] || [ ! -f "$CAELESTIA_QML" ]; then
     echo "portal-setup-caelestia: quickshell or Caelestia QML missing" >&2
@@ -59,9 +67,23 @@ kmixrc="$DESKTOP_HOME/.config/kmixrc"
 ksplashrc="$DESKTOP_HOME/.config/ksplashrc"
 
 if command -v kwriteconfig6 >/dev/null 2>&1; then
+    kwriteconfig6 --file "$kwinrc" --group Plugins --key glassEnabled false
     kwriteconfig6 --file "$kwinrc" --group Plugins --key blurEnabled true
     kwriteconfig6 --file "$kwinrc" --group Plugins --key kwin_workspace_trackerEnabled true
     kwriteconfig6 --file "$kwinrc" --group Plugins --key quickshell-kde-bridgeEnabled false
+    if [ -f "$DESKTOP_HOME/.config/plasmashellrc" ] && command -v kreadconfig6 >/dev/null 2>&1; then
+        if [ "$(kreadconfig6 --file "$DESKTOP_HOME/.config/plasmashellrc" --group Shell --key ShellPackage 2>/dev/null || true)" = "org.kos.desktop" ]; then
+            kwriteconfig6 --file "$DESKTOP_HOME/.config/plasmashellrc" --group Shell --key ShellPackage --delete 2>/dev/null || true
+        fi
+    fi
+    if [ -f "$kwinrc" ] && command -v kreadconfig6 >/dev/null 2>&1; then
+        case "$(kreadconfig6 --file "$kwinrc" --group org.kde.kdecoration2 --key library 2>/dev/null || true)" in
+            *kos*)
+                kwriteconfig6 --file "$kwinrc" --group org.kde.kdecoration2 --key library --delete 2>/dev/null || true
+                kwriteconfig6 --file "$kwinrc" --group org.kde.kdecoration2 --key theme --delete 2>/dev/null || true
+                ;;
+        esac
+    fi
     current_desktops=""
     if command -v kreadconfig6 >/dev/null 2>&1; then
         current_desktops=$(kreadconfig6 --file "$kwinrc" --group Desktops --key Number 2>/dev/null || true)
@@ -244,8 +266,8 @@ EOF
     chmod 0644 "$shell_json"
 fi
 
-if id -u desktop >/dev/null 2>&1; then
-    chown -R desktop:desktop \
+if id -u "$DESKTOP_USER" >/dev/null 2>&1; then
+    chown -R 1000:1000 \
         "$DESKTOP_HOME/.config/caelestia" \
         "$DESKTOP_HOME/.local/share/applications" \
         "$DESKTOP_HOME/.local/state/caelestia" \
@@ -253,7 +275,7 @@ if id -u desktop >/dev/null 2>&1; then
         "$plasmarc" "$kdeglobals" "$plasmanotifyrc" \
         "$powerdevilrc" "$kmixrc" "$ksplashrc" 2>/dev/null || true
     if command -v kbuildsycoca6 >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1; then
-        runuser -u desktop -- env HOME="$DESKTOP_HOME" kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
+        runuser -u "$DESKTOP_USER" -- env HOME="$DESKTOP_HOME" kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
     fi
 fi
 

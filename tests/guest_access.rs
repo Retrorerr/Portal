@@ -7,6 +7,8 @@
 //! run wherever the tests do on Linux.
 #![allow(dead_code)]
 
+#[path = "../src/core/desktop_account.rs"]
+mod desktop_account;
 #[path = "../src/core/distro.rs"]
 mod distro;
 #[path = "../src/core/guest_browser.rs"]

@@ -421,6 +421,24 @@ object Workspaces {
         }
     }
 
+    /** Record whether Arch first-run setup should install and enable Noctalia Shell. */
+    fun setArchNoctaliaSetup(enabled: Boolean) {
+        try {
+            ComposeOverlay.nativeSetArchNoctaliaSetup(enabled)
+        } catch (_: UnsatisfiedLinkError) {
+            Log.e(TAG, "nativeSetArchNoctaliaSetup unavailable")
+        }
+    }
+
+    /** Record whether Arch first-run setup should build and enable NextKde Shell. */
+    fun setArchNextKdeSetup(enabled: Boolean) {
+        try {
+            ComposeOverlay.nativeSetArchNextKdeSetup(enabled)
+        } catch (_: UnsatisfiedLinkError) {
+            Log.e(TAG, "nativeSetArchNextKdeSetup unavailable")
+        }
+    }
+
     /**
      * Copy the desktop into the running workspace's preview, then run [then]
      * on the main thread whether or not the copy worked.

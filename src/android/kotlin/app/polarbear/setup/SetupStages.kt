@@ -110,6 +110,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import app.polarbear.Workspaces
 import app.polarbear.setup.components.ARCH_INCLUDED_APPS
+import app.polarbear.setup.components.ArchShellSelector
 import app.polarbear.setup.components.AppSelectionRow
 import app.polarbear.setup.components.CategoryLabel
 import app.polarbear.setup.components.DesktopPreview
@@ -429,8 +430,10 @@ internal fun StageScope.AppsStage(
     onSelectDistro: (String) -> Unit,
     setupArchAur: Boolean,
     onToggleArchAur: () -> Unit,
-    setupArchCaelestia: Boolean,
-    onToggleArchCaelestia: () -> Unit,
+    setupArchShell: ArchDesktopShell,
+    onSelectArchShell: (ArchDesktopShell) -> Unit,
+    previewDark: Boolean,
+    interfaceScale: Float,
     selectedIds: Set<String>,
     onToggle: (String) -> Unit,
     capacity: StorageCapacity?,
@@ -484,11 +487,12 @@ internal fun StageScope.AppsStage(
                     if (archSelected) {
                         SetupSectionLabel(text = "Desktop shell", palette = palette)
                         Spacer(Modifier.height(9.dp))
-                        ArchOptionCard(
-                            title = "Use Caelestia Shell",
-                            subtitle = "Material You Quickshell desktop with KWin blur, Overview and launcher instead of the default Plasma panel.",
-                            checked = setupArchCaelestia,
-                            onToggle = onToggleArchCaelestia,
+                        ArchShellSelector(
+                            selected = setupArchShell,
+                            onSelect = onSelectArchShell,
+                            previewDark = previewDark,
+                            interfaceScale = interfaceScale,
+                            icons = icons,
                             palette = palette,
                         )
                         Spacer(Modifier.height(14.dp))

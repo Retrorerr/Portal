@@ -37,7 +37,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -51,6 +53,8 @@ private val TrackShape = RoundedCornerShape(24.dp)
 private val PillShape = RoundedCornerShape(20.dp)
 private val LeadingSpring = spring<Dp>(dampingRatio = 1f, stiffness = 1_100f)
 private val TrailingSpring = spring<Dp>(dampingRatio = 1f, stiffness = 300f)
+private val LabelPadding = 6.dp
+private val LabelSizes = listOf(14.sp, 13.sp, 12.sp, 11.sp)
 
 @Composable
 fun <T> SlidingSegmentedControl(
@@ -79,6 +83,25 @@ fun <T> SlidingSegmentedControl(
     ) {
         val trackInner = (maxWidth - inset * 2).coerceAtLeast(1.dp)
         val segmentWidth = trackInner / options.size
+        // One size for every label, the largest at which all of them fit their
+        // segment, so a long name ("Caelestia") shrinks the row evenly instead
+        // of being cut to an ellipsis.
+        val measurer = rememberTextMeasurer()
+        val density = LocalDensity.current
+        val labels = options.map(label)
+        val fontSize = remember(labels, segmentWidth, density) {
+            val room = with(density) { (segmentWidth - LabelPadding * 2).roundToPx() }
+            LabelSizes.firstOrNull { size ->
+                labels.all { text ->
+                    measurer.measure(
+                        text,
+                        TextStyle(fontSize = size, fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        softWrap = false,
+                    ).size.width <= room
+                }
+            } ?: LabelSizes.last()
+        }
         val selectedIndex = options.indexOf(selected).coerceAtLeast(0)
         val previousIndex = remember { intArrayOf(selectedIndex) }
         val movingRight = remember(selectedIndex) {
@@ -128,9 +151,9 @@ fun <T> SlidingSegmentedControl(
                 val isSelected = option == selected
                 val segmentLeft = inset + segmentWidth * index
                 val segmentRight = segmentLeft + segmentWidth
-                val textStyle = remember(isSelected) {
+                val textStyle = remember(isSelected, fontSize) {
                     TextStyle(
-                        fontSize = 14.sp,
+                        fontSize = fontSize,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                     )
                 }
@@ -147,7 +170,7 @@ fun <T> SlidingSegmentedControl(
                             role = Role.RadioButton,
                             onClick = { onSelect(option) },
                         )
-                        .padding(horizontal = 6.dp),
+                        .padding(horizontal = LabelPadding),
                     contentAlignment = Alignment.Center,
                 ) {
                     // Each label lights exactly as much as the pill covers it, read in draw phase.

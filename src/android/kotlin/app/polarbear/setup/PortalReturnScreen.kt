@@ -354,7 +354,7 @@ private fun ReturnAnlandAffordance(
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "Retry Plasma →",
+                            text = "Retry ${returnDesktopName()} →",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = palette.textMuted.copy(alpha = 0.9f),
@@ -366,7 +366,7 @@ private fun ReturnAnlandAffordance(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Text(
-                            text = "Returning to Plasma…",
+                            text = "Returning to ${returnDesktopName()}…",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
                             color = palette.textPrimary,
@@ -726,7 +726,7 @@ internal fun PortalReturnScreen(
                     )
                     Spacer(modifier = Modifier.height(if (shortScreen) 10.dp else if (compactWidth) 16.dp else 20.dp))
                     Text(
-                        text = if (sessionControls) "Portal" else "Returning to Plasma",
+                        text = if (sessionControls) "Portal" else "Returning to ${returnDesktopName()}",
                         fontSize = when {
                             shortScreen -> 24.sp
                             compactWidth -> 26.sp
@@ -865,4 +865,19 @@ internal fun PortalReturnScreen(
             }
         }
     }
+}
+
+/**
+ * Name of the desktop the veil returns to: the active Arch shell's name
+ * (Caelestia, Noctalia, NextKde) on an Arch workspace, otherwise Plasma.
+ */
+@Composable
+private fun returnDesktopName(): String {
+    // Load the shell once before the first read (a few stats of the rootfs),
+    // so the title never flips from "Plasma" to the real shell after it shows.
+    remember { app.polarbear.ComposeOverlay.refreshArchShellState() }
+    val shell by app.polarbear.ComposeOverlay.archShellState()
+    // `available` is only set while the active workspace is a bootable Arch one.
+    if (!shell.available) return "Plasma"
+    return ArchDesktopShell.entries.firstOrNull { it.id == shell.active }?.label ?: "Plasma"
 }

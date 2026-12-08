@@ -1,13 +1,9 @@
 package app.polarbear.setup
 
-// Optional apps on the Return-to-Plasma screen. A quiet "Apps" capsule sits
-// under the update slot; tapping it grows the same surface into the full
-// catalog, grouped like the setup picker, where each app can be added or
-// removed at any time. Installs run beside the live desktop, so nothing here
-// blocks the veil: lifting it leaves the work running, and the next Return
-// screen shows where it got to. Native state (ComposeOverlay.optionalAppsState)
-// is the only source of truth; the only local state is which card is open
-// and which removal is awaiting a second tap.
+// Veil action pill row (Files, Workspaces, and the unlabeled Workspace Settings
+// circle on the right) plus the featured optional-apps catalog body used inside
+// Workspace Settings. Native state (ComposeOverlay.optionalAppsState) is the
+// only source of truth for app installs; installs run beside the live desktop.
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -35,15 +31,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -60,15 +53,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import app.polarbear.setup.components.LocalPortalVeil
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -88,6 +76,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
@@ -111,9 +100,6 @@ import kotlin.math.roundToInt
 private const val APPS_ENTRANCE_DELAY_MS = 800L
 /** A pending removal reverts to "Remove" if not confirmed in time. */
 private const val CONFIRM_WINDOW_MS = 3500L
-private val AppsCardWidth = 360.dp
-/** The tallest the Apps card grows, on a screen with room to spare. */
-private val AppsCardMaxHeight = 520.dp
 /** A capsule's glyph, gaps, chevron and padding around its label. */
 private val CapsuleChrome = 14.dp + 16.dp + 8.dp + 8.dp + 8.dp + 14.dp
 private val CapsuleGap = 10.dp
@@ -127,12 +113,26 @@ internal fun ReturnAppsPanel(
     immediate: Boolean = false,
 ) {
     // Workspaces sits in this row once there is a second one to switch to.
-    LaunchedEffect(Unit) { app.polarbear.Workspaces.refresh() }
+    LaunchedEffect(Unit) {
+        app.polarbear.Workspaces.refresh()
+        ComposeOverlay.refreshArchShellState()
+        ComposeOverlay.refreshWorkspaceSettingsState()
+    }
     val workspaces by app.polarbear.Workspaces.state
     val activeDistro = workspaces.activeDistro
+    LaunchedEffect(workspaces.active, workspaces.switching) {
+        ComposeOverlay.refreshArchShellState()
+        ComposeOverlay.refreshWorkspaceSettingsState()
+    }
+    val shellState by ComposeOverlay.archShellState()
+    val settingsState by ComposeOverlay.workspaceSettingsState()
+    val showShell = activeDistro == app.polarbear.Workspaces.DISTRO_ARCH && shellState.available
     val catalog = remember(activeDistro) { OptionalAppCatalog.refresh(); OPTIONAL_APPS }
     val states by ComposeOverlay.optionalAppsState()
-    val iconIds = remember(catalog) { catalog.map { it.id } }
+    val iconIds = remember(catalog, showShell) {
+        if (showShell) (catalog.map { it.id } + APP_ICON_IDS).distinct()
+        else catalog.map { it.id }
+    }
     val icons by rememberAppIcons(iconIds)
     var entered by remember { mutableStateOf(immediate) }
     LaunchedEffect(Unit) { if (!immediate) delay(APPS_ENTRANCE_DELAY_MS); entered = true }
@@ -143,10 +143,19 @@ internal fun ReturnAppsPanel(
         }
     }
     val panel = ComposeOverlay.activePanel
-    LaunchedEffect(panel) { if (panel == "files") app.polarbear.FileTransfers.open() }
+    LaunchedEffect(panel) {
+        when (panel) {
+            "files" -> app.polarbear.FileTransfers.open()
+            WORKSPACE_SETTINGS_PANEL -> {
+                ComposeOverlay.refreshArchShellState()
+                ComposeOverlay.refreshWorkspaceSettingsState()
+            }
+        }
+    }
     val openingId by app.polarbear.Workspaces.opening
     // While a workspace opens it owns the runtime: only its pill stays.
     val switching = openingId != null || workspaces.switching != null
+    val settingsBusy = settingsState.anyBusy || (showShell && shellState.busy) || states.values.any { it.busy }
     AnimatedVisibility(
         visible = !suppressed && entered,
         enter = expandVertically(tween(420, easing = FastOutSlowInEasing), expandFrom = Alignment.Top) +
@@ -171,22 +180,20 @@ internal fun ReturnAppsPanel(
                 failedTransfers > 0 -> "$failedTransfers failed"
                 else -> null
             }
-            val peers = remember(catalog.isNotEmpty(), switching, filesNote, labelStyle, noteStyle, density) {
-                with(density) {
-                    val base = listOfNotNull(
-                        "Apps".takeIf { catalog.isNotEmpty() && !switching },
-                        "Files".takeIf { !switching },
-                    ).sumOf { labels.measure(it, labelStyle).size.width }.toDp()
-                    val noteExtra = if (!switching && filesNote != null) {
+            val filesWidth = remember(switching, filesNote, labelStyle, noteStyle, density) {
+                if (switching) 0.dp
+                else with(density) {
+                    val labelW = labels.measure("Files", labelStyle).size.width.toDp()
+                    val noteW = if (filesNote != null) {
                         labels.measure(filesNote, noteStyle).size.width.toDp() + 8.dp
                     } else {
                         0.dp
                     }
-                    base + noteExtra
+                    labelW + noteW + CapsuleChrome + CapsuleGap
                 }
             }
-            val peerCount = (if (catalog.isNotEmpty() && !switching) 1 else 0) + (if (!switching) 1 else 0)
-            val workspaceName = (maxWidth - peers - (CapsuleChrome + CapsuleGap) * peerCount - CapsuleChrome)
+            val settingsWidth = if (!switching) WorkspaceSettingsCircleSize + CapsuleGap else 0.dp
+            val workspaceName = (maxWidth - filesWidth - settingsWidth - CapsuleChrome)
                 .coerceIn(36.dp, WorkspacesCapsuleNameMaxWidth)
             // The gap between pills closes while one of them is open as a card.
             val gap by animateDpAsState(if (panel == null) 10.dp else 0.dp,
@@ -197,14 +204,6 @@ internal fun ReturnAppsPanel(
                 spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = PortalPanelStiffness,
                     visibilityThreshold = PortalProgressRest), label = "controls capsule row")
             androidx.compose.ui.layout.Layout(content = {
-                SessionActionSlot(visible = (panel == null || panel == "apps") && !switching && catalog.isNotEmpty()) {
-                    SessionActionSurface(panel == "apps", palette, "apps surface") { expanded ->
-                        if (expanded) AppsCard(catalog, states, icons, palette) { ComposeOverlay.activePanel = null }
-                        else AppsCapsule(palette) {
-                            if (ComposeOverlay.activePanel == null) ComposeOverlay.activePanel = "apps"
-                        }
-                    }
-                }
                 SessionActionSlot(visible = (panel == null || panel == "files") && !switching) {
                     SessionActionSurface(panel == "files", palette, "files surface") { expanded ->
                         if (expanded) ReturnFilesPanel(palette) { ComposeOverlay.activePanel = null }
@@ -215,6 +214,34 @@ internal fun ReturnAppsPanel(
                 // second workspace is made.
                 SessionActionSlot(visible = (panel == null || panel == "workspaces") && workspaces.workspaces.isNotEmpty()) {
                     WorkspacesSurface(palette, workspaceName)
+                }
+                // Unified Workspace Settings circle on the right of the other pills.
+                SessionActionSlot(visible = (panel == null || panel == WORKSPACE_SETTINGS_PANEL) && !switching) {
+                    SessionActionSurface(
+                        expanded = panel == WORKSPACE_SETTINGS_PANEL,
+                        palette = palette,
+                        label = "workspace settings surface",
+                        collapsedCorner = WorkspaceSettingsCircleCorner,
+                    ) { expanded ->
+                        if (expanded) {
+                            ReturnWorkspaceSettingsPanel(
+                                workspaces = workspaces,
+                                settings = settingsState,
+                                shellState = shellState,
+                                showShell = showShell,
+                                catalog = catalog,
+                                appStates = states,
+                                icons = icons,
+                                palette = palette,
+                            ) { ComposeOverlay.activePanel = null }
+                        } else {
+                            WorkspaceSettingsCircle(busy = settingsBusy, palette = palette) {
+                                if (ComposeOverlay.activePanel == null) {
+                                    ComposeOverlay.activePanel = WORKSPACE_SETTINGS_PANEL
+                                }
+                            }
+                        }
+                    }
                 }
                 // Opened only from the pill's menu, so it never competes with the pills.
                 SessionActionSlot(visible = panel == "report", fromEdge = false) {
@@ -232,12 +259,14 @@ internal fun ReturnAppsPanel(
                 val shown = row.filter { it.width > 0 }
                 val spacing = gap.roundToPx()
                 val rowWidth = shown.sumOf { it.width } + spacing * (shown.size - 1).coerceAtLeast(0)
-                val rowHeight = ((row.maxOfOrNull { it.height } ?: 0) * capsuleRow).roundToInt()
+                val maxPillHeight = row.maxOfOrNull { it.height } ?: 0
+                val rowHeight = (maxPillHeight * capsuleRow).roundToInt()
                 val width = constraints.constrainWidth(maxOf(rowWidth, report.width))
                 layout(width, constraints.constrainHeight(rowHeight + report.height)) {
                     var x = (width - rowWidth) / 2
                     for (pill in row) {
-                        pill.placeRelative(x, 0)
+                        val y = if (panel == null) (maxPillHeight - pill.height) / 2 else 0
+                        pill.placeRelative(x, y)
                         if (pill.width > 0) x += pill.width + spacing
                     }
                     report.placeRelative((width - report.width) / 2, rowHeight)
@@ -265,11 +294,16 @@ private fun SessionActionSlot(visible: Boolean, fromEdge: Boolean = true, conten
     }
 }
 
-/** The original Apps capsule-to-card transition, shared by Files and Workspaces. */
+/** The original Apps capsule-to-card transition, shared by Files, Workspaces and Workspace Settings. */
 @Composable
-internal fun SessionActionSurface(expanded: Boolean, palette: PortalPalette, label: String,
-    content: @Composable androidx.compose.animation.AnimatedContentScope.(Boolean) -> Unit) {
-    val corner by animateDpAsState(if (expanded) AppsCardCorner else AppsCapsuleCorner,
+internal fun SessionActionSurface(
+    expanded: Boolean,
+    palette: PortalPalette,
+    label: String,
+    collapsedCorner: Dp = AppsCapsuleCorner,
+    content: @Composable androidx.compose.animation.AnimatedContentScope.(Boolean) -> Unit,
+) {
+    val corner by animateDpAsState(if (expanded) AppsCardCorner else collapsedCorner,
         tween(420, easing = PortalEmphasized), label = "$label corner")
     val shape = RoundedCornerShape(corner)
     AnimatedContent(targetState = expanded,
@@ -291,54 +325,15 @@ internal fun SessionActionSurface(expanded: Boolean, palette: PortalPalette, lab
     }
 }
 
+/** Featured optional apps catalog body, embedded in Workspace Settings. */
 @Composable
-private fun AppsCapsule(palette: PortalPalette, onClick: () -> Unit) {
-    val tap = remember { MutableInteractionSource() }
-    val pressed by tap.collectIsPressedAsState()
-    val pressScale = animateFloatAsState(if (pressed) 0.975f else 1f, tween(110), label = "apps capsule press")
-    // The same shape as Files and Workspaces: a glyph, the name, a chevron.
-    Row(
-        modifier = Modifier
-            .graphicsLayer {
-                val s = pressScale.value
-                scaleX = s
-                scaleY = s
-            }
-            .clickable(
-                interactionSource = tap,
-                indication = null,
-                role = Role.Button,
-                onClickLabel = "Manage apps",
-                onClick = onClick,
-            )
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        app.polarbear.setup.components.PortalIcon(
-            app.polarbear.setup.components.PortalGlyph.Apps,
-            palette.textPrimary,
-            size = 16.dp,
-        )
-        Text(
-            text = "Apps",
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            color = palette.textPrimary,
-            maxLines = 1,
-            softWrap = false,
-        )
-        Text(text = "›", fontSize = 16.sp, color = palette.textMuted)
-    }
-}
-
-@Composable
-private fun AppsCard(
+internal fun AppsCatalogBody(
     catalog: List<EssentialApp>,
     states: Map<String, ComposeOverlay.OptionalAppUiState>,
     icons: Map<String, ImageBitmap>,
+    activeDistro: String,
     palette: PortalPalette,
-    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var confirming by remember { mutableStateOf<String?>(null) }
     var requestNote by remember { mutableStateOf<String?>(null) }
@@ -346,60 +341,34 @@ private fun AppsCard(
     // so Retry after a failed removal actually retries removal instead of installing.
     val lastRequestedInstall = remember { mutableStateMapOf<String, Boolean>() }
     val grouped = remember(catalog) { groupedOptionalApps(catalog) }
-    // The card scrolls, so swipes that start on it must not lift the veil.
-    val veil = LocalPortalVeil.current
-    val exclusionKey = remember { Any() }
-    DisposableEffect(veil) { onDispose {
-        veil.gestureExclusions.remove(exclusionKey)
-        veil.removePanel(exclusionKey)
-    } }
     LaunchedEffect(confirming) {
         if (confirming != null) {
             delay(CONFIRM_WINDOW_MS)
             confirming = null
         }
     }
-    Column(
-        modifier = Modifier
-            .widthIn(max = AppsCardWidth)
-            .fillMaxWidth()
-            .heightIn(max = veilPanelRoom(AppsCardMaxHeight))
-            .onGloballyPositioned {
-                val bounds = it.boundsInRoot()
-                veil.gestureExclusions[exclusionKey] = bounds
-                if (ComposeOverlay.activePanel == "apps") veil.placePanel(exclusionKey, "apps", bounds)
-            }
-            .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 12.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).padding(start = 4.dp)) {
-                Text("Apps", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
-                Text(
-                    "Add or remove apps any time; the desktop keeps running.",
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = palette.textMuted,
-                )
-            }
-            PanelButton(text = "Done", primary = false, palette = palette, onClick = onClose)
-        }
+    Column(modifier = modifier) {
+        Text(
+            "Add or remove featured apps any time; the desktop keeps running.",
+            modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 4.dp),
+            fontSize = 11.sp,
+            lineHeight = 15.sp,
+            fontWeight = FontWeight.Medium,
+            color = palette.textMuted,
+        )
         requestNote?.let { note ->
             Text(
                 text = note,
-                modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp),
+                modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
                 color = palette.accentText,
             )
         }
-        Spacer(Modifier.height(4.dp))
         val listState = rememberLazyListState()
-        val activeDistro = app.polarbear.Workspaces.state.value.activeDistro
         LazyColumn(
             state = listState,
             modifier = Modifier
-                // Whatever the card has left under its header.
                 .weight(1f, fill = false)
                 .fillMaxWidth()
                 .veilLazyScrollRegion(listState),
@@ -447,7 +416,7 @@ private fun AppsCard(
                     } else {
                         OTHER_APPS_DESKTOP_NOTE
                     },
-                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 4.dp),
+                    modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 4.dp),
                     fontSize = 11.sp,
                     lineHeight = 15.sp,
                     color = palette.textMuted,

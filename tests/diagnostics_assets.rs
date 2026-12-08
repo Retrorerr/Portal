@@ -26,11 +26,19 @@ const AUDIO_SUPERVISOR: &str = include_str!("../src/android/backend/pipewire_sta
 const AUDIO_PLAYER: &str = include_str!("../src/android/backend/aaudio_player.rs");
 const LOGIN_HELPER: &str = include_str!("../assets/localdesktop-prepare-login.py");
 const ROOTFS_BUILDER: &str = include_str!("../scripts/build_debian_rootfs.py");
+const PLASMA_SETUP: &str = include_str!("../assets/portal-setup-plasma.sh");
+const CAELESTIA_SETUP: &str = include_str!("../assets/portal-setup-caelestia.sh");
+const NOCTALIA_SETUP: &str = include_str!("../assets/portal-setup-noctalia.sh");
+const NEXTKDE_SETUP: &str = include_str!("../assets/portal-setup-nextkde.sh");
+const ARCH_SHELL_SELECTOR: &str =
+    include_str!("../src/android/kotlin/app/polarbear/setup/components/ArchShellSelector.kt");
+const RETURN_WORKSPACE_SETTINGS_PANEL: &str =
+    include_str!("../src/android/kotlin/app/polarbear/setup/ReturnWorkspaceSettingsPanel.kt");
 
 #[test]
 fn graphical_login_is_nonroot_and_keeps_privileged_install_plan_separate() {
     assert!(LOGIN_HELPER.contains("UID = GID = 1000"));
-    assert!(LOGIN_HELPER.contains("HOME = Path(\"/home/desktop\")"));
+    assert!(LOGIN_HELPER.contains("HOME = Path(\"/home\") / USER"));
     assert!(LOGIN_HELPER.contains("RUNTIME = Path(\"/run/user/1000\")"));
     assert!(LOGIN_HELPER.contains("SESSION = Path(\"/var/lib/localdesktop/session\")"));
     assert!(LOGIN_HELPER.contains("if destination.exists() or destination.is_symlink():"));
@@ -42,7 +50,7 @@ fn graphical_login_is_nonroot_and_keeps_privileged_install_plan_separate() {
     assert!(KWIN_WRAPPER.contains("state_dir=/var/lib/localdesktop/session"));
     assert!(!PLASMA_LAUNCHER.contains("state_dir=/var/lib/localdesktop\n"));
     assert!(ROOTFS_BUILDER.contains("desktop:x:1000:1000"));
-    assert!(SETUP.contains(".with_user(DESKTOP_USER)"));
+    assert!(SETUP.contains(".with_user(&active_user)"));
 }
 
 #[test]
@@ -432,4 +440,94 @@ fn logout_ends_the_session_and_is_not_a_kwin_crash() {
     assert!(marker < recovery);
     let skip = KWIN_WRAPPER.find("plasma-logout").unwrap();
     assert!(skip < KWIN_WRAPPER.find("> \"$crash_file\"").unwrap());
+}
+
+#[test]
+fn kwin_wrapper_fast_paths_version_and_help_queries() {
+    let fast_path = KWIN_WRAPPER
+        .find("exec /usr/bin/kwin_wayland \"$@\"")
+        .expect("kwin wrapper must pass version/help flags directly to kwin_wayland");
+    let tee_redirect = KWIN_WRAPPER
+        .find("> >(tee -a \"$log_file\") 2>&1")
+        .expect("kwin wrapper must retain tee log capture for normal sessions");
+    assert!(
+        fast_path < tee_redirect,
+        "version/help fast-path must run before log redirection merges stderr"
+    );
+    assert!(KWIN_WRAPPER.contains("-v|--version|-h|--help|--help-all"));
+}
+
+#[test]
+fn alternate_arch_shells_are_supervised_and_configured_cleanly() {
+    // Supervisor checks stderr (not exit status) before wrapping with nice -n -5.
+    assert!(PLASMASHELL_SUPERVISOR.contains("can_nice()"));
+    assert!(PLASMASHELL_SUPERVISOR.contains("[ -z \"$(nice -n -5 true 2>&1)\" ]"));
+    assert!(!PLASMASHELL_SUPERVISOR.contains("nice -n -5 true 2>/dev/null"));
+
+    // All three alternate Arch shells are supported in the supervisor.
+    assert!(PLASMASHELL_SUPERVISOR.contains("shell_kind=caelestia"));
+    assert!(PLASMASHELL_SUPERVISOR.contains("shell_kind=noctalia"));
+    assert!(PLASMASHELL_SUPERVISOR.contains("shell_kind=nextkde"));
+    assert!(PLASMASHELL_SUPERVISOR.contains("kos-platform.sock"));
+    assert!(PLASMASHELL_SUPERVISOR.contains("noctalia-shell.log"));
+    assert!(PLASMASHELL_SUPERVISOR.contains("kos-shell.log"));
+
+    // Noctalia provisions file-backed storage encryption + seeded wallpapers
+    // and cleanly resets NextKde settings if switching shells.
+    assert!(NOCTALIA_SETUP.contains("key_source = \"file\""));
+    assert!(NOCTALIA_SETUP.contains("storage.key"));
+    assert!(NOCTALIA_SETUP.contains("Pictures/Wallpapers"));
+    assert!(NOCTALIA_SETUP.contains("glassEnabled false"));
+    assert!(NOCTALIA_SETUP.contains("org.kos.desktop"));
+    assert!(NOCTALIA_SETUP.contains("org.kde.kdecoration2"));
+
+    // Caelestia also resets NextKde glass/decoration/ShellPackage cleanly.
+    assert!(CAELESTIA_SETUP.contains("glassEnabled false"));
+    assert!(CAELESTIA_SETUP.contains("org.kos.desktop"));
+    assert!(CAELESTIA_SETUP.contains("org.kde.kdecoration2"));
+
+    // NextKde builds without spatial depth or systemd, masks fcitx5 autostart,
+    // ensures pkgconf + non-interactive kosctl, and enables Liquid Glass while
+    // disabling conflicting KWin blur.
+    assert!(NEXTKDE_SETUP.contains("KOS_BUILD_SPATIAL=OFF"));
+    assert!(NEXTKDE_SETUP.contains("KOS_SKIP_SYSTEMD=1"));
+    assert!(NEXTKDE_SETUP.contains("pkgconf"));
+    assert!(NEXTKDE_SETUP.contains("yes \"\" | ./tools/kosctl install"));
+    assert!(NEXTKDE_SETUP.contains("org.fcitx.Fcitx5.desktop"));
+    assert!(NEXTKDE_SETUP.contains("Hidden=true"));
+    assert!(NEXTKDE_SETUP.contains("blurEnabled false"));
+    assert!(NEXTKDE_SETUP.contains("glassEnabled true"));
+    assert!(NEXTKDE_SETUP.contains("ShellPackage org.kos.desktop"));
+
+    // Setup shell selector provides showcase video previews, fallback vector previews, and upstream repo links.
+    assert!(ARCH_SHELL_SELECTOR.contains("ShellShowcaseVideoPreview"));
+    assert!(ARCH_SHELL_SELECTOR.contains("ShellLivePreview"));
+    assert!(ARCH_SHELL_SELECTOR.contains("RepoLinkPill"));
+    assert!(SETUP_SCREEN.contains("https://kde.org/plasma-desktop/"));
+    assert!(SETUP_SCREEN.contains("https://github.com/caelestia-kde/caelestia"));
+    assert!(SETUP_SCREEN.contains("https://github.com/noctalia-dev/noctalia"));
+    assert!(SETUP_SCREEN.contains("https://github.com/NextKde/NextKde"));
+
+    // Plasma reset script cleanly restores stock KDE Plasma 6 settings.
+    assert!(PLASMA_SETUP.contains("glassEnabled false"));
+    assert!(PLASMA_SETUP.contains("org.kos.desktop"));
+    assert!(PLASMA_SETUP.contains("org.kde.kdecoration2"));
+    assert!(PLASMA_SETUP.contains("printf 'plasma\\n'"));
+
+    // Unified Veil Workspace Settings card exposes user rename, AUR setup, shell switching, and featured apps.
+    assert!(RETURN_WORKSPACE_SETTINGS_PANEL.contains("WorkspaceSettingsCircle"));
+    assert!(RETURN_WORKSPACE_SETTINGS_PANEL.contains("ArchShellSelector"));
+    assert!(RETURN_WORKSPACE_SETTINGS_PANEL.contains("ComposeOverlay.switchArchShell"));
+    assert!(RETURN_WORKSPACE_SETTINGS_PANEL.contains("ComposeOverlay.renameDesktopUser"));
+    assert!(RETURN_WORKSPACE_SETTINGS_PANEL.contains("ComposeOverlay.setupArchAur"));
+    assert!(RETURN_WORKSPACE_SETTINGS_PANEL.contains("AppsCatalogBody"));
+    assert!(COMPOSE_OVERLAY.contains("nativeArchShellState()"));
+    assert!(COMPOSE_OVERLAY.contains("nativeSwitchArchShell("));
+    assert!(COMPOSE_OVERLAY.contains("nativeWorkspaceSettingsState()"));
+    assert!(COMPOSE_OVERLAY.contains("nativeRenameDesktopUser("));
+    assert!(COMPOSE_OVERLAY.contains("nativeSetupArchAur()"));
+    assert!(COMPOSE_OVERLAY.contains("fun updateArchShellState("));
+    assert!(COMPOSE_OVERLAY.contains("fun updateWorkspaceSettingsState("));
+    assert!(COMPOSE_BRIDGE.contains("\"updateArchShellState\""));
+    assert!(COMPOSE_BRIDGE.contains("\"updateWorkspaceSettingsState\""));
 }

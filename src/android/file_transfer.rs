@@ -120,9 +120,10 @@ pub extern "system" fn Java_app_polarbear_FileTransfers_nativeRun(
                 }
             }) as LogCallback)
         })();
+        let desktop_user = crate::core::desktop_account::active_desktop_user(&rootfs);
         let result = PRootRuntime::new(rootfs).execute_with_streams(
             ProcessSpec::new("exec /usr/bin/python3 /usr/local/lib/portal/portal-file-transfer.py")
-                .with_user("desktop")
+                .with_user(desktop_user)
                 .with_env("PORTAL_FILE_REQUEST", request),
             input,
             output,

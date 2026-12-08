@@ -128,6 +128,10 @@ class LauncherPlanTests(unittest.TestCase):
                 self.assertFalse(helper.proof_matches(proof_path, minimal_plan))
                 with mock.patch.object(helper, "using_caelestia_shell", return_value=True):
                     self.assertTrue(helper.proof_matches(proof_path, minimal_plan))
+                with mock.patch.object(helper, "using_noctalia_shell", return_value=True):
+                    self.assertTrue(helper.proof_matches(proof_path, minimal_plan))
+                with mock.patch.object(helper, "using_nextkde_shell", return_value=True):
+                    self.assertTrue(helper.proof_matches(proof_path, minimal_plan))
 
     def test_panel_readback_rejects_stale_attempt_result(self):
         plan = {

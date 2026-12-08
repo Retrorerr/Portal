@@ -59,6 +59,12 @@ pub fn in_progress() -> bool {
 fn blocker() -> Option<&'static str> {
     if crate::android::proot::system_updates::update_in_progress() {
         Some("Wait for the update to finish first.")
+    } else if crate::android::proot::desktop_account::rename_busy() {
+        Some("Wait for the username change to finish first.")
+    } else if crate::android::proot::optional_apps::shell_switch_busy() {
+        Some("Wait for the desktop shell switch to finish first.")
+    } else if crate::android::proot::optional_apps::aur_setup_busy() {
+        Some("Wait for AUR setup to finish first.")
     } else if crate::android::proot::optional_apps::is_busy() {
         Some("Wait for the apps to finish installing first.")
     } else if crate::android::proot::setup::anland_repair_running() {
@@ -176,6 +182,69 @@ fn stop_and_switch(id: &str) -> SwitchResult {
             })
         }
     }
+}
+
+/// Stop the currently active workspace's desktop session behind the veil so a
+/// workspace-level reconfiguration (such as renaming the Linux user) can run
+/// with no guest process holding files open. Call [`finish_in_place_reconfigure`]
+/// afterwards on both success and failure so the session restarts cleanly.
+pub fn begin_in_place_reconfigure(
+    event_kind: &str,
+    detail: &str,
+) -> Result<workspaces::Workspace, String> {
+    let active = workspaces::Registry::load(app_files()).active().clone();
+    {
+        let Ok(mut state) = STATE.lock() else {
+            return Err("Portal couldn't coordinate the desktop restart.".into());
+        };
+        if state.target.is_some() {
+            return Err("A workspace switch is already running.".into());
+        }
+        state.target = Some(active.id.clone());
+        state.error = None;
+    }
+    crate::android::diagnostics::host_event(
+        event_kind,
+        &format!("reconfigure-stop id={} {detail}", active.id),
+    );
+    publish();
+    let Some(stopped) = stop_session() else {
+        // `stop` already ran: hand the session back to the event loop the
+        // way a failed switch does, so it starts again behind the veil.
+        let reason = "Plasma didn't stop in time, so Portal restarted it instead.".to_owned();
+        if let Ok(mut state) = STATE.lock() {
+            state.result = Some(SwitchResult::Failed(reason.clone()));
+        }
+        webview_handoff::wake_event_loop();
+        return Err(reason);
+    };
+    crate::android::diagnostics::host_event(
+        event_kind,
+        &format!(
+            "reconfigure-stopped id={} {detail} stop_ms={}",
+            active.id,
+            stopped.as_millis()
+        ),
+    );
+    Ok(active)
+}
+
+/// Hand a stopped active workspace back to the main event loop to relaunch
+/// behind the veil after [`begin_in_place_reconfigure`].
+pub fn finish_in_place_reconfigure(active: workspaces::Workspace) {
+    if let Ok(mut state) = STATE.lock() {
+        state.result = Some(SwitchResult::Switched(active));
+    }
+    webview_handoff::wake_event_loop();
+}
+
+/// Restart the currently active workspace's desktop session in place behind
+/// the veil after changing its Arch desktop shell. Runs on the shell switcher's
+/// worker thread; hands relaunch back to the main event loop via `STATE.result`.
+pub fn restart_active_workspace_for_shell(shell_name: &str) -> Result<(), String> {
+    let active = begin_in_place_reconfigure("arch-shell", &format!("shell={shell_name}"))?;
+    finish_in_place_reconfigure(active);
+    Ok(())
 }
 
 /// Consume the worker's result. From here a session may start again.
@@ -811,8 +880,55 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetArchCaelestiaS
     _class: JObject,
     enabled: jboolean,
 ) {
-    let marker = config::workspace_dir().join(workspaces::ARCH_CAELESTIA_SETUP_FILE);
+    let dir = config::workspace_dir();
+    let marker = dir.join(workspaces::ARCH_CAELESTIA_SETUP_FILE);
     if enabled != 0 {
+        let _ = std::fs::remove_file(dir.join(workspaces::ARCH_NOCTALIA_SETUP_FILE));
+        let _ = std::fs::remove_file(dir.join(workspaces::ARCH_NEXTKDE_SETUP_FILE));
+        if let Some(parent) = marker.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&marker, "1\n");
+    } else {
+        let _ = std::fs::remove_file(&marker);
+    }
+}
+
+/// JNI: record whether Arch first-run setup should install and enable
+/// Noctalia Shell (`noctalia`).
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetArchNoctaliaSetup(
+    _env: JNIEnv,
+    _class: JObject,
+    enabled: jboolean,
+) {
+    let dir = config::workspace_dir();
+    let marker = dir.join(workspaces::ARCH_NOCTALIA_SETUP_FILE);
+    if enabled != 0 {
+        let _ = std::fs::remove_file(dir.join(workspaces::ARCH_CAELESTIA_SETUP_FILE));
+        let _ = std::fs::remove_file(dir.join(workspaces::ARCH_NEXTKDE_SETUP_FILE));
+        if let Some(parent) = marker.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&marker, "1\n");
+    } else {
+        let _ = std::fs::remove_file(&marker);
+    }
+}
+
+/// JNI: record whether Arch first-run setup should build and enable
+/// NextKde (KOS Desktop Shell).
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetArchNextKdeSetup(
+    _env: JNIEnv,
+    _class: JObject,
+    enabled: jboolean,
+) {
+    let dir = config::workspace_dir();
+    let marker = dir.join(workspaces::ARCH_NEXTKDE_SETUP_FILE);
+    if enabled != 0 {
+        let _ = std::fs::remove_file(dir.join(workspaces::ARCH_CAELESTIA_SETUP_FILE));
+        let _ = std::fs::remove_file(dir.join(workspaces::ARCH_NOCTALIA_SETUP_FILE));
         if let Some(parent) = marker.parent() {
             let _ = std::fs::create_dir_all(parent);
         }

@@ -516,6 +516,7 @@ fn show_compose_overlay_with(android_app: &AndroidApp, method: &str) {
     if matches!(method, "showReturn" | "showSession") {
         crate::android::proot::system_updates::publish_current(android_app);
         crate::android::proot::optional_apps::publish_current(android_app);
+        crate::android::proot::optional_apps::publish_arch_shell_state();
     }
 }
 
@@ -695,6 +696,78 @@ pub fn publish_workspaces_state(text: &str) {
             ) {
                 log::error!("Compose overlay updateWorkspacesState failed: {error}");
                 clear_exception(env, "updateWorkspacesState");
+            }
+        },
+        android_app,
+    );
+}
+
+/// Publish the unified Workspace Settings state (JSON from `optional_apps`).
+pub fn publish_workspace_settings_state(text: &str) {
+    let Some(android_app) = cached_app().lock().ok().and_then(|app| app.clone()) else {
+        return;
+    };
+    let text = text.to_owned();
+    super::ndk::run_in_jvm(
+        move |env, app| {
+            let activity = activity_object(app);
+            let class = match overlay_class(env, &activity) {
+                Ok(class) => class,
+                Err(error) => {
+                    log::error!("Compose overlay class is unavailable: {error}");
+                    clear_exception(env, "find ComposeOverlay for workspace settings state");
+                    return;
+                }
+            };
+            let Ok(value) = env.new_string(text) else {
+                log::error!("Failed to allocate workspace settings state string");
+                clear_exception(env, "allocate workspace settings state");
+                return;
+            };
+            if let Err(error) = env.call_static_method(
+                class,
+                "updateWorkspaceSettingsState",
+                "(Ljava/lang/String;)V",
+                &[JValue::Object(&value)],
+            ) {
+                log::error!("Compose overlay updateWorkspaceSettingsState failed: {error}");
+                clear_exception(env, "updateWorkspaceSettingsState");
+            }
+        },
+        android_app,
+    );
+}
+
+/// Publish the Arch desktop shell switcher state (JSON from `optional_apps`).
+pub fn publish_arch_shell_state(text: &str) {
+    let Some(android_app) = cached_app().lock().ok().and_then(|app| app.clone()) else {
+        return;
+    };
+    let text = text.to_owned();
+    super::ndk::run_in_jvm(
+        move |env, app| {
+            let activity = activity_object(app);
+            let class = match overlay_class(env, &activity) {
+                Ok(class) => class,
+                Err(error) => {
+                    log::error!("Compose overlay class is unavailable: {error}");
+                    clear_exception(env, "find ComposeOverlay for arch shell state");
+                    return;
+                }
+            };
+            let Ok(value) = env.new_string(text) else {
+                log::error!("Failed to allocate arch shell state string");
+                clear_exception(env, "allocate arch shell state");
+                return;
+            };
+            if let Err(error) = env.call_static_method(
+                class,
+                "updateArchShellState",
+                "(Ljava/lang/String;)V",
+                &[JValue::Object(&value)],
+            ) {
+                log::error!("Compose overlay updateArchShellState failed: {error}");
+                clear_exception(env, "updateArchShellState");
             }
         },
         android_app,
@@ -1104,11 +1177,8 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativePanelEdges(
     env: JNIEnv,
     _class: JObject,
 ) -> jni::sys::jstring {
-    let username = crate::android::utils::application_context::get_application_context()
-        .local_config
-        .user
-        .username;
     let rootfs = crate::core::config::rootfs();
+    let username = crate::core::desktop_account::active_desktop_user(&rootfs);
     let home = if username == "root" {
         rootfs.join("root")
     } else {
