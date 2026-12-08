@@ -287,6 +287,7 @@ static struct {
 	int      fd;
 	uint64_t dev, ino;
 	int      covered;  /* a bind was mounted onto `path` since */
+	int      dir_fallback; /* O_PATH stand-in for an unreadable dir */
 	char     path[256];
 } g_fdname[FDNAME_SLOTS];
 static uint32_t g_fdname_lock;
@@ -325,7 +326,8 @@ static int same_inode(int fd, const char *guest, uint64_t dev, uint64_t ino)
 	return (uint64_t)st.st_dev == dev && (uint64_t)st.st_ino == ino;
 }
 
-static void fd_name_record(int fd, const char *guest_abs, int covered)
+static void fd_name_record(int fd, const char *guest_abs, int covered,
+			   int dir_fallback)
 {
 	if (fd < 0 || !guest_abs || guest_abs[0] != '/' ||
 	    tawc_strlen(guest_abs) >= sizeof g_fdname[0].path)
@@ -338,13 +340,30 @@ static void fd_name_record(int fd, const char *guest_abs, int covered)
 	g_fdname[i].dev = (uint64_t)st.st_dev;
 	g_fdname[i].ino = (uint64_t)st.st_ino;
 	g_fdname[i].covered = covered;
+	g_fdname[i].dir_fallback = dir_fallback;
 	(void)tawc_str_copy(g_fdname[i].path, sizeof g_fdname[i].path, guest_abs);
 	__atomic_store_n(&g_fdname_lock, 0, __ATOMIC_RELEASE);
 }
 
-void tawcroot_fd_name_note(int fd, const char *guest_abs)
+void tawcroot_fd_name_note(int fd, const char *guest_abs, int dir_fallback)
 {
-	fd_name_record(fd, guest_abs, 0);
+	fd_name_record(fd, guest_abs, 0, dir_fallback);
+}
+
+int tawcroot_fd_is_dir_fallback(int fd)
+{
+	uint64_t dev = 0, ino = 0;
+	unsigned i = (unsigned)fd % FDNAME_SLOTS;
+	while (__atomic_exchange_n(&g_fdname_lock, 1, __ATOMIC_ACQUIRE)) {}
+	int hit = g_fdname[i].path[0] && g_fdname[i].fd == fd &&
+		  g_fdname[i].dir_fallback;
+	if (hit) {
+		dev = g_fdname[i].dev;
+		ino = g_fdname[i].ino;
+	}
+	__atomic_store_n(&g_fdname_lock, 0, __ATOMIC_RELEASE);
+	/* Same open file only: the number may since name another inode. */
+	return hit && same_inode(fd, 0, dev, ino);
 }
 
 static long fd_name_lookup(int fd, char *out, size_t out_cap)
@@ -467,7 +486,7 @@ long tawcroot_bind_listing_open(const char *guest_abs, int flags)
 	/* The guest's spelling, folded, with the trailing slashes gone. */
 	if (tawc_str_copy(child, TAWCROOT_PATH_SCRATCH_SIZE, guest_abs) >= 0) {
 		child[rel_len + 1] = 0;
-		fd_name_record((int)fd, child, 1);
+		fd_name_record((int)fd, child, 1, 0);
 	}
 	return fd;
 }

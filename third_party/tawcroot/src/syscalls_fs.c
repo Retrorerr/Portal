@@ -288,7 +288,7 @@ static long open_emulated_leaf(int dirfd, const char *path, int flags,
  * opens a bind's destination without O_NOFOLLOW; a file destination
  * under an rbind of / (/newroot/usr/lib/os-release) otherwise read
  * back as its rootfs alias, and the bind landed outside the sandbox. */
-static void note_fd_name(int fd, int dirfd, const char *gpath)
+static void note_fd_name(int fd, int dirfd, const char *gpath, int dir_fallback)
 {
 	TAWCROOT_PATH_SCRATCH_AUTO(s);
 	const size_t cap = TAWCROOT_PATH_SCRATCH_SIZE;
@@ -308,7 +308,7 @@ static void note_fd_name(int fd, int dirfd, const char *gpath)
 	if (tawc_str_append(abs, cap, &n, rel)) return;
 	name[0] = '/';
 	if (tawcroot_path_fold_absolute(abs, name + 1, cap - 1) < 0) return;
-	tawcroot_fd_name_note(fd, name);
+	tawcroot_fd_name_note(fd, name, dir_fallback);
 }
 
 static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
@@ -584,7 +584,7 @@ static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
 		fd = tawcroot_gamepad_reader((int)fd, flags);
 	if (fd >= 0 && ((flags & O_PATH) || path_fallback) &&
 	    t.fd != tawcroot_rootfs_fd)
-		note_fd_name((int)fd, dirfd, gpath);
+		note_fd_name((int)fd, dirfd, gpath, path_fallback);
 	if (path_fallback) {
 		TAWCROOT_PATH_SCRATCH_AUTO(ls);
 		long gl = tawcroot_fd_to_guest_abs((int)fd, ls->buf[0],
@@ -3699,7 +3699,9 @@ static long handle_openat2(const tawcroot_syscall_args *args, ucontext_t *uc)
 	o.a = AT_FDCWD;
 	o.b = (long)cur;
 	long fd = handle_openat(&o, uc);
-	if (fd >= 0) tawcroot_fd_name_note((int)fd, cur);
+	if (fd >= 0)
+		tawcroot_fd_name_note((int)fd, cur,
+				      tawcroot_fd_is_dir_fallback((int)fd));
 	return fd;
 }
 

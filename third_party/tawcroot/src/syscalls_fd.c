@@ -400,7 +400,16 @@ static long handle_fcntl(const tawcroot_syscall_args *args, ucontext_t *uc)
 	 * or above the base, which broke guests holding that many fds.) */
 	long sr;
 	if (tawcroot_shm_seal_fcntl(fd, op, a3, &sr)) return sr;
-	return TAWC_RAW(TAWC_SYS_fcntl, fd, op, a3, 0, 0, 0);
+	long r = TAWC_RAW(TAWC_SYS_fcntl, fd, op, a3, 0, 0, 0);
+	/* handle_openat answered a read-only open of a directory the host
+	 * lets us search but not list with an O_PATH fd. Report the flags
+	 * that open has on Linux (the kernel forces O_LARGEFILE on 64-bit),
+	 * so glibc's fdopendir and std::filesystem take it as the readable
+	 * directory the guest asked for; getdents64 then lists it empty. */
+	if (op == F_GETFL && r >= 0 && (r & O_PATH) &&
+	    tawcroot_fd_is_dir_fallback(fd))
+		r = (r & ~(long)O_PATH) | O_RDONLY | O_LARGEFILE;
+	return r;
 }
 
 /* glibc's __closefrom_fallback opens /proc/self/fd, getdents64-iterates,
@@ -453,10 +462,16 @@ static long handle_getdents64(const tawcroot_syscall_args *args,
 
 	long n = getdents64_meta_batch(fd, buf, count);
 	/* An unreadable host directory opened as O_PATH (handle_openat's
-	 * EACCES fallback): listing it is what SELinux refused. */
+	 * EACCES fallback). On Linux an unreadable directory fails at
+	 * open(), where callers expect it (opendir NULL, std::filesystem's
+	 * skip_permission_denied, Python's listdir). Here the open already
+	 * succeeded, and an error from getdents surfaces mid-iteration,
+	 * where C++ directory_iterator throws even with skip_permission_
+	 * denied and Rust/Python iterators abort. List it as empty: that
+	 * is what SELinux lets the app see, and every reader handles it. */
 	if (n == TAWC_EBADF) {
 		long fl = tawc_fcntl(fd, F_GETFL, 0);
-		if (fl >= 0 && (fl & O_PATH)) return TAWC_EACCES;
+		if (fl >= 0 && (fl & O_PATH)) return 0;
 	}
 	if (n <= 0 || tawcroot_n_reserved_fds == 0) return n;
 

@@ -124,16 +124,21 @@ long tawcroot_build_filter(struct sock_filter *prog, size_t prog_cap,
 			EMIT_OR_FAIL(TAWC_BPF_S(BPF_LD | BPF_W | BPF_ABS, 0));
 			continue;
 		}
-		/* fcntl: reserved fds, plus the shm seal emulation, which
-		 * applies to guest fds (F_ADD_SEALS 1033 / F_GET_SEALS 1034).
-		 * Everything else (O_NONBLOCK, FD_CLOEXEC, locks) is native. */
+		/* fcntl: reserved fds, the shm seal emulation, which applies
+		 * to guest fds (F_ADD_SEALS 1033 / F_GET_SEALS 1034), and
+		 * F_GETFL (3), whose access mode must hide the O_PATH stand-in
+		 * for an unreadable directory (glibc's fdopendir refuses
+		 * O_PATH with EBADF). F_GETFL is a per-fd setup call, not a
+		 * per-I/O one. Everything else (F_SETFL, FD_CLOEXEC, locks) is
+		 * native. */
 		if (trap_nrs[t] == TAWC_SYS_fcntl && reserved_fd_floor > 0) {
 			EMIT_OR_FAIL(TAWC_BPF_J(BPF_JMP | BPF_JEQ | BPF_K,
-					(uint32_t)trap_nrs[t], 0, 7));
+					(uint32_t)trap_nrs[t], 0, 8));
 			EMIT_OR_FAIL(TAWC_BPF_S(BPF_LD | BPF_W | BPF_ABS, 16));
 			EMIT_OR_FAIL(TAWC_BPF_J(BPF_JMP | BPF_JGE | BPF_K,
-					(uint32_t)reserved_fd_floor, 3, 0));
+					(uint32_t)reserved_fd_floor, 4, 0));
 			EMIT_OR_FAIL(TAWC_BPF_S(BPF_LD | BPF_W | BPF_ABS, 24));
+			EMIT_OR_FAIL(TAWC_BPF_J(BPF_JMP | BPF_JEQ | BPF_K, 3 /* F_GETFL */, 2, 0));
 			EMIT_OR_FAIL(TAWC_BPF_J(BPF_JMP | BPF_JGE | BPF_K, 1033, 0, 2));
 			EMIT_OR_FAIL(TAWC_BPF_J(BPF_JMP | BPF_JGT | BPF_K, 1034, 1, 0));
 			EMIT_OR_FAIL(TAWC_BPF_S(BPF_RET | BPF_K, SECCOMP_RET_TRAP));
