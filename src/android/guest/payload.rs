@@ -1,6 +1,6 @@
 //! Guest files embedded in the host library and written into the rootfs.
 //!
-//! The large ones (KWin, Turnip, Xwayland) are stored xz-compressed by
+//! The large ones (KWin, Turnip, Xwayland, Box64) are stored xz-compressed by
 //! build.rs (`COMPRESSED_PAYLOADS`) and expanded only when the installed copy
 //! is stale, which keeps them out of the APK's deflate and out of the
 //! extracted `liblocaldesktop.so` at full size.

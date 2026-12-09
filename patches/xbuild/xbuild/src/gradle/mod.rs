@@ -102,8 +102,9 @@ pub fn build(env: &BuildEnv, libraries: Vec<(Target, PathBuf)>, out: &Path) -> R
     let assets = main.join("assets");
 
     // Mirror the sources: a file deleted or renamed in the tree must not
-    // linger here and keep compiling into the app.
-    for sources in [&java, &kotlin] {
+    // linger here and keep compiling into the app. jniLibs is repopulated
+    // from `libraries` below, so a removed runtime lib must not linger either.
+    for sources in [&java, &kotlin, &jnilibs] {
         if sources.exists() {
             std::fs::remove_dir_all(sources)?;
         }

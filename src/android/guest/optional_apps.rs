@@ -10,6 +10,7 @@
 use crate::{
     android::{
         diagnostics,
+        guest::payload::{compressed_payload, CompressedPayload},
         runtime::guest::GuestRuntime,
         utils::{application_context::get_application_context, compose_overlay},
     },
@@ -61,7 +62,8 @@ const STEAM_BOX64_TOOL_VDF: &str =
 const STEAM_BOX64_MANIFEST_VDF: &str =
     include_str!("../../../assets/steam/compat-box64/toolmanifest.vdf");
 const STEAM_BOX64_SCRIPT: &str = include_str!("../../../assets/steam/compat-box64/portal-box64.sh");
-const STEAM_BOX64_BIN: &[u8] = include_bytes!("../../../assets/guest-arm64/portal-box64");
+/// 22 MB raw: stored xz-compressed (build.rs `COMPRESSED_PAYLOADS`).
+const STEAM_BOX64_BIN: CompressedPayload = compressed_payload!("guest-arm64/portal-box64");
 const STEAM_BOX64_LICENSE: &[u8] = include_bytes!("../../../patches/box64/LICENSE");
 const STEAM_COMPAT_MAPPER: &str = include_str!("../../../assets/steam/portal-steam-compat.py");
 /// Source: `assets/guest-arm64/portal-lsof.c`. Steam checks its websocket
@@ -787,12 +789,39 @@ fn write_file(path: &Path, contents: &[u8], mode: u32) -> anyhow::Result<()> {
     fs::write(&temporary, contents)?;
     fs::set_permissions(&temporary, fs::Permissions::from_mode(mode))?;
     fs::rename(&temporary, path)?;
-    // PRoot's fake-root sidecar would override the host mode we just set.
+    remove_fake_root_record(path);
+    Ok(())
+}
+
+/// The engine's fake-root sidecar would override the host mode just set.
+fn remove_fake_root_record(path: &Path) {
     if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
         let _ = fs::remove_file(
             parent.join(format!(".proot-meta-file.{}.meta", name.to_string_lossy())),
         );
     }
+}
+
+/// `write_file` for a compressed payload. A copy written by an older
+/// release has no stamp yet, so it is hashed once instead of rewritten.
+fn write_payload(path: &Path, payload: &CompressedPayload, mode: u32) -> anyhow::Result<()> {
+    let mode_ok = || fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o777 == mode);
+    if super::setup::payload_is_current(path, payload) && mode_ok() {
+        return Ok(());
+    }
+    if payload.matches_file(path) && mode_ok() {
+        super::setup::mark_payload_current(path, payload);
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let temporary = path.with_extension("portal-tmp");
+    super::payload::write_file(&temporary, payload)?;
+    fs::set_permissions(&temporary, fs::Permissions::from_mode(mode))?;
+    fs::rename(&temporary, path)?;
+    remove_fake_root_record(path);
+    super::setup::mark_payload_current(path, payload);
     Ok(())
 }
 
@@ -850,7 +879,7 @@ fn sync_steam_files(fs_root: &Path) -> anyhow::Result<()> {
         &guest_text(STEAM_BOX64_SCRIPT),
         0o755,
     )?;
-    write_file(&box64.join("box64"), STEAM_BOX64_BIN, 0o755)?;
+    write_payload(&box64.join("box64"), &STEAM_BOX64_BIN, 0o755)?;
     write_file(&box64.join("BOX64-LICENSE"), STEAM_BOX64_LICENSE, 0o644)?;
     write_file(
         &fs_root.join(STEAM_COMPAT_MAPPER_REL),

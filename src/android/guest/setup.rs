@@ -4368,7 +4368,7 @@ fn validate_anland_repair_state(fs_root: &Path) -> anyhow::Result<()> {
 /// matched to the byte count), so each copy carries a stamp of the embedded
 /// payload's hash. Hashing the embedded bytes is cheaper than reading the
 /// guest copy back on every launch.
-fn payload_is_current(target: &Path, payload: &(impl GuestPayload + ?Sized)) -> bool {
+pub(super) fn payload_is_current(target: &Path, payload: &(impl GuestPayload + ?Sized)) -> bool {
     fs::metadata(target)
         .map(|m| m.len() == payload.size())
         .unwrap_or(false)
@@ -4378,7 +4378,7 @@ fn payload_is_current(target: &Path, payload: &(impl GuestPayload + ?Sized)) -> 
 }
 
 /// Record that `target` now holds `payload` (see `payload_is_current`).
-fn mark_payload_current(target: &Path, payload: &(impl GuestPayload + ?Sized)) {
+pub(super) fn mark_payload_current(target: &Path, payload: &(impl GuestPayload + ?Sized)) {
     let _ = fs::write(payload_stamp_path(target), payload.fingerprint());
 }
 

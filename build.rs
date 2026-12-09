@@ -31,6 +31,7 @@ const COMPRESSED_PAYLOADS: &[&str] = &[
     "kwin-anland-arm64/libkwin.so.6.3.6",
     "kwin-anland-arm64/kwin_wayland",
     "xwayland-portal/Xwayland",
+    "guest-arm64/portal-box64",
 ];
 
 fn compressed_payloads() {
