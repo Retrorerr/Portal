@@ -12,7 +12,7 @@ import java.util.concurrent.Executors
  *
  * Host: `files/game-settings/game.conf` (every game) and
  * `files/game-settings/app-<appid>.conf` (one game; replaces game.conf for
- * it). PRoot binds the directory to `/usr/local/lib/portal/settings` in the
+ * it). The guest engine binds the directory to `/usr/local/lib/portal/settings` in the
  * guest, and portal-proton.sh / portal-box64.sh read the file at launch.
  * A variable already set by the game's Steam launch options wins.
  *

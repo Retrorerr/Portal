@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 import unittest
 
-SOURCE = (Path(__file__).resolve().parents[1] / 'src/android/proot/setup.rs').read_text()
+SOURCE = (Path(__file__).resolve().parents[1] / 'src/android/guest/setup.rs').read_text()
 HELPER = SOURCE.split('const CHROMIUM_ENTRIES_HELPER: &str = r#"', 1)[1].split('"#;', 1)[0]
 
 

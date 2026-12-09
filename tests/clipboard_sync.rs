@@ -20,12 +20,12 @@ const RUN: &str = include_str!("../src/android/app/run.rs");
 const CORE_SYNC: &str = include_str!("../src/core/clipboard_sync.rs");
 const SMITHAY_KEYBOARD: &str = include_str!("../patches/smithay/src/input/keyboard/mod.rs");
 const ANDROID_BROKER: &str = include_str!("../src/android/clipboard_broker.rs");
-const SETUP: &str = include_str!("../src/android/proot/setup.rs");
+const SETUP: &str = include_str!("../src/android/guest/setup.rs");
 const START_PLASMA: &str = include_str!("../assets/localdesktop-startplasma.sh");
 const CLIPBOARD_SYNC: &str = include_str!("../assets/localdesktop-clipboard-sync.sh");
 const CLIPBOARD_PUSH: &str = include_str!("../assets/localdesktop-clipboard-push.sh");
-const PROCESS: &str = include_str!("../src/android/proot/process.rs");
-const LAUNCH: &str = include_str!("../src/android/proot/launch.rs");
+const PROCESS: &str = include_str!("../src/android/guest/process.rs");
+const LAUNCH: &str = include_str!("../src/android/guest/launch.rs");
 
 /// Copy in another app → return to Portal → first Ctrl+V sees the new text.
 ///

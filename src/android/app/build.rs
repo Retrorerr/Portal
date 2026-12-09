@@ -2,7 +2,7 @@ use winit::platform::android::activity::AndroidApp;
 
 use crate::android::{
     backend::{status::StatusBackend, wayland::WaylandBackend},
-    proot::setup::{setup_with_completion, SetupCompletionCallback},
+    guest::setup::{setup_with_completion, SetupCompletionCallback},
     utils::webview_handoff,
 };
 use std::sync::Arc;

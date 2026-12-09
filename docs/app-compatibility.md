@@ -126,8 +126,8 @@ cover the tested 8-bit profiles, not every codec profile, resolution or player.
 
 Qt 4 and other untested Qt versions, 32-bit FEX applications, `.NET`/Mono, JavaFX,
 complete Electron application workflows, Windows installers and complete Windows GUI applications
-need their own functional tests. PRoot needs separate disposable runtime data;
-results from tawcroot cannot be transferred to it. Qt windows were also tested
+need their own functional tests.
+Qt windows were also tested
 at integer scale 2 and fractional scales 2.2333 and 2.625, with portrait rotation, resize
 and Android background/foreground resume. The original scale and rotation
 policy were restored. Power suspend, physical keyboard/IME, touchpad, stylus,

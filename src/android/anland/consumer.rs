@@ -1951,7 +1951,7 @@ fn teardown_generation(inner: &Arc<Inner>) {
 /// update, Retry Plasma) or a crash the producer is gone; the stop is logged
 /// by `launch`, so the stall it causes here is no warning of its own.
 fn producer_expected() -> bool {
-    crate::android::proot::launch::is_running()
+    crate::android::guest::launch::is_running()
 }
 
 fn enter_fallback(inner: &Arc<Inner>, expected: u64, reason: &str) {

@@ -1,6 +1,6 @@
 //! Host-testable Mesa KGSL layer validation + transactional promotion.
 //!
-//! The Android wrapper (`src/android/proot/mesa_layer.rs`) owns the network
+//! The Android wrapper (`src/android/guest/mesa_layer.rs`) owns the network
 //! fetch and the pinned version constants. Everything here is pure
 //! filesystem logic operating on an explicit base directory so unit and
 //! integration tests can exercise crash windows with tempdirs without

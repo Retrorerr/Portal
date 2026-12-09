@@ -76,7 +76,7 @@ pub mod android {
         pub mod video_decode;
         pub mod wayland;
     }
-    pub mod proot {
+    pub mod guest {
         pub mod desktop_account;
         pub mod launch;
         pub mod mesa_layer;
@@ -87,7 +87,7 @@ pub mod android {
         pub mod system_updates;
     }
     pub mod runtime {
-        pub mod proot;
+        pub mod guest;
         pub mod tawcroot;
     }
     pub mod utils {

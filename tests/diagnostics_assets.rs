@@ -3,11 +3,11 @@ const PLASMA_LAUNCHER: &str = include_str!("../assets/localdesktop-startplasma.s
 const RECOVERY: &str = include_str!("../assets/localdesktop-recovery.sh");
 const RETRY: &str = include_str!("../assets/localdesktop-retry-plasma.sh");
 const KONSOLE_PROFILE: &str = include_str!("../assets/konsole/LocalDesktop.profile");
-const PROOT_RUNTIME: &str = include_str!("../src/android/runtime/proot.rs");
+const GUEST_RUNTIME: &str = include_str!("../src/android/runtime/guest.rs");
 const CRASH_HANDLER: &str = include_str!("../assets/localdesktop-crash-handler.c");
 const PLASMASHELL_SUPERVISOR: &str =
     include_str!("../assets/localdesktop-plasmashell-supervisor.sh");
-const SETUP: &str = include_str!("../src/android/proot/setup.rs");
+const SETUP: &str = include_str!("../src/android/guest/setup.rs");
 const DIAGNOSTICS: &str = include_str!("../src/android/diagnostics.rs");
 const DIAGNOSTICS_DOC: &str = include_str!("../docs/diagnostics-integration.md");
 const GIT_ATTRIBUTES: &str = include_str!("../.gitattributes");
@@ -175,39 +175,31 @@ fn plasma_launcher_leaves_konsole_profile_selection_to_provisioning() {
 }
 
 #[test]
-fn proot_starts_guest_processes_with_debian_shell_defaults() {
-    assert!(PROOT_RUNTIME.contains(".arg(\"-w\")"));
-    assert!(PROOT_RUNTIME.contains("let working_dir"));
-    assert!(PROOT_RUNTIME.contains("SHELL=/bin/bash"));
-    assert!(PROOT_RUNTIME.contains(
+fn guest_processes_start_with_debian_shell_defaults() {
+    assert!(GUEST_RUNTIME.contains("tawcroot::with_working_dir(&command, &working_dir)"));
+    assert!(GUEST_RUNTIME.contains("let working_dir"));
+    assert!(GUEST_RUNTIME.contains("SHELL=/bin/bash"));
+    assert!(GUEST_RUNTIME.contains(
         "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/games:/usr/games"
     ));
-    assert!(!PROOT_RUNTIME.contains("/system/bin:/system/xbin"));
+    assert!(!GUEST_RUNTIME.contains("/system/bin:/system/xbin"));
 }
 
 #[test]
 fn preinstall_support_probe_keeps_diagnostics_out_of_runtime_b() {
-    let support_check = PROOT_RUNTIME
+    let support_check = GUEST_RUNTIME
         .split("pub fn is_supported")
         .nth(1)
         .and_then(|source| source.split("fn ensure_support_probe_rootfs").next())
-        .expect("PRoot support check must remain present");
+        .expect("support check must remain present");
     assert!(support_check.contains("diagnostics::host_event("));
     assert!(!support_check.contains("diagnostics::guest_event("));
-
-    let probe = PROOT_RUNTIME
-        .split("fn try_proot_probe")
-        .nth(1)
-        .and_then(|source| source.split("\nfn drain_stream").next())
-        .expect("PRoot support probe must remain present");
-    assert!(probe.contains("diagnostics::host_event("));
-    assert!(!probe.contains("diagnostics::guest_event("));
 }
 
 #[test]
 fn electron_helper_remains_available_without_automatic_desktop_rewrites() {
     assert!(SETUP.contains("resources/app.asar"));
-    // Chromium's sandbox stays on wherever PRoot emulates its namespaces.
+    // Chromium's sandbox stays on wherever the engine emulates its namespaces.
     assert!(SETUP.contains("[ -L /proc/self/ns/user ] || no_sandbox=1"));
     assert!(SETUP.contains(".replace(\" --no-sandbox\", \"\")"));
     assert!(!SETUP.contains("--no-stdio-init"));

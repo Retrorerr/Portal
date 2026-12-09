@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build the vendored tawcroot guest engine (third_party/tawcroot) and stage
 # libtawcroot.so into assets/libs/arm64-v8a/, which xbuild packages into the
-# APK through `runtime_libs` like libproot.so.
+# APK through `runtime_libs`.
 #
 # Usage: scripts/build-tawcroot.sh
 # Env:   ANDROID_NDK_HOME (defaults to NDK 27.2.12479018 under ~/Android/Sdk)

@@ -267,7 +267,7 @@ impl Drop for SocketCleanupOnError {
 
 fn pipewire_runtime_dir() -> PathBuf {
     use crate::core::runtime::LinuxRuntime;
-    crate::android::runtime::proot::PRootRuntime::active()
+    crate::android::runtime::guest::GuestRuntime::active()
         .rootfs_path()
         .join("tmp")
 }
@@ -448,7 +448,7 @@ fn ensure_running(android_app: &AndroidApp) -> Result<bool, String> {
     // The session's first start sweeps the guest's old /tmp; do it before
     // the daemons put their sockets there, never while they do.
     if let Some(rootfs) = env.runtime_dir.parent() {
-        crate::android::proot::launch::clear_stale_guest_tmp(rootfs);
+        crate::android::guest::launch::clear_stale_guest_tmp(rootfs);
     }
     fs::create_dir_all(&env.runtime_dir)
         .map_err(|e| format!("mkdir {}: {e}", env.runtime_dir.display()))?;

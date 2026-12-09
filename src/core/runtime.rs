@@ -85,7 +85,7 @@ pub struct RuntimeSlot {
     pub is_active: bool,
 }
 
-/// A Linux guest that runs processes: PRoot or tawcroot (`PRootRuntime`).
+/// A Linux guest that runs processes: PRoot or tawcroot (`GuestRuntime`).
 pub trait LinuxRuntime: Send + Sync {
     /// Path to the guest root filesystem on host storage.
     fn rootfs_path(&self) -> &Path;

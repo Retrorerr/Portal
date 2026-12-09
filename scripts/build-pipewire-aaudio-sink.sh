@@ -12,7 +12,7 @@
 #
 # The output filename uses `.so` because Android reliably extracts native
 # libraries from the APK. It is still an executable, following the existing
-# libproot.so packaging pattern.
+# runtime_libs packaging pattern.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

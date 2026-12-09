@@ -21,10 +21,10 @@ class GuestExecProcessLookupTests(unittest.TestCase):
     def record(self, engine):
         return dict(version=1, engine=engine, program=f'/native/lib{engine}.so', user='desktop',
                     args=['-r', '/actual/runtime-A', '-b', '/graphics:/usr/lib/graphics'],
-                    env={'PROOT_LOADER': '/native/loader'} if engine == 'proot' else {})
+                    env={})
 
     def test_preserves_engine_mounts_and_session_values(self):
-        for engine in ('tawcroot', 'proot'):
+        for engine in ('tawcroot',):
             with self.subTest(engine=engine):
                 env = dict(USER='desktop', HOME='/home/desktop', WAYLAND_DISPLAY='wayland-7',
                            DBUS_SESSION_BUS_ADDRESS='unix:path=/tmp/a=b', LD_LIBRARY_PATH='/bundled/lib',

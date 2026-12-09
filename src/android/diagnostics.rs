@@ -174,7 +174,7 @@ pub fn host_event(stage: &str, detail: &str) {
 
 fn guest_state_dir() -> PathBuf {
     use crate::core::runtime::LinuxRuntime;
-    crate::android::runtime::proot::PRootRuntime::active()
+    crate::android::runtime::guest::GuestRuntime::active()
         .rootfs_path()
         .join("var/lib/localdesktop")
 }
@@ -633,17 +633,13 @@ fn device_report() -> String {
         .unwrap_or_else(|_| "unset".to_owned());
     report.push_str(&format!("renderer_mode={renderer_mode}\n"));
     report.push_str(&format!(
-        "guest_engine={}\n",
-        if crate::android::runtime::tawcroot::selected() {
-            "tawcroot"
-        } else {
-            "proot"
-        }
+        "tawcroot_usable={}\n",
+        crate::android::runtime::tawcroot::usable()
     ));
     report.push_str(&format!(
         "mesa_layer={} provisioned={}\n",
-        crate::android::proot::mesa_layer::active_pin().version,
-        crate::android::proot::mesa_layer::is_provisioned()
+        crate::android::guest::mesa_layer::active_pin().version,
+        crate::android::guest::mesa_layer::is_provisioned()
     ));
     report.push_str(&format!(
         "va_layer={} installed={}\n",
@@ -777,7 +773,7 @@ pub fn export_archive(codecs: &str) -> Result<PathBuf, String> {
     }
 
     use crate::core::runtime::LinuxRuntime;
-    let runtime = crate::android::runtime::proot::PRootRuntime::active();
+    let runtime = crate::android::runtime::guest::GuestRuntime::active();
     let root = runtime.rootfs_path();
     let mut guest_state_status = "absent";
     if let Some(guest_state) =

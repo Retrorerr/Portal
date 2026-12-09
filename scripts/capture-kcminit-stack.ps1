@@ -202,9 +202,8 @@ try {
             try {
                 $identity = GuestIdentity $candidatePid
                 Add-Content -LiteralPath $candidateIdentityPath -Value ("ps_pid=$candidatePid ps_ppid=$candidatePpid args=$candidateArgs`n$identity`n") -Encoding utf8
-                # Under PRoot /proc/exe is the loader, while /proc/cmdline
-                # retains the guest executable. Require both identities.
-                if (($identity -match '(?m)^exe=.*(kcminit_startup|libproot_loader\.so)') -and ($identity -match '(?m)^cmdline=.*kcminit_startup') -and ($identity -match "(?m)^ppid=$parentPid$") -and ($identity -match '(?m)^probe_loaded=1$') -and ($identity -match '(?m)^sigusr2_caught=1$')) {
+                # Require both the executable and the command line to match.
+                if (($identity -match '(?m)^exe=.*kcminit_startup') -and ($identity -match '(?m)^cmdline=.*kcminit_startup') -and ($identity -match "(?m)^ppid=$parentPid$") -and ($identity -match '(?m)^probe_loaded=1$') -and ($identity -match '(?m)^sigusr2_caught=1$')) {
                     $childPid = $candidatePid
                     Set-Content -LiteralPath (Join-Path $runRoot "probe-child-identity.txt") -Value $identity -Encoding utf8
                     break
@@ -226,7 +225,7 @@ try {
 
     # Identity is rechecked atomically in the guest shell immediately before
     # kill, including parent relation, executable/cmdline, and probe mapping.
-    $signalCommand = "if readlink '/proc/$childPid/exe' | grep -E 'kcminit_startup|libproot_loader\.so' >/dev/null 2>&1 && tr '\000' ' ' < '/proc/$childPid/cmdline' | grep -F 'kcminit_startup' >/dev/null 2>&1 && grep -F 'files/arch/usr/local/lib/localdesktop-kcminit-stack-probe.so' '/proc/$childPid/maps' >/dev/null 2>&1 && grep -E '^PPid:[[:space:]]+$parentPid$' '/proc/$childPid/status' >/dev/null 2>&1 && grep -E '^SigCgt:[[:space:]]*[0-9a-fA-F]*[89a-fA-F][0-9a-fA-F]{2}$' '/proc/$childPid/status' >/dev/null 2>&1; then kill -USR2 '$childPid'; else printf 'identity-mismatch\n' >&2; exit 42; fi"
+    $signalCommand = "if readlink '/proc/$childPid/exe' | grep -F 'kcminit_startup' >/dev/null 2>&1 && tr '\000' ' ' < '/proc/$childPid/cmdline' | grep -F 'kcminit_startup' >/dev/null 2>&1 && grep -F 'files/arch/usr/local/lib/localdesktop-kcminit-stack-probe.so' '/proc/$childPid/maps' >/dev/null 2>&1 && grep -E '^PPid:[[:space:]]+$parentPid$' '/proc/$childPid/status' >/dev/null 2>&1 && grep -E '^SigCgt:[[:space:]]*[0-9a-fA-F]*[89a-fA-F][0-9a-fA-F]{2}$' '/proc/$childPid/status' >/dev/null 2>&1; then kill -USR2 '$childPid'; else printf 'identity-mismatch\n' >&2; exit 42; fi"
     $signalRemote = RemoteCommand $signalCommand
     $signalOut = & $adb -s $DeviceId shell $signalRemote 2>&1
     $signalCode = $LASTEXITCODE

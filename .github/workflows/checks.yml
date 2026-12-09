@@ -62,12 +62,6 @@ jobs:
       - name: 16 KB page compatibility of shipped ELF files
         run: python3 scripts/check_elf_page_size.py assets
 
-      - name: PRoot regression cases
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libtalloc-dev lld
-          scripts/proot-regression/run.sh
-
   tawcroot:
     name: tawcroot reproducible
     runs-on: ubuntu-latest

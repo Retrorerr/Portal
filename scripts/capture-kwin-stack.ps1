@@ -292,7 +292,7 @@ try {
             try {
                 $identity = GuestIdentity $candidatePid
                 Add-Content -LiteralPath $candidateIdentityPath -Value ("ps_pid=$candidatePid ps_ppid=$candidatePpid args=$candidateArgs" + [Environment]::NewLine + $identity + [Environment]::NewLine) -Encoding utf8
-                if (($identity -match '(?m)^exe=.*(kwin_wayland|libproot_loader\.so)$') -and ($identity -match '(?m)^cmdline=/usr/bin/kwin_wayland --wayland-fd \d+ --socket \S+.*\s*$') -and ($identity -match '(?m)^probe_loaded=1$') -and ($identity -match '(?m)^sigusr2_caught=1$')) {
+                if (($identity -match '(?m)^exe=.*kwin_wayland$') -and ($identity -match '(?m)^cmdline=/usr/bin/kwin_wayland --wayland-fd \d+ --socket \S+.*\s*$') -and ($identity -match '(?m)^probe_loaded=1$') -and ($identity -match '(?m)^sigusr2_caught=1$')) {
                     $kwinPid = $candidatePid
                     $kwinParentPid = $candidatePpid
                     $startMatch = [regex]::Match($identity, '(?m)^starttime=(\d+)$')
@@ -388,7 +388,7 @@ try {
         }
     }
 
-    $signalCommand = "if readlink '/proc/$kwinPid/exe' | grep -E 'kwin_wayland|libproot_loader\.so' >/dev/null 2>&1 && tr '\000' ' ' < '/proc/$kwinPid/cmdline' | grep -E '^/usr/bin/kwin_wayland --wayland-fd [0-9]+ --socket [^ ]+' >/dev/null 2>&1 && grep -F '$guestLibrary' '/proc/$kwinPid/maps' >/dev/null 2>&1 && grep -E '^PPid:[[:space:]]+$kwinParentPid$' '/proc/$kwinPid/status' >/dev/null 2>&1 && cut -d ' ' -f22 '/proc/$kwinPid/stat' | grep -Fx '$kwinStarttime' >/dev/null 2>&1 && grep -E '^SigCgt:[[:space:]]*[0-9a-fA-F]*[89a-fA-F][0-9a-fA-F]{2}$' '/proc/$kwinPid/status' >/dev/null 2>&1; then kill -USR2 '$kwinPid'; else printf 'identity-mismatch\n' >&2; exit 42; fi"
+    $signalCommand = "if readlink '/proc/$kwinPid/exe' | grep -F 'kwin_wayland' >/dev/null 2>&1 && tr '\000' ' ' < '/proc/$kwinPid/cmdline' | grep -E '^/usr/bin/kwin_wayland --wayland-fd [0-9]+ --socket [^ ]+' >/dev/null 2>&1 && grep -F '$guestLibrary' '/proc/$kwinPid/maps' >/dev/null 2>&1 && grep -E '^PPid:[[:space:]]+$kwinParentPid$' '/proc/$kwinPid/status' >/dev/null 2>&1 && cut -d ' ' -f22 '/proc/$kwinPid/stat' | grep -Fx '$kwinStarttime' >/dev/null 2>&1 && grep -E '^SigCgt:[[:space:]]*[0-9a-fA-F]*[89a-fA-F][0-9a-fA-F]{2}$' '/proc/$kwinPid/status' >/dev/null 2>&1; then kill -USR2 '$kwinPid'; else printf 'identity-mismatch\n' >&2; exit 42; fi"
     $signalRemote = RemoteCommand $signalCommand
     $signalOut = & $adb -s $DeviceId shell $signalRemote 2>&1
     $signalCode = $LASTEXITCODE

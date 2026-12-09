@@ -10,7 +10,7 @@ use crate::core::tablet_mode::update_kwinrc_tablet_mode;
 pub fn apply_kwin_tablet_mode(has_desktop_input: bool) {
     let mode = if has_desktop_input { "off" } else { "on" };
 
-    if crate::android::proot::launch::is_running() {
+    if crate::android::guest::launch::is_running() {
         // A live session: the IME bridge runs inside it as KWin's input method and applies
         // the mode with kwriteconfig6 --notify, which writes kwinrc and tells KWin and Plasma
         // to re-read it. Writing the file here instead would make kwriteconfig6 see no change
@@ -23,7 +23,7 @@ pub fn apply_kwin_tablet_mode(has_desktop_input: bool) {
     }
 
     // No session: KWin reads the file when it starts.
-    let runtime = crate::android::runtime::proot::PRootRuntime::active();
+    let runtime = crate::android::runtime::guest::GuestRuntime::active();
     let rootfs = runtime.rootfs_path();
     // Before setup accepts a plan the runtime must stay absent: a stray home/
     // directory makes the next launch treat a clean first run as a partial

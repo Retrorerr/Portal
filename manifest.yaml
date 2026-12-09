@@ -34,11 +34,11 @@ android:
   manifest:
     package: app.polarbear.portal
     sdk:
-      min_sdk_version: 21
+      min_sdk_version: 26
       target_sdk_version: 35
     application:
       label: "Portal"
-      extract_native_libs: true # Required for proot invocations
+      extract_native_libs: true # tawcroot and the helpers are executed from nativeLibraryDir
       # Android backup and phone-to-phone transfer would copy a partial
       # multi-GB guest rootfs and device-specific state (renderer-mode).
       allow_backup: false

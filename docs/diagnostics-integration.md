@@ -1,6 +1,6 @@
 # Diagnostics and startup contract
 
-The Android host and PRoot guest must treat desktop readiness as a protocol,
+The Android host and the guest must treat desktop readiness as a protocol,
 not as a process-name heuristic.
 
 ## Required wiring

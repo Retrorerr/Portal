@@ -13,7 +13,7 @@ pub fn write_guest_output_state(width: i32, height: i32, scale: i32, density_dpi
     if let Ok(mut last) = LAST_OUTPUT_STATE.lock() {
         *last = Some((width, height, scale, density_dpi));
     }
-    let runtime = crate::android::runtime::proot::PRootRuntime::active();
+    let runtime = crate::android::runtime::guest::GuestRuntime::active();
     write_output_state_file(runtime.rootfs_path(), width, height, scale, density_dpi);
 }
 
@@ -60,7 +60,7 @@ fn write_output_state_file(
 /// Read the active KWin output scale factor from the guest configuration (`kwinoutputconfig.json`).
 /// Returns `(scale, mtime_ns)` so callers can cache and avoid per-frame JSON parsing.
 pub fn read_kwin_output_scale_with_mtime() -> Option<(f64, u64)> {
-    let runtime = crate::android::runtime::proot::PRootRuntime::active();
+    let runtime = crate::android::runtime::guest::GuestRuntime::active();
     let candidate_paths = [
         runtime
             .rootfs_path()

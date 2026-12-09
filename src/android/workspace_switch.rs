@@ -57,17 +57,17 @@ pub fn in_progress() -> bool {
 
 /// Why a switch can't start now, in words for the card.
 fn blocker() -> Option<&'static str> {
-    if crate::android::proot::system_updates::update_in_progress() {
+    if crate::android::guest::system_updates::update_in_progress() {
         Some("Wait for the update to finish first.")
-    } else if crate::android::proot::desktop_account::rename_busy() {
+    } else if crate::android::guest::desktop_account::rename_busy() {
         Some("Wait for the username change to finish first.")
-    } else if crate::android::proot::optional_apps::shell_switch_busy() {
+    } else if crate::android::guest::optional_apps::shell_switch_busy() {
         Some("Wait for the desktop shell switch to finish first.")
-    } else if crate::android::proot::optional_apps::aur_setup_busy() {
+    } else if crate::android::guest::optional_apps::aur_setup_busy() {
         Some("Wait for AUR setup to finish first.")
-    } else if crate::android::proot::optional_apps::is_busy() {
+    } else if crate::android::guest::optional_apps::is_busy() {
         Some("Wait for the apps to finish installing first.")
-    } else if crate::android::proot::setup::anland_repair_running() {
+    } else if crate::android::guest::setup::anland_repair_running() {
         Some("Wait for the graphics repair to finish first.")
     } else {
         None
@@ -141,10 +141,10 @@ fn stop_session() -> Option<Duration> {
     let started = Instant::now();
     let app = crate::android::utils::application_context::get_application_context().android_app;
     compose_overlay::notify_desktop_suspended(&app);
-    crate::android::proot::launch::stop();
+    crate::android::guest::launch::stop();
     // `stop` bounds its own wait; the session must be gone before the
     // process points at another system.
-    while crate::android::proot::launch::is_running() {
+    while crate::android::guest::launch::is_running() {
         if started.elapsed() > STOP_BUDGET {
             return None;
         }
@@ -519,7 +519,7 @@ fn set_up(id: &str) -> Option<String> {
 /// delete its files and go back to a workspace that is set up. Blocking:
 /// the delete can take a while.
 fn abandon_setup() -> Option<String> {
-    if !crate::android::proot::setup::installation_idle_or_failed() {
+    if !crate::android::guest::setup::installation_idle_or_failed() {
         return Some("Wait for the install to stop first.".into());
     }
     if let Err(reason) = reserve_for_restart("back") {
@@ -544,14 +544,14 @@ fn abandon_setup() -> Option<String> {
 /// its apps save their settings. Blocking, bounded like a switch's stop.
 /// False when it was still running at the end of that bound.
 fn stop_for_restart() -> bool {
-    if !crate::android::proot::launch::is_running() {
+    if !crate::android::guest::launch::is_running() {
         return true;
     }
     let started = Instant::now();
     let app = crate::android::utils::application_context::get_application_context().android_app;
     compose_overlay::notify_desktop_suspended(&app);
-    crate::android::proot::launch::stop();
-    while crate::android::proot::launch::is_running() {
+    crate::android::guest::launch::stop();
+    while crate::android::guest::launch::is_running() {
         if started.elapsed() > STOP_BUDGET {
             log::warn!("Plasma didn't stop before the restart; it ends with the process");
             return false;
@@ -814,7 +814,7 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetActiveWorkspac
     _class: JObject,
     distro: JString,
 ) -> jstring {
-    let refusal = if !crate::android::proot::setup::installation_idle_or_failed() {
+    let refusal = if !crate::android::guest::setup::installation_idle_or_failed() {
         Some("Wait for setup to stop before changing the system.".into())
     } else if let Some(distro_id) = read_string(&mut env, &distro) {
         match crate::core::distro::GuestDistro::from_id(&distro_id) {

@@ -40,7 +40,6 @@ test_apply_probe.tmp
 /scripts/test_kgsl_dmabuf_export
 /scripts/test_kgsl_dmabuf_export.c
 /scripts/test_kgsl_gbm_dmabuf.py
-/scripts/test_proot_vendor.py
 /scripts/test_scenarios.py
 /scripts/test_turnip_dmabuf_export.py
 /scripts/test_turnip_export_dma.py

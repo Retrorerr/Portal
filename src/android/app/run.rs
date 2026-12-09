@@ -9,8 +9,8 @@ use crate::android::{
             CentralizedEvent, State,
         },
     },
+    guest::launch::{is_running, launch, stop, take_failure, take_session_ended},
     ime,
-    proot::launch::{is_running, launch, stop, take_failure, take_session_ended},
     utils::{
         compose_overlay, ndk,
         recovery_screen::{self, RecoveryKind},
@@ -261,7 +261,7 @@ fn resume_wayland(
         log::error!("Initial Wayland frame failed; guest session will not be launched");
         return false;
     }
-    crate::android::proot::launch::set_display_paused(false);
+    crate::android::guest::launch::set_display_paused(false);
     pipewire_standalone_aaudio::spawn_after_ready(android_app.clone());
     crate::android::backend::video_decode::spawn_after_ready();
     launch();
@@ -420,7 +420,7 @@ fn resume_anland(
         accessibility::set_anland_key_sink(session.key_sink());
         crate::android::utils::pointer_capture::attach(android_app, session.pointer_sink());
     }
-    crate::android::proot::launch::set_display_paused(false);
+    crate::android::guest::launch::set_display_paused(false);
     pipewire_standalone_aaudio::spawn_after_ready(android_app.clone());
     crate::android::backend::video_decode::spawn_after_ready();
     if existing_session {
@@ -429,7 +429,7 @@ fn resume_anland(
         // persistent broker. A missing worker is a runtime failure, not a
         // reason to create a second desktop session.
         if !is_running()
-            && !crate::android::proot::system_updates::update_in_progress()
+            && !crate::android::guest::system_updates::update_in_progress()
             && !crate::android::workspace_switch::in_progress()
         {
             log::error!("anland.surface resumed but the tracked guest session is not running");
@@ -710,7 +710,7 @@ impl PolarBearApp {
         // The native worker also queues this failure to wake a waiting event
         // loop. Direct launch failures are already handled on this loop, so
         // consume that edge before replacing the backend a second time.
-        let _ = crate::android::proot::setup::take_initial_preferences_failure();
+        let _ = crate::android::guest::setup::take_initial_preferences_failure();
         self.enter_runtime_error_with_mode(reason.into(), true);
     }
 
@@ -798,7 +798,7 @@ impl PolarBearApp {
         // idempotent covers errors raised by a guest process just before the overlay appeared.
         stop();
         log::info!("Retry Plasma action accepted; rebuilding the Wayland backend");
-        let backend = crate::android::proot::setup::setup(android_app.clone());
+        let backend = crate::android::guest::setup::setup(android_app.clone());
         self.backend = backend;
         if matches!(&self.backend, PolarBearBackend::Status(_)) {
             log::error!(
@@ -839,11 +839,11 @@ impl PolarBearApp {
     }
 
     fn handle_anland_repair_result(&mut self, event_loop: &ActiveEventLoop) -> bool {
-        let Some(result) = crate::android::proot::setup::take_anland_repair_result() else {
+        let Some(result) = crate::android::guest::setup::take_anland_repair_result() else {
             return false;
         };
         match result {
-            crate::android::proot::setup::AnlandRepairResult::Failed(reason) => {
+            crate::android::guest::setup::AnlandRepairResult::Failed(reason) => {
                 log::error!("Anland repair did not complete: {reason}");
                 if compose_overlay::is_hidden() {
                     self.enter_committed_install_runtime_error(
@@ -852,18 +852,18 @@ impl PolarBearApp {
                 }
                 true
             }
-            crate::android::proot::setup::AnlandRepairResult::Succeeded => {
+            crate::android::guest::setup::AnlandRepairResult::Succeeded => {
                 // The old QPainter compositor still owns the guest Wayland
                 // listener while the Return veil is up; the relaunch drops
                 // that backend before constructing Anland.
-                crate::android::proot::setup::mark_anland_repair_handoff_active();
+                crate::android::guest::setup::mark_anland_repair_handoff_active();
                 let relaunched = self.relaunch_committed_plasma(
                     event_loop,
                     "Portal is switching to accelerated graphics…",
                     "Portal is installed, but Anland graphics could not start. Tap Retry Plasma.",
                 );
                 if !relaunched {
-                    crate::android::proot::setup::cancel_prepared_anland_launch();
+                    crate::android::guest::setup::cancel_prepared_anland_launch();
                 }
                 true
             }
@@ -877,10 +877,10 @@ impl PolarBearApp {
         if self.frontend.android_app.native_window().is_none() {
             return false;
         }
-        let Some(result) = crate::android::proot::system_updates::take_update_result() else {
+        let Some(result) = crate::android::guest::system_updates::take_update_result() else {
             return false;
         };
-        if let crate::android::proot::system_updates::UpdateResult::Failed(reason) = &result {
+        if let crate::android::guest::system_updates::UpdateResult::Failed(reason) = &result {
             log::error!("System update did not complete: {reason}");
         }
         self.relaunch_committed_plasma(
@@ -924,9 +924,9 @@ impl PolarBearApp {
             &format!("Portal is installed, but {name} could not start. Tap Retry Plasma."),
         );
         crate::android::workspace_switch::publish();
-        crate::android::proot::system_updates::publish_current(&self.frontend.android_app);
-        crate::android::proot::optional_apps::publish_current(&self.frontend.android_app);
-        crate::android::proot::optional_apps::publish_arch_shell_state();
+        crate::android::guest::system_updates::publish_current(&self.frontend.android_app);
+        crate::android::guest::optional_apps::publish_current(&self.frontend.android_app);
+        crate::android::guest::optional_apps::publish_arch_shell_state();
         true
     }
 
@@ -962,7 +962,7 @@ impl PolarBearApp {
         drop(old_backend);
         let rebuild_started = std::time::Instant::now();
         let built =
-            crate::android::proot::setup::build_committed_wayland_backend(android_app.clone());
+            crate::android::guest::setup::build_committed_wayland_backend(android_app.clone());
         crate::android::diagnostics::host_event(
             "relaunch",
             &format!("backend build_ms={}", rebuild_started.elapsed().as_millis()),
@@ -976,8 +976,8 @@ impl PolarBearApp {
             }
         };
         self.backend = backend;
-        let runtime = crate::android::runtime::proot::PRootRuntime::active();
-        crate::android::proot::setup::sync_guest_network_config(runtime.rootfs_path());
+        let runtime = crate::android::runtime::guest::GuestRuntime::active();
+        crate::android::guest::setup::sync_guest_network_config(runtime.rootfs_path());
         let resumed = if let PolarBearBackend::Wayland(backend) = &mut self.backend {
             resume_wayland(backend, event_loop, &self.frontend.android_app)
         } else {
@@ -1024,14 +1024,14 @@ impl PolarBearApp {
             )),
         );
         drop(old_backend);
-        let backend = match crate::android::proot::setup::build_pending_wayland_backend(
+        let backend = match crate::android::guest::setup::build_pending_wayland_backend(
             android_app.clone(),
         ) {
             Ok(backend) => backend,
             Err(error) => {
                 let reason =
                     format!("Could not start Plasma to apply initial preferences: {error:#}");
-                crate::android::proot::setup::fail_initial_preferences_handoff(&reason);
+                crate::android::guest::setup::fail_initial_preferences_handoff(&reason);
                 self.enter_initial_preferences_error(reason);
                 return true;
             }
@@ -1044,7 +1044,7 @@ impl PolarBearApp {
         };
         if !resumed {
             let reason = "Plasma could not start to apply initial preferences";
-            crate::android::proot::setup::fail_initial_preferences_handoff(reason);
+            crate::android::guest::setup::fail_initial_preferences_handoff(reason);
             self.enter_initial_preferences_error(reason);
             return true;
         }
@@ -1057,7 +1057,7 @@ impl PolarBearApp {
     }
 
     fn handle_initial_preferences_failure(&mut self) -> bool {
-        let Some(reason) = crate::android::proot::setup::take_initial_preferences_failure() else {
+        let Some(reason) = crate::android::guest::setup::take_initial_preferences_failure() else {
             return false;
         };
         self.enter_initial_preferences_error(reason);
@@ -1074,7 +1074,7 @@ impl PolarBearApp {
         if !webview_handoff::take_setup_handoff() {
             return false;
         }
-        let runtime = crate::android::runtime::proot::PRootRuntime::active();
+        let runtime = crate::android::runtime::guest::GuestRuntime::active();
         if !crate::core::provisioning::RuntimeArtifact::for_active_workspace()
             .is_bootable(runtime.rootfs_path())
         {
@@ -1090,7 +1090,7 @@ impl PolarBearApp {
         // second, failure-prone setup pass.
         let android_app = self.frontend.android_app.clone();
         let backend =
-            match crate::android::proot::setup::build_committed_wayland_backend(android_app) {
+            match crate::android::guest::setup::build_committed_wayland_backend(android_app) {
                 Ok(backend) => backend,
                 Err(error) => {
                     log::error!(
@@ -1201,13 +1201,13 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
         }
         if let Some(reason) = take_failure() {
             if matches!(&self.backend, PolarBearBackend::Wayland(_)) {
-                let runtime = crate::android::runtime::proot::PRootRuntime::active();
+                let runtime = crate::android::runtime::guest::GuestRuntime::active();
                 if crate::core::provisioning::RuntimeArtifact::for_active_workspace()
                     .is_bootable(runtime.rootfs_path())
                 {
                     self.enter_committed_install_runtime_error(reason);
                 } else {
-                    crate::android::proot::setup::fail_initial_preferences_handoff(&reason);
+                    crate::android::guest::setup::fail_initial_preferences_handoff(&reason);
                     self.enter_initial_preferences_error(reason);
                 }
                 return;
@@ -1239,8 +1239,8 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
         );
         let resume_failed = if let PolarBearBackend::Wayland(backend) = &mut self.backend {
             ime::reset();
-            let runtime = crate::android::runtime::proot::PRootRuntime::active();
-            crate::android::proot::setup::sync_guest_network_config(runtime.rootfs_path());
+            let runtime = crate::android::runtime::guest::GuestRuntime::active();
+            crate::android::guest::setup::sync_guest_network_config(runtime.rootfs_path());
             let failed = !resume_wayland(backend, event_loop, &self.frontend.android_app);
             if !failed {
                 ime::refresh_visibility();
@@ -1287,13 +1287,13 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
         }
         if let Some(reason) = take_failure() {
             if matches!(&self.backend, PolarBearBackend::Wayland(_)) {
-                let runtime = crate::android::runtime::proot::PRootRuntime::active();
+                let runtime = crate::android::runtime::guest::GuestRuntime::active();
                 if crate::core::provisioning::RuntimeArtifact::for_active_workspace()
                     .is_bootable(runtime.rootfs_path())
                 {
                     self.enter_committed_install_runtime_error(reason);
                 } else {
-                    crate::android::proot::setup::fail_initial_preferences_handoff(&reason);
+                    crate::android::guest::setup::fail_initial_preferences_handoff(&reason);
                     self.enter_initial_preferences_error(reason);
                 }
                 return;
@@ -1632,7 +1632,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
         compose_overlay::notify_desktop_suspended(&self.frontend.android_app);
 
         if let PolarBearBackend::Wayland(backend) = &mut self.backend {
-            crate::android::proot::launch::set_display_paused(true);
+            crate::android::guest::launch::set_display_paused(true);
             if let Err(error) = ime::hide(&backend.android_app) {
                 log::debug!("Software keyboard bridge could not be hidden on suspend: {error}");
             }

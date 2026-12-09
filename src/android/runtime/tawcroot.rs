@@ -1,17 +1,15 @@
-//! tawcroot, the default guest engine.
+//! tawcroot, the guest engine.
 //!
 //! `libtawcroot.so` (third_party/tawcroot, MIT) runs guest programs with a
 //! seccomp filter whose trapped syscalls are translated by a SIGSYS handler
 //! inside the guest process itself, instead of PRoot's ptrace round trip to
 //! a tracer process. Path syscalls cost a few microseconds instead of tens.
 //!
-//! It is used unless `<files>/guest-engine` says `proot`, checked once per
-//! app process: the choice never changes under a running session, and a
-//! device whose kernel cannot run the engine (no seccomp trap or memfd,
-//! roughly pre-Android 8) falls back to PRoot. Both engines share
-//! PRoot's fake-root records (`.proot-meta-file.*`), so ownership survives a
-//! switch; hardlinks made under tawcroot live in its own store
-//! (`<files>/tawcroot`) and read as dangling symlinks under PRoot.
+//! A device whose kernel cannot run it (no seccomp trap or memfd, roughly
+//! pre-Android 8) is unsupported. tawcroot keeps fake-root records in
+//! PRoot's format (`.proot-meta-file.*`) and resolves PRoot's link2symlink
+//! pairs (`.proot.l2s`), so runtimes created by older Portal releases under
+//! PRoot keep their ownership and hardlinks.
 
 use std::fs;
 use std::io;
@@ -26,7 +24,8 @@ use crate::android::diagnostics;
 use crate::android::utils::application_context::get_application_context;
 use crate::core::config;
 
-const ENGINE_CHOICE_FILE: &str = "guest-engine";
+/// Left by older releases to force PRoot; removed on first check.
+const LEGACY_ENGINE_CHOICE_FILE: &str = "guest-engine";
 const ENGINE_BINARY: &str = "libtawcroot.so";
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(10);
 const INSTANCES_DIR: &str = "tawcroot-instances";
@@ -35,33 +34,21 @@ const TMPFS_DIR: &str = ".tawcroot-tmpfs";
 /// the rootfs, so it never shows up in a listing of `/`.
 pub const INSTANCE_GUEST_PATH: &str = "/.tawcroot-instance";
 
-/// Whether guest commands in this app process run under tawcroot.
-pub fn selected() -> bool {
-    static SELECTED: OnceLock<bool> = OnceLock::new();
-    *SELECTED.get_or_init(|| {
-        let choice = fs::read_to_string(Path::new(config::APP_FILES_ROOT).join(ENGINE_CHOICE_FILE))
-            .unwrap_or_default();
-        if choice.trim() == "proot" {
-            diagnostics::host_event("engine-select", "engine=proot reason=guest-engine-file");
-            return false;
-        }
+/// Whether this device can run the engine, checked once per app process.
+pub fn usable() -> bool {
+    static USABLE: OnceLock<bool> = OnceLock::new();
+    *USABLE.get_or_init(|| {
+        let _ = fs::remove_file(Path::new(config::APP_FILES_ROOT).join(LEGACY_ENGINE_CHOICE_FILE));
         let usable = kernel_supports_trap() && smoke_exec();
         diagnostics::host_event(
             "engine-select",
             if usable {
                 "engine=tawcroot"
             } else {
-                "engine=proot reason=tawcroot-unusable"
+                "engine=none reason=tawcroot-unusable"
             },
         );
-        log::info!(
-            "Guest engine: {}",
-            if usable {
-                "tawcroot"
-            } else {
-                "proot (tawcroot unusable)"
-            }
-        );
+        log::info!("tawcroot usable: {usable}");
         usable
     })
 }
@@ -81,11 +68,11 @@ fn kernel_supports_trap() -> bool {
     }
 }
 
-/// Run the support probe binary (extracted by `PRootRuntime::is_supported`)
+/// Run the support probe binary (extracted by `GuestRuntime::is_supported`)
 /// through the whole engine path: filter install, SIGSYS dispatch, exec.
 fn smoke_exec() -> bool {
     let context = get_application_context();
-    let probe = context.data_dir.join(super::proot::SUPPORT_CHECK_BINARY);
+    let probe = context.data_dir.join(super::guest::SUPPORT_CHECK_BINARY);
     if !probe.is_file() || !binary().is_file() {
         diagnostics::host_event("engine-probe", "tawcroot missing-binary-or-probe");
         return false;
@@ -94,7 +81,7 @@ fn smoke_exec() -> bool {
         .arg("-r")
         .arg(&context.data_dir)
         .arg("--")
-        .arg(format!("/{}", super::proot::SUPPORT_CHECK_BINARY))
+        .arg(format!("/{}", super::guest::SUPPORT_CHECK_BINARY))
         .arg("--help")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -129,7 +116,7 @@ fn smoke_exec() -> bool {
     }
 }
 
-/// One engine instance, for PRoot's `--kill-on-exit`. tawcroot keeps a
+/// One engine instance, so its processes can be killed when the command exits. tawcroot keeps a
 /// reserved fd on every bind source in every guest process, across fork,
 /// exec and setsid, so binding a fresh directory marks exactly this
 /// instance's processes, including daemons that left the process group.

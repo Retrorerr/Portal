@@ -33,7 +33,7 @@ android:
   manifest:
     package: app.polarbear
     sdk:
-      min_sdk_version: 21
+      min_sdk_version: 26
       target_sdk_version: 35
     application:
       label: "Portal Debug"

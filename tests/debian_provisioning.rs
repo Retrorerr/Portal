@@ -667,7 +667,7 @@ fn successful_provision_quarantines_unmarked_current_and_invalid_previous() {
 
 #[test]
 fn source_routes_only_release_image_and_preserves_session_handoff() {
-    let setup = include_str!("../src/android/proot/setup.rs");
+    let setup = include_str!("../src/android/guest/setup.rs");
     let provisioning = include_str!("../src/core/provisioning.rs");
     let run = include_str!("../src/android/app/run.rs");
     let compose = include_str!("../src/android/kotlin/app/polarbear/ComposeOverlay.kt");
@@ -733,7 +733,7 @@ fn source_routes_only_release_image_and_preserves_session_handoff() {
         .and_then(|source| source.split("impl ApplicationHandler").next())
         .expect("setup handoff function must remain present");
     assert!(
-        !handoff.contains("proot::setup::setup("),
+        !handoff.contains("guest::setup::setup("),
         "immediate first-install handoff must not replay setup stages"
     );
     assert!(!handoff.contains("run_all_stages"));
@@ -742,7 +742,7 @@ fn source_routes_only_release_image_and_preserves_session_handoff() {
     assert!(handoff.contains("enter_committed_install_runtime_error"));
     let lifecycle = include_str!("../src/android/app/build.rs");
     assert!(lifecycle.contains("webview_handoff::complete_setup"));
-    assert!(include_str!("../src/android/proot/launch.rs")
+    assert!(include_str!("../src/android/guest/launch.rs")
         .contains("RuntimeArtifact::for_active_workspace().is_bootable"));
     let main = include_str!("../src/android/main.rs");
     assert!(main.contains("\"XKB_CONFIG_ROOT\""));
@@ -847,7 +847,7 @@ fn runtime_builder_pins_lfdevs_anland_stack_and_publish_validates_it() {
 #[test]
 fn plasma_startup_does_not_time_out_while_portal_has_no_window() {
     let launcher = include_str!("../assets/localdesktop-startplasma.sh");
-    let host = include_str!("../src/android/proot/launch.rs");
+    let host = include_str!("../src/android/guest/launch.rs");
     assert!(launcher.contains("display_paused=\"$state_dir/display-paused\""));
     assert!(
         launcher.contains("if [ ! -e \"$display_paused\" ]; then\n        waited=$((waited + 1))")

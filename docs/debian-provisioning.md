@@ -170,7 +170,7 @@ bridges and session directories. In particular:
   initialization. The older bundled host library has an Arch build-time default.
 - `tmp/.X11-unix` and `tmp/.ICE-unix` are created by Portal because systemd-tmpfiles
   is absent. Debian's session manager needs nested Xwayland even in a Wayland session.
-- `assets/guest-arm64/localdesktop-crash-handler.so` contains the existing PRoot
+- `assets/guest-arm64/localdesktop-crash-handler.so` contains the
   socket `fstat` workaround. It is bundled and installed atomically by every APK;
   guest `gcc` is no longer needed. KWin otherwise fails to register its inherited
   Wayland socket and the session remains black.

@@ -12,7 +12,7 @@ use jni::{
 };
 use serde_json::{json, Value};
 
-use super::runtime::proot::PRootRuntime;
+use super::runtime::guest::GuestRuntime;
 use crate::core::runtime::{LogCallback, ProcessSpec};
 use crate::core::{config, workspaces};
 
@@ -121,7 +121,7 @@ pub extern "system" fn Java_app_polarbear_FileTransfers_nativeRun(
             }) as LogCallback)
         })();
         let desktop_user = crate::core::desktop_account::active_desktop_user(&rootfs);
-        let result = PRootRuntime::new(rootfs).execute_with_streams(
+        let result = GuestRuntime::new(rootfs).execute_with_streams(
             ProcessSpec::new("exec /usr/bin/python3 /usr/local/lib/portal/portal-file-transfer.py")
                 .with_user(desktop_user)
                 .with_env("PORTAL_FILE_REQUEST", request),

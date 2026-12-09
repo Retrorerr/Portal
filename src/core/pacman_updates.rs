@@ -16,7 +16,7 @@
 //! `-Sup`, which takes no lock. A plan pacman cannot resolve is reported as
 //! held rather than offered, because installing it would fail the same way.
 //!
-//! The Android wrapper (`src/android/proot/system_updates.rs`) runs pacman
+//! The Android wrapper (`src/android/guest/system_updates.rs`) runs pacman
 //! and owns the UI state; this module only parses and decides.
 
 use crate::core::system_updates::PendingUpdate;

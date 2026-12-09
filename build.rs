@@ -24,7 +24,7 @@ fn main() {
 
 /// Large guest files embedded in liblocaldesktop.so, xz-compressed here and
 /// expanded by Portal only when the installed copy is stale (`compressed_payload!`
-/// in src/android/proot/payload.rs). Paths are relative to `assets/`.
+/// in src/android/guest/payload.rs). Paths are relative to `assets/`.
 const COMPRESSED_PAYLOADS: &[&str] = &[
     "mesa-turnip/libvulkan_freedreno.so",
     "kwin-debian-arm64/libkwin.so.6.3.6",
@@ -89,7 +89,7 @@ fn compress_payload(source: &Path, out: &Path) {
     std::fs::write(
         rs_path,
         format!(
-            "crate::android::proot::payload::CompressedPayload {{ xz: include_bytes!({:?}), len: {}, sha256: {:?} }}\n",
+            "crate::android::guest::payload::CompressedPayload {{ xz: include_bytes!({:?}), len: {}, sha256: {:?} }}\n",
             xz_path.to_str().unwrap(),
             raw.len(),
             sha256

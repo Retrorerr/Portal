@@ -51,7 +51,7 @@ impl ApplicationContext {
         let cache_dir = Self::get_path(&mut env, &activity, "getCacheDir");
         let data_dir = Self::get_path(&mut env, &activity, "getFilesDir");
         let native_library_dir = Self::get_native_library_dir(&mut env, &activity);
-        let runtime = crate::android::runtime::proot::PRootRuntime::active();
+        let runtime = crate::android::runtime::guest::GuestRuntime::active();
         let rootfs = runtime.rootfs_path();
         let config_candidate = rootfs.join(CONFIG_FILE.trim_start_matches('/'));
         let full_config_path = if config_candidate.exists() {

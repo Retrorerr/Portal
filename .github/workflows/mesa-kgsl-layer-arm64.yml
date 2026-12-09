@@ -1,6 +1,6 @@
 # Portal's Mesa KGSL layer, built from source on ARM64.
 #
-# Builds the layer tarball src/android/proot/mesa_layer.rs downloads with
+# Builds the layer tarball src/android/guest/mesa_layer.rs downloads with
 # patches/mesa/kgsl-layer-26.3.0/build.sh inside a digest-pinned Debian 13
 # (trixie) container on a native ARM64 runner: lfdevs' Debian trixie release
 # plus Portal's patches. Uploads the tarball and its SHA-256 sum.

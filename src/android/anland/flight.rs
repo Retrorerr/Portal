@@ -111,7 +111,7 @@ pub fn record(kind: Kind, idx: i64, a: i64, b: i64, c: i64) {
 
 fn guest_path(relative: &str) -> PathBuf {
     use crate::core::runtime::LinuxRuntime;
-    crate::android::runtime::proot::PRootRuntime::active()
+    crate::android::runtime::guest::GuestRuntime::active()
         .rootfs_path()
         .join(relative)
 }

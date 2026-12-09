@@ -24,7 +24,7 @@
 //! * After installing, KWin, Xwayland and Plasma must still resolve every
 //!   library they link ([`missing_libraries`]).
 //!
-//! The Android wrapper (`src/android/proot/system_updates.rs`) runs apt and
+//! The Android wrapper (`src/android/guest/system_updates.rs`) runs apt and
 //! owns the UI state; this module only parses and decides.
 
 use serde::{Deserialize, Serialize};

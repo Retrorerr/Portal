@@ -1082,7 +1082,7 @@ MOZILLA_FIREFOX_DEB = {
     "sha256": "d579b53ce7c31c624eb61079b8a0b4e9db3d97a8457257c42cac434064ee9726",
 }
 # Armored key with fingerprint 35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3, the
-# one MOZILLA_FIREFOX_INSTALL in src/android/proot/setup.rs checks for.
+# one MOZILLA_FIREFOX_INSTALL in src/android/guest/setup.rs checks for.
 MOZILLA_KEY = {
     "url": f"{MOZILLA_APT_URL}/repo-signing-key.gpg",
     "filename": "packages.mozilla.org.asc",

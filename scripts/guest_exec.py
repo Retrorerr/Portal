@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Execute in Portal Debug's live desktop with its recorded engine and mounts.
 
-Requires an updated Debug build and a live desktop. Never switches engines:
-tawcroot hardlinks cannot safely be opened through PRoot.
+Requires an updated Debug build and a live desktop.
 """
 import argparse
 import json
@@ -46,7 +45,7 @@ def parse_environment(data):
 
 
 def command_arguments(record, environment, command, root=False):
-    if record.get('version') != 1 or record.get('engine') not in ('tawcroot', 'proot'):
+    if record.get('version') != 1 or record.get('engine') != 'tawcroot':
         raise RuntimeError('Unsupported Debug guest launch record; rebuild Portal Debug')
     env = dict(environment)
     if root:

@@ -179,7 +179,7 @@ pub fn is_hidden() -> bool {
 /// Anland repair failure. This only sets an event-loop-owned intent; the
 /// actual backend swap remains on the winit thread.
 pub fn request_anland_repair_recovery() -> bool {
-    if !crate::android::proot::setup::anland_repair_failed() {
+    if !crate::android::guest::setup::anland_repair_failed() {
         return false;
     }
     ANLAND_REPAIR_RECOVERY_REQUESTED.store(true, Ordering::Release);
@@ -348,7 +348,7 @@ pub fn publish_install_state(
 /// without ever treating it as a second install or guessing from UI state.
 pub fn publish_anland_repair_state(
     android_app: &AndroidApp,
-    status: crate::android::proot::setup::AnlandRepairAvailability,
+    status: crate::android::guest::setup::AnlandRepairAvailability,
     snapshot: &crate::core::provisioning::ProvisioningSnapshot,
 ) {
     let status = status.code();
@@ -406,7 +406,7 @@ pub fn publish_anland_repair_state(
 /// created or an Activity is recreated. The native coordinator remains the
 /// sole source of availability and progress.
 pub fn publish_current_anland_repair_state(android_app: &AndroidApp) {
-    let (status, snapshot) = crate::android::proot::setup::anland_repair_ui_snapshot();
+    let (status, snapshot) = crate::android::guest::setup::anland_repair_ui_snapshot();
     publish_anland_repair_state(android_app, status, &snapshot);
 }
 
@@ -511,12 +511,12 @@ fn show_compose_overlay_with(android_app: &AndroidApp, method: &str) {
     if DESKTOP_READY.load(Ordering::Acquire) {
         publish_desktop_ready(android_app, true);
     }
-    crate::android::proot::setup::publish_current_install_state(android_app);
+    crate::android::guest::setup::publish_current_install_state(android_app);
     publish_current_anland_repair_state(android_app);
     if matches!(method, "showReturn" | "showSession") {
-        crate::android::proot::system_updates::publish_current(android_app);
-        crate::android::proot::optional_apps::publish_current(android_app);
-        crate::android::proot::optional_apps::publish_arch_shell_state();
+        crate::android::guest::system_updates::publish_current(android_app);
+        crate::android::guest::optional_apps::publish_current(android_app);
+        crate::android::guest::optional_apps::publish_arch_shell_state();
     }
 }
 
@@ -527,7 +527,7 @@ fn show_compose_overlay_with(android_app: &AndroidApp, method: &str) {
 /// line per part of the current or last run.
 pub fn publish_system_update_state(
     android_app: &AndroidApp,
-    snapshot: &crate::android::proot::system_updates::UpdateSnapshot,
+    snapshot: &crate::android::guest::system_updates::UpdateSnapshot,
 ) {
     let status = snapshot.status.code();
     let progress = snapshot.progress as i32;
@@ -865,9 +865,9 @@ pub fn notify_desktop_ready(android_app: &AndroidApp) {
     crate::android::diagnostics::host_event("compose-overlay", "desktop-ready overlay-retained");
     publish_desktop_ready(android_app, true);
     if crate::android::anland::is_anland_requested() {
-        crate::android::proot::mesa_layer::trial_after_desktop_ready();
+        crate::android::guest::mesa_layer::trial_after_desktop_ready();
     }
-    crate::android::proot::system_updates::schedule_background_check(android_app);
+    crate::android::guest::system_updates::schedule_background_check(android_app);
 }
 
 /// Invalidate readiness when Android destroys the native window. If the
@@ -962,7 +962,7 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeBeginInstall(
             return 0;
         }
     };
-    if crate::android::proot::setup::begin_install(&plan_json) {
+    if crate::android::guest::setup::begin_install(&plan_json) {
         1
     } else {
         0
@@ -976,7 +976,7 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeRetryInstall(
     _env: JNIEnv,
     _class: JObject,
 ) -> jni::sys::jboolean {
-    if crate::android::proot::setup::retry_install() {
+    if crate::android::guest::setup::retry_install() {
         1
     } else {
         0
@@ -997,7 +997,7 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeBeginSystemUpdate
         log::warn!("Ignoring a system update while a workspace switch runs");
         return 0;
     }
-    u8::from(crate::android::proot::system_updates::begin_update(
+    u8::from(crate::android::guest::system_updates::begin_update(
         include_app != 0,
     ))
 }
@@ -1026,7 +1026,7 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeOptionalAppCatalo
     mut env: JNIEnv,
     _class: JObject,
 ) -> jni::sys::jstring {
-    let catalog = crate::android::proot::optional_apps::catalog();
+    let catalog = crate::android::guest::optional_apps::catalog();
     match env.new_string(catalog) {
         Ok(value) => value.into_raw(),
         Err(error) => {
@@ -1054,7 +1054,7 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeRequestOptionalAp
             return 0;
         }
     };
-    u8::from(crate::android::proot::optional_apps::request(
+    u8::from(crate::android::guest::optional_apps::request(
         &app_id,
         install != 0,
     ))
@@ -1068,7 +1068,7 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeRepairEnableAnlan
     _env: JNIEnv,
     _class: JObject,
 ) -> jni::sys::jboolean {
-    if crate::android::proot::setup::repair_enable_anland() {
+    if crate::android::guest::setup::repair_enable_anland() {
         1
     } else {
         0

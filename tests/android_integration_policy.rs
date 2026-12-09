@@ -21,7 +21,7 @@ const ANDROID_TEXT_INPUT_V2_SOURCE: &str =
     include_str!("../src/android/backend/wayland/text_input_v2.rs");
 const ANDROID_KEYBOARD_BRIDGE_SOURCE: &str =
     include_str!("../src/android/java/app/polarbear/SoftKeyboardBridge.java");
-const ANDROID_SETUP_SOURCE: &str = include_str!("../src/android/proot/setup.rs");
+const ANDROID_SETUP_SOURCE: &str = include_str!("../src/android/guest/setup.rs");
 const GUEST_BROWSER_SOURCE: &str = include_str!("../src/core/guest_browser.rs");
 const INITIAL_SETUP_HELPER_SOURCE: &str =
     include_str!("../assets/localdesktop-apply-initial-appearance.py");
@@ -33,7 +33,7 @@ const PORTAL_IBUS_ENGINE_SOURCE: &str = include_str!("../assets/portal-ibus-engi
 const PORTAL_IBUS_LAZY_SOURCE: &str = include_str!("../assets/portal-ibus-lazy.sh");
 const ANLAND_ENV_SOURCE: &str = include_str!("../src/android/anland/mod.rs");
 const RENDERER_POLICY_SOURCE: &str = include_str!("../src/core/renderer_policy.rs");
-const MESA_LAYER_SOURCE: &str = include_str!("../src/android/proot/mesa_layer.rs");
+const MESA_LAYER_SOURCE: &str = include_str!("../src/android/guest/mesa_layer.rs");
 const ANDROID_SETUP_RUN_SOURCE: &str = include_str!("../src/android/app/run.rs");
 const ANLAND_CONSUMER_SOURCE: &str = include_str!("../src/android/anland/consumer.rs");
 const ANLAND_BROKER_SOURCE: &str = include_str!("../src/android/anland/broker.rs");
@@ -59,10 +59,10 @@ use clipboard_policy::{is_valid_clip_text, validate_clip_text, MAX_CLIPBOARD_BYT
 
 #[test]
 fn optional_libreoffice_has_a_wayland_backend_and_guest_proc_version() {
-    let proot = include_str!("../src/android/runtime/proot.rs");
+    let guest = include_str!("../src/android/runtime/guest.rs");
     assert!(ANDROID_SETUP_SOURCE.contains("proc/.version"));
     assert!(
-        proot.contains("{}/proc/.version\", rootfs_str),\n                Some(\"/proc/version\")")
+        guest.contains("{}/proc/.version\", rootfs_str),\n                Some(\"/proc/version\")")
     );
     // The package list lives in the optional-app allowlist; installs use it verbatim.
     assert!(include_str!("../src/core/install_plan.rs")
@@ -146,7 +146,7 @@ fn first_session_retries_on_compatibility_graphics_before_setup_pauses() {
         .contains("InitialPreferencesHandoff::Launched(_) | InitialPreferencesHandoff::Failed(_)"));
     assert!(handoff.contains("RendererKind::Anland"));
     assert!(handoff.contains("retire_provisional_session("));
-    assert!(handoff.contains("crate::android::proot::launch::is_running()"));
+    assert!(handoff.contains("crate::android::guest::launch::is_running()"));
     assert!(handoff.contains("select_compatibility_renderer()"));
     assert!(handoff.contains("persist_install_plan_state(plan, InstallPlanState::InProgress)"));
     // A retry that fails too gives acceleration back for the next try.
@@ -221,7 +221,7 @@ fn nominal_output_refresh_is_independent_of_physical_vrr() {
     const BACKEND_MOD: &str = include_str!("../src/android/backend/wayland/mod.rs");
     const NDK: &str = include_str!("../src/android/utils/ndk.rs");
     const FRAME_RATE: &str = include_str!("../src/android/utils/frame_rate.rs");
-    const SETUP: &str = include_str!("../src/android/proot/setup.rs");
+    const SETUP: &str = include_str!("../src/android/guest/setup.rs");
     // Physical rate is tracked on its own field.
     assert!(BACKEND_MOD.contains("physical_refresh_millihz"));
     assert!(EVENT_HANDLER.contains("physical_refresh_millihz"));
@@ -768,7 +768,7 @@ fn explicit_anland_repair_is_native_and_does_not_reprovision_debian() {
     assert!(ANDROID_SETUP_SOURCE.contains("pub fn repair_enable_anland()"));
     assert!(ANDROID_SETUP_SOURCE.contains("pub fn take_anland_repair_result()"));
     assert!(ANDROID_SETUP_SOURCE.contains("force_anland_renderer()"));
-    assert!(repair.contains("crate::android::proot::launch::stop()"));
+    assert!(repair.contains("crate::android::guest::launch::stop()"));
     assert!(repair.contains("RuntimeClassification"));
     assert!(repair.contains("sync_anland_required_session_files"));
     assert!(repair.contains("validate_anland_repair_state"));
@@ -819,7 +819,7 @@ fn anland_repair_only_refreshes_portal_owned_session_assets() {
     }
     // The one-shot token prevents launch() from immediately replaying the
     // broad normal sync. The next launch still takes the normal branch.
-    let launch = include_str!("../src/android/proot/launch.rs");
+    let launch = include_str!("../src/android/guest/launch.rs");
     assert!(launch.contains("take_prepared_anland_launch()"));
     assert!(launch.contains("try_sync_session_runtime_files"));
 }

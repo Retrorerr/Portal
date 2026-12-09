@@ -130,7 +130,7 @@ Third-party arm64 `.deb` files and APT repositories work too. Flatpak apps keep 
 
 ## Requirements
 
-- **An Android phone or tablet with a Snapdragon chip** (Adreno GPU), 64-bit.
+- **An Android phone or tablet with a Snapdragon chip** (Adreno GPU), 64-bit, running Android 8 or newer.
 - **About 6 GB free.** Debian itself is roughly a 1 GB download.
 - **8 GB of RAM or more** is comfortable for Firefox and a few apps.
 - **Optional:** a keyboard and mouse, and a monitor. Touch works, but a desktop is easier with them.
@@ -210,7 +210,7 @@ Debian 13 under tawcroot (rootless)
 KDE Plasma 6 and your Linux apps
 ```
 
-Debian runs under tawcroot, Portal's rootless engine, which translates Linux file paths and permissions inside each process so nothing needs root. Older kernels fall back to a patched PRoot. KWin renders on the GPU through Mesa and hands finished frames straight to Android, and a simpler Smithay-based renderer stays in as a fallback. Audio goes through PipeWire to an AAudio stream opened in Portal's own process, which is why Android treats it as normal media.
+Debian runs under tawcroot, Portal's rootless engine, which translates Linux file paths and permissions inside each process so nothing needs root. KWin renders on the GPU through Mesa and hands finished frames straight to Android, and a simpler Smithay-based renderer stays in as a fallback. Audio goes through PipeWire to an AAudio stream opened in Portal's own process, which is why Android treats it as normal media.
 
 More detail: [architecture](docs/architecture.md), [Debian provisioning](docs/debian-provisioning.md), [user guide](docs/user-guide.md).
 
