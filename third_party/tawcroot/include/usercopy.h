@@ -33,6 +33,17 @@ long tawc_copy_string_from_guest(char *dst, size_t cap,
 long tawc_copy_from_guest(void *dst, size_t n, const void *guest_src);
 long tawc_copy_to_guest(void *guest_dst, const void *src, size_t n);
 
+/* Batched reads within ONE handler invocation. The task id is fixed
+ * for the life of a handler call (it is never cached across calls:
+ * a fork child inherits globals but not the parent's tid), so a caller
+ * making many reads fetches it once with tawc_usercopy_task() and
+ * passes it to tawc_read_guest_task(). The read returns the bytes
+ * copied, which is short only when the guest range runs into unmapped
+ * memory (the kernel stops at the first fault), or -errno. */
+long tawc_usercopy_task(void);
+long tawc_read_guest_task(long task, void *dst, size_t len,
+			  const void *guest_src);
+
 /* Init: probe process_vm_readv against our own task id; sets a static flag
  * tawc_usercopy_works. Call once at startup before installing the
  * filter. Returns 0 on success / -errno. */

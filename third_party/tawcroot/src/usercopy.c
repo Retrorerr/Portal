@@ -62,6 +62,21 @@ static long readv_guest(void *dst, size_t len, const void *src)
 	return rv;
 }
 
+long tawc_usercopy_task(void)
+{
+	return current_task_id();
+}
+
+long tawc_read_guest_task(long task, void *dst, size_t len, const void *src)
+{
+	if (!tawc_usercopy_works || task <= 0) return TAWC_EFAULT;
+	if (len == 0) return 0;
+	struct iovec liov = { .iov_base = dst,        .iov_len = len };
+	struct iovec riov = { .iov_base = (void *)src, .iov_len = len };
+	return TAWC_RAW(TAWC_SYS_process_vm_readv, task,
+			(long)&liov, 1, (long)&riov, 1, 0);
+}
+
 long tawc_copy_string_from_guest(char *dst, size_t cap,
 				 const char *guest_src)
 {

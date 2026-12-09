@@ -296,6 +296,11 @@ long tawcroot_proc_fd_to_host_path(int fd, char *out, size_t out_cap);
  * The fd may point into the rootfs or an active bind source. Output starts
  * with "/" and is NUL-terminated. */
 long tawcroot_fd_to_guest_abs(int fd, char *out, size_t out_cap);
+/* Same, for a caller that already read the fd's host path (its
+ * /proc/self/fd link, as tawcroot_proc_fd_to_host_path returns it):
+ * saves the second readlink. */
+long tawcroot_fd_to_guest_abs_host(int fd, const char *host, size_t n,
+				   char *out, size_t out_cap);
 /* Remember the guest name `fd` was opened by (see path.c). `dir_fallback`
  * marks an O_PATH fd handed out for a read-only open of a directory the
  * host lets us search but not list (syscalls_fs.c handle_openat). */

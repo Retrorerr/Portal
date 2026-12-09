@@ -9,8 +9,9 @@
  * via usercopy (so a wild guest pointer returns -EFAULT instead of
  * faulting the supervisor), and forward to the perform routine.
  *
- * Strings share Linux's stack-derived argument budget. The serialized
- * format still bounds the number of entries by MAX_ARGS / MAX_ENV.
+ * Strings share Linux's stack-derived argument budget, and so do the
+ * entry counts: each entry costs at least its NUL plus a pointer, so
+ * the pointer tables are sized from the budget, like the kernel's.
  *
  */
 
@@ -32,12 +33,87 @@
 #include "tawc_uapi.h"
 #include "usercopy.h"
 
-/* Keep the collection caps in lockstep with the exec_state
- * serialization caps — collecting more than the writer can serialize
- * would E2BIG after the fact. */
-#define MAX_ARGS     TAWCROOT_EXEC_STATE_MAX_ARGS
-#define MAX_ENV      TAWCROOT_EXEC_STATE_MAX_ENV
 #define EXEC_PATH_CAP (16 * 1024)
+
+/* Guest-memory reads for argv/envp collection. A session-wide
+ * environment is ~100 strings, and one process_vm_readv (plus a gettid)
+ * per pointer and per string made each exec pay several hundred
+ * syscalls before tawcroot even re-executed. Pointers are read a batch
+ * at a time and strings through a window, each bounded so a read never
+ * starts a new 4 KiB page the old per-item reads would not have touched
+ * (page sizes are multiples of 4 KiB, so this never crosses a real page
+ * the guest did not hand us). Results are byte-for-byte what the
+ * per-item reads returned: a short read is a fault, exactly as before. */
+#define COLLECT_WIN    4096
+#define COLLECT_PTRS   64
+
+struct collect_reader {
+	long      task;
+	/* Pointer batch: guest_arr[pbase .. pbase + pcount). */
+	uintptr_t pbatch[COLLECT_PTRS];
+	int       pbase, pcount;
+	/* String window: guest bytes [wlo, wlo + wlen). */
+	uintptr_t wlo;
+	size_t    wlen;
+	char      win[COLLECT_WIN];
+};
+
+static size_t to_4k_end(uintptr_t a)
+{
+	return 4096 - (size_t)(a & 4095);
+}
+
+static long reader_ptr(struct collect_reader *r, char *const *guest_arr,
+                       int i, uintptr_t *out)
+{
+	if (i < r->pbase || i >= r->pbase + r->pcount) {
+		uintptr_t a = (uintptr_t)&guest_arr[i];
+		size_t span = to_4k_end(a) / sizeof(uintptr_t);
+		if (span > COLLECT_PTRS) span = COLLECT_PTRS;
+		if (span == 0) span = 1;  /* misaligned entry straddling 4 KiB */
+		long got = tawc_read_guest_task(r->task, r->pbatch,
+		                                span * sizeof(uintptr_t),
+		                                (const void *)a);
+		if (got < (long)sizeof(uintptr_t)) return TAWC_EFAULT;
+		r->pbase = i;
+		r->pcount = (int)((size_t)got / sizeof(uintptr_t));
+	}
+	*out = r->pbatch[i - r->pbase];
+	return 0;
+}
+
+/* Copy the NUL-terminated guest string at p into dst (at most `want`
+ * bytes including the NUL). Same contract as tawc_copy_string_from_guest:
+ * length on success, -EFAULT, or -ENAMETOOLONG when no NUL fits. */
+static long reader_string(struct collect_reader *r, char *dst, size_t want,
+                          uintptr_t p)
+{
+	if (!p) return TAWC_EFAULT;
+	if (!(p >= r->wlo && p < r->wlo + r->wlen)) {
+		size_t span = to_4k_end(p);
+		long got = tawc_read_guest_task(r->task, r->win, span,
+		                                (const void *)p);
+		if (got <= 0) {
+			r->wlen = 0;
+			return TAWC_EFAULT;
+		}
+		r->wlo = p;
+		r->wlen = (size_t)got;
+	}
+	size_t off = (size_t)(p - r->wlo);
+	size_t have = r->wlen - off;
+	size_t lim = have < want ? have : want;
+	for (size_t k = 0; k < lim; k++) {
+		if (r->win[off + k] == 0) {
+			for (size_t c = 0; c <= k; c++) dst[c] = r->win[off + c];
+			return (long)k;
+		}
+	}
+	if (have >= want) return TAWC_ENAMETOOLONG;
+	/* The string runs past the window (next page, or longer than the
+	 * window): the general chunked copy settles it, faults included. */
+	return tawc_copy_string_from_guest(dst, want, (const char *)p);
+}
 
 /* Walk a guest pointer-array (argv or envp), copying each pointed-to
  * NUL-terminated string into a packed buffer and returning a parallel
@@ -55,7 +131,7 @@
  * is exhausted or a string exceeds MAX_ARG_STRLEN, -EFAULT
  * for bad guest pointers). A NULL guest array is treated as an empty
  * list, matching the kernel (Linux permits execve(path, NULL, NULL)). */
-static long collect_array(char *const *guest_arr,
+static long collect_array(struct collect_reader *rd, char *const *guest_arr,
                           char *strings, size_t strings_cap,
                           const char **ptrs, int cap,
                           size_t max_string, size_t *used)
@@ -67,13 +143,13 @@ static long collect_array(char *const *guest_arr,
 		return 0;
 	}
 
+	rd->pbase = 0;
+	rd->pcount = 0;
 	size_t off = 0;
 	int i = 0;
 	for (;;) {
-		/* Copy the pointer at guest_arr[i] into local p. */
 		uintptr_t p = 0;
-		long rc = tawc_copy_from_guest(&p, sizeof p,
-		                               (const void *)&guest_arr[i]);
+		long rc = reader_ptr(rd, guest_arr, i, &p);
 		if (rc < 0) return rc;
 		if (p == 0) {
 			ptrs[i] = (const char *)0;
@@ -89,8 +165,7 @@ static long collect_array(char *const *guest_arr,
 		size_t avail = strings_cap > off ? strings_cap - off : 0;
 		if (avail == 0) return TAWC_E2BIG;
 		size_t want = avail > max_string ? max_string : avail;
-		long n = tawc_copy_string_from_guest(strings + off, want,
-		                                     (const char *)p);
+		long n = reader_string(rd, strings + off, want, p);
 		if (n < 0) {
 			/* A single oversized argv/env string is -E2BIG to the
 			 * kernel (MAX_ARG_STRLEN), not the -ENAMETOOLONG our
@@ -112,8 +187,7 @@ struct exec_scratch {
 	char path[EXEC_PATH_CAP];
 	char resolved[EXEC_PATH_CAP];
 	char suffix[EXEC_PATH_CAP];
-	const char *argv[MAX_ARGS + 1];
-	const char *envp[MAX_ENV + 1];
+	struct collect_reader reader;
 };
 
 /* Common path: parse arg0 = path pointer, arg1 = argv, arg2 = envp;
@@ -141,14 +215,35 @@ static long do_exec_path(struct exec_scratch *scratch, const char *path,
 		TAWC_MM_MAP_PRIVATE | TAWC_MM_MAP_ANON, -1, 0);
 	if (tawc_loader_mmap_is_err((uintptr_t)mapping)) return mapping;
 	char *strings = (char *)(uintptr_t)mapping;
+	/* Every entry costs at least 9 bytes of the budget (an empty
+	 * string's NUL plus its pointer), so this many fit at most; the
+	 * table pages are only touched as entries arrive. */
+	size_t max_entries = budget / 9;
+	if (max_entries > TAWCROOT_EXEC_MAX_ENTRIES)
+		max_entries = TAWCROOT_EXEC_MAX_ENTRIES;
+	size_t table_bytes = (max_entries + 2) * sizeof(const char *);
+	long table = tawc_mmap(0, table_bytes,
+		TAWC_MM_PROT_READ | TAWC_MM_PROT_WRITE,
+		TAWC_MM_MAP_PRIVATE | TAWC_MM_MAP_ANON, -1, 0);
+	if (tawc_loader_mmap_is_err((uintptr_t)table)) {
+		(void)tawc_munmap(strings, budget);
+		return table;
+	}
 	size_t argv_bytes = 0, env_bytes = 0;
-	const char **argv_ptrs = scratch->argv;
-	const char **envp_ptrs = scratch->envp;
-	long argc = collect_array(guest_argv, strings, budget,
-	                          argv_ptrs, MAX_ARGS, max_string, &argv_bytes);
+	const char **argv_ptrs = (const char **)(uintptr_t)table;
+	const char **envp_ptrs = argv_ptrs;
+	struct collect_reader *rd = &scratch->reader;
+	rd->task = tawc_usercopy_task();
+	rd->wlo = 0;
+	rd->wlen = 0;
+	long argc = collect_array(rd, guest_argv, strings, budget,
+	                          argv_ptrs, (int)max_entries, max_string,
+	                          &argv_bytes);
 	if (argc < 0) { rc = argc; goto done; }
-	long envc = collect_array(guest_envp, strings + argv_bytes,
-	                          budget - argv_bytes, envp_ptrs, MAX_ENV,
+	envp_ptrs = argv_ptrs + argc + 1;
+	long envc = collect_array(rd, guest_envp, strings + argv_bytes,
+	                          budget - argv_bytes, envp_ptrs,
+	                          (int)(max_entries - (size_t)argc),
 	                          max_string, &env_bytes);
 	if (envc < 0) { rc = envc; goto done; }
 	/* Include the pointer charge and AT_EXECFN string, as Linux does. */
@@ -160,6 +255,7 @@ static long do_exec_path(struct exec_scratch *scratch, const char *path,
 	}
 	rc = tawcroot_exec_handler_prepare(path, (int)argc, argv_ptrs, envp_ptrs);
 done:
+	(void)tawc_munmap((void *)(uintptr_t)table, table_bytes);
 	(void)tawc_munmap(strings, budget);
 	return rc;
 }

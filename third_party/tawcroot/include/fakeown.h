@@ -29,6 +29,9 @@ struct fakeown_path_ctx {
 	const char *rel;
 	int         sys_owner;
 	int         fd_check;
+	/* fd_check's host path when the caller already read it, else NULL. */
+	const char *fd_host;
+	long        fd_host_len;
 };
 
 /* True when a folded guest path relative to `/` lies in a root-owned

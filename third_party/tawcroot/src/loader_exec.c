@@ -335,15 +335,18 @@ void tawcroot_loader_exec(const struct tawc_loader_exec_args *args)
 	 * interpreter, prepend the script path as the first arg. We mutate
 	 * a working argv array; argv[0] starts as the original guest path
 	 * and we rebuild from there. */
-	/* Sized to TAWC_EXEC_EFF_ARGV_MAX: must hold every argv the
-	 * collection layer accepted (see the constant's comment — a
-	 * smaller array here silently destroyed >256-arg execs). The 74
-	 * backstop only guards the --exec diagnostic path, which feeds
-	 * raw CLI argc without the collection-layer cap. */
-	static const char *eff_argv[TAWC_EXEC_EFF_ARGV_MAX + 1];
-	int eff_argc = 0;
-	if (args->argc > (int)(sizeof eff_argv / sizeof eff_argv[0]) - 1)
+	/* Sized from the actual argc plus the shebang headroom: the exec
+	 * layer admits whatever the kernel's byte budget admits (a fixed
+	 * array here once silently destroyed >256-arg execs). The 74
+	 * backstop only guards absurd counts. */
+	if (args->argc < 0 || (size_t)args->argc > TAWC_EXEC_EFF_ARGV_MAX)
 		LOADER_FAIL(74);
+	size_t eff_cap = (size_t)args->argc + TAWC_SHEBANG_MAX_DEPTH * 2 + 2;
+	long eff_rv = tawc_mmap((void *)0, eff_cap * sizeof(char *), PROT_RW,
+	                        MAP_PA, -1, 0);
+	if (tawc_loader_mmap_is_err((uintptr_t)eff_rv)) LOADER_FAIL(74);
+	const char **eff_argv = (const char **)(uintptr_t)eff_rv;
+	int eff_argc = 0;
 	/* argv[0] passes through VERBATIM, like the kernel's: login shells
 	 * rely on a leading "-", busybox-style multiplexers dispatch on it,
 	 * and `exec -a` sets it freely. (An earlier revision seeded the
@@ -365,9 +368,7 @@ void tawcroot_loader_exec(const struct tawc_loader_exec_args *args)
 	 * argument under us (exactly what bit pacman-key). AT_EXECFN uses
 	 * args->guest_path directly, which is unaffected. */
 	long resolved_fd = resolve_shebangs((int)bin_fd, path_storage,
-	                                    eff_argv,
-	                                    sizeof eff_argv / sizeof eff_argv[0],
-	                                    &eff_argc);
+	                                    eff_argv, eff_cap, &eff_argc);
 	if (resolved_fd < 0) LOADER_FAIL(75);
 	bin_fd = (int)resolved_fd;
 
@@ -572,8 +573,19 @@ void tawcroot_loader_exec_child(int state_fd, const char *platform)
 	if (tawc_loader_mmap_is_err((uintptr_t)mrv)) LOADER_FAIL(81);
 	const void *buf = (const void *)mrv;
 
-	static const char *argv_buf[TAWCROOT_EXEC_STATE_MAX_ARGS + 1];
-	static const char *envp_buf[TAWCROOT_EXEC_STATE_MAX_ENV + 1];
+	/* Pointer arrays sized from the state: entry counts are bounded by
+	 * the kernel's byte budget, not by a fixed table. */
+	uint32_t st_argc = 0, st_envc = 0;
+	if (tawcroot_exec_state_counts(buf, (size_t)size, &st_argc, &st_envc) != 0)
+		LOADER_FAIL(82);
+	size_t vec_bytes = ((size_t)st_argc + 1 + (size_t)st_envc + 1) *
+	                   sizeof(const char *);
+	long vrv = tawc_mmap((void *)0, vec_bytes,
+	                     TAWC_MM_PROT_READ | TAWC_MM_PROT_WRITE,
+	                     TAWC_MM_MAP_PRIVATE | TAWC_MM_MAP_ANON, -1, 0);
+	if (tawc_loader_mmap_is_err((uintptr_t)vrv)) LOADER_FAIL(82);
+	const char **argv_buf = (const char **)(uintptr_t)vrv;
+	const char **envp_buf = argv_buf + st_argc + 1;
 	tawcroot_exec_state st;
 	if (tawcroot_exec_state_read(buf, (size_t)size, argv_buf, envp_buf, &st) != 0)
 		LOADER_FAIL(82);

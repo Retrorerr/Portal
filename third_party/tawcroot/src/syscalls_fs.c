@@ -192,9 +192,11 @@ static long translate_local(struct tawcroot_path_scratch *scratch, int slot,
 			    int dirfd, tawcroot_path_mode mode,
 			    tawcroot_path_intent intent,
 			    struct fs_path *out);
+struct fd_host_memo;
 static void fakeown_stat_decorate(struct stat *st,
 				  const struct fs_path *t,
-				  int fd_fallback);
+				  int fd_fallback,
+				  const struct fd_host_memo *memo);
 
 /* Pick the resolution mode for an openat based on the kernel flags.
  * O_NOFOLLOW + O_PATH means "don't follow the leaf even if it's a
@@ -651,16 +653,28 @@ static void stat_fix_nlink_in_store(int fd, const char *path,
  * live elsewhere — skips /system binds, memfds) while a store is open
  * pays one /proc/self/fd readlink; the sidecar read happens on actual
  * store hits only. Returns the count, or 0 for "not an object". */
+/* An fd's /proc/self/fd link, read at most once per stat call: the
+ * hardlink count and the fake-owner check both need it. `n` is 0 until
+ * read, then the length or -errno. */
+struct fd_host_memo {
+	long  n;
+	char *buf;  /* TAWCROOT_PATH_SCRATCH_SIZE bytes */
+};
+
 static unsigned long fd_object_nlink(int fd, unsigned int mode,
-				     unsigned long nlink, unsigned long dev)
+				     unsigned long nlink, unsigned long dev,
+				     struct fd_host_memo *memo)
 {
 	if (tawcroot_store_link_fd < 0) return 0;
 	if (nlink != 1 || dev != tawcroot_store_dev) return 0;
 	if (!S_ISREG(mode) && !S_ISLNK(mode)) return 0;
-	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
-	char *hostp = scratch->buf[0];
-	long n = tawcroot_proc_fd_to_host_path(fd, hostp,
-					       TAWCROOT_PATH_SCRATCH_SIZE);
+	if (memo->n == 0) {
+		memo->n = tawcroot_proc_fd_to_host_path(fd, memo->buf,
+						TAWCROOT_PATH_SCRATCH_SIZE);
+		if (memo->n == 0) memo->n = TAWC_EINVAL;
+	}
+	const char *hostp = memo->buf;
+	long n = memo->n;
 	if (n <= 0) return 0;
 	char tok[TAWCROOT_LINK_TOKEN_MAX];
 	if (!tawcroot_link_host_path_token(hostp, tok, sizeof tok)) return 0;
@@ -672,9 +686,12 @@ static unsigned long fd_object_nlink(int fd, unsigned int mode,
  * stamp the caller's override into `struct stat` layout. */
 static void fakeown_stat_decorate(struct stat *st,
 				  const struct fs_path *t,
-				  int fd_fallback)
+				  int fd_fallback,
+				  const struct fd_host_memo *memo)
 {
 	struct fakeown_path_ctx ctx;
+	ctx.fd_host     = memo && memo->n > 0 ? memo->buf : NULL;
+	ctx.fd_host_len = memo && memo->n > 0 ? memo->n : 0;
 	if (t) {
 		ctx.dirfd     = t->is_root ? -1 : t->fd;
 		ctx.rel       = t->is_root ? NULL : t->path;
@@ -706,10 +723,11 @@ static void fakeown_stat_decorate(struct stat *st,
  * path-side only, `fd_fallback` checks system-tree ownership).
  * Returns `rv` or the copy's -EFAULT. */
 static long finish_stat(long rv, struct stat *local, struct stat *guest_out,
-			const struct fs_path *t, int fd_fallback)
+			const struct fs_path *t, int fd_fallback,
+			const struct fd_host_memo *memo)
 {
 	if (rv != 0) return rv;
-	fakeown_stat_decorate(local, t, fd_fallback);
+	fakeown_stat_decorate(local, t, fd_fallback, memo);
 	long ce = tawc_copy_to_guest(guest_out, local, sizeof *local);
 	return ce < 0 ? ce : 0;
 }
@@ -886,14 +904,16 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 			if (tawcroot_fd_is_reserved(dirfd)) return TAWC_EBADF;
 			long rv = TAWC_RAW(TAWC_SYS_fstatat, dirfd, (long)"",
 					   (long)&local, flags, 0, 0);
+			TAWCROOT_PATH_SCRATCH_AUTO(hs);
+			struct fd_host_memo memo = { 0, hs->buf[0] };
 			if (rv == 0) {
 				unsigned long c = fd_object_nlink(
 					dirfd, local.st_mode, local.st_nlink,
-					(unsigned long)local.st_dev);
+					(unsigned long)local.st_dev, &memo);
 				if (c) local.st_nlink =
 					(__typeof__(local.st_nlink))c;
 			}
-			return finish_stat(rv, &local, out, NULL, dirfd);
+			return finish_stat(rv, &local, out, NULL, dirfd, &memo);
 		}
 	}
 
@@ -934,7 +954,7 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 		if (kind != TAWCROOT_PROC_SHADOW_NONE) {
 			long r = tawcroot_proc_shadow_stat(kind, &local);
 			if (r < 0) return r;
-			return finish_stat(0, &local, out, NULL, -1);
+			return finish_stat(0, &local, out, NULL, -1, NULL);
 		}
 	}
 
@@ -951,7 +971,7 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 		if ((e == TAWC_EACCES || e == TAWC_ENOENT) &&
 		    stat_root_block_dev(scratch->buf[0], scratch->buf[2],
 					TAWCROOT_PATH_SCRATCH_SIZE, &local))
-			return finish_stat(0, &local, out, NULL, -1);
+			return finish_stat(0, &local, out, NULL, -1, NULL);
 		return e;
 	}
 
@@ -967,7 +987,7 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 	if ((rv == TAWC_EACCES || rv == TAWC_ENOENT) &&
 	    stat_root_block_dev(scratch->buf[0], scratch->buf[2],
 				TAWCROOT_PATH_SCRATCH_SIZE, &local))
-		return finish_stat(0, &local, out, NULL, -1);
+		return finish_stat(0, &local, out, NULL, -1, NULL);
 	/* A namespace the kernel lacks but the emulation provides: lstat
 	 * shows a link like the ones the kernel has (cgroup's, always
 	 * present), so `[ -L /proc/self/ns/user ]` agrees with access(2). */
@@ -981,7 +1001,7 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 		else
 			stat_fix_nlink_in_store(t.fd, t.path, &local);
 	}
-	return finish_stat(rv, &local, out, &t, -1);
+	return finish_stat(rv, &local, out, &t, -1, NULL);
 }
 
 /* Fetch a guest-pointer path string into a stack-local buffer through
@@ -1996,7 +2016,7 @@ static long handle_fchownat(const tawcroot_syscall_args *args, ucontext_t *uc)
 		if (TAWC_RAW(TAWC_SYS_fstatat, t.fd, (long)p, (long)&cur,
 			     sflags, 0, 0) != 0)
 			return rv;
-		fakeown_stat_decorate(&cur, &t, -1);
+		fakeown_stat_decorate(&cur, &t, -1, NULL);
 		unsigned int u = (unsigned int)args->c;
 		unsigned int g = (unsigned int)args->d;
 		if (!unpriv_chown_ok(&cur, u, g)) return rv;
@@ -2079,7 +2099,7 @@ static long handle_fchown(const tawcroot_syscall_args *args, ucontext_t *uc)
 		struct stat cur;
 		if (TAWC_RAW(TAWC_SYS_fstat, fd, (long)&cur, 0, 0, 0, 0) != 0)
 			return rv;
-		fakeown_stat_decorate(&cur, NULL, fd);
+		fakeown_stat_decorate(&cur, NULL, fd, NULL);
 		unsigned int g = (unsigned int)args->c;
 		if (g != (unsigned int)-1 && g != (unsigned int)cur.st_gid)
 			return rv;
@@ -2319,10 +2339,13 @@ void tawcroot_statx_fill_mnt_id(int dirfd, const char *path,
  * fd-relative (records exist only path-side). */
 static long finish_statx(long rv, struct statx *local,
 			 struct statx *guest_out,
-			 const struct fs_path *t, int fd_fallback)
+			 const struct fs_path *t, int fd_fallback,
+			 const struct fd_host_memo *memo)
 {
 	if (rv != 0) return rv;
 	struct fakeown_path_ctx ctx;
+	ctx.fd_host     = memo && memo->n > 0 ? memo->buf : NULL;
+	ctx.fd_host_len = memo && memo->n > 0 ? memo->n : 0;
 	if (t) {
 		ctx.dirfd     = t->is_root ? -1 : t->fd;
 		ctx.rel       = t->is_root ? NULL : t->path;
@@ -2375,12 +2398,15 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 			if (tawcroot_fd_is_reserved(dirfd)) return TAWC_EBADF;
 			long rv = tawc_statx(dirfd, "", flags,
 					   mask, &local);
+			TAWCROOT_PATH_SCRATCH_AUTO(hs);
+			struct fd_host_memo memo = { 0, hs->buf[0] };
 			if (rv == 0) {
 				unsigned long c = fd_object_nlink(
 					dirfd, local.stx_mode,
 					local.stx_nlink,
 					TAWC_MKDEV(local.stx_dev_major,
-						   local.stx_dev_minor));
+						   local.stx_dev_minor),
+					&memo);
 				if (c) {
 					local.stx_nlink = (unsigned int)c;
 					local.stx_mask |= STATX_NLINK;
@@ -2388,7 +2414,7 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 				tawcroot_statx_fill_mnt_id(dirfd, NULL,
 							   mask, &local);
 			}
-			return finish_statx(rv, &local, out, NULL, dirfd);
+			return finish_statx(rv, &local, out, NULL, dirfd, &memo);
 		}
 	}
 
@@ -2426,7 +2452,7 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 			long r = tawcroot_proc_shadow_statx(kind, mask,
 							    &local);
 			if (r < 0) return r;
-			return finish_statx(0, &local, out, NULL, -1);
+			return finish_statx(0, &local, out, NULL, -1, NULL);
 		}
 	}
 
@@ -2445,7 +2471,7 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 			if (stat_root_block_dev(scratch->buf[0], scratch->buf[2],
 						TAWCROOT_PATH_SCRATCH_SIZE, &blk_st)) {
 				tawcroot_stat_to_statx(&blk_st, &local);
-				return finish_statx(0, &local, out, NULL, -1);
+				return finish_statx(0, &local, out, NULL, -1, NULL);
 			}
 		}
 		return e;
@@ -2462,7 +2488,7 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 		if (stat_root_block_dev(scratch->buf[0], scratch->buf[2],
 					TAWCROOT_PATH_SCRATCH_SIZE, &blk_st)) {
 			tawcroot_stat_to_statx(&blk_st, &local);
-			return finish_statx(0, &local, out, NULL, -1);
+			return finish_statx(0, &local, out, NULL, -1, NULL);
 		}
 	}
 	if (rv == TAWC_ENOENT && ns_link)  /* see handle_newfstatat */
@@ -2508,7 +2534,7 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 	 * hardlink branch above already filled one. */
 	if (rv == 0)
 		tawcroot_statx_fill_mnt_id(t.fd, resolved, mask, &local);
-	return finish_statx(rv, &local, out, &t, -1);
+	return finish_statx(rv, &local, out, &t, -1, NULL);
 }
 
 /* fstat with fake-root decoration. Without this, fstat(fd) reports the
@@ -2524,13 +2550,16 @@ static long handle_fstat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	if (!out) return TAWC_EFAULT;
 	struct stat local;
 	long rv = TAWC_RAW(TAWC_SYS_fstat, fd, (long)&local, 0, 0, 0, 0);
+	TAWCROOT_PATH_SCRATCH_AUTO(hs);
+	struct fd_host_memo memo = { 0, hs->buf[0] };
 	if (rv == 0) {
 		unsigned long c = fd_object_nlink(fd, local.st_mode,
 						  local.st_nlink,
-						  (unsigned long)local.st_dev);
+						  (unsigned long)local.st_dev,
+						  &memo);
 		if (c) local.st_nlink = (__typeof__(local.st_nlink))c;
 	}
-	return finish_stat(rv, &local, out, NULL, fd);
+	return finish_stat(rv, &local, out, NULL, fd, &memo);
 }
 
 /* inotify_add_watch(fd, path, mask): translate the path, then route the

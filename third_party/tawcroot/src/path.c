@@ -508,6 +508,16 @@ long tawcroot_fd_to_guest_abs(int fd, char *out, size_t out_cap)
 	return tawcroot_host_path_to_guest_abs(host, (size_t)n, out, out_cap);
 }
 
+long tawcroot_fd_to_guest_abs_host(int fd, const char *host, size_t n,
+				   char *out, size_t out_cap)
+{
+	if (fd < 0 || fd == AT_FDCWD) return TAWC_EINVAL;
+	if (out_cap < 2) return TAWC_ENAMETOOLONG;
+	long cached = fd_name_lookup(fd, out, out_cap);
+	if (cached > 0) return cached;
+	return tawcroot_host_path_to_guest_abs(host, n, out, out_cap);
+}
+
 /* Well-known-symlink memoization. After fold_absolute, the orchestrator
  * checks each memoized src against the path's leading components
  * (component boundary required). If matched, the prefix is replaced

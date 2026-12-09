@@ -406,9 +406,14 @@ void tawcroot_fakeown_decorate(const struct fakeown_path_ctx *ctx,
 			if (ctx->fd_check >= 0) {
 				TAWCROOT_PATH_SCRATCH_AUTO(scratch);
 				char *gabs = scratch->buf[0];
-				long gn = tawcroot_fd_to_guest_abs(
-					ctx->fd_check, gabs,
-					TAWCROOT_PATH_SCRATCH_SIZE);
+				long gn = ctx->fd_host && ctx->fd_host_len > 0
+					? tawcroot_fd_to_guest_abs_host(
+						ctx->fd_check, ctx->fd_host,
+						(size_t)ctx->fd_host_len, gabs,
+						TAWCROOT_PATH_SCRATCH_SIZE)
+					: tawcroot_fd_to_guest_abs(
+						ctx->fd_check, gabs,
+						TAWCROOT_PATH_SCRATCH_SIZE);
 				if (gn > 0 && gabs[0] == '/') {
 					int sys = (gn == 1 && ctx->rel &&
 						   ctx->rel[0] != '\0')

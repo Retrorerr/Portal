@@ -470,7 +470,9 @@ static long commit(int mfd)
 					if (q < end) arg0 = p;
 				}
 				/* Each commit owns its environment pointer array. */
-				if (h->envc <= TAWCROOT_EXEC_STATE_MAX_ENV) {
+				const uint32_t *vec =
+					tawcroot_exec_state_vec(h, (size_t)sz);
+				if (vec && h->envc <= TAWCROOT_EXEC_STATE_MAX_ENV) {
 					size_t need = ((size_t)h->envc + 1) *
 					              sizeof(char *);
 					long ar = tawc_mmap((void *)0, need,
@@ -481,7 +483,7 @@ static long commit(int mfd)
 						char **arr = (char **)(uintptr_t)ar;
 						uint32_t i = 0;
 						for (; i < h->envc; i++) {
-							uint32_t off = h->envp_off[i];
+							uint32_t off = vec[h->argc + i];
 							if (off >= h->string_bytes)
 								break;
 							const char *q = strings + off;

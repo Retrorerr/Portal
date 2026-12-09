@@ -30,10 +30,10 @@ static int count_envp(const char *const *envp)
  * because the writer ensures path is the FIRST string at offset 0, so
  * any non-zero offset distinguishes optional fields from path. */
 
-size_t tawcroot_exec_state_estimate_bytes(const char *path,
-                                          int argc, const char *const *argv,
-                                          const char *const *envp,
-                                          const tawcroot_exec_state_extras *ex)
+static size_t string_bytes(const char *path,
+                           int argc, const char *const *argv,
+                           const char *const *envp,
+                           const tawcroot_exec_state_extras *ex)
 {
 	size_t s = strlen(path) + 1;
 	/* Stops at an embedded NULL so a caller that got argc wrong still
@@ -65,7 +65,19 @@ size_t tawcroot_exec_state_estimate_bytes(const char *path,
 		}
 		if (ex->proctitle) s += strlen(ex->proctitle) + 1;
 	}
-	return tawcroot_exec_state_total_bytes((uint32_t)s);
+	return s;
+}
+
+size_t tawcroot_exec_state_estimate_bytes(const char *path,
+                                          int argc, const char *const *argv,
+                                          const char *const *envp,
+                                          const tawcroot_exec_state_extras *ex)
+{
+	int n = 0;
+	while (n < argc && argv[n]) n++;
+	return tawcroot_exec_state_total_bytes(
+		string_bytes(path, argc, argv, envp, ex),
+		(size_t)n + (size_t)count_envp(envp));
 }
 
 /* Append `str` (with NUL) to the string pool at `*off`; returns the
@@ -109,7 +121,11 @@ long tawcroot_exec_state_write(void *buf, size_t buf_cap,
 		}
 	}
 
-	size_t need = tawcroot_exec_state_estimate_bytes(path, argc, argv, envp, ex);
+	size_t sbytes = string_bytes(path, argc, argv, envp, ex);
+	if (sbytes > 0x7fffffffu) return TAWC_E2BIG;
+	size_t need = tawcroot_exec_state_total_bytes(
+		sbytes, (size_t)argc + (size_t)envc);
+	if (need > 0x7fffffffu) return TAWC_E2BIG;
 	if (need > buf_cap) return TAWC_ENOSPC;
 
 	uint8_t *base = (uint8_t *)buf;
@@ -119,16 +135,18 @@ long tawcroot_exec_state_write(void *buf, size_t buf_cap,
 	h->version = TAWCROOT_EXEC_STATE_VERSION;
 	h->argc    = (uint32_t)argc;
 	h->envc    = (uint32_t)envc;
+	h->vec_off = (uint32_t)tawcroot_exec_state_vec_off(sbytes);
 
 	uint8_t *strings = base + sizeof(*h);
+	uint32_t *vec = (uint32_t *)(base + h->vec_off);
 	uint32_t off = 0;
 
 	/* path first — convention, so a debug dump finds it easily. */
 	h->path_off = emit_str(strings, &off, path);
 	for (int i = 0; i < argc; i++)
-		h->argv_off[i] = emit_str(strings, &off, argv[i]);
+		vec[i] = emit_str(strings, &off, argv[i]);
 	for (int i = 0; i < envc; i++)
-		h->envp_off[i] = emit_str(strings, &off, envp[i]);
+		vec[argc + i] = emit_str(strings, &off, envp[i]);
 
 	/* Optional per-process state. 0-offset = absent (path is at offset 0
 	 * so any subsequent string has off > 0 — unambiguous). */
@@ -172,7 +190,28 @@ long tawcroot_exec_state_write(void *buf, size_t buf_cap,
 	}
 
 	h->string_bytes = off;
-	return (long)(sizeof(*h) + off);
+	/* The vector sits right after the pool string_bytes() sized. */
+	if ((size_t)off != sbytes) return TAWC_EINVAL;
+	for (size_t pad = sizeof(*h) + off; pad < h->vec_off; pad++)
+		base[pad] = 0;
+	return (long)need;
+}
+
+long tawcroot_exec_state_counts(const void *buf, size_t buf_size,
+                                uint32_t *argc, uint32_t *envc)
+{
+	if (!buf || buf_size < sizeof(tawcroot_exec_state_header))
+		return TAWC_EINVAL;
+	const tawcroot_exec_state_header *h =
+	    (const tawcroot_exec_state_header *)buf;
+	if (h->magic != TAWCROOT_EXEC_STATE_MAGIC) return TAWC_EINVAL;
+	if (h->version != TAWCROOT_EXEC_STATE_VERSION) return TAWC_EINVAL;
+	if (h->argc > TAWCROOT_EXEC_STATE_MAX_ARGS) return TAWC_EINVAL;
+	if (h->envc > TAWCROOT_EXEC_STATE_MAX_ENV) return TAWC_EINVAL;
+	if (!tawcroot_exec_state_vec(h, buf_size)) return TAWC_EINVAL;
+	*argc = h->argc;
+	*envc = h->envc;
+	return 0;
 }
 
 long tawcroot_exec_state_read(const void *buf, size_t buf_size,
@@ -199,6 +238,8 @@ long tawcroot_exec_state_read(const void *buf, size_t buf_size,
 	size_t need = sizeof(*h) + h->string_bytes;
 	if (buf_size < need) return TAWC_EINVAL;
 	if (h->path_off >= h->string_bytes) return TAWC_EINVAL;
+	const uint32_t *vec = tawcroot_exec_state_vec(h, buf_size);
+	if (!vec) return TAWC_EINVAL;
 
 	const char *strings = (const char *)buf + sizeof(*h);
 
@@ -222,8 +263,7 @@ long tawcroot_exec_state_read(const void *buf, size_t buf_size,
 	} while (0)
 
 	CHECK_REQUIRED(h->path_off);
-	for (uint32_t i = 0; i < h->argc; i++) CHECK_REQUIRED(h->argv_off[i]);
-	for (uint32_t i = 0; i < h->envc; i++) CHECK_REQUIRED(h->envp_off[i]);
+	for (uint32_t i = 0; i < h->argc + h->envc; i++) CHECK_REQUIRED(vec[i]);
 	CHECK_OPTIONAL(h->rootfs_host_off);
 	CHECK_OPTIONAL(h->guest_exe_off);
 	CHECK_OPTIONAL(h->store_host_off);
@@ -242,10 +282,10 @@ long tawcroot_exec_state_read(const void *buf, size_t buf_size,
 	out->argc = h->argc;
 	out->envc = h->envc;
 	for (uint32_t i = 0; i < h->argc; i++)
-		argv_buf[i] = strings + h->argv_off[i];
+		argv_buf[i] = strings + vec[i];
 	argv_buf[h->argc] = (const char *)0;
 	for (uint32_t i = 0; i < h->envc; i++)
-		envp_buf[i] = strings + h->envp_off[i];
+		envp_buf[i] = strings + vec[h->argc + i];
 	envp_buf[h->envc] = (const char *)0;
 	out->argv = argv_buf;
 	out->envp = envp_buf;

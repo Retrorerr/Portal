@@ -80,36 +80,25 @@ long tawc_loader_build_stack(void *region_low, size_t region_size,
 	}
 
 	/* envp/argv strings: walked in reverse logical order so that
-	 * argv[0] ends up at the lowest string address. We store each
-	 * string's eventual pointer in a fixed-size on-stack array.
-	 * Caps MUST cover everything the exec_state collection limits
-	 * admit: anything the collection layer accepted has already
-	 * passed the E2BIG check and the execveat commit — rejecting it
-	 * here kills the exec'd process instead of returning an error to
-	 * the (long gone) caller. A 1024 cap here vs 4096 at collection
-	 * did exactly that for 1025+-arg execs (`rm *` on a big
-	 * directory). argv additionally needs the shebang-prepend
-	 * headroom (TAWC_EXEC_EFF_ARGV_MAX), since resolve_shebangs can
-	 * push argc past the collection cap. */
-#define MAX_ARGS TAWC_EXEC_EFF_ARGV_MAX
-#define MAX_ENV  TAWCROOT_EXEC_STATE_MAX_ENV
-	if (in->argc > MAX_ARGS || envc > MAX_ENV) return TAWC_EINVAL;
-	uintptr_t argv_buf[MAX_ARGS];
-	uintptr_t envp_buf[MAX_ENV];
-
+	 * argv[0] ends up at the lowest string address. The strings then
+	 * sit back to back in logical order (argv[0..argc), envp[0..envc))
+	 * from strings_lo, so step 4 recomputes each pointer by walking
+	 * them forward: no per-entry table, hence no entry cap here. Any
+	 * cap would have to cover everything the exec layer admitted —
+	 * rejecting it here kills the exec'd process instead of returning
+	 * an error to the (long gone) caller. */
+	if (in->argc < 0 || envc < 0) return TAWC_EINVAL;
 	for (int i = envc - 1; i >= 0; i--) {
 		size_t n = strlen(in->envp[i]) + 1;
 		if (cur - lo < n) return TAWC_ENOMEM;
 		cur -= n;
 		memcpy((void *)cur, in->envp[i], n);
-		envp_buf[i] = cur;
 	}
 	for (int i = in->argc - 1; i >= 0; i--) {
 		size_t n = strlen(in->argv[i]) + 1;
 		if (cur - lo < n) return TAWC_ENOMEM;
 		cur -= n;
 		memcpy((void *)cur, in->argv[i], n);
-		argv_buf[i] = cur;
 	}
 
 	uintptr_t strings_lo = cur;
@@ -177,18 +166,21 @@ long tawc_loader_build_stack(void *region_low, size_t region_size,
 	*(uint64_t *)w = (uint64_t)in->argc;
 	w += sizeof(uint64_t);
 
-	/* argv ptrs + NULL */
+	/* argv ptrs + NULL, walking the strings forward from strings_lo */
+	uintptr_t sp_str = strings_lo;
 	for (int i = 0; i < in->argc; i++) {
-		*(uint64_t *)w = (uint64_t)argv_buf[i];
+		*(uint64_t *)w = (uint64_t)sp_str;
 		w += sizeof(uint64_t);
+		sp_str += strlen((const char *)sp_str) + 1;
 	}
 	*(uint64_t *)w = 0;
 	w += sizeof(uint64_t);
 
 	/* envp ptrs + NULL */
 	for (int i = 0; i < envc; i++) {
-		*(uint64_t *)w = (uint64_t)envp_buf[i];
+		*(uint64_t *)w = (uint64_t)sp_str;
 		w += sizeof(uint64_t);
+		sp_str += strlen((const char *)sp_str) + 1;
 	}
 	*(uint64_t *)w = 0;
 	w += sizeof(uint64_t);
