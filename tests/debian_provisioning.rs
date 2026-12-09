@@ -771,15 +771,15 @@ fn source_routes_only_release_image_and_preserves_session_handoff() {
 #[test]
 fn production_runtime_artifact_matches_manifest_and_archive_verification() {
     let artifact = RuntimeArtifact::production();
-    assert_eq!(artifact.version, "debian13-arm64-2026.10.17.1");
+    assert_eq!(artifact.version, "debian13-arm64-2026.12.09.1");
     assert_eq!(
         artifact.sha256,
-        "33cc5145bf02ef26f60a6901d5dc358ddff62a2db0b16535ac4a8ecc35d75332"
+        "b0ba73390d9b7eb47effb13464b7cdd8f804ba163e6e7654730387f1e7e9d655"
     );
-    assert_eq!(artifact.compressed_bytes, 944908960);
-    assert!(artifact.url.starts_with("https://github.com/Retrorerr/Portal/releases/download/runtime-debian13-arm64-2026.10.17.1/"));
+    assert_eq!(artifact.compressed_bytes, 893333978);
+    assert!(artifact.url.starts_with("https://github.com/Retrorerr/Portal/releases/download/runtime-debian13-arm64-2026.12.09.1/"));
     let archive_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("target/portal-debian13-arm64-2026.10.17.1.tar.zst");
+        .join("target/portal-debian13-arm64-2026.12.09.1.tar.zst");
     if archive_path.exists() {
         artifact
             .verify(&archive_path)

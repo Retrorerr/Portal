@@ -1,7 +1,7 @@
 {
-  "version": "debian13-arm64-2026.10.17.1",
-  "url": "https://github.com/Retrorerr/Portal/releases/download/runtime-debian13-arm64-2026.10.17.1/portal-debian13-arm64-2026.10.17.1.tar.zst",
-  "sha256": "33cc5145bf02ef26f60a6901d5dc358ddff62a2db0b16535ac4a8ecc35d75332",
-  "compressed_bytes": 944908960,
-  "source_commit": "a26317669ff046e8d0a6d36a64406c8c1cf93efd"
+  "version": "debian13-arm64-2026.12.09.1",
+  "url": "https://github.com/Retrorerr/Portal/releases/download/runtime-debian13-arm64-2026.12.09.1/portal-debian13-arm64-2026.12.09.1.tar.zst",
+  "sha256": "b0ba73390d9b7eb47effb13464b7cdd8f804ba163e6e7654730387f1e7e9d655",
+  "compressed_bytes": 893333978,
+  "source_commit": "be120364fa53f20b397915f06032bd35c8a14c8f"
 }
