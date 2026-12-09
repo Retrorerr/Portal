@@ -1109,10 +1109,10 @@ def prepare_locked_packages_with_anland(base_locked: dict, cache_dir: Path) -> d
 
 MOZILLA_APT_URL = "https://packages.mozilla.org/apt"
 MOZILLA_FIREFOX_DEB = {
-    "url": f"{MOZILLA_APT_URL}/pool/mozilla/firefox_158.0~build2_arm64_cf523f4276139ced54b205479820b0aa.deb",
-    "filename": "firefox_158.0~build2_arm64.deb",
-    "size": 83136208,
-    "sha256": "d579b53ce7c31c624eb61079b8a0b4e9db3d97a8457257c42cac434064ee9726",
+    "url": f"{MOZILLA_APT_URL}/pool/mozilla/firefox_162.0~build1_arm64_9364fe1c879b224c27da04552ad7cd02.deb",
+    "filename": "firefox_162.0~build1_arm64.deb",
+    "size": 85414980,
+    "sha256": "b0d731c7ef0c5427f276fae25f655ad5f7c21e09972366770e7904a8e76f7140",
 }
 # Armored key with fingerprint 35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3, the
 # one MOZILLA_FIREFOX_INSTALL in src/android/guest/setup.rs checks for.

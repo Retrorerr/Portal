@@ -29,7 +29,7 @@ LOCK = REPO / "assets/debian-runtime-packages.json"
 # New canonical runtime: Debian base plus the pinned lfdevs Anland KWin/XWayland
 # stack. Older versions (e.g. debian13-arm64-2026.09.05.3) are never rebuilt or
 # replaced; pass --version explicitly to target a different image.
-VERSION = "debian13-arm64-2026.10.17.1"
+VERSION = "debian13-arm64-2026.12.09.1"
 # The device decoder caps zstd windows at 2^27 (128 MiB); keep these in step
 # with ZSTD_WINDOW_LOG_MAX in src/core/provisioning.rs.
 ZSTD_LEVEL = 19
