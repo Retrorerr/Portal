@@ -168,9 +168,7 @@ open class PortalActivity : GameActivity() {
         activityDisplayId = currentDisplay()?.displayId
         GamepadBridge.attach(this)
         ClipboardWatch.attach(this)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            window.decorView.setOnCapturedPointerListener { _, event -> dispatchCaptured(event) }
-        }
+        window.decorView.setOnCapturedPointerListener { _, event -> dispatchCaptured(event) }
     }
 
     // Controller keys and sticks go to the guest's evdev pads before the view tree.
@@ -536,7 +534,7 @@ open class PortalActivity : GameActivity() {
         finishLeavingPad()
         // Only the touchpad's controller may capture input while presenting.
         val fromHere = previous == null
-        if (fromHere && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (fromHere) {
             val view = window.decorView
             if (view.hasPointerCapture()) view.releasePointerCapture()
         }
@@ -633,12 +631,12 @@ open class PortalActivity : GameActivity() {
         if (output == null || output.displayId == Display.DEFAULT_DISPLAY) {
             return if (level == REFRESH_CONTENT) contentRefreshTargetMillihz() else highRefreshTargetMillihz()
         }
-        val rate = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) output.mode.refreshRate else output.refreshRate
+        val rate = output.mode.refreshRate
         return Math.round(rate * 1000f)
     }
 
     private fun applyPointerCapture() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || presentation != null) return
+        if (presentation != null) return
         val view = window.decorView
         if (pointerCaptureWanted && !SessionControls.blocksDesktopInput()) {
             if (hasWindowFocus() && !view.hasPointerCapture()) view.requestPointerCapture()
@@ -738,7 +736,6 @@ open class PortalActivity : GameActivity() {
     }
 
     private fun applyDesktopPointerIcon() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
         // Plasma draws the desktop cursor. TYPE_NULL only changes Android's icon.
         mSurfaceView?.pointerIcon = if (androidCursorHidden && !ComposeOverlay.isShowing()) {
             PointerIcon.getSystemIcon(this, PointerIcon.TYPE_NULL)
@@ -765,7 +762,7 @@ open class PortalActivity : GameActivity() {
 
     /** Captured mouse/touchpad input goes straight to the Anland session. */
     private fun dispatchCaptured(event: MotionEvent): Boolean =
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && presentation == null &&
+        presentation == null &&
             !DisplaySetup.isShowing() && window.decorView.hasPointerCapture() &&
             capturedPointer.dispatch(event)
 

@@ -35,8 +35,7 @@ class TransferService : Service() {
     }
     private fun finish() {
         if (instance === this) instance = null
-        if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE)
-        else { @Suppress("DEPRECATION") stopForeground(true) }
+        stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
     companion object {
@@ -52,27 +51,24 @@ class TransferService : Service() {
             try {
                 val app = context.applicationContext
                 val intent = Intent(app, TransferService::class.java)
-                if (Build.VERSION.SDK_INT >= 26) app.startForegroundService(intent) else app.startService(intent)
+                app.startForegroundService(intent)
             } catch (_: Exception) { wanted = false }
         }
         private fun notification(context: Context): Notification {
-            if (Build.VERSION.SDK_INT >= 26) {
-                val manager = context.getSystemService(NotificationManager::class.java)
-                if (manager != null && manager.getNotificationChannel(CHANNEL) == null) {
-                    manager.createNotificationChannel(
-                        NotificationChannel(CHANNEL, "File transfers", NotificationManager.IMPORTANCE_LOW).apply {
-                            description = "Keeps active Portal file imports and saves running"
-                            setShowBadge(false)
-                        },
-                    )
-                }
+            val manager = context.getSystemService(NotificationManager::class.java)
+            if (manager != null && manager.getNotificationChannel(CHANNEL) == null) {
+                manager.createNotificationChannel(
+                    NotificationChannel(CHANNEL, "File transfers", NotificationManager.IMPORTANCE_LOW).apply {
+                        description = "Keeps active Portal file imports and saves running"
+                        setShowBadge(false)
+                    },
+                )
             }
             val open = Intent(context, PortalActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .putExtra("portal_open_files", true)
             val pending = PendingIntent.getActivity(context, ID, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            @Suppress("DEPRECATION")
-            val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, CHANNEL) else Notification.Builder(context)
+            val builder = Notification.Builder(context, CHANNEL)
             return builder.setSmallIcon(portalNotificationSmallIcon(context))
                 .setContentTitle("Transferring files").setContentText("Tap to open Portal Files")
                 .setContentIntent(pending)

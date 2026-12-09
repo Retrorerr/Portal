@@ -287,7 +287,6 @@ object FileTransfers {
     }
 
     private fun receiveDrag(event: DragEvent): Boolean {
-        if (Build.VERSION.SDK_INT < 24) return false
         return when (event.action) {
             DragEvent.ACTION_DRAG_STARTED -> {
                 incomingDrag = false

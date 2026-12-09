@@ -36,7 +36,7 @@ internal class PadHaptics(context: Context, private val quiet: () -> Boolean) {
 
     init {
         val vibrator = vibrator
-        if (vibrator != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (vibrator != null) {
             for (feel in PadFeel.entries) effects[feel.ordinal] = try { effectFor(vibrator, feel) } catch (_: Exception) { null }
         }
     }
@@ -80,13 +80,7 @@ internal class PadHaptics(context: Context, private val quiet: () -> Boolean) {
         val vibrator = vibrator ?: return
         if (quiet()) return
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                (effects[feel.ordinal] as? VibrationEffect)?.let(vibrator::vibrate)
-            } else {
-                val length = pulses[feel.ordinal]
-                @Suppress("DEPRECATION")
-                if (length > 0L) vibrator.vibrate(length)
-            }
+            (effects[feel.ordinal] as? VibrationEffect)?.let(vibrator::vibrate)
         } catch (_: Exception) {
         }
     }

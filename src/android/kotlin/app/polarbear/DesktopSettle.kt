@@ -62,7 +62,7 @@ internal object DesktopSettle {
             val now = SystemClock.uptimeMillis()
             val elapsed = now - started
             when {
-                surface == null || Build.VERSION.SDK_INT < 24 -> return finish("no surface to sample")
+                surface == null -> return finish("no surface to sample")
                 wallpaperAt < 0 && elapsed >= MAX_MS -> return finish("time limit, luma=$previous")
                 wallpaperAt >= 0 && now - wallpaperAt >= PANEL_MAX_MS -> return finish("no panel arrived")
                 surface.holder.surface?.isValid != true -> return finish("surface gone")

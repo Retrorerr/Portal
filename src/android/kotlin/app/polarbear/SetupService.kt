@@ -68,12 +68,7 @@ class SetupService : Service() {
         synchronized(stateLock) {
             if (instance === this) instance = null
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-        } else {
-            @Suppress("DEPRECATION")
-            stopForeground(true)
-        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
@@ -160,11 +155,7 @@ class SetupService : Service() {
                 try {
                     ensureChannel(app)
                     val intent = Intent(app, SetupService::class.java)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        app.startForegroundService(intent)
-                    } else {
-                        app.startService(intent)
-                    }
+                    app.startForegroundService(intent)
                 } catch (e: Exception) {
                     Log.w(TAG, "could not start the setup foreground service", e)
                     synchronized(stateLock) { running = false }
@@ -186,7 +177,6 @@ class SetupService : Service() {
         private val mainHandler = Handler(Looper.getMainLooper())
 
         private fun ensureChannel(context: Context) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
             val manager = context.getSystemService(NotificationManager::class.java) ?: return
             if (manager.getNotificationChannel(CHANNEL_ID) != null) return
             manager.createNotificationChannel(
@@ -221,12 +211,7 @@ class SetupService : Service() {
                     .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
-            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                Notification.Builder(context, CHANNEL_ID)
-            } else {
-                @Suppress("DEPRECATION")
-                Notification.Builder(context)
-            }
+            val builder = Notification.Builder(context, CHANNEL_ID)
             val percent = state?.progress ?: 0
             val title = if (needsPortalOpen(state)) "Almost done · tap to open Portal" else "Installing Portal · $percent%"
             return builder

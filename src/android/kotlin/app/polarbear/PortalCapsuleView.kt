@@ -340,7 +340,6 @@ internal class PortalCapsuleView(
         else -> true
     }
 
-    @RequiresApi(Build.VERSION_CODES.N)
     override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? {
         if (!event.isFromSource(InputDevice.SOURCE_MOUSE)) return super.onResolvePointerIcon(event, pointerIndex)
         // This Compose host fills the screen. Let the desktop surface resolve

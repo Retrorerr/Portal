@@ -246,9 +246,7 @@ internal class AndroidCursorShield(context: Context, private val forward: (Motio
  * touchable.
  */
 internal open class ArrowHidingFrame(context: Context) : FrameLayout(context) {
-    private val empty = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-        PointerIcon.getSystemIcon(context, PointerIcon.TYPE_NULL)
-    } else null
+    private val empty = PointerIcon.getSystemIcon(context, PointerIcon.TYPE_NULL)
 
     override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? {
         if (!hidesArrow()) return super.onResolvePointerIcon(event, pointerIndex)

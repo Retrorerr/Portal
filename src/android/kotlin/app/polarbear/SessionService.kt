@@ -114,12 +114,7 @@ class SessionService : Service() {
     private fun finish() {
         memoryMonitor?.quitSafely()
         memoryMonitor = null
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-        } else {
-            @Suppress("DEPRECATION")
-            stopForeground(true)
-        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
         if (instance === this) instance = null
         Log.i(TAG, "desktop foreground protection released")
         stopSelf()
@@ -173,11 +168,7 @@ class SessionService : Service() {
                         ensureChannel(app)
                         startPending = true
                         val intent = Intent(app, SessionService::class.java)
-                        val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            app.startForegroundService(intent)
-                        } else {
-                            app.startService(intent)
-                        }
+                        val started = app.startForegroundService(intent)
                         checkNotNull(started) { "Android could not resolve Portal's desktop session service" }
                     } catch (error: Exception) {
                         startPending = false
@@ -195,7 +186,6 @@ class SessionService : Service() {
         }
 
         private fun ensureChannel(context: Context) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
             val manager = context.getSystemService(NotificationManager::class.java) ?: return
             if (manager.getNotificationChannel(CHANNEL_ID) != null) return
             manager.createNotificationChannel(
@@ -214,12 +204,7 @@ class SessionService : Service() {
                     .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
-            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                Notification.Builder(context, CHANNEL_ID)
-            } else {
-                @Suppress("DEPRECATION")
-                Notification.Builder(context).setPriority(Notification.PRIORITY_LOW)
-            }
+            val builder = Notification.Builder(context, CHANNEL_ID)
             // On another display, the notification is the tablet's way back to it.
             val projected = DesktopControlActivity.projectedDesktop()
             val display = projected?.desktopDisplay()

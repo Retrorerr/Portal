@@ -76,16 +76,14 @@ internal fun PortalSettingsContent(
     }) {
         Spacer(Modifier.height(14.dp))
         SettingsGroup(palette) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                SettingsToggle(
-                    title = "Hide cursor",
-                    subtitle = "Show only the Plasma cursor on the desktop",
-                    checked = host.androidCursorHidden,
-                    palette = palette,
-                    onChange = host::setHideAndroidCursor,
-                )
-                SettingsDivider(palette)
-            }
+            SettingsToggle(
+                title = "Hide cursor",
+                subtitle = "Show only the Plasma cursor on the desktop",
+                checked = host.androidCursorHidden,
+                palette = palette,
+                onChange = host::setHideAndroidCursor,
+            )
+            SettingsDivider(palette)
             SettingsToggle(
                 title = "Use Android screen timeout",
                 subtitle = "Apps can still keep the screen awake",
@@ -133,9 +131,7 @@ internal fun PortalSettingsContent(
                 onChange = host::setLowLatencyAudioEnabled,
             )
         }
-        if (host.portalDisplays.supported) {
-            ExternalDisplaySettings(host.portalDisplays, palette, settingsOpen, onDisplayMove)
-        }
+        ExternalDisplaySettings(host.portalDisplays, palette, settingsOpen, onDisplayMove)
     }
 }
 

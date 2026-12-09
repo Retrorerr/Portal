@@ -447,7 +447,7 @@ object Workspaces {
         val dir = previewDir
         val width = (surface?.width ?: 0) / PREVIEW_DIVISOR
         val height = (surface?.height ?: 0) / PREVIEW_DIVISOR
-        if (id.isEmpty() || dir == null || surface == null || Build.VERSION.SDK_INT < 24 ||
+        if (id.isEmpty() || dir == null || surface == null ||
             width < 8 || height < 8 || surface.holder.surface?.isValid != true
         ) {
             then()

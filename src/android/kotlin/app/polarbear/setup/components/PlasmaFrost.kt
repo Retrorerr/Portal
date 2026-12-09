@@ -82,7 +82,7 @@ fun rememberPlasmaSnapshot(active: Boolean): State<ImageBitmap?> {
             snapshot.value = null
             return@LaunchedEffect
         }
-        if (!resumed || Build.VERSION.SDK_INT < 24) return@LaunchedEffect
+        if (!resumed) return@LaunchedEffect
         val surface = findDesktopSurface(view.rootView)
         if (surface == null) {
             Log.w(TAG, "desktop SurfaceView not found; veil stays untinted")

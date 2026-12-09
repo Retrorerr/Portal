@@ -91,7 +91,7 @@ class DesktopControlActivity : ComponentActivity() {
         val grab = intent.getBooleanExtra(EXTRA_TAKE_CONTROL, false)
         // A grab without focus belongs to the floating handle, which stays on
         // screen while Android apps are used by touch.
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || host == null || (grab && openTouchpadInstead(host)) ||
+        if (host == null || (grab && openTouchpadInstead(host)) ||
             (!grab && showOverlay(host)) || (grab && overlay?.view?.takeRoutedControl() == true)
         ) {
             finish()
@@ -190,9 +190,8 @@ class DesktopControlActivity : ComponentActivity() {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .putExtra(EXTRA_TAKE_CONTROL, takeControl)
 
-        fun tabletOptions(): Bundle? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        fun tabletOptions(): Bundle =
             ActivityOptions.makeBasic().setLaunchDisplayId(Display.DEFAULT_DISPLAY).toBundle()
-        } else null
 
         /** Hand the mouse, touchpad and keyboard to the desktop. */
         fun startControl(host: PortalActivity) = start(host, takeControl = true)
@@ -237,7 +236,7 @@ class DesktopControlActivity : ComponentActivity() {
         }
 
         private fun showOverlay(host: PortalActivity): Boolean {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !host.portalDisplays.floatingControls) return false
+            if (!host.portalDisplays.floatingControls) return false
             overlay?.let {
                 if (it.host === host) {
                     it.placeAtEdge()

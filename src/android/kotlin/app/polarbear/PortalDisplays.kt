@@ -86,7 +86,7 @@ internal class PortalDisplays(private val host: PortalActivity) {
         }
     }
 
-    private fun canDrawOverlays() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Settings.canDrawOverlays(host)
+    private fun canDrawOverlays() = Settings.canDrawOverlays(host)
 
     /**
      * What the desktop on a monitor works better with and Android doesn't allow
@@ -162,9 +162,6 @@ internal class PortalDisplays(private val host: PortalActivity) {
         PackageManager.FEATURE_ACTIVITIES_ON_SECONDARY_DISPLAYS,
     )
 
-    // Any app may present on a monitor, with or without activities there.
-    val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-
     fun targets(): List<Target> {
         val activityId = host.currentDisplay()?.displayId
         val currentId = host.presentedDisplay?.displayId ?: activityId
@@ -210,7 +207,7 @@ internal class PortalDisplays(private val host: PortalActivity) {
     }
 
     fun moveTo(displayId: Int): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || movePending) return false
+        if (movePending) return false
         val display = displayManager.getDisplay(displayId)
         if (display == null || !display.isValid) {
             showMoveError()
@@ -365,9 +362,8 @@ internal class PortalDisplays(private val host: PortalActivity) {
         /** Brings the desktop back to the device's own screen, moved or presented; start it there. */
         fun returnIntent(context: Context): Intent = moveIntent(context).putExtra(EXTRA_RETURN, true)
 
-        fun displayOptions(displayId: Int): android.os.Bundle? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        fun displayOptions(displayId: Int): android.os.Bundle =
             ActivityOptions.makeBasic().setLaunchDisplayId(displayId).toBundle()
-        } else null
 
         fun openOverlaySettings(context: Context): Boolean = try {
             context.startActivity(

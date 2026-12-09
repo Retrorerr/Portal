@@ -201,7 +201,7 @@ internal class PresentedDesktopPad(
         grab.handedBack = { mouseWanted = false }
         grab.onGrabbed = { mouseWanted = true }
         // Until the desktop takes a mouse, it works this screen, with Android's arrow.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) pointerIcon = PointerIcon.getSystemIcon(host, PointerIcon.TYPE_ARROW)
+        pointerIcon = PointerIcon.getSystemIcon(host, PointerIcon.TYPE_ARROW)
         ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
             safe = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             insets

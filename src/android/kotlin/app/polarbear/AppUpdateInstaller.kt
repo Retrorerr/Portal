@@ -61,16 +61,11 @@ object AppUpdateInstaller {
 
     /** Whether Android lets Portal install apps ("Install unknown apps"). */
     @JvmStatic fun canInstall(context: Context): Boolean =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
-            context.packageManager.canRequestPackageInstalls()
+        context.packageManager.canRequestPackageInstalls()
 
     /** Android's "Install unknown apps" page for Portal. */
     @JvmStatic fun openInstallPermissionSettings(context: Context): Boolean = try {
-        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
-        } else {
-            Intent(Settings.ACTION_SECURITY_SETTINGS)
-        }
+        val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
         if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
         true
@@ -153,9 +148,7 @@ object AppUpdateInstaller {
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(context.packageName)
             setSize(apk.length())
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                setInstallReason(PackageManager.INSTALL_REASON_USER)
-            }
+            setInstallReason(PackageManager.INSTALL_REASON_USER)
             // No package source: Android 13 restricts sensitive settings
             // (Portal's accessibility service) for apps marked as downloaded.
         }

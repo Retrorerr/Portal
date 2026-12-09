@@ -1156,12 +1156,7 @@ internal class Gamepad(
                 val gap = stroke.strokeWidth
                 rect.set(x - size * 0.4f - gap, y - size * 0.4f - gap, x + size + gap, y + size + gap)
                 val saved = canvas.save()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    canvas.clipOutRect(rect)
-                } else {
-                    @Suppress("DEPRECATION")
-                    canvas.clipRect(rect, Region.Op.DIFFERENCE)
-                }
+                canvas.clipOutRect(rect)
                 rect.set(x - size, y - size, x + size * 0.4f, y + size * 0.4f)
                 canvas.drawRoundRect(rect, corner, corner, stroke)
                 canvas.restoreToCount(saved)

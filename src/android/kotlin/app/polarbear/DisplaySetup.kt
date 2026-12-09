@@ -133,7 +133,7 @@ internal enum class DisplayPermission {
     /** Whether this Android version has it at all. */
     val applies: Boolean
         get() = when (this) {
-            Overlay -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+            Overlay -> true
             // Routing only the mouse through the service needs Android 14.
             Accessibility -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
         }
@@ -280,7 +280,6 @@ internal class DisplaySetupView(
         super.onDetachedFromWindow()
     }
 
-    @RequiresApi(Build.VERSION_CODES.N)
     override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon =
         super.onResolvePointerIcon(event, pointerIndex) ?: PointerIcon.getSystemIcon(context, PointerIcon.TYPE_ARROW)
 

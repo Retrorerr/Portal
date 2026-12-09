@@ -48,8 +48,7 @@ object CapturePermissions {
     private fun label(kind: Int) = if (kind == MIC) "microphone" else "camera"
 
     private fun granted(activity: Activity, kind: Int): Boolean =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
-            activity.checkSelfPermission(permission(kind)) == PackageManager.PERMISSION_GRANTED
+        activity.checkSelfPermission(permission(kind)) == PackageManager.PERMISSION_GRANTED
 
     /** A Linux app started using the microphone or a camera. */
     fun request(activity: Activity, kind: Int) {
@@ -60,7 +59,6 @@ object CapturePermissions {
             tell(kind, true)
             return
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
         if (pending[kind]) return
         if (activity.isFinishing || activity.isDestroyed) {
             tell(kind, false)
