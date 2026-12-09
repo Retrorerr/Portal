@@ -30,6 +30,16 @@ static NETWORK_ROUTES: Mutex<()> = Mutex::new(());
 static ACTIVE_INTERFACE: Mutex<String> = Mutex::new(String::new());
 /// Whether Portal bound a generated `/proc/net/dev` in this session.
 static HAS_NET_DEV: AtomicBool = AtomicBool::new(false);
+/// The interfaces and counter owner last written to the fake
+/// `/sys/class/net`; `None` while the real directory is used.
+static SYS_NET: Mutex<Option<SysNetState>> = Mutex::new(None);
+
+#[derive(Default)]
+struct SysNetState {
+    interfaces: Vec<procfs::SysNetInterface>,
+    /// Interface currently credited with the device-wide counters.
+    counted: String,
+}
 /// Discovered `/sys/class/thermal/thermal_zone*/temp` files for virtual hwmon.
 static THERMAL_ZONES: Mutex<ThermalZones> = Mutex::new(ThermalZones::empty());
 /// Previous `(monotonic_secs, cumulative_gpu_busy_ns)` sample for `gpu_busy_percent`.
@@ -111,6 +121,9 @@ pub fn session_binds() -> Vec<BindMount> {
         binds.push(bind);
     }
     if let Some(bind) = prepare_net_dev_bind(&dir, &app) {
+        binds.push(bind);
+    }
+    if let Some(bind) = prepare_sys_net_bind() {
         binds.push(bind);
     }
     if let Some(bind) = prepare_hwmon_bind() {
@@ -212,6 +225,206 @@ fn prepare_net_dev_bind(
     );
     HAS_NET_DEV.store(true, Ordering::Release);
     Some(BindMount::new(dir.join("net_dev"), "/proc/net/dev"))
+}
+
+/// Interfaces as the guest's netlink view lists them. Apps may still use
+/// the interface ioctls (tawcroot's RTM_GETLINK emulation is built on the
+/// same ones); indices can be sparse, so probe past gaps.
+fn probe_interfaces() -> Vec<procfs::SysNetInterface> {
+    const SIOCGIFNAME: u32 = 0x8910;
+    const SIOCGIFFLAGS: u32 = 0x8913;
+    const SIOCGIFMTU: u32 = 0x8921;
+    const SIOCGIFHWADDR: u32 = 0x8927;
+    // struct ifreq: 16-byte name, then a 24-byte union.
+    #[repr(C)]
+    struct IfReq {
+        name: [u8; 16],
+        data: [u8; 24],
+    }
+    // SAFETY: plain socket creation; closed below.
+    let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return Vec::new();
+    }
+    let ioctl = |request: u32, req: &mut IfReq| -> bool {
+        // SAFETY: `req` is a live ifreq-sized buffer for these requests.
+        unsafe { libc::ioctl(fd, request as _, req as *mut IfReq) == 0 }
+    };
+    let mut out = Vec::new();
+    let mut misses = 0;
+    let mut index: u32 = 0;
+    while misses < 32 && index < 4096 {
+        index += 1;
+        let mut req = IfReq {
+            name: [0; 16],
+            data: [0; 24],
+        };
+        req.data[..4].copy_from_slice(&(index as i32).to_ne_bytes());
+        if !ioctl(SIOCGIFNAME, &mut req) {
+            misses += 1;
+            continue;
+        }
+        misses = 0;
+        let len = req.name.iter().position(|&b| b == 0).unwrap_or(16);
+        let Ok(name) = std::str::from_utf8(&req.name[..len]).map(str::to_owned) else {
+            continue;
+        };
+        if !procfs::sys_net_name_ok(&name) {
+            continue;
+        }
+        req.data = [0; 24];
+        let flags = if ioctl(SIOCGIFFLAGS, &mut req) {
+            u32::from(u16::from_ne_bytes([req.data[0], req.data[1]]))
+        } else {
+            0
+        };
+        req.data = [0; 24];
+        let mtu = if ioctl(SIOCGIFMTU, &mut req) {
+            i32::from_ne_bytes(req.data[..4].try_into().unwrap()).max(0) as u32
+        } else {
+            1500
+        };
+        req.data = [0; 24];
+        let hw_type =
+            ioctl(SIOCGIFHWADDR, &mut req).then(|| u16::from_ne_bytes([req.data[0], req.data[1]]));
+        out.push(procfs::SysNetInterface {
+            name,
+            index,
+            flags,
+            mtu,
+            hw_type,
+        });
+    }
+    // SAFETY: `fd` is the socket opened above.
+    unsafe { libc::close(fd) };
+    out
+}
+
+fn sys_net_root() -> PathBuf {
+    sys_directory().join("class-net")
+}
+
+/// Write `dir/name` only when its contents differ, so steady state costs a
+/// read and readers never see a rename they don't need.
+fn write_if_changed(dir: &Path, name: &str, contents: &str) {
+    if fs::read_to_string(dir.join(name)).ok().as_deref() != Some(contents) {
+        write(dir, name, contents);
+    }
+}
+
+/// Rebuild the per-interface directories for `interfaces`, removing ones
+/// that no longer exist.
+fn sync_sys_net_interfaces(root: &Path, interfaces: &[procfs::SysNetInterface]) {
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !interfaces.iter().any(|iface| iface.name == name) {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    for iface in interfaces {
+        let dir = root.join(&iface.name);
+        let stats = dir.join("statistics");
+        if let Err(error) = fs::create_dir_all(&stats) {
+            log::debug!(
+                "fake /sys/class/net/{} could not be created: {error}",
+                iface.name
+            );
+            continue;
+        }
+        for (name, contents) in procfs::render_sys_net_attributes(iface) {
+            write_if_changed(&dir, name, &contents);
+        }
+        for name in procfs::SYS_NET_STATISTICS {
+            if !stats.join(name).is_file() {
+                write(&stats, name, "0\n");
+            }
+        }
+    }
+}
+
+fn write_sys_net_counters(root: &Path, interface: &str, counters: procfs::NetworkCounters) {
+    let stats = root.join(interface).join("statistics");
+    if !stats.is_dir() {
+        return;
+    }
+    for name in procfs::SYS_NET_STATISTICS {
+        write_if_changed(
+            &stats,
+            name,
+            &procfs::render_sys_net_statistic(name, counters),
+        );
+    }
+}
+
+/// Android denies every path under `/sys/class/net`, so a lookup that
+/// would find an interface (or ENOENT) fails with EACCES; btop treats that
+/// as fatal and iproute2/psutil-style sysfs readers lose their counters.
+/// Serve a Linux-shaped copy: one directory per interface the guest's
+/// netlink view lists, counters as in `/proc/net/dev`.
+fn prepare_sys_net_bind() -> Option<BindMount> {
+    if let Ok(mut slot) = SYS_NET.lock() {
+        *slot = None;
+    }
+    if fs::read_dir("/sys/class/net/lo").is_ok() {
+        return None;
+    }
+    let interfaces = probe_interfaces();
+    if interfaces.is_empty() {
+        return None;
+    }
+    let root = sys_net_root();
+    if let Err(error) = fs::create_dir_all(&root) {
+        log::warn!("fake /sys/class/net could not be created: {error}");
+        return None;
+    }
+    sync_sys_net_interfaces(&root, &interfaces);
+    if let Ok(mut slot) = SYS_NET.lock() {
+        *slot = Some(SysNetState {
+            interfaces,
+            counted: String::new(),
+        });
+    }
+    Some(BindMount::new(root, "/sys/class/net"))
+}
+
+/// Follow interface changes (Wi-Fi to mobile data, tethering, VPN) and move
+/// the device-wide counters to the active interface.
+fn refresh_sys_net(counters: Option<procfs::NetworkCounters>) {
+    let Ok(mut guard) = SYS_NET.lock() else {
+        return;
+    };
+    let Some(state) = guard.as_mut() else {
+        return;
+    };
+    let root = sys_net_root();
+    let interfaces = probe_interfaces();
+    if !interfaces.is_empty() && interfaces != state.interfaces {
+        sync_sys_net_interfaces(&root, &interfaces);
+        state.interfaces = interfaces;
+    }
+    // A readable /proc/net/dev has real per-interface counters.
+    if let Ok(text) = fs::read_to_string("/proc/net/dev") {
+        for (name, counters) in procfs::parse_net_dev(&text) {
+            if procfs::sys_net_name_ok(&name) {
+                write_sys_net_counters(&root, &name, counters);
+            }
+        }
+        return;
+    }
+    let Some(counters) = counters else {
+        return;
+    };
+    let active = procfs::net_dev_interface(&active_interface()).to_owned();
+    if state.counted != active {
+        if !state.counted.is_empty() {
+            write_sys_net_counters(&root, &state.counted, procfs::NetworkCounters::default());
+        }
+        state.counted = active.clone();
+    }
+    write_sys_net_counters(&root, &active, counters);
 }
 
 fn ensure_symlink(target: &str, link: &Path) -> std::io::Result<()> {
@@ -426,21 +639,27 @@ pub fn refresh() {
     write_cpu(account, Some(&account.cpu_secs(clock_ticks())));
     rewrite("loadavg", &procfs::render_loadavg(account, last_pid));
     drop(guard);
-    refresh_net_dev();
+    refresh_network();
     refresh_hwmon();
     refresh_gpu_busy();
 }
 
-fn refresh_net_dev() {
-    if !HAS_NET_DEV.load(Ordering::Acquire) {
+fn refresh_network() {
+    let net_dev = HAS_NET_DEV.load(Ordering::Acquire);
+    let sys_net = SYS_NET.lock().is_ok_and(|slot| slot.is_some());
+    if !net_dev && !sys_net {
         return;
     }
     let app = crate::android::utils::application_context::get_application_context().android_app;
-    if let Some(counters) = crate::android::utils::ndk::network_traffic_counters(&app) {
+    let counters = crate::android::utils::ndk::network_traffic_counters(&app);
+    if let (true, Some(counters)) = (net_dev, counters) {
         rewrite(
             "net_dev",
             &procfs::render_net_dev(&active_interface(), counters),
         );
+    }
+    if sys_net {
+        refresh_sys_net(counters);
     }
 }
 

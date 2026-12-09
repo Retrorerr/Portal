@@ -516,10 +516,11 @@ pub struct NetworkCounters {
     pub tx_packets: u64,
 }
 
-/// Linux `/proc/net/dev` with loopback and one active interface.
-pub fn render_net_dev(interface: &str, counters: NetworkCounters) -> String {
+/// The interface name the synthesized `/proc/net/dev` (and the matching
+/// `/sys/class/net` statistics) credits the device-wide counters to.
+pub fn net_dev_interface(interface: &str) -> &str {
     let iface = interface.trim();
-    let iface = if iface.is_empty()
+    if iface.is_empty()
         || iface == "lo"
         || iface.contains(':')
         || iface.chars().any(char::is_whitespace)
@@ -527,7 +528,12 @@ pub fn render_net_dev(interface: &str, counters: NetworkCounters) -> String {
         "eth0"
     } else {
         iface
-    };
+    }
+}
+
+/// Linux `/proc/net/dev` with loopback and one active interface.
+pub fn render_net_dev(interface: &str, counters: NetworkCounters) -> String {
+    let iface = net_dev_interface(interface);
     format!(
         "Inter-|   Receive                                                |  Transmit\n\
          \x20face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n\
@@ -535,6 +541,131 @@ pub fn render_net_dev(interface: &str, counters: NetworkCounters) -> String {
          {iface:>6}: {:>7} {:>7}    0    0    0     0          0         0 {:>8} {:>7}    0    0    0     0       0          0\n",
         counters.rx_bytes, counters.rx_packets, counters.tx_bytes, counters.tx_packets,
     )
+}
+
+/// Per-interface counters from a real `/proc/net/dev`.
+pub fn parse_net_dev(text: &str) -> Vec<(String, NetworkCounters)> {
+    text.lines()
+        .skip(2)
+        .filter_map(|line| {
+            let (name, rest) = line.split_once(':')?;
+            let fields: Vec<u64> = rest
+                .split_whitespace()
+                .map(|field| field.parse().ok())
+                .collect::<Option<_>>()?;
+            (fields.len() >= 10).then(|| {
+                (
+                    name.trim().to_owned(),
+                    NetworkCounters {
+                        rx_bytes: fields[0],
+                        rx_packets: fields[1],
+                        tx_bytes: fields[8],
+                        tx_packets: fields[9],
+                    },
+                )
+            })
+        })
+        .collect()
+}
+
+/// One network interface as the guest's `/sys/class/net/<name>` shows it.
+/// Android's sandbox denies every path under the real directory, so
+/// `std::filesystem::exists` throws (btop) and sysfs readers fail where a
+/// Linux host would answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SysNetInterface {
+    pub name: String,
+    pub index: u32,
+    /// `SIOCGIFFLAGS` bits.
+    pub flags: u32,
+    pub mtu: u32,
+    /// `ARPHRD_*` hardware type, when the kernel would tell.
+    pub hw_type: Option<u16>,
+}
+
+pub const IFF_UP: u32 = 0x1;
+pub const IFF_LOOPBACK: u32 = 0x8;
+pub const IFF_RUNNING: u32 = 0x40;
+const ARPHRD_ETHER: u16 = 1;
+const ARPHRD_LOOPBACK: u16 = 772;
+
+/// The counter files under `statistics/`, in kernel order.
+pub const SYS_NET_STATISTICS: [&str; 12] = [
+    "collisions",
+    "multicast",
+    "rx_bytes",
+    "rx_dropped",
+    "rx_errors",
+    "rx_packets",
+    "tx_bytes",
+    "tx_dropped",
+    "tx_errors",
+    "tx_packets",
+    "rx_missed_errors",
+    "tx_carrier_errors",
+];
+
+/// Whether `name` is safe to use as a directory under `/sys/class/net`.
+pub fn sys_net_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() < 16
+        && name != "."
+        && name != ".."
+        && !name.contains('/')
+        && !name.starts_with('.')
+        && !name.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// The attribute files of `/sys/class/net/<name>` (path relative to it,
+/// contents) in the kernel's formats. Android hides MAC addresses from
+/// apps, so `address` is zeros, as the guest's netlink view reports none.
+pub fn render_sys_net_attributes(iface: &SysNetInterface) -> Vec<(&'static str, String)> {
+    let loopback = iface.flags & IFF_LOOPBACK != 0;
+    let hw_type = iface.hw_type.unwrap_or(if loopback {
+        ARPHRD_LOOPBACK
+    } else {
+        ARPHRD_ETHER
+    });
+    let up = iface.flags & IFF_UP != 0;
+    let running = up && iface.flags & IFF_RUNNING != 0;
+    let operstate = if loopback {
+        "unknown"
+    } else if running {
+        "up"
+    } else {
+        "down"
+    };
+    vec![
+        ("addr_assign_type", "0\n".into()),
+        ("addr_len", "6\n".into()),
+        ("address", "00:00:00:00:00:00\n".into()),
+        ("broadcast", "ff:ff:ff:ff:ff:ff\n".into()),
+        ("carrier", format!("{}\n", u8::from(running || loopback))),
+        ("dormant", "0\n".into()),
+        ("flags", format!("{:#x}\n", iface.flags & 0xffff)),
+        ("ifalias", "\n".into()),
+        ("ifindex", format!("{}\n", iface.index)),
+        ("iflink", format!("{}\n", iface.index)),
+        ("mtu", format!("{}\n", iface.mtu)),
+        ("operstate", format!("{operstate}\n")),
+        (
+            "tx_queue_len",
+            format!("{}\n", if loopback { 1000 } else { 3000 }),
+        ),
+        ("type", format!("{hw_type}\n")),
+    ]
+}
+
+/// `statistics/<counter>` contents for one interface.
+pub fn render_sys_net_statistic(name: &str, counters: NetworkCounters) -> String {
+    let value = match name {
+        "rx_bytes" => counters.rx_bytes,
+        "rx_packets" => counters.rx_packets,
+        "tx_bytes" => counters.tx_bytes,
+        "tx_packets" => counters.tx_packets,
+        _ => 0,
+    };
+    format!("{value}\n")
 }
 
 /// Human-readable SoC name from Android `Build` fields for `/proc/cpuinfo`.
@@ -949,6 +1080,84 @@ mod tests {
         );
         assert_eq!(render_sysctl_line("", "localhost"), "localhost\n");
         assert_eq!(render_sysctl_line("  pad3 \n", "localhost"), "pad3\n");
+    }
+
+    #[test]
+    fn parses_real_net_dev_counters() {
+        let text = render_net_dev(
+            "wlan0",
+            NetworkCounters {
+                rx_bytes: 5,
+                rx_packets: 6,
+                tx_bytes: 7,
+                tx_packets: 8,
+            },
+        );
+        let parsed = parse_net_dev(&text);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0], ("lo".to_owned(), NetworkCounters::default()));
+        assert_eq!(
+            parsed[1],
+            (
+                "wlan0".to_owned(),
+                NetworkCounters {
+                    rx_bytes: 5,
+                    rx_packets: 6,
+                    tx_bytes: 7,
+                    tx_packets: 8,
+                }
+            )
+        );
+        assert!(parse_net_dev("a\nb\n eth0: x y\n").is_empty());
+    }
+
+    #[test]
+    fn renders_sys_class_net_like_linux() {
+        let wlan = SysNetInterface {
+            name: "wlan0".into(),
+            index: 28,
+            flags: IFF_UP | IFF_RUNNING | 0x1000,
+            mtu: 1500,
+            hw_type: None,
+        };
+        let attrs = render_sys_net_attributes(&wlan);
+        let get = |name: &str| attrs.iter().find(|(n, _)| *n == name).unwrap().1.clone();
+        assert_eq!(get("ifindex"), "28\n");
+        assert_eq!(get("operstate"), "up\n");
+        assert_eq!(get("carrier"), "1\n");
+        assert_eq!(get("flags"), "0x1041\n");
+        assert_eq!(get("type"), "1\n");
+        let lo = SysNetInterface {
+            name: "lo".into(),
+            index: 1,
+            flags: IFF_UP | IFF_LOOPBACK | IFF_RUNNING,
+            mtu: 65536,
+            hw_type: None,
+        };
+        let attrs = render_sys_net_attributes(&lo);
+        assert!(attrs.contains(&("operstate", "unknown\n".into())));
+        assert!(attrs.contains(&("type", "772\n".into())));
+        let down = SysNetInterface {
+            flags: 0,
+            hw_type: Some(519),
+            ..wlan
+        };
+        let attrs = render_sys_net_attributes(&down);
+        assert!(attrs.contains(&("operstate", "down\n".into())));
+        assert!(attrs.contains(&("carrier", "0\n".into())));
+        assert!(attrs.contains(&("type", "519\n".into())));
+        let counters = NetworkCounters {
+            rx_bytes: 10,
+            rx_packets: 2,
+            tx_bytes: 30,
+            tx_packets: 4,
+        };
+        assert_eq!(render_sys_net_statistic("tx_bytes", counters), "30\n");
+        assert_eq!(render_sys_net_statistic("rx_errors", counters), "0\n");
+        assert!(sys_net_name_ok("rmnet_data0"));
+        for bad in ["", ".", "..", ".tmp", "a/b", "a b", "sixteen_chars_xx"] {
+            assert!(!sys_net_name_ok(bad), "{bad}");
+        }
     }
 
     #[test]
