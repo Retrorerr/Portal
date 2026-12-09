@@ -95,9 +95,15 @@ long tawcroot_proc_peer_root(const char *path, char *out, size_t cap);
  * or through a second bind of host /proc; 0 when already canonical. */
 long tawcroot_proc_alias(int dirfd, const char *path, char *out, size_t cap);
 
-/* Synthesized /proc/<self>/mountinfo or mounts inside an emulated user
- * namespace; -ENOSYS otherwise (open the kernel file). */
+/* Synthesized /proc/<pid>/mountinfo, mounts and /proc/mounts: the path
+ * view inside an emulated namespace, the session's Linux-shaped table
+ * outside one. -ENOSYS for other names. */
 long tawcroot_proc_mounts_open(const char *path);
+
+/* The same for a name that resolved into the /proc bind by another
+ * spelling (/etc/mtab -> ../proc/self/mounts, /proc/mounts -> self/...):
+ * `host_fd`/`rel` as the translator returned them. -ENOSYS otherwise. */
+long tawcroot_proc_mounts_open_at(int host_fd, const char *rel);
 
 /* Finer-grained exe-link classification: distinguishes "/proc/<x>/exe
  * naming OUR process" (synthesize the stashed guest exe path) from

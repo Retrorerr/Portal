@@ -20,8 +20,9 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// Files Portal generates, relative to its fake-proc directory, with the
 /// guest path each is bound over.
-pub const FILES: [(&str, &str); 13] = [
+pub const FILES: [(&str, &str); 14] = [
     ("stat", "/proc/stat"),
+    ("filesystems", "/proc/filesystems"),
     ("uptime", "/proc/uptime"),
     ("loadavg", "/proc/loadavg"),
     ("vmstat", "/proc/vmstat"),
@@ -35,6 +36,87 @@ pub const FILES: [(&str, &str); 13] = [
     ("pid_max", "/proc/sys/kernel/pid_max"),
     ("max_user_namespaces", "/proc/sys/user/max_user_namespaces"),
 ];
+
+/// `/proc/filesystems` as a distribution kernel lists it. Android denies
+/// the real file, which libmount (`mount -t auto`), btop's physical-disk
+/// filter and libselinux read. selinuxfs is not listed: the guest has no
+/// SELinux policy of its own.
+pub const FILESYSTEMS: &str = "nodev\tsysfs\n\
+nodev\ttmpfs\n\
+nodev\tbdev\n\
+nodev\tproc\n\
+nodev\tcgroup\n\
+nodev\tcgroup2\n\
+nodev\tcpuset\n\
+nodev\tdevtmpfs\n\
+nodev\tconfigfs\n\
+nodev\tdebugfs\n\
+nodev\ttracefs\n\
+nodev\tsecurityfs\n\
+nodev\tsockfs\n\
+nodev\tbpf\n\
+nodev\tpipefs\n\
+nodev\tramfs\n\
+nodev\thugetlbfs\n\
+nodev\tdevpts\n\
+\text3\n\
+\text2\n\
+\text4\n\
+\tsquashfs\n\
+\tvfat\n\
+\tf2fs\n\
+\terofs\n\
+nodev\tfuse\n\
+\tfuseblk\n\
+nodev\tfusectl\n\
+nodev\toverlay\n\
+\texfat\n\
+\tbtrfs\n\
+\txfs\n\
+\tiso9660\n\
+nodev\tmqueue\n\
+nodev\tpstore\n\
+nodev\tautofs\n\
+nodev\tbinfmt_misc\n";
+
+/// Marks the `/etc/fstab` line Portal keeps for the root filesystem.
+pub const FSTAB_ROOT_MARKER: &str = "# Portal: root filesystem (kept in sync with the device)";
+
+/// `/etc/fstab` with a root entry like an installed system's. Disk tools
+/// (btop, findmnt --fstab, GNOME Disks) start from fstab, and the images
+/// ship an empty one. A line the user wrote for `/` wins: Portal's own
+/// line is then removed. `None` when nothing changes.
+pub fn render_fstab_root(existing: &str, source: &str, fstype: &str) -> Option<String> {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut managed = false;
+    let mut lines = existing.lines();
+    while let Some(line) = lines.next() {
+        if line.trim() == FSTAB_ROOT_MARKER {
+            lines.next();
+            managed = true;
+            continue;
+        }
+        kept.push(line);
+    }
+    let user_root = kept.iter().any(|line| {
+        let line = line.trim();
+        !line.starts_with('#') && line.split_whitespace().nth(1) == Some("/")
+    });
+    if user_root && !managed {
+        return None;
+    }
+    let mut out = kept.join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    let valid = |s: &str| !s.is_empty() && !s.chars().any(|c| c.is_whitespace() || c == '#');
+    if !user_root && valid(source) && valid(fstype) {
+        out.push_str(FSTAB_ROOT_MARKER);
+        out.push('\n');
+        out.push_str(&format!("{source} / {fstype} rw,relatime 0 0\n"));
+    }
+    (out != existing).then_some(out)
+}
 
 pub const ROUTE_FILES: [(&str, &str); 2] = [
     ("route", "/proc/net/route"),
@@ -773,6 +855,16 @@ pub fn parse_mount_block_dev_for_dev(
     target_maj: u32,
     target_min: u32,
 ) -> Option<String> {
+    parse_mount_block_source(mountinfo, target_maj, target_min).map(|(source, _)| source)
+}
+
+/// The `/dev/block/...` source and filesystem type of the mount on
+/// `major:minor` in `/proc/self/mountinfo`.
+pub fn parse_mount_block_source(
+    mountinfo: &str,
+    target_maj: u32,
+    target_min: u32,
+) -> Option<(String, String)> {
     for line in mountinfo.lines() {
         let Some((left, right)) = line.split_once(" - ") else {
             continue;
@@ -791,10 +883,10 @@ pub fn parse_mount_block_dev_for_dev(
             continue;
         }
         let mut right_fields = right.split_whitespace();
-        let _fstype = right_fields.next()?;
+        let fstype = right_fields.next()?;
         let source = right_fields.next()?;
         if source.starts_with("/dev/block/") {
-            return Some(source.to_owned());
+            return Some((source.to_owned(), fstype.to_owned()));
         }
     }
     None
@@ -1080,6 +1172,46 @@ mod tests {
         );
         assert_eq!(render_sysctl_line("", "localhost"), "localhost\n");
         assert_eq!(render_sysctl_line("  pad3 \n", "localhost"), "pad3\n");
+    }
+
+    #[test]
+    fn fstab_gets_a_root_entry_unless_the_user_has_one() {
+        let empty = "# Static information about the filesystems.\n\n";
+        let added = render_fstab_root(empty, "/dev/block/dm-9", "f2fs").unwrap();
+        assert!(added.starts_with(empty));
+        assert!(added.ends_with(&format!(
+            "{FSTAB_ROOT_MARKER}\n/dev/block/dm-9 / f2fs rw,relatime 0 0\n"
+        )));
+        assert_eq!(render_fstab_root(&added, "/dev/block/dm-9", "f2fs"), None);
+        let moved = render_fstab_root(&added, "/dev/block/dm-10", "f2fs").unwrap();
+        assert_eq!(moved.matches(FSTAB_ROOT_MARKER).count(), 1);
+        assert!(moved.contains("/dev/block/dm-10 / f2fs"));
+        assert!(!moved.contains("dm-9"));
+        assert_eq!(
+            render_fstab_root("", "/dev/block/dm-9", "f2fs")
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        let users = format!("{added}UUID=abc / ext4 defaults 0 1\n");
+        let fixed = render_fstab_root(&users, "/dev/block/dm-9", "f2fs").unwrap();
+        assert!(!fixed.contains(FSTAB_ROOT_MARKER));
+        assert!(fixed.contains("UUID=abc / ext4"));
+        assert_eq!(
+            render_fstab_root("UUID=abc / ext4 defaults 0 1", "x", "f2fs"),
+            None
+        );
+        assert_eq!(render_fstab_root(empty, "", "f2fs"), None);
+        assert!(FILESYSTEMS.contains("\tf2fs\n") && !FILESYSTEMS.contains("selinux"));
+        assert_eq!(
+            parse_mount_block_source(
+                "22 17 254:124 / /data rw - f2fs /dev/block/dm-124 rw\n",
+                254,
+                124
+            ),
+            Some(("/dev/block/dm-124".into(), "f2fs".into()))
+        );
     }
 
     #[test]

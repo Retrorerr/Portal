@@ -88,6 +88,7 @@ pub fn session_binds() -> Vec<BindMount> {
     }
     write(&dir, "cap_last_cap", procfs::CAP_LAST_CAP);
     write(&dir, "vmstat", procfs::VMSTAT);
+    write(&dir, "filesystems", procfs::FILESYSTEMS);
     for (name, contents) in procfs::SYSCTLS {
         write(&dir, name, contents);
     }

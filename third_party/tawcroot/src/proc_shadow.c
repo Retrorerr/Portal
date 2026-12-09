@@ -1089,9 +1089,16 @@ long tawcroot_proc_alias(int dirfd, const char *path, char *out, size_t cap)
  * active bind, mount(2)-made ones included. bwrap re-reads mountinfo
  * after each bind to find the mount it just made (bind-mount.c
  * parse_mountinfo) and dies when it isn't listed; Android's own table
- * names host paths the guest doesn't have. Outside a namespace the
- * kernel's file is left alone. A bind's parent is the innermost earlier
- * bind holding its mountpoint, as the kernel would record it. */
+ * names host paths the guest doesn't have. A bind's parent is the
+ * innermost earlier bind holding its mountpoint, as the kernel would
+ * record it.
+ *
+ * Outside a namespace the guest gets the table a Linux install would
+ * show (session_table below), not Android's: the kernel's lists ~230
+ * host mounts, calls / a read-only erofs (the system partition), /tmp a
+ * tmpfs the guest never sees, and names selinuxfs, cgroups and USB
+ * gadget mounts. Disk tools (df, findmnt, btop, KDE Solid, GIO) then
+ * show the wrong disk or none. */
 
 static int mount_append(char *buf, size_t cap, size_t *pos, const char *s)
 {
@@ -1141,15 +1148,387 @@ static int bind_under(const struct tawcroot_bind *outer,
 	       inner->dst[outer->dst_len] == '/';
 }
 
+/* ---- Session table (no emulated namespace) ----
+ *
+ * The root plus the directory binds a Linux system would have as mount
+ * points, each described by the host mount it really lives on: source,
+ * type, options and st_dev major:minor (findmnt -T and stat's %m match a
+ * file's st_dev against this field). Left out: Portal's file-level
+ * shadows (/proc/cpuinfo, /sys/class/net, ...), which are no mount on
+ * Linux, the link store and instance binds, and device-node binds under
+ * /dev. Android's security labels (seclabel, context=) are dropped. */
+
+struct host_mount {
+	unsigned maj, min;
+	const char *mp;  size_t mp_len;   /* octal-escaped, as the kernel wrote it */
+	const char *opts; size_t opts_len;
+	const char *type; size_t type_len;
+	const char *src;  size_t src_len;
+	const char *sb;   size_t sb_len;
+};
+
+static const char *mi_token(const char *s, const char *end, size_t *len)
+{
+	const char *e = s;
+	while (e < end && *e != ' ' && *e != '\n') e++;
+	*len = (size_t)(e - s);
+	return s;
+}
+
+static int mi_parse_dev(const char *s, size_t len, unsigned *maj, unsigned *min)
+{
+	unsigned a = 0, b = 0;
+	size_t i = 0;
+	if (!len || s[0] < '0' || s[0] > '9') return 0;
+	while (i < len && s[i] >= '0' && s[i] <= '9') a = a * 10 + (unsigned)(s[i++] - '0');
+	if (i >= len || s[i++] != ':') return 0;
+	if (i >= len) return 0;
+	while (i < len && s[i] >= '0' && s[i] <= '9') b = b * 10 + (unsigned)(s[i++] - '0');
+	if (i != len) return 0;
+	*maj = a; *min = b;
+	return 1;
+}
+
+/* Parse one mountinfo line [s, end). */
+static int mi_parse_line(const char *s, const char *end, struct host_mount *m)
+{
+	/* Fields: id parent maj:min root mountpoint opts [optional...] -
+	 * type source superopts. */
+	size_t n = 0, after_dash = 0;
+	int dash = 0, dev = 0;
+	m->sb = ""; m->sb_len = 0;
+	while (s < end) {
+		while (s < end && *s == ' ') s++;
+		if (s >= end) break;
+		size_t len;
+		const char *tok = mi_token(s, end, &len);
+		s += len;
+		if (!dash) {
+			if (n == 2) dev = mi_parse_dev(tok, len, &m->maj, &m->min);
+			else if (n == 4) { m->mp = tok; m->mp_len = len; }
+			else if (n == 5) { m->opts = tok; m->opts_len = len; }
+			else if (n >= 6 && len == 1 && tok[0] == '-') dash = 1;
+			n++;
+			continue;
+		}
+		if (after_dash == 0) { m->type = tok; m->type_len = len; }
+		else if (after_dash == 1) { m->src = tok; m->src_len = len; }
+		else if (after_dash == 2) { m->sb = tok; m->sb_len = len; }
+		after_dash++;
+	}
+	return dev && dash && after_dash >= 2;
+}
+
+/* Length of host `path` matched by escaped mountpoint `mp` when `mp` is
+ * a component-boundary prefix of it; -1 otherwise. */
+static long mi_prefix(const char *mp, size_t mp_len, const char *path)
+{
+	size_t i = 0, k = 0;
+	while (i < mp_len) {
+		char c = mp[i];
+		if (c == '\\' && i + 3 < mp_len &&
+		    mp[i + 1] >= '0' && mp[i + 1] <= '3') {
+			c = (char)(((mp[i + 1] - '0') << 6) | ((mp[i + 2] - '0') << 3) |
+				   (mp[i + 3] - '0'));
+			i += 4;
+		} else {
+			i++;
+		}
+		if (path[k] != c) return -1;
+		k++;
+	}
+	if (k == 1 && path[0] == '/') return 1;  /* "/" holds everything */
+	if (path[k] && path[k] != '/') return -1;
+	return (long)k;
+}
+
+/* The host mount on device maj:min holding `host_path`: the one with the
+ * longest mountpoint prefix, else any on that device. */
+static int mi_find(const char *buf, size_t len, unsigned maj, unsigned min,
+		   const char *host_path, struct host_mount *out)
+{
+	const char *p = buf, *end = buf + len;
+	long best = -2;
+	while (p < end) {
+		const char *nl = p;
+		while (nl < end && *nl != '\n') nl++;
+		struct host_mount m;
+		if (mi_parse_line(p, nl, &m) && m.maj == maj && m.min == min) {
+			long k = host_path ? mi_prefix(m.mp, m.mp_len, host_path) : -1;
+			if (k > best) { best = k; *out = m; }
+		}
+		p = nl + 1;
+	}
+	return best > -2;
+}
+
+static unsigned dev_major(unsigned long long d)
+{
+	return (unsigned)(((d >> 8) & 0xfff) | ((d >> 32) & ~0xfffULL));
+}
+
+static unsigned dev_minor(unsigned long long d)
+{
+	return (unsigned)((d & 0xff) | ((d >> 12) & ~0xffULL));
+}
+
+static int opt_hidden(const char *s, size_t n)
+{
+	return (n == 8 && memcmp(s, "seclabel", 8) == 0) ||
+	       (n > 8 && memcmp(s, "context=", 8) == 0) ||
+	       (n > 10 && memcmp(s, "fscontext=", 10) == 0) ||
+	       (n > 11 && memcmp(s, "defcontext=", 11) == 0) ||
+	       (n > 12 && memcmp(s, "rootcontext=", 12) == 0);
+}
+
+/* Append comma-separated `opts` minus labels (and rw/ro when `skip_rw`),
+ * each preceded by a comma. */
+static int mount_append_opts(char *buf, size_t cap, size_t *pos,
+			     const char *opts, size_t len, int skip_rw)
+{
+	size_t i = 0;
+	while (i < len) {
+		size_t j = i;
+		while (j < len && opts[j] != ',') j++;
+		size_t n = j - i;
+		const char *o = opts + i;
+		int rw = n == 2 && (memcmp(o, "rw", 2) == 0 || memcmp(o, "ro", 2) == 0);
+		if (n && !opt_hidden(o, n) && !(skip_rw && rw)) {
+			if (*pos + n + 2 >= cap) return -1;
+			buf[(*pos)++] = ',';
+			for (size_t q = 0; q < n; q++) buf[(*pos)++] = o[q];
+		}
+		i = j + 1;
+	}
+	return 0;
+}
+
+static int mount_append_n(char *buf, size_t cap, size_t *pos,
+			  const char *s, size_t n)
+{
+	if (*pos + n + 1 >= cap) return -1;
+	for (size_t i = 0; i < n; i++) buf[(*pos)++] = s[i];
+	return 0;
+}
+
+/* One table line. `mp`/`mp_len` is the guest mountpoint without its
+ * leading '/' (empty for the root); `hm` may be NULL (type "none"). */
+static int session_line(char *buf, size_t cap, size_t *pos, int info,
+			unsigned id, unsigned parent, unsigned maj, unsigned min,
+			const char *mp, size_t mp_len, int ro, int is_root,
+			const struct host_mount *hm)
+{
+	int bad = 0;
+	const char *type = hm ? hm->type : "none";
+	size_t type_len = hm ? hm->type_len : 4;
+	const char *src = hm ? hm->src : "none";
+	size_t src_len = hm ? hm->src_len : 4;
+	if (info) {
+		bad |= mount_append_dec(buf, cap, pos, id);
+		bad |= mount_append(buf, cap, pos, " ");
+		bad |= mount_append_dec(buf, cap, pos, parent);
+		bad |= mount_append(buf, cap, pos, " ");
+		bad |= mount_append_dec(buf, cap, pos, maj);
+		bad |= mount_append(buf, cap, pos, ":");
+		bad |= mount_append_dec(buf, cap, pos, min);
+		bad |= mount_append(buf, cap, pos, " / ");
+	} else {
+		bad |= mount_append_n(buf, cap, pos, src, src_len);
+		bad |= mount_append(buf, cap, pos, " ");
+	}
+	if (is_root) bad |= mount_append(buf, cap, pos, "/");
+	else bad |= mount_append_path(buf, cap, pos, mp, mp_len);
+	bad |= mount_append(buf, cap, pos, " ");
+	if (!info) {
+		bad |= mount_append_n(buf, cap, pos, type, type_len);
+		bad |= mount_append(buf, cap, pos, " ");
+	}
+	bad |= mount_append(buf, cap, pos, ro ? "ro" : "rw");
+	if (is_root || !hm) bad |= mount_append(buf, cap, pos, ",relatime");
+	else bad |= mount_append_opts(buf, cap, pos, hm->opts, hm->opts_len, 1);
+	if (info) {
+		bad |= mount_append(buf, cap, pos, " - ");
+		bad |= mount_append_n(buf, cap, pos, type, type_len);
+		bad |= mount_append(buf, cap, pos, " ");
+		bad |= mount_append_n(buf, cap, pos, src, src_len);
+		bad |= mount_append(buf, cap, pos, " ");
+		bad |= mount_append(buf, cap, pos, ro ? "ro" : "rw");
+		if (hm) bad |= mount_append_opts(buf, cap, pos, hm->sb, hm->sb_len, 1);
+		bad |= mount_append(buf, cap, pos, "\n");
+	} else {
+		if (hm) bad |= mount_append_opts(buf, cap, pos, hm->sb, hm->sb_len, 1);
+		bad |= mount_append(buf, cap, pos, " 0 0\n");
+	}
+	return bad;
+}
+
+/* Whether a bind at guest `dst` is a mount point on a Linux system. */
+static int session_listed(const struct tawcroot_bind *b)
+{
+	if (!b->active || !b->dst_len || b->leaf[0] || b->pinned ||
+	    b->dst[0] == '.')
+		return 0;
+	if (tawc_starts_with(b->dst, "proc/") || tawc_starts_with(b->dst, "sys/"))
+		return 0;
+	if (tawc_starts_with(b->dst, "dev/"))
+		return tawc_streq(b->dst, "dev/shm") || tawc_streq(b->dst, "dev/pts") ||
+		       tawc_streq(b->dst, "dev/mqueue") ||
+		       tawc_streq(b->dst, "dev/hugepages");
+	return 1;
+}
+
+__attribute__((noinline)) static long session_table(int info)
+{
+	long src = tawc_openat(AT_FDCWD, "/proc/self/mountinfo",
+			       O_RDONLY | O_CLOEXEC, 0);
+	long in_region = -1;
+	size_t in_cap = 0;
+	long in_len = 0;
+	if (src >= 0) {
+		in_len = read_all_growable((int)src, &in_region, &in_cap);
+		tawc_close((int)src);
+		if (in_len < 0) { in_len = 0; in_region = -1; }
+	}
+	const char *hbuf = in_region >= 0 ? (const char *)(uintptr_t)in_region : "";
+
+	size_t cap = (size_t)TAWCROOT_MAX_BINDS * 1024 + 8192;
+	long map = maps_mmap(cap);
+	if (map < 0) {
+		if (in_region >= 0) tawc_munmap((void *)(uintptr_t)in_region, in_cap);
+		return map;
+	}
+	char *buf = (char *)map;
+	size_t pos = 0;
+	int bad = 0;
+	/* Mount ids as a booted system numbers them; parents by index. The
+	 * id array lives at the end of the mapping (signal-stack budget). */
+	enum { ROOT_ID = 21 };
+	size_t ids_bytes = (size_t)TAWCROOT_MAX_BINDS * sizeof(unsigned);
+	unsigned *ids = (unsigned *)(void *)(buf + cap - ids_bytes);
+	cap -= ids_bytes;
+
+	struct stat st;
+	struct host_mount hm;
+	unsigned maj = 0, min = 0;
+	int have = 0;
+	if (TAWC_RAW(TAWC_SYS_fstat, tawcroot_rootfs_fd, (long)&st, 0, 0, 0, 0) == 0) {
+		maj = dev_major((unsigned long long)st.st_dev);
+		min = dev_minor((unsigned long long)st.st_dev);
+		have = mi_find(hbuf, (size_t)in_len, maj, min,
+			       tawcroot_rootfs_host_path, &hm);
+	}
+	bad |= session_line(buf, cap, &pos, info, ROOT_ID, 1, maj, min, "", 0,
+			    tawcroot_root_ro, 1, have ? &hm : 0);
+
+	unsigned next = ROOT_ID + 1;
+	for (size_t i = 0; i < tawcroot_n_binds && !bad; i++) {
+		const struct tawcroot_bind *b = &tawcroot_binds[i];
+		ids[i] = 0;
+		if (!session_listed(b)) continue;
+		ids[i] = next++;
+		unsigned parent = ROOT_ID;
+		size_t best = 0;
+		for (size_t j = 0; j < i; j++) {
+			const struct tawcroot_bind *o = &tawcroot_binds[j];
+			if (ids[j] && o->dst_len > best && bind_under(o, b)) {
+				best = o->dst_len;
+				parent = ids[j];
+			}
+		}
+		maj = min = 0;
+		have = 0;
+		if (b->src_fd >= 0 &&
+		    TAWC_RAW(TAWC_SYS_fstat, b->src_fd, (long)&st, 0, 0, 0, 0) == 0) {
+			maj = dev_major((unsigned long long)st.st_dev);
+			min = dev_minor((unsigned long long)st.st_dev);
+			have = mi_find(hbuf, (size_t)in_len, maj, min,
+				       b->src_len ? b->src : 0, &hm);
+		}
+		bad |= session_line(buf, cap, &pos, info, ids[i], parent, maj, min,
+				    b->dst, b->dst_len, b->read_only, 0,
+				    have ? &hm : 0);
+		/* Host /dev's pseudo-terminal and message-queue filesystems
+		 * are visible through a /dev bind, so they are mounts here
+		 * too (a Linux /dev/pts is always listed). */
+		if (b->src_len != 4 || !tawc_streq(b->src, "/dev") || !in_len) continue;
+		static const char *const subs[] = { "pts", "mqueue" };
+		for (size_t s = 0; s < 2 && !bad; s++) {
+			int bound = 0;
+			for (size_t j = 0; j < tawcroot_n_binds; j++) {
+				const struct tawcroot_bind *o = &tawcroot_binds[j];
+				if (o->active && o->dst_len == b->dst_len + 1 + tawc_strlen(subs[s]) &&
+				    memcmp(o->dst, b->dst, b->dst_len) == 0 &&
+				    o->dst[b->dst_len] == '/' &&
+				    tawc_streq(o->dst + b->dst_len + 1, subs[s]))
+					bound = 1;
+			}
+			if (bound) continue;
+			const char *p = hbuf, *end = hbuf + in_len;
+			while (p < end) {
+				const char *nl = p;
+				while (nl < end && *nl != '\n') nl++;
+				struct host_mount m;
+				size_t sl = tawc_strlen(subs[s]);
+				if (mi_parse_line(p, nl, &m) && m.mp_len == 5 + sl &&
+				    memcmp(m.mp, "/dev/", 5) == 0 &&
+				    memcmp(m.mp + 5, subs[s], sl) == 0) {
+					char sub[256];
+					size_t n = 0;
+					if (tawc_str_append(sub, sizeof sub, &n, b->dst) ||
+					    tawc_str_append(sub, sizeof sub, &n, "/") ||
+					    tawc_str_append(sub, sizeof sub, &n, subs[s]))
+						break;
+					bad |= session_line(buf, cap, &pos, info, next++, ids[i],
+							    m.maj, m.min, sub, n, 0, 0, &m);
+					break;
+				}
+				p = nl + 1;
+			}
+		}
+	}
+	if (in_region >= 0) tawc_munmap((void *)(uintptr_t)in_region, in_cap);
+	long fd = bad ? TAWC_ENOMEM
+		      : memfd_from_bytes(info ? "tawcroot-mountinfo" : "tawcroot-mounts",
+					 buf, pos);
+	tawc_munmap(buf, cap + ids_bytes);
+	return fd;
+}
+
+long tawcroot_proc_mounts_open_at(int host_fd, const char *rel)
+{
+	size_t n = tawc_strlen(rel);
+	if (n > 200 ||
+	    !((n >= 6 && memcmp(rel + n - 6, "mounts", 6) == 0) ||
+	      (n >= 9 && memcmp(rel + n - 9, "mountinfo", 9) == 0)))
+		return TAWC_ENOSYS;
+	for (size_t i = 0; i < tawcroot_n_binds; i++) {
+		const struct tawcroot_bind *b = &tawcroot_binds[i];
+		if (!b->active || b->leaf[0] || b->src_fd != host_fd ||
+		    b->src_len != 5 || !tawc_starts_with(b->src, "/proc"))
+			continue;
+		char path[256];
+		size_t k = 0;
+		if (tawc_str_append(path, sizeof path, &k, "/proc/") ||
+		    tawc_str_append(path, sizeof path, &k, rel))
+			return TAWC_ENOSYS;
+		return tawcroot_proc_mounts_open(path);
+	}
+	return TAWC_ENOSYS;
+}
+
 long tawcroot_proc_mounts_open(const char *path)
 {
-	long tid;
-	const char *tail = strip_proc_pid_prefix(path, &tid);
+	long tid = -1;
+	const char *tail = tawc_streq(path, "/proc/mounts")
+		? "mounts" : strip_proc_pid_prefix(path, &tid);
 	if (!tail) return TAWC_ENOSYS;
 	int info = tawc_streq(tail, "mountinfo");
 	if (!info && !tawc_streq(tail, "mounts")) return TAWC_ENOSYS;
-	if (!(tawcroot_namespace.user || tawcroot_namespace.mnt) ||
-	    !resolve_mine(tid)) return TAWC_ENOSYS;
+	/* Outside an emulated namespace every guest process shares the
+	 * session view, so any guest pid's table is this one. */
+	if (!(tawcroot_namespace.user || tawcroot_namespace.mnt))
+		return session_table(info);
+	if (!resolve_mine(tid)) return TAWC_ENOSYS;
 
 	size_t cap = (size_t)TAWCROOT_MAX_BINDS * 640 + 256;
 	long map = maps_mmap(cap);

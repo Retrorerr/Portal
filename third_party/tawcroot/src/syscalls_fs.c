@@ -476,6 +476,18 @@ static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	}
 	if (e) return e;
 
+	/* The mount table reached by another spelling (/etc/mtab,
+	 * /proc/mounts): answer it like the canonical name above. */
+	if ((flags & O_ACCMODE) == O_RDONLY && !(flags & (O_PATH | O_DIRECTORY)) &&
+	    !t.is_root) {
+		long m = tawcroot_proc_mounts_open_at(t.fd, t.path);
+		if (m != TAWC_ENOSYS) {
+			if (m >= 0 && (flags & O_CLOEXEC) == 0)
+				(void)tawc_fcntl((int)m, F_SETFD, 0);
+			return m;
+		}
+	}
+
 	/* Empty t.path → guest asked for "/" or for a bind dst's root.
 	 * Pass "." so the kernel resolves it to the dir t.fd points at;
 	 * this works on every kernel we target (AT_EMPTY_PATH on openat

@@ -3557,6 +3557,41 @@ fn sync_initial_desktop_defaults(fs_root: &Path) {
     upsert_kconfig_value(&kscreenlockerrc, "Daemon][$i", "Timeout", "0");
 }
 
+/// Give the guest's `/etc/fstab` the root entry an installed system has,
+/// naming the block device the rootfs really lives on (the same one the
+/// guest's mount table shows).
+fn sync_root_fstab_entry(fs_root: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(meta) = fs::metadata(fs_root) else {
+        return;
+    };
+    let (maj, min) = crate::core::drm_nodes::dev_major_minor(meta.dev());
+    let Ok(mountinfo) = fs::read_to_string("/proc/self/mountinfo") else {
+        return;
+    };
+    let Some((source, fstype)) =
+        crate::core::guest_procfs::parse_mount_block_source(&mountinfo, maj, min)
+    else {
+        return;
+    };
+    let path = fs_root.join("etc/fstab");
+    if fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) {
+        return;
+    }
+    let existing = fs::read_to_string(&path).unwrap_or_default();
+    if let Some(updated) = crate::core::guest_procfs::render_fstab_root(&existing, &source, &fstype)
+    {
+        let temporary = fs_root.join("etc/.fstab.portal-tmp");
+        let result = fs::write(&temporary, updated)
+            .and_then(|()| fs::set_permissions(&temporary, fs::Permissions::from_mode(0o644)))
+            .and_then(|()| fs::rename(&temporary, &path));
+        if let Err(error) = result {
+            let _ = fs::remove_file(&temporary);
+            log::warn!("guest /etc/fstab root entry could not be written: {error}");
+        }
+    }
+}
+
 pub fn sync_session_runtime_files(fs_root: &Path, ui_scale: i32) {
     sync_guest_session_directories(fs_root).expect("Failed to create guest session directories");
     // A committed desktop is user-owned. Only the still-uncommitted first-run
@@ -3566,6 +3601,7 @@ pub fn sync_session_runtime_files(fs_root: &Path, ui_scale: i32) {
     }
     sync_portal_runtime_assets(fs_root, ui_scale);
     repair_owner_only_portal_paths(fs_root);
+    sync_root_fstab_entry(fs_root);
     if crate::core::config::active_distro().supports_apt_updates() {
         if let Err(error) = super::system_updates::sync_apt_policy(fs_root) {
             log::error!("Could not pin Portal's platform packages: {error:#}");
