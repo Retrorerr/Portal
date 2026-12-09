@@ -18,6 +18,7 @@ Source:
     git fetch https://gitlab.freedesktop.org/mesa/mesa.git 1f4952878d78caba95afcb4efa1a1dfaf4fbc692
     git merge -X theirs FETCH_HEAD     # then `git rm` .github/workflows/macos.yml
     git apply patches/mesa/lfdevs-71160a88-up-1f495287/0001-merge-resolution.patch
+    git apply patches/mesa/lfdevs-71160a88-up-1f495287/0002-freedreno-fix-Adreno-825-tile-alignment-and-VPC-cache.patch
 
 The patch keeps lfdevs' KGSL dma-buf/ION fallback (adapted to upstream's
 new `tu_bo_init_dmabuf` signature), both new pipe context params, lfdevs'
@@ -30,8 +31,14 @@ contents (games "jumping back" a frame). Turnip also creates its KGSL
 contexts at priority 12 (`TU_KGSL_PRIORITY` overrides): freedreno GL never
 sets one, so KWin/Xwayland run at KGSL's default 8 and a busy game used to
 stall every compositor frame (Overview froze at ~1 fps behind Trackmania).
+
+0002 is the KGSL Mesa layer's 0009: upstream 1f495287 has no Adreno 825
+entry, so the merged tree kept lfdevs' copy of the six-CCU Adreno 830
+tile alignment (96), which shifts 16x8 strips along every GMEM bin edge on
+Snapdragon 8s Gen 4. It aligns tiles to 64 and uses the medium VPC caches.
+
 Verify with `vulkaninfo --summary`: driverInfo
-`Mesa 26.3.0-devel (git-7ecf48bbd)`, apiVersion 1.4.363.
+`Mesa 26.3.0-devel (git-5a064937ea)`, apiVersion 1.4.363.
 
 Build (cross, Debian trixie amd64 -> arm64; the cross file also needs
 `nm = 'aarch64-linux-gnu-nm'`):
@@ -50,3 +57,8 @@ the X11 DRI3/Present WSI (`HAVE_X11_DRM`). X11 Vulkan clients (Proton/DXVK
 games) then present by `xcb_put_image` of every frame, which tears and
 stutters under Xwayland. Check with `nm -D` that the library imports
 `xcb_dri3_*` and `xcb_present_*`.
+
+Leave `libdisplay-info-dev` and `libelf-dev` out of the build container:
+meson picks them up on its own, and the library then needs
+`libdisplay-info.so.2`, which not every guest has. `readelf -d` should
+list 19 NEEDED entries.

@@ -1,0 +1,59 @@
+From 005691f19843c70301125379435e3f177ab7582b Mon Sep 17 00:00:00 2001
+From: Retrorerr <116828772+Retrorerr@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 19:06:49 +0000
+Subject: [PATCH] freedreno: fix Adreno 825 tile alignment and VPC cache sizes
+
+Adreno 825 (Snapdragon 8s Gen 4, SM8735) is a two-slice, four-CCU A8XX
+part with 2432 KiB of GMEM, so its horizontal tile alignment is 64 pixels
+(tile_max_w = 16384), matching Adreno 829 and upstream Mesa's Adreno 825
+entry.
+
+With tile_align_w = 96 copied from the six-CCU Adreno 830, Freedreno
+picks GMEM bin widths that are not multiples of 64 (for example 480 on a
+1260x2800 display), causing 32-pixel-shifted 16x8 strip corruption along
+every vertical bin boundary across the desktop.
+
+Also align the VPC cache sizes and chip ID matching with upstream Mesa's
+Adreno 825 entry (a8xx_vpc_cache_med and wildcard fuse ID).
+---
+ src/freedreno/common/freedreno_devices.py | 17 +++++++++--------
+ 1 file changed, 9 insertions(+), 8 deletions(-)
+
+diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
+index ee9b4b8..f4efa4f 100644
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -1524,21 +1524,22 @@ add_gpus([
+     ))
+ 
+ add_gpus([
+-        GPUId(chip_id=0x44030000, name="Adreno (TM) 825"),
++        GPUId(chip_id=0xffff44030000, name="Adreno (TM) 825"),
++        GPUId(chip_id=0x44030000, name="Adreno (TM) 825"), # KGSL
+     ], A6xxGPUInfo(
+         CHIP.A8XX,
+         [a7xx_base, a7xx_gen3, a8xx_base, a8xx_gen1, GPUProps(
+-            # This is probably not an optimal config for gmem/sysmem, but it was working before and I don't have any a825 device to test (neither I have any trace info)
+-            sysmem_ccu_color_cache_fraction = CCUColorCacheFraction.FULL.value,
+-            sysmem_per_ccu_color_cache_size = 128 * 1024,
+-            sysmem_ccu_depth_cache_fraction = CCUColorCacheFraction.THREE_QUARTER.value,
+-            sysmem_per_ccu_depth_cache_size = 96 * 1024,
++            # Medium VPC cache sizes for the 2432 KiB GMEM on Adreno 825
++            # (matches upstream Mesa a8xx_vpc_cache_med).
++            sysmem_vpc_pos_buf_size = 48 * 1024,
++            sysmem_vpc_bv_pos_buf_size = 24 * 1024,
++            gmem_vpc_bv_pos_buf_size = 24 * 1024,
+         )],
+         num_ccu = 4,
+         num_slices = 2,
+-        tile_align_w = 96,
++        tile_align_w = 64,
+         tile_align_h = 32,
+-        tile_max_w = 16416,
++        tile_max_w = 16384,
+         tile_max_h = 16384,
+         num_vsc_pipes = 32,
+         cs_shared_mem_size = 32 * 1024,
+-- 
+2.54.0.windows.1
+
