@@ -351,12 +351,14 @@ fn write_sys_net_counters(root: &Path, interface: &str, counters: procfs::Networ
     if !stats.is_dir() {
         return;
     }
+    // In place, like net_dev: a rename per changed counter every refresh
+    // would be idle I/O for files nobody may be reading.
     for name in procfs::SYS_NET_STATISTICS {
-        write_if_changed(
-            &stats,
-            name,
-            &procfs::render_sys_net_statistic(name, counters),
-        );
+        let contents = procfs::render_sys_net_statistic(name, counters);
+        let path = stats.join(name);
+        if fs::read_to_string(&path).ok().as_deref() != Some(contents.as_str()) {
+            rewrite_path(&path, &contents);
+        }
     }
 }
 
