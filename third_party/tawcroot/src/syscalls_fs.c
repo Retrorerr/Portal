@@ -951,8 +951,16 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 	/* lstat must see the magic link itself: libstdc++'s
 	 * filesystem::read_symlink rejects a non-S_IFLNK lstat with EINVAL
 	 * (FEX's compat tool dies on it). readlinkat synthesizes the target. */
-	if (!(flags & AT_SYMLINK_NOFOLLOW))
+	if (!(flags & AT_SYMLINK_NOFOLLOW)) {
 		proc_exe_substitute(scratch, dirfd, scratch->buf[0]);
+		int nk = tawcroot_namespace_kind_at(dirfd, scratch->buf[0],
+						    scratch->buf[3],
+						    TAWCROOT_PATH_SCRATCH_SIZE);
+		if (nk) {
+			tawcroot_namespace_stat(nk, &local);
+			return finish_stat(0, &local, out, NULL, -1, NULL);
+		}
+	}
 
 	{
 		const char *shm_name;
@@ -982,6 +990,16 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 			if (r < 0) return r;
 			return finish_stat(0, &local, out, NULL, -1, NULL);
 		}
+	}
+
+	/* Another guest's /proc/<pid>/root, as handle_openat resolves it:
+	 * Flatpak stats /proc/<app>/root/run/.userns before joining. */
+	if (scratch->buf[0][0] == '/' && scratch->buf[0][1] == 'p' &&
+	    tawcroot_proc_peer_root(scratch->buf[0], scratch->buf[3],
+				    TAWCROOT_PATH_SCRATCH_SIZE) > 0) {
+		long rv = TAWC_RAW(TAWC_SYS_fstatat, AT_FDCWD, (long)scratch->buf[3],
+				   (long)&local, flags & AT_SYMLINK_NOFOLLOW, 0, 0);
+		return finish_stat(rv, &local, out, NULL, -1, NULL);
 	}
 
 	tawcroot_path_mode pmode = (flags & AT_SYMLINK_NOFOLLOW)
@@ -2453,8 +2471,16 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
 	long fe = fetch_guest_path(scratch, 0, path);
 	if (fe) return fe;
-	if (!(flags & AT_SYMLINK_NOFOLLOW))  /* see handle_newfstatat */
+	if (!(flags & AT_SYMLINK_NOFOLLOW)) {  /* see handle_newfstatat */
 		proc_exe_substitute(scratch, dirfd, scratch->buf[0]);
+		int nk = tawcroot_namespace_kind_at(dirfd, scratch->buf[0],
+						    scratch->buf[3],
+						    TAWCROOT_PATH_SCRATCH_SIZE);
+		if (nk) {
+			tawcroot_namespace_statx(nk, &local);
+			return finish_statx(0, &local, out, NULL, -1, NULL);
+		}
+	}
 
 	{
 		const char *shm_name;
@@ -2484,6 +2510,15 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 			if (r < 0) return r;
 			return finish_statx(0, &local, out, NULL, -1, NULL);
 		}
+	}
+
+	/* Another guest's /proc/<pid>/root (see handle_newfstatat). */
+	if (scratch->buf[0][0] == '/' && scratch->buf[0][1] == 'p' &&
+	    tawcroot_proc_peer_root(scratch->buf[0], scratch->buf[3],
+				    TAWCROOT_PATH_SCRATCH_SIZE) > 0) {
+		long rv = TAWC_RAW(TAWC_SYS_statx, AT_FDCWD, (long)scratch->buf[3],
+				   flags & AT_SYMLINK_NOFOLLOW, (long)mask, (long)&local, 0);
+		return finish_statx(rv, &local, out, NULL, -1, NULL);
 	}
 
 	tawcroot_path_mode pmode = (flags & AT_SYMLINK_NOFOLLOW)

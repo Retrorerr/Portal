@@ -6,6 +6,8 @@
 #include <sys/stat.h>
 #include "namespace.h"
 #include "chroot.h"
+#include "path_scratch.h"
+#include "proc_shadow.h"
 #include "dispatch.h"
 #include "errno_neg.h"
 #include "identity.h"
@@ -26,21 +28,104 @@
 #endif
 struct tawc_namespace tawcroot_namespace;
 
+int tawcroot_namespace_kind(const char *path)
+{
+    if (tawc_streq(path, "/proc/self/ns/user")) return TAWCROOT_NS_USER;
+    if (tawc_streq(path, "/proc/self/ns/pid")) return TAWCROOT_NS_PID;
+    if (tawc_streq(path, "/proc/self/ns/net")) return TAWCROOT_NS_NET;
+    return 0;
+}
+
 int tawcroot_namespace_probe(const char *path)
 {
-    return tawc_streq(path, "/proc/self/ns/user") ||
-        tawc_streq(path, "/proc/self/ns/pid") || tawc_streq(path, "/proc/self/ns/net");
+    return tawcroot_namespace_kind(path) != 0;
 }
+
+/* The same through another spelling of /proc (bubblewrap's
+ * /oldroot/proc/self/ns/user, a /proc dirfd). Only names ending in an
+ * emulated ns entry pay for the alias lookup. */
+int tawcroot_namespace_kind_at(int dirfd, const char *path, char *buf, size_t cap)
+{
+    int kind = tawcroot_namespace_kind(path);
+    if (kind) return kind;
+    size_t n = tawc_strlen(path);
+    if (!((n >= 8 && tawc_streq(path + n - 8, "/ns/user")) ||
+          (n >= 7 && tawc_streq(path + n - 7, "/ns/pid")) ||
+          (n >= 7 && tawc_streq(path + n - 7, "/ns/net"))))
+        return 0;
+    if (tawcroot_proc_alias(dirfd, path, buf, cap) <= 0) return 0;
+    return tawcroot_namespace_kind(buf);
+}
+
+/* Handles opened from a namespace file are memfds of this name, so a
+ * later /proc/self/fd/N spelling (bubblewrap 0.12+ binds by O_PATH fd)
+ * is still recognized. */
+#define NSFS_MEMFD "tawcroot-nsfs"
+
+static const unsigned long ns_ino[] = { 0, 4026531837UL, 4026531836UL, 4026531840UL };
 
 /* What readlink answers for a probe path whose namespace the kernel lacks:
  * the init namespaces' well-known inode numbers. Shell checks (`[ -L ]`)
  * and readlink then see the namespace the emulation provides. */
 const char *tawcroot_namespace_link_target(const char *path)
 {
-    if (tawc_streq(path, "/proc/self/ns/user")) return "user:[4026531837]";
-    if (tawc_streq(path, "/proc/self/ns/pid")) return "pid:[4026531836]";
-    if (tawc_streq(path, "/proc/self/ns/net")) return "net:[4026531840]";
+    switch (tawcroot_namespace_kind(path)) {
+    case TAWCROOT_NS_USER: return "user:[4026531837]";
+    case TAWCROOT_NS_PID: return "pid:[4026531836]";
+    case TAWCROOT_NS_NET: return "net:[4026531840]";
+    }
     return 0;
+}
+
+/* stat through the link: an nsfs file (empty, 0444, the inode readlink
+ * names). Without it readlink and access said the file exists while
+ * stat and open said ENOENT, and Flatpak's open_namespace_fd_if_needed
+ * (stat both, join when the inodes differ) never joined the app's user
+ * namespace: bubblewrap's --ro-bind-try /proc/self/ns/user /run/.userns
+ * was skipped, then the sub-sandbox's --assert-userns-disabled failed. */
+void tawcroot_namespace_stat(int kind, struct stat *out)
+{
+    memset(out, 0, sizeof *out);
+    out->st_dev = (__typeof__(out->st_dev))TAWC_MKDEV(0, 4);
+    out->st_ino = (__typeof__(out->st_ino))ns_ino[kind];
+    out->st_mode = S_IFREG | 0444;
+    out->st_nlink = 1;
+    out->st_blksize = 4096;
+}
+
+void tawcroot_namespace_statx(int kind, struct statx *out)
+{
+    memset(out, 0, sizeof *out);
+    out->stx_mask = STATX_BASIC_STATS;
+    out->stx_dev_major = 0;
+    out->stx_dev_minor = 4;
+    out->stx_ino = ns_ino[kind];
+    out->stx_mode = (uint16_t)(S_IFREG | 0444);
+    out->stx_nlink = 1;
+    out->stx_blksize = 4096;
+}
+
+/* Whether a bind's source is a namespace file (bubblewrap --ro-bind-try
+ * /proc/self/ns/user /run/.userns, which Flatpak sub-sandboxes later
+ * join); handle_mount binds the mount point onto itself instead. */
+int tawcroot_namespace_bind_source(const char *guest_src)
+{
+    if (!guest_src) return 0;
+    TAWCROOT_PATH_SCRATCH_AUTO(s);
+    if (tawc_copy_string_from_guest(s->buf[0], TAWCROOT_PATH_SCRATCH_SIZE, guest_src) < 0)
+        return 0;
+    int kind = tawcroot_namespace_kind_at(AT_FDCWD, s->buf[0], s->buf[1],
+                                          TAWCROOT_PATH_SCRATCH_SIZE);
+    if (kind) return kind;
+    int fd = tawcroot_proc_self_fd_num(s->buf[0]);
+    if (fd < 0) return 0;
+    long n = tawc_proc_fd_path(s->buf[1], TAWCROOT_PATH_SCRATCH_SIZE, fd, "");
+    if (n < 0) return 0;
+    long r = TAWC_RAW(TAWC_SYS_readlinkat, AT_FDCWD, (long)s->buf[1], (long)s->buf[2],
+                      TAWCROOT_PATH_SCRATCH_SIZE - 1, 0, 0);
+    if (r <= 0) return 0;
+    s->buf[2][r] = 0;
+    return tawc_starts_with(s->buf[2], "/memfd:" NSFS_MEMFD) ? TAWCROOT_NS_USER : 0;
 }
 
 static long new_user(void)
@@ -162,6 +247,13 @@ long tawcroot_namespace_open(const char *path, int flags)
     if (tawc_streq(path, "/proc/sys/user/max_user_namespaces") &&
         !(flags & (O_CREAT | O_DIRECTORY | O_PATH)))
         return userns_sysctl_open(flags);
+    /* A namespace handle (setns, nsenter, Flatpak's --userns fd): an
+     * empty file, read-only like nsfs. */
+    if (tawcroot_namespace_kind(path)) {
+        if (flags & O_DIRECTORY) return TAWC_ENOTDIR;
+        if (!(flags & O_PATH) && (flags & O_ACCMODE) != O_RDONLY) return TAWC_EACCES;
+        return tawc_memfd_create(NSFS_MEMFD, (flags & O_CLOEXEC) ? 1 : 0);
+    }
     if (!tawcroot_namespace.user || !tawc_starts_with(path, "/proc/")) return TAWC_ENOSYS;
     const char *leaf = path + 6;
     if (tawc_starts_with(leaf, "self/")) leaf += 5;
@@ -349,8 +441,38 @@ static long namespace_signal(const tawcroot_syscall_args *a, ucontext_t *uc)
     return TAWC_RAW(a->nr, pid, a->b, a->c, 0, 0, 0);
 }
 
+/* setns: there are no other kernel namespaces to join, so joins succeed
+ * without effect (PRoot parity), except for what a joined *user*
+ * namespace carries. Flatpak sub-sandboxes (flatpak-spawn --sandbox
+ * --expose-pids: WebKitGTK, every Zypak Chromium/Electron app) join the
+ * app's user namespace with bubblewrap --userns/--userns2 and then
+ * --assert-userns-disabled: unshare(CLONE_NEWUSER) must fail, because the
+ * app sandbox was made with --disable-userns and the kernel keeps that
+ * exhausted limit on the namespace. The emulated namespace's state lives
+ * in its members' memory, out of the joiner's reach, so a user-ns join
+ * takes the limit every namespace a guest can join has: Flatpak makes
+ * its sandboxes with nesting disabled and bubblewrap --disable-userns
+ * does the same, and nothing else in a session creates namespaces for
+ * others to join. */
+static long setns_namespace(const tawcroot_syscall_args *a, ucontext_t *uc)
+{
+    (void)uc;
+    int fd = (int)a->a;
+    unsigned long nstype = (unsigned long)a->b;
+    if (tawc_fcntl(fd, F_GETFD, 0) < 0) return TAWC_EBADF;
+    if (nstype & ~(unsigned long)(NS_FLAGS | CLONE_NEWTIME)) return TAWC_EINVAL;
+    if (nstype & CLONE_NEWUSER) {
+        struct tawc_namespace *ns = &tawcroot_namespace;
+        userns_sysctl_apply();
+        ns->userns_limited = 1;
+        ns->userns_left = 0;
+    }
+    return 0;
+}
+
 void tawcroot_namespace_register(void)
 {
+    tawcroot_dispatch_install(TAWC_SYS_setns, setns_namespace);
     tawcroot_dispatch_install(TAWC_SYS_clone, clone_namespace);
     tawcroot_dispatch_install(TAWC_SYS_unshare, unshare_namespace);
     tawcroot_dispatch_install(TAWC_SYS_getpid, namespace_pid);

@@ -23,4 +23,15 @@ void tawcroot_namespace_register(void);
 void tawcroot_namespace_restore(void);
 long tawcroot_namespace_open(const char *path, int flags);
 int tawcroot_namespace_probe(const char *path);
+#define TAWCROOT_NS_USER 1
+#define TAWCROOT_NS_PID  2
+#define TAWCROOT_NS_NET  3
+#include <stddef.h>
+struct stat;
+struct statx;
+int tawcroot_namespace_kind(const char *path);
+int tawcroot_namespace_kind_at(int dirfd, const char *path, char *buf, size_t cap);
+void tawcroot_namespace_stat(int kind, struct stat *out);
+void tawcroot_namespace_statx(int kind, struct statx *out);
+int tawcroot_namespace_bind_source(const char *guest_src);
 const char *tawcroot_namespace_link_target(const char *path);

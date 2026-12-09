@@ -33,6 +33,7 @@
 #include "errno_neg.h"
 #include "identity.h"
 #include "loader_exec.h"
+#include "namespace.h"
 #include "raw_sys.h"
 #include "signal_shadow.h"
 #include "syscalls_control.h"
@@ -434,6 +435,12 @@ static long handle_mount(const tawcroot_syscall_args *args, ucontext_t *uc)
 			return tawcroot_path_bind_set_ro(target, (flags & MS_RDONLY) != 0, 0);
 		return 0;
 	}
+	/* A namespace file has no host inode to bind: the mount point
+	 * bubblewrap made becomes a bind of itself, so the mount is listed
+	 * (bubblewrap re-reads mountinfo for it) and the file stays the
+	 * handle a later setns joins (namespace.c). */
+	if ((flags & MS_BIND) && tawcroot_namespace_bind_source((const char *)args->a))
+		return tawcroot_path_bind_guest(target, target, 0);
 	if (flags & MS_BIND)
 		return tawcroot_path_bind_guest((const char *)args->a, target,
 						(flags & MS_REC) != 0);
@@ -668,9 +675,8 @@ void tawcroot_control_register(void)
 	 * the path view (handle_mount, namespace.c); pivot_root and chroot
 	 * swap its root (chroot.c). */
 	tawcroot_dispatch_install(TAWC_SYS_mount,           handle_mount);
-	/* PRoot parity: namespace joins succeed without effect (there are
-	 * no other namespaces to join). */
 	tawcroot_dispatch_install(TAWC_SYS_umount2,         handle_umount2);
 	tawcroot_dispatch_install(TAWC_SYS_mount_setattr,   handle_mount_setattr);
-	tawcroot_dispatch_install(TAWC_SYS_setns,           tawcroot_answer_zero);
+	/* setns: namespace.c (joins succeed; a user-ns join carries the
+	 * nesting limit). */
 }
