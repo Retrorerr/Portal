@@ -490,6 +490,13 @@ fn alternate_arch_shells_are_supervised_and_configured_cleanly() {
     assert!(NEXTKDE_SETUP.contains("blurEnabled false"));
     assert!(NEXTKDE_SETUP.contains("glassEnabled true"));
     assert!(NEXTKDE_SETUP.contains("ShellPackage org.kos.desktop"));
+    // Upstream NextKde, unpatched and unpinned: install from main and leave a
+    // clean checkout so its own updater keeps it current with the same build
+    // settings, exported for the session.
+    assert!(NEXTKDE_SETUP.contains("origin refs/heads/main"));
+    assert!(!NEXTKDE_SETUP.contains("KOS_REV="));
+    assert!(!NEXTKDE_SETUP.contains("patch_glass"));
+    assert!(PLASMASHELL_SUPERVISOR.contains("export KOS_SKIP_SYSTEMD=1 KOS_BUILD_SPATIAL=OFF"));
 
     // Setup shell selector provides showcase video previews, fallback vector previews, and upstream repo links.
     assert!(ARCH_SHELL_SELECTOR.contains("ShellShowcaseVideoPreview"));

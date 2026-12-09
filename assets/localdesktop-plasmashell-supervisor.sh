@@ -119,6 +119,10 @@ elif [ "$shell_kind" = nextkde ]; then
     shell_bin=/usr/bin/plasmashell
     shell_proc=plasmashell
     shell_log=$state_dir/kos-shell.log
+    # NextKde updates itself (Settings > Updates runs tools/kosctl install).
+    # Build the way portal-setup-nextkde does: the guest has no systemd user
+    # manager for KOS units, and spatial depth stays off.
+    export KOS_SKIP_SYSTEMD=1 KOS_BUILD_SPATIAL=OFF
 else
     shell_bin=/usr/bin/plasmashell
     shell_proc=plasmashell
@@ -136,6 +140,10 @@ if [ "$shell_kind" = caelestia ]; then
     dbus-update-activation-environment QT_AUTO_SCREEN_SCALE_FACTOR=1 \
         QT_SCALE_FACTOR_ROUNDING_POLICY=PassThrough \
         CAELESTIA_SHELL_CONFIG QML2_IMPORT_PATH CAELESTIA_LIB_DIR >/dev/null 2>&1 || true
+elif [ "$shell_kind" = nextkde ]; then
+    dbus-update-activation-environment QT_AUTO_SCREEN_SCALE_FACTOR=1 \
+        QT_SCALE_FACTOR_ROUNDING_POLICY=PassThrough \
+        KOS_SKIP_SYSTEMD KOS_BUILD_SPATIAL >/dev/null 2>&1 || true
 else
     dbus-update-activation-environment QT_AUTO_SCREEN_SCALE_FACTOR=1 \
         QT_SCALE_FACTOR_ROUNDING_POLICY=PassThrough >/dev/null 2>&1 || true
