@@ -416,6 +416,28 @@ def decompress_tar_data(name: str, data: bytes) -> bytes:
         return zstandard.ZstdDecompressor().decompress(data)
     return data
 
+# Files left out of the image, and (through DPKG_SLIM_CONF, installed as
+# /etc/dpkg/dpkg.cfg.d/portal-slim) out of later apt installs too:
+# changelogs and READMEs (copyright files stay), and ibus emoji
+# dictionaries for ~150 languages (English and the Unicode names stay).
+DPKG_SLIM_CONF = """\
+# Portal: keep package docs and non-English emoji dictionaries off the device.
+path-exclude=/usr/share/doc/*
+path-include=/usr/share/doc/*/copyright
+path-exclude=/usr/share/ibus/dicts/emoji-*
+path-include=/usr/share/ibus/dicts/emoji-en.dict
+"""
+
+
+def slim_excluded(name: str) -> bool:
+    """Whether a package path (no leading ./ or /) matches DPKG_SLIM_CONF."""
+    if name.startswith("usr/share/doc/"):
+        return name.count("/") > 3 and not name.endswith("/copyright")
+    if name.startswith("usr/share/ibus/dicts/emoji-"):
+        return name != "usr/share/ibus/dicts/emoji-en.dict"
+    return False
+
+
 def extract_deb_package(deb_path: Path, dest_dir: Path, dpkg_info_dir: Path, payload_tar=None, payload_names=None) -> str:
     """
     Extracts data.tar.* to dest_dir,
@@ -546,6 +568,8 @@ def extract_deb_package(deb_path: Path, dest_dir: Path, dpkg_info_dir: Path, pay
                 continue
             if member.name.startswith("/") or ".." in member.name.split("/"):
                 raise ValueError(f"Unsafe package path: {member.name}")
+            if not member.isdir() and slim_excluded(member.name):
+                continue
             member.uid = member.gid = 0
             member.uname = member.gname = "root"
             member.mtime = 0
@@ -570,7 +594,11 @@ def extract_deb_package(deb_path: Path, dest_dir: Path, dpkg_info_dir: Path, pay
             if payload_names is not None:
                 payload_names.append(member.name)
     else:
-        data_tar.extractall(path=dest_dir, filter="tar")
+        kept = [
+            m for m in data_tar.getmembers()
+            if m.isdir() or not slim_excluded(m.name.removeprefix("./"))
+        ]
+        data_tar.extractall(path=dest_dir, members=kept, filter="tar")
 
     # Write .list file.  Multi-Arch:same metadata is written directly to the
     # output tar when necessary so Windows never turns the colon into an NTFS
@@ -696,7 +724,12 @@ def build_rootfs(output_dir: Path, deb_cache_dir: Path, payload_tar=None, locked
     if packages.get("firefox", {}).get("Filename") == MOZILLA_FIREFOX_DEB["filename"]:
         write_mozilla_apt_source(output_dir, deb_cache_dir)
 
-    # Write /etc/apt/apt.conf.d/01no-sandbox: tells apt not to drop privileges to _apt in PRoot
+    dpkg_slim = output_dir / "etc" / "dpkg" / "dpkg.cfg.d" / "portal-slim"
+    dpkg_slim.parent.mkdir(parents=True, exist_ok=True)
+    with open(dpkg_slim, "w", newline="\n", encoding="utf-8") as f:
+        f.write(DPKG_SLIM_CONF)
+
+    # Write /etc/apt/apt.conf.d/01no-sandbox: tells apt not to drop privileges to _apt in the guest
     apt_no_sandbox = output_dir / "etc" / "apt" / "apt.conf.d" / "01no-sandbox"
     with open(apt_no_sandbox, "w", newline="\n", encoding="utf-8") as f:
         f.write('APT::Sandbox::User "root";\n')
