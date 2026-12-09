@@ -46,8 +46,6 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -60,11 +58,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -97,11 +97,17 @@ import app.polarbear.setup.ArchDesktopShell
 import app.polarbear.setup.PortalPalette
 import app.polarbear.setup.THRESHOLD_PATH
 import kotlin.math.PI
+import java.util.concurrent.Executors
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private const val TAG = "PortalShellSelector"
+// MediaPlayer stop/release block on the media server for tens of milliseconds:
+// run them here, in order, never on the main thread mid-animation.
+private val ShowcasePlayerThread = Executors.newSingleThreadExecutor { task ->
+    Thread(task, "shell-showcase-player").apply { isDaemon = true }
+}
 // Matches the recorded 1696x1200 showcase clips cleanly with zero letterboxing.
 private val SHELL_PREVIEW_ASPECT = 1696f / 1200f
 private val ShowcaseShape = RoundedCornerShape(22.dp)
@@ -117,9 +123,8 @@ private fun ArchDesktopShell.showcaseAssetPath(): String = when (this) {
 /**
  * Complete Arch Linux ARM desktop shell chooser: a 4-way segmented selector,
  * a live animated preview of how the selected shell looks once set up, a short
- * summary with badge, and a direct link to the shell's upstream repository.
+ * summary, and a direct link to the shell's upstream repository.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ArchShellSelector(
     selected: ArchDesktopShell,
@@ -129,6 +134,7 @@ internal fun ArchShellSelector(
     icons: Map<String, ImageBitmap>,
     palette: PortalPalette,
     modifier: Modifier = Modifier,
+    previewPlaying: () -> Boolean = { true },
 ) {
     val context = LocalContext.current
     Column(
@@ -167,6 +173,7 @@ internal fun ArchShellSelector(
                 interfaceScale = interfaceScale,
                 icons = icons,
                 palette = palette,
+                playing = previewPlaying,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -185,19 +192,12 @@ internal fun ArchShellSelector(
             label = "arch shell metadata",
         ) { shell ->
             Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = shell.displayTitle,
-                        modifier = Modifier.align(Alignment.CenterVertically),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.textPrimary,
-                    )
-                    ShellBadge(text = shell.badge, palette = palette, modifier = Modifier.align(Alignment.CenterVertically))
-                }
+                Text(
+                    text = shell.displayTitle,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                )
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = shell.description,
@@ -215,23 +215,6 @@ internal fun ArchShellSelector(
             }
         }
     }
-}
-
-@Composable
-private fun ShellBadge(text: String, palette: PortalPalette, modifier: Modifier = Modifier) {
-    val shape = remember { RoundedCornerShape(50) }
-    Text(
-        text = text,
-        modifier = modifier
-            .clip(shape)
-            .background(palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.12f))
-            .border(1.dp, palette.accent.copy(alpha = 0.28f), shape)
-            .padding(horizontal = 8.dp, vertical = 2.dp),
-        fontSize = 10.sp,
-        fontWeight = FontWeight.SemiBold,
-        color = palette.accentText,
-        maxLines = 1,
-    )
 }
 
 @Composable
@@ -330,6 +313,7 @@ private fun ShellShowcaseVideoPreview(
     interfaceScale: Float,
     icons: Map<String, ImageBitmap>,
     palette: PortalPalette,
+    playing: () -> Boolean,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -349,7 +333,7 @@ private fun ShellShowcaseVideoPreview(
         return
     }
 
-    val coverAlpha by animateFloatAsState(
+    val coverAlpha = animateFloatAsState(
         targetValue = if (videoReady) 0f else 1f,
         animationSpec = tween(240, easing = PortalEmphasizedDecelerate),
         label = "shell video cover",
@@ -358,6 +342,11 @@ private fun ShellShowcaseVideoPreview(
     val handle = remember(assetPath) { ShellVideoHandle(context.applicationContext, assetPath) }
     DisposableEffect(handle) {
         onDispose { handle.release() }
+    }
+    // Paused the moment its card starts to close: decoding into a surface
+    // that is fading away only competes with the morph.
+    LaunchedEffect(handle) {
+        snapshotFlow { playing() }.collect { handle.setPlaying(it) }
     }
 
     Box(
@@ -404,15 +393,18 @@ private fun ShellShowcaseVideoPreview(
                 }
             },
         )
-        // Keeps the surface smooth until MediaCodec delivers the first decoded frame.
-        if (coverAlpha > 0.005f) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .graphicsLayer { alpha = coverAlpha }
-                    .background(if (palette.isDark) Color(0xFF141618) else Color(0xFFEAE4D9)),
-            )
-        }
+        // Keeps the surface smooth until MediaCodec delivers the first decoded
+        // frame. Its alpha is read only while drawing, so the fade never
+        // recomposes the preview.
+        val coverColor = if (palette.isDark) Color(0xFF141618) else Color(0xFFEAE4D9)
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .drawBehind {
+                    val a = coverAlpha.value
+                    if (a > 0.005f) drawRect(coverColor, alpha = a)
+                },
+        )
     }
 }
 
@@ -425,6 +417,18 @@ private class ShellVideoHandle(
     private var videoWidth = 0
     private var videoHeight = 0
     private var released = false
+    private var prepared = false
+    private var wantPlaying = true
+
+    fun setPlaying(play: Boolean) {
+        if (play == wantPlaying) return
+        wantPlaying = play
+        val mp = mediaPlayer ?: return
+        if (!prepared) return
+        ShowcasePlayerThread.execute {
+            runCatching { if (play) mp.start() else mp.pause() }
+        }
+    }
 
     fun attach(
         view: TextureView,
@@ -461,10 +465,12 @@ private class ShellVideoHandle(
                 false
             }
             mp.setOnPreparedListener { player ->
-                if (released) return@setOnPreparedListener
+                if (released || player !== mediaPlayer) return@setOnPreparedListener
+                prepared = true
                 videoWidth = player.videoWidth
                 videoHeight = player.videoHeight
                 updateTransform(view, view.width.takeIf { it > 0 } ?: viewWidth, view.height.takeIf { it > 0 } ?: viewHeight)
+                if (!wantPlaying) return@setOnPreparedListener
                 runCatching { player.start() }
                     .onFailure {
                         Log.w(TAG, "could not start showcase video $assetPath", it)
@@ -525,15 +531,24 @@ private class ShellVideoHandle(
     }
 
     private fun releasePlayerOnly() {
-        mediaPlayer?.let { mp ->
-            runCatching { mp.setSurface(null) }
-            runCatching { mp.stop() }
-            runCatching { mp.reset() }
-            runCatching { mp.release() }
-        }
+        val mp = mediaPlayer
+        val s = surface
         mediaPlayer = null
-        surface?.let { runCatching { it.release() } }
         surface = null
+        prepared = false
+        if (mp == null && s == null) return
+        mp?.apply {
+            setOnPreparedListener(null)
+            setOnInfoListener(null)
+            setOnErrorListener(null)
+            setOnVideoSizeChangedListener(null)
+        }
+        // release() stops playback itself; on the player thread it no longer
+        // stalls the frame that removes the card (about 35 ms on a phone).
+        ShowcasePlayerThread.execute {
+            mp?.let { runCatching { it.release() } }
+            s?.let { runCatching { it.release() } }
+        }
     }
 
     /** The surface went away; [attach] starts again on the next one. */
@@ -570,14 +585,16 @@ private fun ShellLivePreview(
             arrival.snapTo(1f)
         }
     }
-    val darkness by animateFloatAsState(
+    // Theme and ambient pulse are read only while drawing: the preview never
+    // recomposes per frame, and Plasma (which uses neither) runs no pulse.
+    val darkness = animateFloatAsState(
         targetValue = if (dark) 1f else 0f,
         animationSpec = tween(480, easing = PortalEmphasized),
         label = "shell preview theme",
     )
-    val ambientPhase = if (animatorsEnabled) {
+    val ambientPhase = if (animatorsEnabled && shell != ArchDesktopShell.Plasma) {
         val infinite = rememberInfiniteTransition(label = "shell preview ambient")
-        val phase by infinite.animateFloat(
+        infinite.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -586,9 +603,8 @@ private fun ShellLivePreview(
             ),
             label = "shell ambient pulse",
         )
-        phase
     } else {
-        0.5f
+        null
     }
 
     if (shell == ArchDesktopShell.Plasma) {
@@ -628,8 +644,8 @@ private fun ShellLivePreview(
             },
     ) {
         val t = arrival.value
-        val d = darkness
-        val pulse = ambientPhase
+        val d = darkness.value
+        val pulse = ambientPhase?.value ?: 0.5f
         val u = size.width / 100f
         when (shell) {
             ArchDesktopShell.Caelestia -> drawCaelestiaPreview(d, t, pulse, u, icons, mark, threshold)

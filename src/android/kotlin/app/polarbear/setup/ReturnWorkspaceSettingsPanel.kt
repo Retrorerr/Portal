@@ -62,7 +62,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -158,15 +160,15 @@ internal fun WorkspaceSettingsCircle(
         tween(240),
         label = "workspace settings circle icon",
     )
+    // The arc's angle is read only while drawing, so the spin never recomposes.
     val spinAngle = if (busy) {
         val infinite = rememberInfiniteTransition(label = "workspace settings busy")
-        val angle by infinite.animateFloat(
+        infinite.animateFloat(
             initialValue = 0f,
             targetValue = 360f,
             animationSpec = infiniteRepeatable(tween(2400, easing = LinearEasing), RepeatMode.Restart),
             label = "workspace settings arc",
         )
-        angle
     } else {
         null
     }
@@ -194,11 +196,11 @@ internal fun WorkspaceSettingsCircle(
                 val stroke = 1.6.dp.toPx()
                 drawArc(
                     color = palette.accent.copy(alpha = 0.85f),
-                    startAngle = spinAngle,
+                    startAngle = spinAngle.value,
                     sweepAngle = 100f,
                     useCenter = false,
                     topLeft = Offset(stroke / 2f, stroke / 2f),
-                    size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
+                    size = Size(size.width - stroke, size.height - stroke),
                     style = Stroke(stroke, cap = StrokeCap.Round),
                 )
             }
@@ -678,6 +680,7 @@ private fun WorkspaceShellTab(
                 interfaceScale = 1f,
                 icons = icons,
                 palette = palette,
+                previewPlaying = { ComposeOverlay.activePanel == WORKSPACE_SETTINGS_PANEL },
             )
         }
 
@@ -750,7 +753,7 @@ private fun WorkspaceProgressBar(
     progress: Int,
     palette: PortalPalette,
 ) {
-    val animatedProgress by animateFloatAsState(
+    val animatedProgress = animateFloatAsState(
         targetValue = (progress / 100f).coerceIn(0.02f, 1f),
         animationSpec = tween(320, easing = PortalEmphasized),
         label = "workspace settings progress",
@@ -778,19 +781,21 @@ private fun WorkspaceProgressBar(
             )
         }
         Spacer(Modifier.height(8.dp))
-        Box(
+        // Track and fill drawn in one pass; the fill's width is read only
+        // while drawing, so progress updates never re-measure the card.
+        val track = palette.surfaceBorder
+        val fill = palette.accent
+        Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(5.dp)
-                .clip(RoundedCornerShape(50))
-                .background(palette.surfaceBorder),
+                .height(5.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(animatedProgress)
-                    .height(5.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(palette.accent),
+            val radius = CornerRadius(size.height / 2f)
+            drawRoundRect(track, cornerRadius = radius)
+            drawRoundRect(
+                fill,
+                size = Size(size.width * animatedProgress.value, size.height),
+                cornerRadius = radius,
             )
         }
     }

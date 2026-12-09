@@ -658,8 +658,16 @@ internal fun PortalReturnScreen(
                 label = "return header fold",
             )
             var brandHeight by remember { mutableIntStateOf(0) }
-            val panelRoom = (maxHeight - verticalPadding * 2 - PILL_ROW_GAP -
+            val liveRoom = (maxHeight - verticalPadding * 2 - PILL_ROW_GAP -
                 (if (foldHeader) 0.dp else with(density) { brandHeight.toDp() })).coerceAtLeast(PANEL_MIN_ROOM)
+            // A closing card keeps the room it was open in. The header unfolds
+            // in the same frame the card starts to close, and the smaller room
+            // squeezed the card's scrolling middle away at once (a snap, and a
+            // re-measure of the whole card in the morph's first frame); the
+            // morph clips it instead. Not state: only read below.
+            val heldRoom = remember { arrayOf(liveRoom) }
+            if (panelOpen) heldRoom[0] = liveRoom
+            val panelRoom = heldRoom[0]
             val updateRoom = (maxHeight - verticalPadding * 2 - 140.dp).coerceAtLeast(PANEL_MIN_ROOM)
             Layout(
                 modifier = Modifier

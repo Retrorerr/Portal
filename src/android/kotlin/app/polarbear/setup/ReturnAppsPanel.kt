@@ -59,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -289,9 +290,21 @@ private fun SessionActionSlot(visible: Boolean, fromEdge: Boolean = true, conten
             exit = (if (fromEdge) androidx.compose.animation.shrinkHorizontally(PortalPanelSizeSpring)
                 else shrinkOut(PortalPanelSizeSpring, shrinkTowards = Alignment.TopCenter)) +
                 fadeOut(tween(140, easing = PortalEmphasizedAccelerate))) {
-            Box(Modifier.dissolveBlur(this, radius = 8.dp)) { content() }
+            // Hidden from accessibility while it slides, like SessionActionSurface:
+            // a moving pill otherwise sends bounds updates on every pass.
+            val sliding = transition.isRunning
+            Box(Modifier.dissolveBlur(this, radius = 8.dp)
+                .then(if (sliding) Modifier.clearAndSetSemantics {} else Modifier)) {
+                SessionActionSlotContent(content)
+            }
         }
     }
+}
+
+/** Skips when only the slot's semantics wrapper changes at either end of a slide. */
+@Composable
+private fun SessionActionSlotContent(content: @Composable () -> Unit) {
+    content()
 }
 
 /** The original Apps capsule-to-card transition, shared by Files, Workspaces and Workspace Settings. */
@@ -303,13 +316,35 @@ internal fun SessionActionSurface(
     collapsedCorner: Dp = AppsCapsuleCorner,
     content: @Composable androidx.compose.animation.AnimatedContentScope.(Boolean) -> Unit,
 ) {
-    val corner by animateDpAsState(if (expanded) AppsCardCorner else collapsedCorner,
+    // The corner is read only in the layer and draw lambdas: reading it in
+    // composition recomposed the whole surface on every frame of the morph.
+    val corner = animateDpAsState(if (expanded) AppsCardCorner else collapsedCorner,
         tween(420, easing = PortalEmphasized), label = "$label corner")
-    val shape = RoundedCornerShape(corner)
+    val fill = remember(palette.surfaceTop, palette.surfaceBottom) {
+        Brush.verticalGradient(listOf(palette.surfaceTop, palette.surfaceBottom))
+    }
+    val edge = palette.surfaceBorder
     AnimatedContent(targetState = expanded,
-        modifier = Modifier.clip(shape)
-            .background(Brush.verticalGradient(listOf(palette.surfaceTop, palette.surfaceBottom)))
-            .border(1.dp, palette.surfaceBorder, shape),
+        modifier = Modifier
+            .graphicsLayer {
+                shape = RoundedCornerShape(corner.value)
+                clip = true
+            }
+            .drawWithContent {
+                val radius = corner.value.toPx()
+                drawRoundRect(fill, cornerRadius = CornerRadius(radius))
+                drawContent()
+                // Same as Modifier.border: over the content, inset by half its width.
+                val stroke = 1.dp.toPx()
+                val half = stroke / 2f
+                drawRoundRect(
+                    color = edge,
+                    topLeft = Offset(half, half),
+                    size = Size(size.width - stroke, size.height - stroke),
+                    cornerRadius = CornerRadius((radius - half).coerceAtLeast(0f)),
+                    style = Stroke(stroke),
+                )
+            },
         transitionSpec = {
             (fadeIn(tween(300, delayMillis = 110, easing = PortalEmphasizedDecelerate)) +
                 scaleIn(tween(420, easing = PortalEmphasized), initialScale = 0.985f))
@@ -320,9 +355,22 @@ internal fun SessionActionSurface(
         // service is connected (Portal's own keyboard service included) Compose
         // walks the whole tree on layout changes, and a card's worth of moving
         // rows cost the main thread the morph's last frames.
-        val scope = this
-        Box(if (transition.isRunning) Modifier.clearAndSetSemantics {} else Modifier) { scope.content(target) }
+        // The flip of isRunning at each end of the morph changes only this
+        // wrapper; SessionActionContent skips, so a card holding a video does
+        // not recompose in the morph's first frame.
+        Box(if (transition.isRunning) Modifier.clearAndSetSemantics {} else Modifier) {
+            SessionActionContent(this@AnimatedContent, target, content)
+        }
     }
+}
+
+@Composable
+private fun SessionActionContent(
+    scope: androidx.compose.animation.AnimatedContentScope,
+    target: Boolean,
+    content: @Composable androidx.compose.animation.AnimatedContentScope.(Boolean) -> Unit,
+) {
+    scope.content(target)
 }
 
 /** Featured optional apps catalog body, embedded in Workspace Settings. */
