@@ -493,6 +493,13 @@ long tawcroot_bind_listing_open(const char *guest_abs, int flags)
 
 long tawcroot_fd_to_guest_abs(int fd, char *out, size_t out_cap)
 {
+	return tawcroot_fd_to_guest_abs_canon(fd, out, out_cap, 0);
+}
+
+long tawcroot_fd_to_guest_abs_canon(int fd, char *out, size_t out_cap,
+				    int *canonical)
+{
+	if (canonical) *canonical = 0;
 	if (fd < 0 || fd == AT_FDCWD) return TAWC_EINVAL;
 	if (out_cap < 2) return TAWC_ENAMETOOLONG;
 
@@ -505,7 +512,9 @@ long tawcroot_fd_to_guest_abs(int fd, char *out, size_t out_cap)
 		fd, host, TAWCROOT_PATH_SCRATCH_SIZE);
 	if (n < 0) return n;
 
-	return tawcroot_host_path_to_guest_abs(host, (size_t)n, out, out_cap);
+	long g = tawcroot_host_path_to_guest_abs(host, (size_t)n, out, out_cap);
+	if (g > 0 && canonical) *canonical = 1;
+	return g;
 }
 
 long tawcroot_fd_to_guest_abs_host(int fd, const char *host, size_t n,
@@ -1512,7 +1521,8 @@ static long ro_refusal_errno(int base_fd, const char *suffix,
 static tawcroot_path_result path_translate(const char *guest_path,
 					     char *out_suffix, size_t out_cap,
 					     tawcroot_path_mode mode,
-					     tawcroot_path_intent intent, int preserve_name)
+					     tawcroot_path_intent intent, int preserve_name,
+					     size_t trusted_len)
 {
 	tawcroot_path_result r;
 	r.err     = 0;
@@ -1547,6 +1557,9 @@ static tawcroot_path_result path_translate(const char *guest_path,
 		.oracle           = preserve_name ? &name_oracle : &prod_oracle,
 		.cwd_to_guest_abs = prod_cwd_to_guest_abs,
 		.cwd_ctx          = 0,
+		.cwd_canonical    = 1,
+		.trusted_dir      = trusted_len ? guest_path : 0,
+		.trusted_dir_len  = trusted_len,
 	};
 	/* Own-root rewrite. `/proc/self/root/X` means `/X` to a chroot'd
 	 * process; we never chroot, so the kernel would hand the guest the
@@ -1573,6 +1586,10 @@ static tawcroot_path_result path_translate(const char *guest_path,
 		if (ml == 0 || (kind != TAWCROOT_PROC_MAGIC_ROOT_OWN && !directory_fd)) break;
 		if (!magic_link_traversed(mode, out_suffix, ml)) break;
 		if (hop >= 8) { r.err = TAWC_ELOOP; break; }
+		/* The rewritten path no longer starts with the trusted
+		 * directory. */
+		ctx.trusted_dir     = 0;
+		ctx.trusted_dir_len = 0;
 
 		if (!rw) rw = tawcroot_path_scratch_acquire();
 		char  *next = rw->buf[0];
@@ -1629,7 +1646,14 @@ static tawcroot_path_result path_translate(const char *guest_path,
 tawcroot_path_result tawcroot_path_translate(const char *path, char *out,
 		size_t cap, tawcroot_path_mode mode, tawcroot_path_intent intent)
 {
-	return path_translate(path, out, cap, mode, intent, 0);
+	return path_translate(path, out, cap, mode, intent, 0, 0);
+}
+
+tawcroot_path_result tawcroot_path_translate_trusted(const char *path,
+		size_t trusted_len, char *out, size_t cap,
+		tawcroot_path_mode mode, tawcroot_path_intent intent)
+{
+	return path_translate(path, out, cap, mode, intent, 0, trusted_len);
 }
 
 long tawcroot_path_guest_name(const char *path, char *out, size_t cap)
@@ -1638,7 +1662,7 @@ long tawcroot_path_guest_name(const char *path, char *out, size_t cap)
 	char *suffix = scratch->buf[0];
 	tawcroot_path_result r = path_translate(path, suffix,
 		TAWCROOT_PATH_SCRATCH_SIZE, TAWCROOT_PATH_FOLLOW,
-		TAWCROOT_PATH_INTENT_READ, 1);
+		TAWCROOT_PATH_INTENT_READ, 1, 0);
 	if (r.err) return r.err;
 	return tawcroot_path_route_to_guest(r.base_fd, suffix, out, cap);
 }

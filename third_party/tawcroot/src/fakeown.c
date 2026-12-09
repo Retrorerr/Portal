@@ -215,6 +215,16 @@ long tawcroot_fakeown_lookup(int dirfd, const char *rel,
 			      TAWCROOT_PATH_SCRATCH_SIZE))
 		return 0;
 
+	/* Almost every file has no sidecar, and a missing one fails a
+	 * stat in about half the time an open takes (the open allocates
+	 * a file and runs the LSM hooks before its lookup misses). Any
+	 * other answer goes on to the open, which decides as before. */
+	{
+		struct stat probe;
+		if (TAWC_RAW(TAWC_SYS_fstatat, dirfd, (long)meta,
+			     (long)&probe, 0, 0, 0) == TAWC_ENOENT)
+			return 0;
+	}
 	int fd = tawc_openat(dirfd, meta, O_RDONLY | O_CLOEXEC, 0);
 	if (fd < 0) return 0;
 	char buf[96];

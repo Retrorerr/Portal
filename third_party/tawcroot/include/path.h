@@ -134,6 +134,14 @@ tawcroot_path_result tawcroot_path_translate(const char *guest_path,
 					     tawcroot_path_mode mode,
 					     tawcroot_path_intent intent);
 
+/* As tawcroot_path_translate, where guest_path[0..trusted_len) is a
+ * guest-absolute directory the kernel resolved (from
+ * tawcroot_fd_to_guest_abs_canon with *canonical set): the resolver
+ * does not re-probe it for symlinks. */
+tawcroot_path_result tawcroot_path_translate_trusted(const char *guest_path,
+		size_t trusted_len, char *out_suffix, size_t out_cap,
+		tawcroot_path_mode mode, tawcroot_path_intent intent);
+
 /* Configure paths to the host root and to the in-rootfs `/proc` mirror
  * for reverse-translation. Set at init from main.c / rootfs_smoke.c. */
 extern char tawcroot_rootfs_host_path[4096];
@@ -296,6 +304,11 @@ long tawcroot_proc_fd_to_host_path(int fd, char *out, size_t out_cap);
  * The fd may point into the rootfs or an active bind source. Output starts
  * with "/" and is NUL-terminated. */
 long tawcroot_fd_to_guest_abs(int fd, char *out, size_t out_cap);
+/* Same; *canonical is set when the answer is the kernel's own
+ * resolution of the fd (its /proc link), not a remembered name, so
+ * tawcroot_path_translate_trusted may skip re-probing it. */
+long tawcroot_fd_to_guest_abs_canon(int fd, char *out, size_t out_cap,
+				    int *canonical);
 /* Same, for a caller that already read the fd's host path (its
  * /proc/self/fd link, as tawcroot_proc_fd_to_host_path returns it):
  * saves the second readlink. */

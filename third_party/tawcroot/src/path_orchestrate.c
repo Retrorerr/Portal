@@ -341,6 +341,16 @@ tawcroot_path_result tawcroot_path_translate_with_ctx(
 
 	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
 
+	/* Kernel-resolved prefix (see the ctx fields), in the resolver's
+	 * folded form: no leading '/', no trailing '/'. */
+	const char *trusted     = 0;
+	size_t      trusted_len = 0;
+	if (ctx->trusted_dir && ctx->trusted_dir_len > 1 &&
+	    ctx->trusted_dir[0] == '/') {
+		trusted     = ctx->trusted_dir + 1;
+		trusted_len = ctx->trusted_dir_len - 1;
+	}
+
 	if (guest_path[0] != '/') {
 		if (!ctx->cwd_to_guest_abs) { r.err = TAWC_ENOENT; return r; }
 		char *cwd_abs = scratch->buf[0];
@@ -348,6 +358,12 @@ tawcroot_path_result tawcroot_path_translate_with_ctx(
 						TAWCROOT_PATH_SCRATCH_SIZE);
 		if (cr < 0) { r.err = cr; return r; }
 		if (cwd_abs[0] != '/') { r.err = TAWC_ENOENT; return r; }
+		if (ctx->cwd_canonical) {
+			size_t cl = 0;
+			while (cwd_abs[cl]) cl++;
+			trusted     = cl > 1 ? cwd_abs + 1 : 0;
+			trusted_len = cl > 1 ? cl - 1 : 0;
+		}
 
 		char *joined = scratch->buf[1];
 		long jr = join_cwd_rel(cwd_abs, guest_path, joined,
@@ -423,9 +439,11 @@ resolve:
 	 * (pre-store behavior, kept for zero-initialized test ctxs). */
 	if (ctx->oracle) {
 		int token_hit = 0;
-		long er = tawcroot_path_resolve_symlinks_tok(
+		while (trusted_len > 0 && trusted[trusted_len - 1] == '/')
+			trusted_len--;
+		long er = tawcroot_path_resolve_symlinks_trusted(
 			out_suffix, out_cap, walk_mode, ctx->oracle,
-			&token_hit);
+			&token_hit, trusted, trusted_len);
 		if (er < 0) { r.err = er; return r; }
 		if (token_hit) {
 			int sfd = ctx->store_link_fd;

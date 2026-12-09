@@ -75,3 +75,17 @@ long tawcroot_path_resolve_symlinks_tok(char *suf, size_t cap,
 					tawcroot_path_mode mode,
 					const struct tawcroot_path_oracle *oracle,
 					int *token_hit);
+
+/* As _tok, with a trusted prefix: `trusted` (length `trusted_len`, in
+ * the resolver's folded form — no leading '/') names a directory the
+ * kernel itself resolved (a dirfd's or the cwd's /proc link, never a
+ * remembered name), so it and every ancestor are real directories with
+ * no symlink along them. Components lying wholly inside the part of
+ * `suf` that matches it on a component boundary are not probed. NULL
+ * or 0 trusts nothing. */
+long tawcroot_path_resolve_symlinks_trusted(char *suf, size_t cap,
+					    tawcroot_path_mode mode,
+					    const struct tawcroot_path_oracle *oracle,
+					    int *token_hit,
+					    const char *trusted,
+					    size_t trusted_len);

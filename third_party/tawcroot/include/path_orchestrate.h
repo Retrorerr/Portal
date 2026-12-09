@@ -106,6 +106,18 @@ struct tawcroot_path_translate_ctx {
 	 * that case relative inputs return -ENOENT. */
 	long  (*cwd_to_guest_abs)(void *cwd_ctx, char *out, size_t out_cap);
 	void   *cwd_ctx;
+
+	/* Non-zero when cwd_to_guest_abs answers from the kernel's own
+	 * resolution (getcwd), so the cwd and its ancestors are real
+	 * directories the resolver need not probe. Tests leave it 0. */
+	int     cwd_canonical;
+
+	/* Optional guest-absolute directory, leading '/', that the kernel
+	 * resolved (a dirfd's /proc link) and that prefixes guest_path:
+	 * the resolver skips probing it, as for a canonical cwd. NULL /
+	 * 0 trusts nothing. */
+	const char *trusted_dir;
+	size_t      trusted_dir_len;
 };
 
 tawcroot_path_result tawcroot_path_translate_with_ctx(

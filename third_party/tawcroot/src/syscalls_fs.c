@@ -1147,8 +1147,10 @@ static long translate_local(struct tawcroot_path_scratch *scratch, int slot,
 			if (path_buf[0] != 0) {
 				TAWCROOT_PATH_SCRATCH_AUTO(lift);
 				char *abs = lift->buf[0];
-				long al = tawcroot_fd_to_guest_abs(dirfd, abs,
-				                                   TAWCROOT_PATH_SCRATCH_SIZE);
+				int canon = 0;
+				long al = tawcroot_fd_to_guest_abs_canon(
+					dirfd, abs, TAWCROOT_PATH_SCRATCH_SIZE,
+					&canon);
 				if (al >= 0) {
 					size_t pos = (size_t)al;
 					long je = 0;
@@ -1162,11 +1164,14 @@ static long translate_local(struct tawcroot_path_scratch *scratch, int slot,
 							TAWCROOT_PATH_SCRATCH_SIZE,
 							&pos, path_buf);
 					if (je) return je;
+					/* The dirfd's own path is the kernel's
+					 * resolution: the walk starts below it. */
 					tawcroot_path_result r =
-						tawcroot_path_translate(
-							abs, suffix,
-							suffix_cap, mode,
-							intent);
+						tawcroot_path_translate_trusted(
+							abs,
+							canon ? (size_t)al : 0,
+							suffix, suffix_cap,
+							mode, intent);
 					if ((r.err == TAWC_ENOENT ||
 					     (!r.err &&
 					      tawc_starts_with(abs, "/proc/"))) &&
@@ -3515,8 +3520,9 @@ static long handle_fstatfs(const tawcroot_syscall_args *args, ucontext_t *uc)
  * -EOPNOTSUPP. Programs almost never l*xattr the rootfs/bind root
  * directly, but the code shouldn't silently misroute when they do.
  *
- * `f*xattr` (fd-based) is NOT trapped — fds are opaque to us and the
- * kernel's resolution against an open fd is already correct.
+ * The fd-based readers (fgetxattr/flistxattr) are trapped only to hide
+ * the host's SELinux label (below); the kernel's resolution against an
+ * open fd is already correct.
  *
  * Most calls will return -EOPNOTSUPP / -ENOTSUP from the kernel
  * (Android app-private storage doesn't carry xattrs); the value of
@@ -3571,14 +3577,173 @@ DECLARE_PATH_XATTR(setxattr,     TAWC_SYS_setxattr,     5, TAWCROOT_PATH_FOLLOW,
 		   TAWCROOT_PATH_INTENT_WRITE)
 DECLARE_PATH_XATTR(lsetxattr,    TAWC_SYS_lsetxattr,    5, TAWCROOT_PATH_NOFOLLOW,
 		   TAWCROOT_PATH_INTENT_WRITE)
-DECLARE_PATH_XATTR(getxattr,     TAWC_SYS_getxattr,     4, TAWCROOT_PATH_FOLLOW,
-		   TAWCROOT_PATH_INTENT_READ)
-DECLARE_PATH_XATTR(lgetxattr,    TAWC_SYS_lgetxattr,    4, TAWCROOT_PATH_NOFOLLOW,
-		   TAWCROOT_PATH_INTENT_READ)
-DECLARE_PATH_XATTR(listxattr,    TAWC_SYS_listxattr,    3, TAWCROOT_PATH_FOLLOW,
-		   TAWCROOT_PATH_INTENT_READ)
-DECLARE_PATH_XATTR(llistxattr,   TAWC_SYS_llistxattr,   3, TAWCROOT_PATH_NOFOLLOW,
-		   TAWCROOT_PATH_INTENT_READ)
+
+/* Android's SELinux labels every file with security.selinux. The guest's
+ * distro runs without an LSM, where that attribute does not exist: tar
+ * --xattrs, bsdtar, rsync -X, cp --preserve=xattr, ostree and Python's
+ * shutil.copystat archived or copied the host label (and failed to put
+ * it back), and libselinux's getfilecon reported a context. Every read
+ * of it answers as on a label-free filesystem: absent from lists,
+ * ENODATA by name. Writes stay with the kernel. */
+#define HOST_LABEL_XATTR     "security.selinux"
+#define HOST_LABEL_XATTR_LEN 16
+#define XATTR_LIST_MAX_BYTES 65536
+
+static int xattr_entry_hidden(const char *name, size_t len)
+{
+	if (len != HOST_LABEL_XATTR_LEN) return 0;
+	for (size_t i = 0; i < len; i++)
+		if (name[i] != HOST_LABEL_XATTR[i]) return 0;
+	return 1;
+}
+
+/* Drop hidden names from a NUL-separated list; returns the new length. */
+static size_t xattr_list_filter(char *list, size_t n)
+{
+	size_t in = 0, out = 0;
+	while (in < n) {
+		size_t len = 0;
+		while (in + len < n && list[in + len]) len++;
+		size_t ent = (in + len < n) ? len + 1 : len;
+		if (!xattr_entry_hidden(list + in, len)) {
+			for (size_t k = 0; k < ent; k++)
+				list[out + k] = list[in + k];
+			out += ent;
+		}
+		in += ent;
+	}
+	return out;
+}
+
+/* listxattr family: list into our own buffer, filter, then answer the
+ * guest's size query or copy out (ERANGE when its buffer is short, as
+ * the kernel does). `target` is the host path or the fd. */
+static long xattr_list_filtered(long sysnr, long target, long gbuf,
+				size_t gsize)
+{
+	TAWCROOT_PATH_SCRATCH_AUTO(ls);
+	char  *buf    = ls->buf[0];
+	size_t cap    = TAWCROOT_PATH_SCRATCH_SIZE;
+	long   mapped = 0;
+	long   n = TAWC_RAW(sysnr, target, (long)buf, (long)cap, 0, 0, 0);
+	if (n == TAWC_ERANGE) {
+		mapped = tawc_mmap(0, XATTR_LIST_MAX_BYTES, 0x1 | 0x2,
+				   0x02 | 0x20, -1, 0);
+		if (mapped < 0 && mapped > -4096) return mapped;
+		buf = (char *)(uintptr_t)mapped;
+		cap = XATTR_LIST_MAX_BYTES;
+		n = TAWC_RAW(sysnr, target, (long)buf, (long)cap, 0, 0, 0);
+	}
+	if (n > 0) {
+		n = (long)xattr_list_filter(buf, (size_t)n);
+		if (gsize) {
+			if ((size_t)n > gsize) n = TAWC_ERANGE;
+			else if (n > 0) {
+				long ce = tawc_copy_to_guest(
+					(void *)(uintptr_t)gbuf, buf, (size_t)n);
+				if (ce < 0) n = ce;
+			}
+		}
+	}
+	if (mapped) (void)tawc_munmap((void *)(uintptr_t)mapped,
+				      XATTR_LIST_MAX_BYTES);
+	return n;
+}
+
+/* getxattr family: 1 when the guest asked for a hidden name, 0 when
+ * the call goes to the kernel, <0 for a bad name pointer. A name the
+ * kernel would refuse as too long reaches it unchanged. */
+static long xattr_get_hidden(long gname)
+{
+	char name[HOST_LABEL_XATTR_LEN + 2];
+	long n = tawc_copy_string_from_guest(name, sizeof name,
+					     (const void *)(uintptr_t)gname);
+	if (n == TAWC_ENAMETOOLONG) return 0;
+	if (n < 0) return n;
+	size_t len = 0;
+	while (name[len]) len++;
+	return xattr_entry_hidden(name, len);
+}
+
+/* Shared front half of the path-bearing get/list handlers: translate
+ * and build the /proc/self/fd/<base>/<suffix> host path. */
+static long xattr_route(const tawcroot_syscall_args *args,
+			tawcroot_path_mode pmode,
+			struct tawcroot_path_scratch *scratch, char **host)
+{
+	const char *gpath = (const char *)(uintptr_t)args->a;
+	if (!gpath) return TAWC_EFAULT;
+	struct fs_path t;
+	long e = translate_at(scratch, 0, AT_FDCWD, gpath, pmode,
+			      TAWCROOT_PATH_INTENT_READ, &t);
+	if (e) return e;
+	if (t.is_root && pmode == TAWCROOT_PATH_NOFOLLOW)
+		return TAWC_EOPNOTSUPP; /* see the comment above */
+	*host = scratch->buf[2];
+	long bp = tawc_proc_fd_path(*host, TAWCROOT_PATH_SCRATCH_SIZE,
+				    t.fd, t.path);
+	return bp < 0 ? bp : 0;
+}
+
+#define DECLARE_PATH_XATTR_GET(name, sysnr, pmode)                         \
+static long handle_##name(const tawcroot_syscall_args *args, ucontext_t *uc) \
+{                                                                          \
+	(void)uc;                                                          \
+	TAWCROOT_PATH_SCRATCH_AUTO(scratch);                               \
+	char *host = 0;                                                    \
+	long e = xattr_route(args, pmode, scratch, &host);                 \
+	if (e) return e;                                                   \
+	long hidden = xattr_get_hidden(args->b);                           \
+	if (hidden < 0) return hidden;                                     \
+	if (hidden) return TAWC_ENODATA;                                   \
+	return TAWC_RAW(sysnr, (long)host, args->b, args->c, args->d, 0, 0); \
+}
+
+#define DECLARE_PATH_XATTR_LIST(name, sysnr, pmode)                        \
+static long handle_##name(const tawcroot_syscall_args *args, ucontext_t *uc) \
+{                                                                          \
+	(void)uc;                                                          \
+	TAWCROOT_PATH_SCRATCH_AUTO(scratch);                               \
+	char *host = 0;                                                    \
+	long e = xattr_route(args, pmode, scratch, &host);                 \
+	if (e) return e;                                                   \
+	return xattr_list_filtered(sysnr, (long)host, args->b,             \
+				   (size_t)args->c);                       \
+}
+
+DECLARE_PATH_XATTR_GET(getxattr,    TAWC_SYS_getxattr,  TAWCROOT_PATH_FOLLOW)
+DECLARE_PATH_XATTR_GET(lgetxattr,   TAWC_SYS_lgetxattr, TAWCROOT_PATH_NOFOLLOW)
+DECLARE_PATH_XATTR_LIST(listxattr,  TAWC_SYS_listxattr,  TAWCROOT_PATH_FOLLOW)
+DECLARE_PATH_XATTR_LIST(llistxattr, TAWC_SYS_llistxattr, TAWCROOT_PATH_NOFOLLOW)
+
+static long handle_fgetxattr(const tawcroot_syscall_args *args,
+			     ucontext_t *uc)
+{
+	(void)uc;
+	int fd = (int)args->a;
+	if (tawcroot_fd_is_reserved(fd)) return TAWC_EBADF;
+	long hidden = xattr_get_hidden(args->b);
+	if (hidden < 0) return hidden;
+	if (hidden) {
+		/* Still EBADF for a closed fd, as the kernel checks the fd
+		 * before the name. */
+		long v = TAWC_RAW(TAWC_SYS_fcntl, fd, 1 /* F_GETFD */,
+				  0, 0, 0, 0);
+		return v < 0 ? v : TAWC_ENODATA;
+	}
+	return TAWC_RAW(TAWC_SYS_fgetxattr, args->a, args->b, args->c,
+			args->d, 0, 0);
+}
+
+static long handle_flistxattr(const tawcroot_syscall_args *args,
+			      ucontext_t *uc)
+{
+	(void)uc;
+	int fd = (int)args->a;
+	if (tawcroot_fd_is_reserved(fd)) return TAWC_EBADF;
+	return xattr_list_filtered(TAWC_SYS_flistxattr, fd, args->b,
+				   (size_t)args->c);
+}
 DECLARE_PATH_XATTR(removexattr,  TAWC_SYS_removexattr,  2, TAWCROOT_PATH_FOLLOW,
 		   TAWCROOT_PATH_INTENT_WRITE)
 DECLARE_PATH_XATTR(lremovexattr, TAWC_SYS_lremovexattr, 2, TAWCROOT_PATH_NOFOLLOW,
@@ -3588,8 +3753,9 @@ DECLARE_PATH_XATTR(lremovexattr, TAWC_SYS_lremovexattr, 2, TAWCROOT_PATH_NOFOLLO
  * the kernel's fd resolution is already correct — but an fd opened
  * read-only through an RO bind still accepts metadata writes on the
  * host-RW mount, so trap, RO-check, and pass through raw otherwise.
- * The read-side f*xattr (fgetxattr/flistxattr) stay untrapped. Mostly
- * EOPNOTSUPP on app-data anyway; same-fs RO binds need the refusal. */
+ * The read-side f*xattr are trapped only to hide the host label (see
+ * HOST_LABEL_XATTR). Mostly EOPNOTSUPP on app-data anyway; same-fs RO
+ * binds need the refusal. */
 static long handle_fsetxattr(const tawcroot_syscall_args *args,
 			     ucontext_t *uc)
 {
@@ -3788,8 +3954,8 @@ void tawcroot_fs_register(void)
 	tawcroot_dispatch_install(TAWC_SYS_statfs,      handle_statfs);
 	tawcroot_dispatch_install(TAWC_SYS_fstatfs,     handle_fstatfs);
 
-	/* Path-bearing xattr family. f*xattr variants take an fd and stay
-	 * untrapped — the kernel's fd-based resolution is already correct.
+	/* Path-bearing xattr family. The f*xattr readers are installed
+	 * below, only to hide the host label (HOST_LABEL_XATTR).
 	 * Most of these will return -EOPNOTSUPP on Android app-private
 	 * storage; trapping ensures the failure is against the guest-
 	 * visible path rather than a host-relative one. */
@@ -3804,6 +3970,8 @@ void tawcroot_fs_register(void)
 	/* fd-based xattr writers — trapped for the RO-bind stage-2 check
 	 * only; non-RO fds pass through raw. */
 	tawcroot_dispatch_install(TAWC_SYS_fsetxattr,   handle_fsetxattr);
+	tawcroot_dispatch_install(TAWC_SYS_fgetxattr,   handle_fgetxattr);
+	tawcroot_dispatch_install(TAWC_SYS_flistxattr,  handle_flistxattr);
 	tawcroot_dispatch_install(TAWC_SYS_fremovexattr,handle_fremovexattr);
 
 #if defined(__x86_64__)
