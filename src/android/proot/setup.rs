@@ -2679,6 +2679,98 @@ fn install_camera_bridge(fs_root: &Path) {
     }
 }
 
+/// Guest paths Portal writes. Until the host process set umask 022
+/// (`android_main`), they were created owner-only under Android's 077, so the
+/// guest saw `/` and these as 0700/0600 where a Linux install has 0755/0644.
+const PORTAL_WRITTEN_TREES: &[&str] = &[
+    "usr/local/lib/portal",
+    "usr/local/share/portal",
+    "usr/local/share/dbus-1",
+    "usr/share/kwin/scripts/portal-borderless-fullscreen",
+    "usr/lib/firefox-esr",
+    "usr/lib/firefox/defaults",
+    "run/portal",
+    "etc/mpv",
+    "etc/chromium.d",
+];
+const PORTAL_BIND_SOURCES: &[&str] = &[
+    "fake-drm",
+    "fake-input",
+    "fake-pci",
+    "fake-proc",
+    "fake-sys",
+    "game-settings",
+];
+const PORTAL_WRITTEN_FILES: &[&str] = &[
+    "usr/lib/firefox/localdesktop.cfg",
+    "usr/share/glib-2.0/schemas/90_portal-media.gschema.override",
+    "etc/resolv.conf",
+    "etc/timezone",
+    "etc/pacman.d/mirrorlist",
+    "etc/xdg/mimeapps.list",
+];
+
+/// Re-open the owner-only modes the old umask left on Portal-written guest
+/// paths. Only exact 0700/0600 change, so anything made private on purpose
+/// (a 0640 or 0750, or a path outside these lists such as /etc/shadow) is
+/// left alone. Symlinks are never followed. Idempotent and cheap: it runs on
+/// every launch so existing installs heal without a stamp.
+fn repair_owner_only_portal_paths(fs_root: &Path) {
+    fn open_up(path: &Path, meta: &fs::Metadata) {
+        if !(meta.is_dir() || meta.is_file()) {
+            return;
+        }
+        let mode = meta.permissions().mode() & 0o7777;
+        let wanted = match (meta.is_dir(), mode) {
+            (true, 0o700) => 0o755,
+            (false, 0o600) => 0o644,
+            (false, 0o700) => 0o755,
+            _ => return,
+        };
+        if let Err(error) = fs::set_permissions(path, fs::Permissions::from_mode(wanted)) {
+            log::debug!("mode repair skipped {}: {error}", path.display());
+        }
+    }
+    fn walk(path: &Path, depth: usize) {
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            return;
+        };
+        if meta.file_type().is_symlink() {
+            return;
+        }
+        open_up(path, &meta);
+        if meta.is_dir() && depth < 32 {
+            if let Ok(entries) = fs::read_dir(path) {
+                for entry in entries.flatten() {
+                    walk(&entry.path(), depth + 1);
+                }
+            }
+        }
+    }
+    if let Ok(meta) = fs::symlink_metadata(fs_root) {
+        if meta.is_dir() {
+            open_up(fs_root, &meta);
+        }
+    }
+    for tree in PORTAL_WRITTEN_TREES {
+        walk(&fs_root.join(tree), 0);
+    }
+    // Sources of the synthetic /dev, /sys and /proc entries and the game
+    // settings bind: the guest sees their modes at the bind destinations.
+    let app_files = Path::new(crate::core::config::APP_FILES_ROOT);
+    for source in PORTAL_BIND_SOURCES {
+        walk(&app_files.join(source), 0);
+    }
+    for file in PORTAL_WRITTEN_FILES {
+        let path = fs_root.join(file);
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            if meta.is_file() {
+                open_up(&path, &meta);
+            }
+        }
+    }
+}
+
 fn write_guest_binary(path: &Path, contents: &[u8]) {
     if sync_guest_asset(path, contents, 0o755).expect("Failed to install guest binary") {
         if let Some(parent) = path.parent() {
@@ -3473,6 +3565,7 @@ pub fn sync_session_runtime_files(fs_root: &Path, ui_scale: i32) {
         sync_initial_desktop_defaults(fs_root);
     }
     sync_portal_runtime_assets(fs_root, ui_scale);
+    repair_owner_only_portal_paths(fs_root);
     if crate::core::config::active_distro().supports_apt_updates() {
         if let Err(error) = super::system_updates::sync_apt_policy(fs_root) {
             log::error!("Could not pin Portal's platform packages: {error:#}");

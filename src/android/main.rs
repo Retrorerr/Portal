@@ -14,6 +14,14 @@ use winit::{
 
 #[no_mangle]
 fn android_main(android_app: AndroidApp) {
+    // Android starts apps at umask 077. Most of what this process writes is
+    // the guest's root filesystem, which must read like a Linux install
+    // (0755 directories, 0644 files) to guest tools that check modes; the
+    // app's data directory itself stays private to the app either way.
+    // Guest processes get the same 022 in runtime/proot.rs.
+    unsafe {
+        libc::umask(0o022);
+    }
     crate::android::proot::launch::note_process_start();
     // Every path into the guest goes through the workspace chosen here, so it
     // comes before anything that reads the rootfs.
