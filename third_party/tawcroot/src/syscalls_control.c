@@ -659,6 +659,19 @@ void tawcroot_control_register(void)
 	 * going forward, keeping the guest off the risky syscall entirely. */
 	tawcroot_dispatch_install(TAWC_SYS_clone3,          tawcroot_deny_enosys);
 
+	/* Landlock: report it as missing, as on a kernel built without it.
+	 * tawcroot's own emulation runs inside the guest process, so a
+	 * Landlock domain would confine us too: path translation opens host
+	 * paths the guest's rules never name, and on 6.7+ kernels a TCP
+	 * connect rule cuts off fakeroot-tcp's faked (xz 5.6+ sandboxes
+	 * itself, so every makepkg .pkg.tar.xz failed with "libfakeroot:
+	 * connect: Permission denied"). Landlock users treat ENOSYS as
+	 * "unsupported" and run unsandboxed. add_rule and restrict_self are
+	 * denied too, for a ruleset fd inherited from outside tawcroot. */
+	tawcroot_dispatch_install(TAWC_SYS_landlock_create_ruleset, tawcroot_deny_enosys);
+	tawcroot_dispatch_install(TAWC_SYS_landlock_add_rule,       tawcroot_deny_enosys);
+	tawcroot_dispatch_install(TAWC_SYS_landlock_restrict_self,  tawcroot_deny_enosys);
+
 	/* Never trap exit(2): musl unmaps a dying thread's stack before the
 	 * syscall. SIGSYS delivery then has no stack and kills the process. */
 
