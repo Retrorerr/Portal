@@ -658,8 +658,21 @@ static void stat_fix_nlink_in_store(int fd, const char *path,
  * read, then the length or -errno. */
 struct fd_host_memo {
 	long  n;
-	char *buf;  /* TAWCROOT_PATH_SCRATCH_SIZE bytes */
+	char *buf;  /* TAWCROOT_PATH_SCRATCH_SIZE bytes, once read */
+	/* Borrowed only when the link is actually read, so a stat that
+	 * never needs it nests no deeper in the scratch pool than before. */
+	struct tawcroot_path_scratch *scratch;
 };
+
+static void fd_host_memo_release(struct fd_host_memo *memo)
+{
+	if (memo->scratch) tawcroot_path_scratch_release(memo->scratch);
+	memo->scratch = 0;
+}
+
+#define FD_HOST_MEMO_AUTO(name) \
+	__attribute__((cleanup(fd_host_memo_release))) \
+	struct fd_host_memo name = { 0, 0, 0 }
 
 static unsigned long fd_object_nlink(int fd, unsigned int mode,
 				     unsigned long nlink, unsigned long dev,
@@ -669,6 +682,8 @@ static unsigned long fd_object_nlink(int fd, unsigned int mode,
 	if (nlink != 1 || dev != tawcroot_store_dev) return 0;
 	if (!S_ISREG(mode) && !S_ISLNK(mode)) return 0;
 	if (memo->n == 0) {
+		memo->scratch = tawcroot_path_scratch_acquire();
+		memo->buf = memo->scratch->buf[0];
 		memo->n = tawcroot_proc_fd_to_host_path(fd, memo->buf,
 						TAWCROOT_PATH_SCRATCH_SIZE);
 		if (memo->n == 0) memo->n = TAWC_EINVAL;
@@ -904,8 +919,7 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 			if (tawcroot_fd_is_reserved(dirfd)) return TAWC_EBADF;
 			long rv = TAWC_RAW(TAWC_SYS_fstatat, dirfd, (long)"",
 					   (long)&local, flags, 0, 0);
-			TAWCROOT_PATH_SCRATCH_AUTO(hs);
-			struct fd_host_memo memo = { 0, hs->buf[0] };
+			FD_HOST_MEMO_AUTO(memo);
 			if (rv == 0) {
 				unsigned long c = fd_object_nlink(
 					dirfd, local.st_mode, local.st_nlink,
@@ -2398,8 +2412,7 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 			if (tawcroot_fd_is_reserved(dirfd)) return TAWC_EBADF;
 			long rv = tawc_statx(dirfd, "", flags,
 					   mask, &local);
-			TAWCROOT_PATH_SCRATCH_AUTO(hs);
-			struct fd_host_memo memo = { 0, hs->buf[0] };
+			FD_HOST_MEMO_AUTO(memo);
 			if (rv == 0) {
 				unsigned long c = fd_object_nlink(
 					dirfd, local.stx_mode,
@@ -2550,8 +2563,7 @@ static long handle_fstat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	if (!out) return TAWC_EFAULT;
 	struct stat local;
 	long rv = TAWC_RAW(TAWC_SYS_fstat, fd, (long)&local, 0, 0, 0, 0);
-	TAWCROOT_PATH_SCRATCH_AUTO(hs);
-	struct fd_host_memo memo = { 0, hs->buf[0] };
+	FD_HOST_MEMO_AUTO(memo);
 	if (rv == 0) {
 		unsigned long c = fd_object_nlink(fd, local.st_mode,
 						  local.st_nlink,
