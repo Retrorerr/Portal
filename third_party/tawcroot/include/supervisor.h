@@ -39,7 +39,8 @@ struct tawcroot_supervisor_args {
 	 * src is a host-absolute path; dst is a guest-absolute path.
 	 * Strings must outlive this call (the host bytes are copied into
 	 * the bind table by tawcroot_path_add_bind). bind_ro is a
-	 * parallel array of read-only flags, or NULL for all-RW. */
+	 * parallel array of TAWCROOT_BIND_FLAG_* bytes (exec_state.h), or
+	 * NULL for all-RW with unknown source kinds. */
 	const char *const   *bind_src;
 	const char *const   *bind_dst;
 	const unsigned char *bind_ro;

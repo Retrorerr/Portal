@@ -101,7 +101,18 @@ extern "C" {
 /* v13: argv/envp offsets move out of fixed header arrays into a vector
  * after the strings (vec_off), so entry counts are bounded by the
  * kernel's byte budget instead of 4096 args / 1024 env strings. */
-#define TAWCROOT_EXEC_STATE_VERSION 13
+/* v14: bind_ro[] bytes carry the source kind too (TAWCROOT_BIND_FLAG_*),
+ * so the child re-adds a bind from its parent's canonical source
+ * without re-reading the source's /proc link or retrying a file as a
+ * directory. */
+#define TAWCROOT_EXEC_STATE_VERSION 14
+
+/* bind_ro[] byte layout (exec state and supervisor args). */
+#define TAWCROOT_BIND_FLAG_RO        0x1
+/* The source string is the parent's canonical directory / file path
+ * (the kernel's own resolution, not a borrowed /proc fd). */
+#define TAWCROOT_BIND_FLAG_CANON_DIR  0x2
+#define TAWCROOT_BIND_FLAG_CANON_FILE 0x4
 /* Linux bounds execve by bytes, not entries: strings plus one pointer
  * each against min(RLIMIT_STACK / 4, 6 MiB). An entry costs at least
  * 9 bytes (an empty string's NUL + its pointer), so no execve the

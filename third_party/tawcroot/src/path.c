@@ -1038,6 +1038,84 @@ void tawcroot_pseudo_root_adopt(int fd)
 	(void)tawcroot_fd_record_reserved(fd);
 }
 
+/* Fold `dst_guest` into b->dst (see the comment in add_bind); returns
+ * its length, or a -errno. */
+static long bind_fold_dst(struct tawcroot_bind *b, const char *dst_guest)
+{
+	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
+	char *abs = scratch->buf[0];
+	size_t off = 0;
+	long e = tawc_str_append(abs, TAWCROOT_PATH_SCRATCH_SIZE, &off, "/");
+	if (!e) e = tawc_str_append(abs, TAWCROOT_PATH_SCRATCH_SIZE, &off,
+				    dst_guest);
+	if (e) return e;
+	long fr = tawcroot_path_fold_absolute(abs, b->dst, sizeof b->dst);
+	if (fr < 0) return fr;
+	size_t n = tawc_strlen(b->dst);
+	return n == 0 ? TAWC_EINVAL : (long)n;
+}
+
+long tawcroot_path_add_bind_known(const char *src_host, const char *dst_guest,
+				  int read_only, int kind)
+{
+	if (kind != 1 && kind != 2)
+		return tawcroot_path_add_bind(src_host, dst_guest, read_only);
+	if (tawcroot_n_binds >= TAWCROOT_MAX_BINDS) return TAWC_ENOSPC;
+	struct tawcroot_bind *b = &tawcroot_binds[tawcroot_n_binds];
+	size_t sl = tawc_strlen(src_host);
+	if (sl == 0 || sl >= sizeof b->src || src_host[0] != '/')
+		return tawcroot_path_add_bind(src_host, dst_guest, read_only);
+	long n = bind_fold_dst(b, dst_guest);
+	if (n < 0) return n;
+
+	/* The source is the parent image's canonical path, so the anchor
+	 * is opened directly: the directory itself, or a file's parent
+	 * (the file is re-opened per access, as add_bind's file binds
+	 * are). Anything unexpected takes the full add_bind instead. */
+	long fd;
+	b->leaf[0] = 0;
+	if (kind == 1) {
+		fd = tawc_openat(AT_FDCWD, src_host,
+				 O_PATH | O_DIRECTORY | O_CLOEXEC, 0);
+	} else {
+		size_t slash = sl;
+		while (slash && src_host[slash - 1] != '/') --slash;
+		if (slash == 0 || slash == sl || sl - slash >= sizeof b->leaf)
+			return tawcroot_path_add_bind(src_host, dst_guest,
+						      read_only);
+		TAWCROOT_PATH_SCRATCH_AUTO(scratch);
+		char *parent = scratch->buf[0];
+		size_t plen = slash == 1 ? 1 : slash - 1;
+		for (size_t k = 0; k < plen; k++) parent[k] = src_host[k];
+		parent[plen] = 0;
+		fd = tawc_openat(AT_FDCWD, parent,
+				 O_PATH | O_DIRECTORY | O_CLOEXEC, 0);
+		if (fd >= 0)
+			(void)tawc_str_copy(b->leaf, sizeof b->leaf,
+					    src_host + slash);
+	}
+	if (fd < 0) {
+		b->leaf[0] = 0;
+		return tawcroot_path_add_bind(src_host, dst_guest, read_only);
+	}
+	long resv = tawcroot_fd_reserve((int)fd);
+	if (resv < 0) {
+		tawc_close((int)fd);
+		b->leaf[0] = 0;
+		return resv;
+	}
+	b->exec_src[0] = 0;
+	(void)tawc_str_copy(b->src, sizeof b->src, src_host);
+	b->src_len   = sl;
+	b->src_fd    = (int)resv;
+	b->read_only = read_only ? 1 : 0;
+	b->pinned    = 0;
+	b->active    = 1;
+	b->dst_len   = (size_t)n;
+	tawcroot_n_binds++;
+	return 0;
+}
+
 long tawcroot_path_add_bind(const char *src_host, const char *dst_guest,
                             int read_only)
 {

@@ -297,7 +297,9 @@ long tawcroot_exec_state_read(const void *buf, size_t buf_size,
 	for (uint32_t i = 0; i < h->n_binds; i++) {
 		out->bind_src[i] = h->bind_src_off[i] ? strings + h->bind_src_off[i] : (const char *)0;
 		out->bind_dst[i] = h->bind_dst_off[i] ? strings + h->bind_dst_off[i] : (const char *)0;
-		out->bind_ro[i]  = h->bind_ro[i] ? 1 : 0;
+		out->bind_ro[i]  = h->bind_ro[i] &
+			(TAWCROOT_BIND_FLAG_RO | TAWCROOT_BIND_FLAG_CANON_DIR |
+			 TAWCROOT_BIND_FLAG_CANON_FILE);
 	}
 	out->root_ro = h->root_ro ? 1 : 0;
 	out->n_shm = h->n_shm;

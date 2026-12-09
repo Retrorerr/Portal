@@ -19,6 +19,7 @@
 #include "proc_shadow.h"
 #include "raw_sys.h"
 #include "shm.h"
+#include "tawc_string.h"
 #include "tawc_uapi.h"
 
 
@@ -269,8 +270,18 @@ static long prepare(const char *path, int argc,
 			bind_src_arr[nb] = tawcroot_binds[i].exec_src[0]
 				? tawcroot_binds[i].exec_src : tawcroot_binds[i].src;
 			bind_dst_arr[nb] = tawcroot_binds[i].dst;
-			bind_ro_arr[nb]  = (unsigned char)
-				tawcroot_binds[i].read_only;
+			/* A canonical source (the kernel's own path, not a
+			 * borrowed or pseudo /proc fd) lets the child skip
+			 * re-resolving it. */
+			const struct tawcroot_bind *bb = &tawcroot_binds[i];
+			unsigned char fl = bb->read_only
+				? TAWCROOT_BIND_FLAG_RO : 0;
+			if (!bb->exec_src[0] && bb->src_len > 0 &&
+			    bb->src[0] == '/' &&
+			    !tawc_starts_with(bb->src, "/proc/"))
+				fl |= bb->leaf[0] ? TAWCROOT_BIND_FLAG_CANON_FILE
+						  : TAWCROOT_BIND_FLAG_CANON_DIR;
+			bind_ro_arr[nb]  = fl;
 			nb++;
 		}
 		extras.n_binds  = nb;

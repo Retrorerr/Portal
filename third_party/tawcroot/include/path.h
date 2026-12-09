@@ -217,6 +217,12 @@ extern int tawcroot_root_ro;
  * filter is installed; the call opens the src dir via raw `openat`.
  * The new bind is added with `active = 1`. Non-zero `read_only` marks
  * the bind RO (write-intent translations into it are -EROFS). */
+/* As tawcroot_path_add_bind, for a source string that is already the
+ * kernel's canonical path of a directory (kind 1) or a file (kind 2) —
+ * a parent's bind table across exec: skips re-reading the /proc link
+ * and, for a file, opening the file itself. Kind 0 is add_bind. */
+long tawcroot_path_add_bind_known(const char *src_host, const char *dst_guest,
+				  int read_only, int kind);
 long tawcroot_path_add_bind(const char *src_host, const char *dst_guest,
                             int read_only);
 

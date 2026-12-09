@@ -14,6 +14,7 @@
 #include <stdint.h>
 
 #include "dispatch.h"
+#include "exec_state.h"
 #include "fdtab.h"
 #include "handler.h"
 #include "io.h"
@@ -95,11 +96,12 @@ void tawcroot_supervisor_init(const struct tawcroot_supervisor_args *args)
 	 * stays mapped through to tawcroot_loader_exec. */
 	for (size_t i = 0; i < args->n_binds; i++) {
 		if (!args->bind_src[i] || !args->bind_dst[i]) continue;
-		long br = tawcroot_path_add_bind(args->bind_src[i],
-		                                 args->bind_dst[i],
-		                                 args->bind_ro
-		                                         ? args->bind_ro[i]
-		                                         : 0);
+		unsigned flags = args->bind_ro ? args->bind_ro[i] : 0;
+		int kind = (flags & TAWCROOT_BIND_FLAG_CANON_DIR)  ? 1
+		         : (flags & TAWCROOT_BIND_FLAG_CANON_FILE) ? 2 : 0;
+		long br = tawcroot_path_add_bind_known(
+			args->bind_src[i], args->bind_dst[i],
+			(flags & TAWCROOT_BIND_FLAG_RO) ? 1 : 0, kind);
 		if (br < 0) {
 			tawc_io_str("tawcroot: bind add failed for ");
 			tawc_io_str(args->bind_src[i]);
