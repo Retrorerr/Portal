@@ -32,6 +32,7 @@ struct prepare_scratch {
 	const char *bind_src[TAWCROOT_EXEC_STATE_MAX_BINDS];
 	const char *bind_dst[TAWCROOT_EXEC_STATE_MAX_BINDS];
 	unsigned char bind_ro[TAWCROOT_EXEC_STATE_MAX_BINDS];
+	uint32_t bind_fd[TAWCROOT_EXEC_STATE_MAX_BINDS];
 	char shm_names[TAWCROOT_EXEC_STATE_MAX_SHM][TAWCROOT_SHM_NAME_MAX + 1];
 	const char *shm_name[TAWCROOT_EXEC_STATE_MAX_SHM];
 	int shm_fd[TAWCROOT_EXEC_STATE_MAX_SHM];
@@ -197,6 +198,7 @@ static long prepare(const char *path, int argc,
 	const char **bind_src_arr = scratch->bind_src;
 	const char **bind_dst_arr = scratch->bind_dst;
 	unsigned char *bind_ro_arr = scratch->bind_ro;
+	uint32_t *bind_fd_arr = scratch->bind_fd;
 	char (*shm_name_buf)[TAWCROOT_SHM_NAME_MAX + 1] = scratch->shm_names;
 	const char **shm_name_arr = scratch->shm_name;
 	int *shm_fd_arr = scratch->shm_fd;
@@ -264,6 +266,9 @@ static long prepare(const char *path, int argc,
 		 * stays reserved in the parent, but their dst was cleared
 		 * to ""; passing them to --exec-child would trip
 		 * tawcroot_path_add_bind's empty-dst -EINVAL. */
+		/* Only the binds listed below may cross the re-exec with
+		 * their anchors; a retired one's fd closes at exec. */
+		tawcroot_path_retire_inactive_bind_fds();
 		uint32_t nb = 0;
 		for (size_t i = 0; i < tawcroot_n_binds; i++) {
 			if (!tawcroot_binds[i].active) continue;
@@ -282,12 +287,19 @@ static long prepare(const char *path, int argc,
 				fl |= bb->leaf[0] ? TAWCROOT_BIND_FLAG_CANON_FILE
 						  : TAWCROOT_BIND_FLAG_CANON_DIR;
 			bind_ro_arr[nb]  = fl;
+			/* The inheritable anchor of a canonical source goes
+			 * by number; the child adopts it (exec_state v15). */
+			bind_fd_arr[nb] = bb->inherit && bb->src_fd >= 0 &&
+				(fl & (TAWCROOT_BIND_FLAG_CANON_FILE |
+				       TAWCROOT_BIND_FLAG_CANON_DIR))
+				? (uint32_t)bb->src_fd + 1 : 0;
 			nb++;
 		}
 		extras.n_binds  = nb;
 		extras.bind_src = bind_src_arr;
 		extras.bind_dst = bind_dst_arr;
 		extras.bind_ro  = bind_ro_arr;
+		extras.bind_fd_plus_one = bind_fd_arr;
 		extras.root_ro  = (uint32_t)tawcroot_root_ro;
 
 		/* /dev/shm name table. The internal memfds are non-CLOEXEC

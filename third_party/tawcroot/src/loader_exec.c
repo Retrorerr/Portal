@@ -619,6 +619,7 @@ void tawcroot_loader_exec_child(int state_fd, const char *platform)
 			.bind_src         = st.bind_src,
 			.bind_dst         = st.bind_dst,
 			.bind_ro          = st.bind_ro,
+			.bind_fd_plus_one = st.bind_fd_plus_one,
 			.n_binds          = st.n_binds,
 			.store_host_path  = st.store_host,
 			.shm_names        = st.shm_name,

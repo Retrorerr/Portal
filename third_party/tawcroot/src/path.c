@@ -1098,7 +1098,7 @@ long tawcroot_path_add_bind_known(const char *src_host, const char *dst_guest,
 		b->leaf[0] = 0;
 		return tawcroot_path_add_bind(src_host, dst_guest, read_only);
 	}
-	long resv = tawcroot_fd_reserve((int)fd);
+	long resv = tawcroot_fd_reserve_inheritable((int)fd);
 	if (resv < 0) {
 		tawc_close((int)fd);
 		b->leaf[0] = 0;
@@ -1111,9 +1111,81 @@ long tawcroot_path_add_bind_known(const char *src_host, const char *dst_guest,
 	b->read_only = read_only ? 1 : 0;
 	b->pinned    = 0;
 	b->active    = 1;
+	b->inherit   = 1;
 	b->dst_len   = (size_t)n;
 	tawcroot_n_binds++;
 	return 0;
+}
+
+/* The anchor the previous image passed by number: still open, still
+ * exec-inheritable, and not some other reserved descriptor of this
+ * image (the rootfs fd, the pseudo root) — unless an earlier adopted
+ * bind already shares it. 1 = adoptable, 0 = fresh (record it),
+ * -1 = open the source by path instead. */
+static int adoptable_anchor(int fd)
+{
+	if (fd < TAWCROOT_RESERVED_FD_BASE) return -1;
+	if (tawc_fcntl(fd, F_GETFD, 0) != 0) return -1;
+	if (!tawcroot_fd_is_reserved(fd)) return 0;
+	for (size_t i = 0; i < tawcroot_n_binds; ++i)
+		if (tawcroot_binds[i].inherit && tawcroot_binds[i].src_fd == fd)
+			return 1;
+	return -1;
+}
+
+long tawcroot_path_adopt_bind(const char *src_host, const char *dst_guest,
+			      int read_only, int kind, int fd)
+{
+	if (kind != 1 && kind != 2)
+		return tawcroot_path_add_bind_known(src_host, dst_guest,
+						    read_only, kind);
+	if (tawcroot_n_binds >= TAWCROOT_MAX_BINDS) return TAWC_ENOSPC;
+	struct tawcroot_bind *b = &tawcroot_binds[tawcroot_n_binds];
+	size_t sl = tawc_strlen(src_host);
+	size_t slash = sl;
+	if (kind == 2)
+		while (slash && src_host[slash - 1] != '/') --slash;
+	int state = adoptable_anchor(fd);
+	if (state < 0 || sl == 0 || sl >= sizeof b->src || src_host[0] != '/' ||
+	    (kind == 2 && (slash == 0 || slash == sl ||
+			   sl - slash >= sizeof b->leaf)))
+		return tawcroot_path_add_bind_known(src_host, dst_guest,
+						    read_only, kind);
+	long n = bind_fold_dst(b, dst_guest);
+	if (n < 0) return n;
+	if (state == 0) {
+		long rec = tawcroot_fd_record_reserved(fd);
+		if (rec < 0) return rec;
+	}
+	b->leaf[0] = 0;
+	if (kind == 2)
+		(void)tawc_str_copy(b->leaf, sizeof b->leaf, src_host + slash);
+	b->exec_src[0] = 0;
+	(void)tawc_str_copy(b->src, sizeof b->src, src_host);
+	b->src_len   = sl;
+	b->src_fd    = fd;
+	b->read_only = read_only ? 1 : 0;
+	b->pinned    = 0;
+	b->active    = 1;
+	b->inherit   = 1;
+	b->dst_len   = (size_t)n;
+	tawcroot_n_binds++;
+	return 0;
+}
+
+void tawcroot_path_retire_inactive_bind_fds(void)
+{
+	for (size_t i = 0; i < tawcroot_n_binds; ++i) {
+		struct tawcroot_bind *b = &tawcroot_binds[i];
+		if (b->active || !b->inherit) continue;
+		b->inherit = 0;
+		int shared = 0;
+		for (size_t j = 0; j < tawcroot_n_binds && !shared; ++j)
+			shared = j != i && tawcroot_binds[j].active &&
+				 tawcroot_binds[j].src_fd == b->src_fd;
+		if (!shared && b->src_fd >= 0)
+			(void)tawc_fcntl(b->src_fd, F_SETFD, FD_CLOEXEC);
+	}
 }
 
 long tawcroot_path_add_bind(const char *src_host, const char *dst_guest,
@@ -1222,6 +1294,7 @@ long tawcroot_path_add_bind(const char *src_host, const char *dst_guest,
 			b->src_fd    = (int)kr;
 			b->read_only = read_only ? 1 : 0;
 			b->active    = 1;
+			b->inherit   = 0;   /* shared kernel root, adopted apart */
 			b->dst_len   = n;
 			/* Leaf = the literal source path under the root:
 			 * "/proc/self/fd/0" becomes "proc/self/fd/0". */
@@ -1241,7 +1314,7 @@ long tawcroot_path_add_bind(const char *src_host, const char *dst_guest,
 		if (fd < 0) return fd;
 	}
 
-	long resv = tawcroot_fd_reserve((int)fd);
+	long resv = tawcroot_fd_reserve_inheritable((int)fd);
 	if (resv < 0) {
 		tawc_close((int)fd);
 		return resv;
@@ -1250,6 +1323,7 @@ long tawcroot_path_add_bind(const char *src_host, const char *dst_guest,
 	b->src_fd    = (int)resv;
 	b->read_only = read_only ? 1 : 0;
 	b->active    = 1;
+	b->inherit   = 1;
 	b->dst_len   = n;   /* b->dst already holds the folded form */
 
 	/* Keep the full canonical source for reverse translation and exec;

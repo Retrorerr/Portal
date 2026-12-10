@@ -105,7 +105,12 @@ extern "C" {
  * so the child re-adds a bind from its parent's canonical source
  * without re-reading the source's /proc link or retrying a file as a
  * directory. */
-#define TAWCROOT_EXEC_STATE_VERSION 14
+/* v15: bind_fd_plus_one[] — a bind's reserved anchor descriptor is
+ * exec-inheritable (path.c), so the child adopts it by number instead
+ * of re-opening every bind source on every guest exec (an openat, a
+ * dup into the reserved zone and a close per bind: ~150 syscalls per
+ * exec in a desktop session's ~50 binds). 0 = re-open by path. */
+#define TAWCROOT_EXEC_STATE_VERSION 15
 
 /* bind_ro[] byte layout (exec state and supervisor args). */
 #define TAWCROOT_BIND_FLAG_RO        0x1
@@ -151,6 +156,8 @@ typedef struct {
 	 * root-view RO bit (path.h tawcroot_root_ro). */
 	uint8_t  bind_ro[TAWCROOT_EXEC_STATE_MAX_BINDS];
 	uint32_t root_ro;
+	/* v15: the parent's inherited anchor fd + 1 per bind; 0 = absent. */
+	uint32_t bind_fd_plus_one[TAWCROOT_EXEC_STATE_MAX_BINDS];
 	/* /dev/shm name table. fd numbers are inherited verbatim because
 	 * the internal memfds are non-CLOEXEC and survive execveat. */
 	uint32_t n_shm;
@@ -222,6 +229,7 @@ typedef struct {
 	const char  *bind_src[TAWCROOT_EXEC_STATE_MAX_BINDS];
 	const char  *bind_dst[TAWCROOT_EXEC_STATE_MAX_BINDS];
 	unsigned char bind_ro[TAWCROOT_EXEC_STATE_MAX_BINDS];
+	uint32_t     bind_fd_plus_one[TAWCROOT_EXEC_STATE_MAX_BINDS];
 	uint32_t     root_ro;
 	uint32_t     n_shm;
 	const char  *shm_name[TAWCROOT_EXEC_STATE_MAX_SHM];
@@ -244,6 +252,7 @@ typedef struct {
 	const char *const *bind_src;        /* size n_binds */
 	const char *const *bind_dst;        /* size n_binds */
 	const unsigned char *bind_ro;       /* size n_binds; NULL = all RW */
+	const uint32_t    *bind_fd_plus_one; /* size n_binds; NULL = re-open all */
 	uint32_t           root_ro;
 	uint32_t           n_shm;
 	const char *const *shm_name;        /* size n_shm */

@@ -195,6 +195,12 @@ struct tawcroot_bind {
 	 * but retain the peer fd path across exec. Never retain /proc/self/fd:
 	 * a child may legitimately close those before its next exec. */
 	char   exec_src[64];
+	/* 1 → src_fd is this entry's own reserved, exec-inheritable
+	 * (non-CLOEXEC) anchor: --exec-child adopts it by number instead
+	 * of re-opening src (exec_state v15). 0 for the shared pseudo
+	 * root and for a bind retired before an exec (its fd is then
+	 * CLOEXEC, so it never reaches the next image). */
+	int    inherit;
 };
 
 extern struct tawcroot_bind tawcroot_binds[TAWCROOT_MAX_BINDS];
@@ -225,6 +231,16 @@ long tawcroot_path_add_bind_known(const char *src_host, const char *dst_guest,
 				  int read_only, int kind);
 long tawcroot_path_add_bind(const char *src_host, const char *dst_guest,
                             int read_only);
+/* As add_bind_known, adopting `fd` — the previous image's inherited
+ * anchor of the same canonical source — instead of opening the source.
+ * Falls back to add_bind_known when `fd` is not an open, inheritable
+ * descriptor in the reserved zone. */
+long tawcroot_path_adopt_bind(const char *src_host, const char *dst_guest,
+			      int read_only, int kind, int fd);
+/* Before an exec: retired (inactive) binds that own an inheritable
+ * anchor no active bind shares get FD_CLOEXEC, so only the binds the
+ * exec state lists cross into the new image. Once per bind. */
+void tawcroot_path_retire_inactive_bind_fds(void);
 
 /* Pseudo-object fd-bind anchor: the reserved, non-CLOEXEC O_PATH fd of
  * the KERNEL root backing /proc/self/fd/N file binds. ensure() opens

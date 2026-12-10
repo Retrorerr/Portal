@@ -127,10 +127,10 @@ long tawcroot_fd_dup_zone(int fd, int cloexec)
 			  TAWCROOT_RESERVED_FD_BASE);
 }
 
-long tawcroot_fd_reserve(int fd)
+static long fd_reserve(int fd, int cloexec)
 {
 	if (fd < 0) return TAWC_EBADF;
-	long r = tawcroot_fd_dup_zone((int)fd, 1);
+	long r = tawcroot_fd_dup_zone((int)fd, cloexec);
 	if (r < 0) return r;
 	/* Table full: an unrecorded high fd would be invisible to
 	 * tawcroot_fd_is_reserved — i.e. not actually protected from the
@@ -143,6 +143,16 @@ long tawcroot_fd_reserve(int fd)
 	}
 	tawc_close(fd);
 	return r;
+}
+
+long tawcroot_fd_reserve(int fd)
+{
+	return fd_reserve(fd, 1);
+}
+
+long tawcroot_fd_reserve_inheritable(int fd)
+{
+	return fd_reserve(fd, 0);
 }
 
 static long handle_close(const tawcroot_syscall_args *args, ucontext_t *uc)

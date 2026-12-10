@@ -169,6 +169,8 @@ long tawcroot_exec_state_write(void *buf, size_t buf_cap,
 				h->bind_dst_off[i] = emit_str(strings, &off,
 				                              ex->bind_dst[i]);
 			h->bind_ro[i] = ex->bind_ro ? ex->bind_ro[i] : 0;
+			h->bind_fd_plus_one[i] = ex->bind_fd_plus_one
+				? ex->bind_fd_plus_one[i] : 0;
 		}
 		h->root_ro = ex->root_ro ? 1 : 0;
 		h->n_shm = ex->n_shm;
@@ -230,6 +232,8 @@ long tawcroot_exec_state_read(const void *buf, size_t buf_size,
 	if (h->version != TAWCROOT_EXEC_STATE_VERSION) return TAWC_EINVAL;
 	if (h->executable_fd_plus_one > 0x80000000U) return TAWC_EINVAL;
 	if (h->kern_root_fd_plus_one > 0x80000000U) return TAWC_EINVAL;
+	for (uint32_t i = 0; i < h->n_binds && i < TAWCROOT_EXEC_STATE_MAX_BINDS; i++)
+		if (h->bind_fd_plus_one[i] > 0x80000000U) return TAWC_EINVAL;
 	if (h->argc > TAWCROOT_EXEC_STATE_MAX_ARGS) return TAWC_EINVAL;
 	if (h->envc > TAWCROOT_EXEC_STATE_MAX_ENV) return TAWC_EINVAL;
 	if (h->n_binds > TAWCROOT_EXEC_STATE_MAX_BINDS) return TAWC_EINVAL;
@@ -300,6 +304,7 @@ long tawcroot_exec_state_read(const void *buf, size_t buf_size,
 		out->bind_ro[i]  = h->bind_ro[i] &
 			(TAWCROOT_BIND_FLAG_RO | TAWCROOT_BIND_FLAG_CANON_DIR |
 			 TAWCROOT_BIND_FLAG_CANON_FILE);
+		out->bind_fd_plus_one[i] = h->bind_fd_plus_one[i];
 	}
 	out->root_ro = h->root_ro ? 1 : 0;
 	out->n_shm = h->n_shm;

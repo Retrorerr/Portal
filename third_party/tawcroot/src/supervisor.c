@@ -99,9 +99,21 @@ void tawcroot_supervisor_init(const struct tawcroot_supervisor_args *args)
 		unsigned flags = args->bind_ro ? args->bind_ro[i] : 0;
 		int kind = (flags & TAWCROOT_BIND_FLAG_CANON_DIR)  ? 1
 		         : (flags & TAWCROOT_BIND_FLAG_CANON_FILE) ? 2 : 0;
-		long br = tawcroot_path_add_bind_known(
-			args->bind_src[i], args->bind_dst[i],
-			(flags & TAWCROOT_BIND_FLAG_RO) ? 1 : 0, kind);
+		/* The parent's anchor crossed the re-exec (exec_state
+		 * v15): adopt it by number rather than re-open the source.
+		 * A desktop session carries ~50 binds; re-opening each one
+		 * (openat, dup into the reserved zone, close) on every
+		 * guest exec cost ~18% of a short program's exec. */
+		uint32_t fd1 = args->bind_fd_plus_one
+			? args->bind_fd_plus_one[i] : 0;
+		long br = fd1
+			? tawcroot_path_adopt_bind(
+				args->bind_src[i], args->bind_dst[i],
+				(flags & TAWCROOT_BIND_FLAG_RO) ? 1 : 0, kind,
+				(int)(fd1 - 1))
+			: tawcroot_path_add_bind_known(
+				args->bind_src[i], args->bind_dst[i],
+				(flags & TAWCROOT_BIND_FLAG_RO) ? 1 : 0, kind);
 		if (br < 0) {
 			tawc_io_str("tawcroot: bind add failed for ");
 			tawc_io_str(args->bind_src[i]);

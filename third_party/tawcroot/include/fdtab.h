@@ -100,6 +100,10 @@ static inline int tawcroot_fd_is_reserved(int fd)
  * registered handler); post-init callers (chroot, shm, lazy linkstore
  * fds) go through the raw stub, which the filter allowlists. */
 long tawcroot_fd_reserve(int fd);
+/* As tawcroot_fd_reserve, but the reserved dup is NOT close-on-exec:
+ * bind anchors survive the internal --exec-child re-exec (the only
+ * execve tawcroot issues) and are adopted by number on the other side. */
+long tawcroot_fd_reserve_inheritable(int fd);
 /* F_DUPFD[CLOEXEC] into the reserved zone, falling under a low soft
  * RLIMIT_NOFILE when the normal base has no slots (see syscalls_fd.c).
  * shm uses the non-CLOEXEC variant for execveat inheritability. */

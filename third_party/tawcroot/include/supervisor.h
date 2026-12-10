@@ -44,6 +44,9 @@ struct tawcroot_supervisor_args {
 	const char *const   *bind_src;
 	const char *const   *bind_dst;
 	const unsigned char *bind_ro;
+	/* Inherited anchor fd + 1 per bind (exec_state v15), or NULL /
+	 * 0 to open the source by path. */
+	const uint32_t      *bind_fd_plus_one;
 	size_t               n_binds;
 
 	/* Host path of the hardlink-emulation store (linkstore.h), or
