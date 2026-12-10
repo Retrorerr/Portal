@@ -4,7 +4,7 @@ Portal runs a Debian 13 desktop directly on a supported ARM64 Android device. It
 
 ## Before installing
 
-- Use an ARM64 Android tablet. Development and hardware validation currently focus on the OnePlus Pad 3.
+- Use an ARM64 Android tablet running Android 8 or newer. Development and hardware validation currently focus on the OnePlus Pad 3.
 - Keep several gigabytes of internal storage free for Debian, Plasma, applications, and updates.
 - A physical keyboard and pointing device are recommended. Portal can switch between tablet and desktop input behaviour as devices are attached.
 - Treat builds from `main` as development software. Back up anything important inside the Linux guest.
@@ -22,7 +22,7 @@ When setup completes, Portal starts KDE Plasma 6 on its native Wayland composito
 Portal's return screen, and the veil you can recall over the running desktop, show what is waiting:
 
 - **Updates** covers Portal itself, its graphics driver layer, ChatGPT and the workspace's Debian or Arch packages. Tap the capsule to see the list, then **Update**. The first time Portal updates itself, Android asks you to let Portal install apps; after that, Android asks to install the new version and closes Portal to finish. Nothing appears when everything is current.
-- **Apps** lists the optional apps from setup, such as Steam. Add or remove any of them at any time; installs carry on beside the running desktop.
+- The round gear button next to **Workspaces** opens **Workspace settings** for the open workspace. **Apps** there lists the optional apps from setup, such as Steam. Add or remove any of them at any time; installs carry on beside the running desktop. **General** renames the Linux user (see [Diagnostics and recovery](#diagnostics-and-recovery)) and, on Arch, sets up the AUR. On Arch, **Shell** switches the desktop shell.
 
 Portal 2.4.x predates the updater, so install the current version once by hand from the [latest release](https://github.com/Retrorerr/Portal/releases/latest). Later versions arrive in the app.
 
@@ -36,7 +36,7 @@ A workspace is a separate Debian install with its own home folder, apps and desk
 - Tap a workspace's name to rename it.
 - To delete a workspace, touch and hold it, then tap **Delete** in the strip under the workspaces. Its apps, files and settings are removed for good. Any workspace can be deleted, Main included; Portal's own settings stay. Deleting the one that is open closes it and switches to the workspace you used most recently. Deleting your only workspace starts setup from the beginning.
 - **When Portal starts** chooses whether Portal opens the last workspace used or always the same one.
-- A new workspace can run **Arch Linux** instead of Debian (experimental): choose it on the setup screen's Apps step. Arch needs a Snapdragon (Adreno) GPU, because its KWin draws only with the GPU. Arch starts minimal, with Konsole, Dolphin, Ark, Kate, Spectacle and Firefox. Tick **Set up AUR automatically** to have `base-devel`, `git` and `yay` installed too. See [Arch Linux workspaces](#arch-linux-workspaces).
+- A new workspace can run **Arch Linux** instead of Debian (experimental): choose it on the setup screen's Apps step. Arch needs a Snapdragon (Adreno) GPU, because its KWin draws only with the GPU. Arch starts minimal, with Konsole, Dolphin, Ark, Kate, Spectacle and Firefox. Under **Desktop shell**, pick KDE Plasma 6 or another shell (see [Arch Linux workspaces](#arch-linux-workspaces)). Tick **Set up AUR automatically** to have `base-devel`, `git` and `yay` installed too. See [Arch Linux workspaces](#arch-linux-workspaces).
 
 ## Transferring files
 
@@ -229,6 +229,7 @@ sudo pacman -Syu htop
 yay -S cbonsai
 ```
 
+- **Desktop shells.** Besides KDE Plasma 6, Arch can run Caelestia, Noctalia or NextKde. Choose one during setup, or later in **Workspace settings → Shell** (the gear button on the veil), which shows a short preview of each. Portal installs the shell if needed and restarts the desktop with it. NextKde is built from source the first time, which takes about 3 minutes, and then keeps itself up to date with its own updater.
 - **Updates.** Portal checks for Arch updates in the background and lists them under **Updates**. **Update** closes Plasma, runs one full `pacman -Syu` and opens Plasma again. `sudo pacman -Syu` in Konsole works just as well. Avoid `pacman -Sy` on its own: refreshing the package lists without upgrading leaves a partial upgrade that can break the next install.
 - **The AUR.** Use `yay -S <package>`, or `git clone https://aur.archlinux.org/<package>.git`, then `makepkg -si` in that folder for a PKGBUILD that lists a dependency yay cannot find. Only `aarch64` and `any` packages run. An AUR package that ships x86_64 programs builds but fails with "Exec format error".
 - **Portal's packages.** KWin, Mesa and Xwayland come from Portal's own `[portal]` repository, which `/etc/pacman.conf` lists first so that Arch's builds never replace them. Keep it first. Portal's KWin is built for one exact Qt version. When Arch Linux ARM moves to a new Qt, pacman refuses the upgrade with a message like `breaks dependency 'qt6-base=6.12.1' required by kwin` until Portal publishes a KWin for the new Qt. Nothing is broken meanwhile: Portal holds the update back and offers it once it can install. Don't force it with `--overwrite`, and don't remove `kwin`.
@@ -325,7 +326,7 @@ Plasma's battery indicator shows the Android battery's charge and whether it is 
 
 ## Diagnostics and recovery
 
-Portal signs in to Linux as the user `desktop`, so renaming that user in System Settings → Users has no effect: the next time Portal starts, it renames the user back to `desktop`, keeping the home folder and every file. Changing only the full name there is fine.
+Portal signs in to Linux as the user `desktop` unless you rename it. To rename it, open **Workspace settings → General → Linux user** (the gear button on the veil). Portal renames the login, its group, the display name and the home folder, then restarts the desktop; your files move with it. Renaming the user in System Settings → Users instead has no effect: the next time Portal starts, it puts back the name it signs in with, keeping the home folder and every file. Changing only the full name there is fine.
 
 Use Portal's diagnostics export before reinstalling, through **Save logs** in **Report** or **Export diagnostics** on the recovery screen. The zip is saved to `Download/Portal` and holds the device details, Portal's host logs, setup state and guest state directory. Unrelated personal files are not included, and binary files are left out.
 
