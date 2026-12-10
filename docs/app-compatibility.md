@@ -34,7 +34,10 @@ uses its native scale selection and inherits an explicit
 KWallet's first-login setup uses the base image's D-Bus client. It no longer
 waits for Python's `gi` binding, which older runtime images install in the
 background for IBus. Existing wallets and chosen passwords retain their
-normal behavior.
+normal behavior. On Arch, KWallet 6.32 keeps wallets in `ksecretd`, which
+accepts the login key only at its own start, so Portal starts it with
+`--pam-login` the way kwallet-pam does. Without this, Chromium browsers
+(Chrome, Brave) stopped loading pages while they waited on a locked wallet.
 
 The animation preload intercepts only explicitly versioned Qt 5/6 entry
 points. Unversioned legacy and bundled builds use their native event loops.
