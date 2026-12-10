@@ -1118,19 +1118,15 @@ long tawcroot_path_add_bind_known(const char *src_host, const char *dst_guest,
 }
 
 /* The anchor the previous image passed by number: still open, still
- * exec-inheritable, and not some other reserved descriptor of this
- * image (the rootfs fd, the pseudo root) — unless an earlier adopted
- * bind already shares it. 1 = adoptable, 0 = fresh (record it),
- * -1 = open the source by path instead. */
+ * exec-inheritable, and not already reserved by this image. A reserved
+ * number means it was closed across the exec and reused (the rootfs
+ * fd, or an earlier bind's re-open); adopting it would route this bind
+ * to another source. 0 = adoptable, -1 = open the source by path. */
 static int adoptable_anchor(int fd)
 {
 	if (fd < TAWCROOT_RESERVED_FD_BASE) return -1;
 	if (tawc_fcntl(fd, F_GETFD, 0) != 0) return -1;
-	if (!tawcroot_fd_is_reserved(fd)) return 0;
-	for (size_t i = 0; i < tawcroot_n_binds; ++i)
-		if (tawcroot_binds[i].inherit && tawcroot_binds[i].src_fd == fd)
-			return 1;
-	return -1;
+	return tawcroot_fd_is_reserved(fd) ? -1 : 0;
 }
 
 long tawcroot_path_adopt_bind(const char *src_host, const char *dst_guest,
@@ -1145,18 +1141,18 @@ long tawcroot_path_adopt_bind(const char *src_host, const char *dst_guest,
 	size_t slash = sl;
 	if (kind == 2)
 		while (slash && src_host[slash - 1] != '/') --slash;
-	int state = adoptable_anchor(fd);
-	if (state < 0 || sl == 0 || sl >= sizeof b->src || src_host[0] != '/' ||
+	int ok = adoptable_anchor(fd) == 0;
+	if (!ok || sl == 0 || sl >= sizeof b->src || src_host[0] != '/' ||
 	    (kind == 2 && (slash == 0 || slash == sl ||
-			   sl - slash >= sizeof b->leaf)))
+			   sl - slash >= sizeof b->leaf))) {
+		if (ok) tawc_close(fd);   /* never leave it unreserved */
 		return tawcroot_path_add_bind_known(src_host, dst_guest,
 						    read_only, kind);
+	}
 	long n = bind_fold_dst(b, dst_guest);
 	if (n < 0) return n;
-	if (state == 0) {
-		long rec = tawcroot_fd_record_reserved(fd);
-		if (rec < 0) return rec;
-	}
+	long rec = tawcroot_fd_record_reserved(fd);
+	if (rec < 0) return rec;
 	b->leaf[0] = 0;
 	if (kind == 2)
 		(void)tawc_str_copy(b->leaf, sizeof b->leaf, src_host + slash);

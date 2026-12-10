@@ -288,11 +288,21 @@ static long prepare(const char *path, int argc,
 						  : TAWCROOT_BIND_FLAG_CANON_DIR;
 			bind_ro_arr[nb]  = fl;
 			/* The inheritable anchor of a canonical source goes
-			 * by number; the child adopts it (exec_state v15). */
-			bind_fd_arr[nb] = bb->inherit && bb->src_fd >= 0 &&
-				(fl & (TAWCROOT_BIND_FLAG_CANON_FILE |
-				       TAWCROOT_BIND_FLAG_CANON_DIR))
-				? (uint32_t)bb->src_fd + 1 : 0;
+			 * by number; the child adopts it (exec_state v15).
+			 * Any other (a borrowed /proc/<pid>/fd source) is
+			 * re-opened by the child, so its anchor must not
+			 * cross the exec: close-on-exec, once. */
+			bind_fd_arr[nb] = 0;
+			if (bb->inherit && bb->src_fd >= 0 &&
+			    (fl & (TAWCROOT_BIND_FLAG_CANON_FILE |
+				   TAWCROOT_BIND_FLAG_CANON_DIR)))
+				bind_fd_arr[nb] = (uint32_t)bb->src_fd + 1;
+			else if (bb->inherit) {
+				tawcroot_binds[i].inherit = 0;
+				if (bb->src_fd >= 0)
+					(void)tawc_fcntl(bb->src_fd, F_SETFD,
+							 FD_CLOEXEC);
+			}
 			nb++;
 		}
 		extras.n_binds  = nb;
