@@ -26,6 +26,8 @@
   <img src="docs/screenshots/arch-rice.webp" width="860" alt="Arch Linux ARM on a OnePlus Pad 3: fastfetch with the Arch logo, cava, VSCodium and btop tiled on the Plasma desktop" />
 </p>
 
+<p align="center"><sub>Arch Linux ARM on a OnePlus Pad 3, at 144 Hz on the Adreno 830</sub></p>
+
 Portal is one app. Install it, tap through a short setup, and a few minutes later you're on a full KDE Plasma desktop. You don't need Termux, root, a PC or an unlocked bootloader. Nothing is streamed from somewhere else: Linux and its apps run on the phone itself, drawn by its GPU, with sound, keyboard, mouse, camera and clipboard all connected to Android.
 
 Plug the phone into a monitor and it's a desktop computer, with the phone in your hand as the touchpad.
@@ -71,12 +73,6 @@ Keep several separate Linux setups on one device, each with its own apps, files 
 ### Arch Linux (experimental)
 
 When you create a workspace, you can pick Arch Linux ARM instead of Debian. It comes with Plasma 6.8 and installs apps with `pacman`, and it can set up `yay` for the AUR. KWin, Mesa and Xwayland come from Portal's own pacman repository, so the desktop and your apps still get the GPU. `sudo pacman -Syu` upgrades everything while the desktop keeps running. Arch needs a Snapdragon GPU.
-
-<p align="center">
-  <img src="docs/screenshots/arch-rice.webp" width="860" alt="Arch Linux ARM on a OnePlus Pad 3: fastfetch with the Arch logo, cava, VSCodium and btop tiled on the Plasma desktop" />
-</p>
-
-<p align="center"><sub>Arch Linux ARM on a OnePlus Pad 3, at 144 Hz on the Adreno 830</sub></p>
 
 ### GPU acceleration
 
