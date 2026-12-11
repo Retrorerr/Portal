@@ -6,13 +6,14 @@
  * write lease on its backing file is refused while any other open file
  * description, which every mapping holds, exists in any process. So a
  * removed segment is destroyed at its last detach, exit or exec, as on
- * Linux. shm_nattch is a counter of shmat minus shmdt that IPC_STAT reads
- * as exactly 0 when the lease says nobody maps the segment and as at
- * least 1 otherwise. Above 0 it is approximate (a forked child's inherited
- * attachment is not counted; an attacher that died without detaching stays
- * counted until nobody maps the segment), which no zero/non-zero decision
- * sees: Qt removes a segment when it reads 0, and Xwayland stats every
- * MIT-SHM segment right after attaching it.
+ * Linux. shm_nattch is a counter of shmat minus shmdt, reset whenever a
+ * probe finds nobody maps the segment (each shmat, shmdt and IPC_STAT
+ * probes), so IPC_STAT reads exactly 0 when nobody does and at least 1
+ * otherwise. Above 0 it is approximate: a forked child's inherited
+ * attachment is not counted, and an attacher that died without detaching
+ * stays counted while others still map the segment. That costs no full
+ * pass, which Xwayland would pay on every MIT-SHM attach (it stats each
+ * segment right after attaching it).
  *
  * Only when the kernel cannot answer (leases disabled or refused) does a
  * pass over /proc/<pid>/maps of every process count attachments. That
@@ -359,7 +360,7 @@ static long shmat_handler(const tawcroot_syscall_args *a,ucontext_t *uc) {
     if (s->ds.shm_perm.mode&SHM_DEST) {
         r=settle(m.table,s); if (r<0) goto done;
         if (!r) { r=-22; goto done; }
-    }
+    } else if (!attached(s)) s->ds.shm_nattch=0;
     r=access_segment(s,0);
     if (!r && !(a->c&SHM_RDONLY)) r=access_segment(s,1);
     if (r<0) goto done;
@@ -391,10 +392,11 @@ static long shmdt_handler(const tawcroot_syscall_args *a,ucontext_t *uc) {
     /* A removed segment is destroyed at its last detach. If the kernel
      * cannot say whether this was it, leave it to held() or the next
      * reclaim pass. */
+    long left=attached(s);
+    if (!left) s->ds.shm_nattch=0;
     if (s->ds.shm_perm.mode&SHM_DEST) {
-        long a=attached(s);
-        if (a==0) (void)destroy(s);
-        else if (a==UNKNOWN && counts[at]<2) s->used=USED;
+        if (!left) (void)destroy(s);
+        else if (left==UNKNOWN && counts[at]<2) s->used=USED;
     }
 done: close_table(&m); return r;
 }
