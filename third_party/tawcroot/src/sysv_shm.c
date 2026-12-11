@@ -1,6 +1,14 @@
 /* System V shared mappings in the app-private rootfs. Kernel VMAs, rather
  * than process-local counters, determine attachment lifetime across fork,
- * exec and abnormal exit. No guest library or application interposition. */
+ * exec and abnormal exit. No guest library or application interposition.
+ *
+ * Counting attachments means reading /proc/<pid>/maps of every process,
+ * which costs ~100 ms with a desktop session running, so a full pass runs
+ * only when an answer needs it: IPC_STAT, a removed segment whose
+ * attachments are unknown, or batched reclaim in shmget. One pass counts
+ * every segment at once. Live segments that were never removed are never
+ * scanned (shmat/shmdt of them used to cost two passes each, and KIO
+ * attaches one per thumbnail worker from the GUI thread). */
 #include <asm/unistd.h>
 #include <linux/ipc.h>
 #include <asm/shmbuf.h>
@@ -19,12 +27,24 @@
 #define SHM_DEST 01000
 #define SHM_HUGETLB 04000
 #define SHM_RDONLY 010000
+/* `used`: 0 free, USED live (for a removed segment: attachments unknown,
+ * possibly none), HELD removed and seen attached by the caller or by the
+ * last pass. Older builds test `used` only for non-zero, so the on-disk
+ * table stays compatible both ways. */
+#define USED 1
+#define HELD 2
+/* Removed segments whose attachments are unknown keep their backing file
+ * until a reclaim pass; shmget runs one once this many accumulate. */
+#define PENDING_MAX 4
+#define PENDING_BYTES (32ul<<20)
 struct segment { int used, id; unsigned long inode; struct shmid64_ds ds; };
 struct table { unsigned magic, next; struct segment segments[SETS]; };
 struct mapping { int fd; struct table *table; };
 struct dent { unsigned long ino; long off; unsigned short size; unsigned char type; char name[]; };
 /* Access is serialized by the table's per-open-description flock. */
 static char entries[4096], maps[4096], line[2048];
+static long counts[SETS];
+static const char data_name[]="/.tawcroot-shm-data-";
 static unsigned long number(char **text, int radix) {
     unsigned long result = 0;
     for (;;) {
@@ -68,49 +88,61 @@ static struct segment *lookup(struct mapping *m,int id) {
     struct segment *s=&m->table->segments[id%SETS];
     return s->used && s->id==id ? s : 0;
 }
-/* Only mappings of our unique backing inode qualify. Paths are checked too
- * to avoid collisions with unrelated files on other filesystems. */
-static int map_line(unsigned long inode, const char *suffix, unsigned long address,
-                    unsigned long *length) {
+/* The slot of the live segment the maps line in `line` maps, or -1. Only
+ * mappings of the segment's unique backing inode qualify; the file name is
+ * checked too to avoid collisions with files on other filesystems. */
+static int map_segment(struct table *t, unsigned long *start) {
     char *p=line;
-    unsigned long start=number(&p,16);
-    if (*p++!='-') return 0;
-    unsigned long end=number(&p,16);
+    *start=number(&p,16);
+    if (*p++!='-') return -1;
+    (void)number(&p,16);
     for (int field=0; field<3; ++field) {
         while (*p==' ') ++p;
         while (*p && *p!=' ') ++p;
     }
     while (*p==' ') ++p;
-    if (number(&p,10)!=inode) return 0;
+    unsigned long inode=number(&p,10);
     while (*p==' ') ++p;
-    unsigned len=strlen(p), tail=strlen(suffix);
-    if (len<tail || memcmp(p+len-tail,suffix,tail)) return 0;
-    if (address && address!=start) return 0;
-    *length=end-start; return 1;
+    unsigned len=strlen(p), end=len, name=sizeof data_name-1;
+    while (end && p[end-1]>='0' && p[end-1]<='9') --end;
+    if (end==len || len-end>10 || end<name || memcmp(p+end-name,data_name,name)) return -1;
+    char *digits=p+end; unsigned long id=number(&digits,10);
+    struct segment *s=&t->segments[id%SETS];
+    if (!s->used || (unsigned long)(unsigned)s->id!=id || s->inode!=inode) return -1;
+    return (int)(id%SETS);
 }
-static long scan_maps(long pid,struct segment *s,unsigned long address,unsigned long *length) {
-    char path[64],suffix[64];
+/* Add one process's mappings of every live segment to counts[]; *at gets
+ * the slot mapped at `address`, if any. */
+static long scan_pid(long pid,struct table *t,unsigned long address,int *at) {
+    char path[64];
     path_id(path,"/proc/",pid,"/maps");
-    path_id(suffix,"/.tawcroot-shm-data-",s->id,"");
     long fd=tawc_openat(AT_FDCWD,path,O_RDONLY|O_CLOEXEC,0);
     if (fd<0) return fd;
-    long count=0,n; unsigned pos=0; int overflow=0;
+    long n; unsigned pos=0; int overflow=0;
     while ((n=tawc_read(fd,maps,sizeof maps))>0) {
         for (long i=0;i<n;++i) {
             if (maps[i]=='\n') {
                 line[pos]=0;
-                if (!overflow) count+=map_line(s->inode,suffix,address,length);
+                if (!overflow) {
+                    unsigned long start; int slot=map_segment(t,&start);
+                    if (slot>=0) {
+                        ++counts[slot];
+                        if (at && address && start==address) *at=slot;
+                    }
+                }
                 pos=0; overflow=0;
             } else if (pos+1<sizeof line) line[pos++]=maps[i];
             else overflow=1;
         }
     }
-    tawc_close(fd); return n<0 ? n : count;
+    tawc_close(fd); return n<0 ? n : 0;
 }
-static long attachments(struct segment *s) {
+/* counts[] = attachments of every live segment, from one pass over /proc. */
+static long scan_all(struct table *t) {
+    memset(counts,0,sizeof counts);
     long dir=tawc_openat(AT_FDCWD,"/proc",O_RDONLY|O_DIRECTORY|O_CLOEXEC,0);
     if (dir<0) return dir;
-    long total=0,n; unsigned long length=0;
+    long total=0,n;
     while ((n=TAWC_RAW(__NR_getdents64,dir,(long)entries,sizeof entries,0,0,0))>0) {
         for (long off=0;off<n;) {
             struct dent *d=(void *)(entries+off);
@@ -118,7 +150,7 @@ static long attachments(struct segment *s) {
             off+=d->size;
             char *p=d->name; unsigned long pid=number(&p,10);
             if (!pid || *p) continue;
-            long count=scan_maps(pid,s,0,&length);
+            long count=scan_pid(pid,t,0,0);
             /* Never mistake an unreadable same-UID process for zero
              * attachments (e.g. a guest that disabled dumpability). */
             if (count==-13 || count==-1) {
@@ -145,25 +177,49 @@ static long attachments(struct segment *s) {
                 }
             }
             /* Unrelated Android UIDs cannot map these 0600 files. */
-            if (count>=0) total+=count;
-            else if (count!=-2 && count!=-3 && count!=-13 && count!=-1) { total=count; goto done; }
+            if (count<0 && count!=-2 && count!=-3 && count!=-13 && count!=-1) { total=count; goto done; }
         }
     }
     if (n<0) total=n;
 done:
     tawc_close(dir); return total;
 }
-static long refresh(struct segment *s) {
-    long count=attachments(s);
-    if (count<0) return count;
-    s->ds.shm_nattch=count;
-    if (!count && (s->ds.shm_perm.mode&SHM_DEST)) {
+/* One full pass: exact shm_nattch for every live segment; removed segments
+ * nobody maps are destroyed, the others marked HELD. */
+static long sweep(struct table *t) {
+    long r=scan_all(t);
+    if (r<0) return r;
+    for (int i=0;i<SETS;++i) {
+        struct segment *s=&t->segments[i];
+        if (!s->used) continue;
+        s->ds.shm_nattch=counts[i];
+        if (!(s->ds.shm_perm.mode&SHM_DEST)) continue;
+        if (counts[i]) { s->used=HELD; continue; }
         char path[64]; path_id(path,".tawcroot-shm-data-",s->id,"");
-        long r=TAWC_RAW(__NR_unlinkat,tawcroot_rootfs_fd,(long)path,0,0,0,0);
+        r=TAWC_RAW(__NR_unlinkat,tawcroot_rootfs_fd,(long)path,0,0,0,0);
         if (r<0 && r!=-2) return r;
         s->used=0;
     }
     return 0;
+}
+/* How many mappings of segment `slot` process `pid` has (0 if unreadable). */
+static long mapped_by(long pid,struct table *t,int slot) {
+    if (pid<=0) return 0;
+    memset(counts,0,sizeof counts);
+    return scan_pid(pid,t,0,0)<0 ? 0 : counts[slot];
+}
+/* Whether a removed segment with unknown attachments still exists. The
+ * caller, creator and last attacher answer cheaply when one of them maps it;
+ * proving that nobody does takes a full pass, which destroys it. */
+static long held(struct table *t,struct segment *s) {
+    int slot=(int)(s-t->segments);
+    long self=tawc_getpid(), last=s->ds.shm_lpid, creator=s->ds.shm_cpid;
+    if (mapped_by(self,t,slot) || (last!=self && mapped_by(last,t,slot)) ||
+        (creator!=self && creator!=last && mapped_by(creator,t,slot))) {
+        s->used=HELD; return 1;
+    }
+    long r=sweep(t);
+    return r<0 ? r : s->used!=0;
 }
 static long access_segment(struct segment *s,int write) {
     tawc_identity id; tawcroot_identity_get(&id);
@@ -179,7 +235,6 @@ static long shmget_handler(const tawcroot_syscall_args *a,ucontext_t *uc) {
     struct mapping m; long r=open_table(&m); if (r<0) return r;
     for (int i=0;i<SETS;++i) {
         struct segment *s=&m.table->segments[i];
-        if (s->used && (s->ds.shm_perm.mode&SHM_DEST)) { r=refresh(s); if (r<0) goto done; }
         if (!s->used || !a->a || (s->ds.shm_perm.mode&SHM_DEST) || s->ds.shm_perm.key!=a->a) continue;
         r=(a->c&IPC_CREAT) && (a->c&IPC_EXCL) ? -17 : (unsigned long)a->b>s->ds.shm_segsz ? -22 : 0;
         if (!r && (a->c&0444)) r=access_segment(s,0);
@@ -189,6 +244,20 @@ static long shmget_handler(const tawcroot_syscall_args *a,ucontext_t *uc) {
     }
     if (a->a && !(a->c&IPC_CREAT)) { r=-2; goto done; }
     if (!a->b) { r=-22; goto done; }
+    /* Reclaim removed segments in batches, or when slots run out. Best
+     * effort: a failed pass only leaves their files for the next one. */
+    {
+        unsigned pending=0, vacant=0, removed=0; unsigned long bytes=0;
+        for (int i=0;i<SETS;++i) {
+            struct segment *s=&m.table->segments[i];
+            if (!s->used) { ++vacant; continue; }
+            if (!(s->ds.shm_perm.mode&SHM_DEST)) continue;
+            ++removed;
+            if (s->used==USED) { ++pending; bytes+=s->ds.shm_segsz; }
+        }
+        if ((pending && (pending>=PENDING_MAX || bytes>=PENDING_BYTES)) || (!vacant && removed))
+            (void)sweep(m.table);
+    }
     r=-28;
     for (int i=0;i<SETS;++i) {
         struct segment *s=&m.table->segments[i]; if (s->used) continue;
@@ -202,7 +271,7 @@ static long shmget_handler(const tawcroot_syscall_args *a,ucontext_t *uc) {
         if (!r) r=TAWC_RAW(__NR_fstat,fd,(long)&st,0,0,0,0);
         tawc_close(fd);
         if (r<0) { TAWC_RAW(__NR_unlinkat,tawcroot_rootfs_fd,(long)path,0,0,0,0); break; }
-        memset(s,0,sizeof(*s)); s->used=1; s->id=id; s->inode=st.st_ino;
+        memset(s,0,sizeof(*s)); s->used=USED; s->id=id; s->inode=st.st_ino;
         tawc_identity identity; tawcroot_identity_get(&identity);
         s->ds.shm_perm.uid=s->ds.shm_perm.cuid=identity.euid;
         s->ds.shm_perm.gid=s->ds.shm_perm.cgid=identity.egid;
@@ -219,8 +288,10 @@ static long shmat_handler(const tawcroot_syscall_args *a,ucontext_t *uc) {
     struct mapping m; long r=open_table(&m); if (r<0) return r;
     struct segment *s=lookup(&m,a->a);
     if (!s) { r=-22; goto done; }
-    r=refresh(s); if (r<0) goto done;
-    if (!s->used) { r=-22; goto done; }
+    if ((s->ds.shm_perm.mode&SHM_DEST) && s->used==USED) {
+        r=held(m.table,s); if (r<0) goto done;
+        if (!r) { r=-22; goto done; }
+    }
     r=access_segment(s,0);
     if (!r && !(a->c&SHM_RDONLY)) r=access_segment(s,1);
     if (r<0) goto done;
@@ -237,14 +308,20 @@ static long shmdt_handler(const tawcroot_syscall_args *a,ucontext_t *uc) {
     struct mapping m; long r=open_table(&m); if (r<0) return r;
     r=-22;
     if (!a->a) goto done;
-    for (int i=0;i<SETS;++i) {
-        struct segment *s=&m.table->segments[i]; if (!s->used) continue;
-        unsigned long length=0;
-        if (scan_maps(tawc_getpid(),s,a->a,&length)!=1) continue;
-        r=tawc_munmap((void *)a->a,s->ds.shm_segsz);
-        if (!r) { s->ds.shm_dtime=now(); s->ds.shm_lpid=tawc_getpid(); r=refresh(s); }
-        break;
-    }
+    /* One read of our own maps finds the segment at the address and our
+     * other attachments of it. */
+    int at=-1;
+    memset(counts,0,sizeof counts);
+    long e=scan_pid(tawc_getpid(),m.table,a->a,&at);
+    if (e<0) { r=e; goto done; }
+    if (at<0) goto done;
+    struct segment *s=&m.table->segments[at];
+    r=tawc_munmap((void *)a->a,s->ds.shm_segsz);
+    if (r) goto done;
+    s->ds.shm_dtime=now(); s->ds.shm_lpid=tawc_getpid();
+    /* A removed segment we no longer map may have lost its last
+     * attachment: leave it to held() or the next reclaim pass. */
+    if ((s->ds.shm_perm.mode&SHM_DEST) && counts[at]<2) s->used=USED;
 done: close_table(&m); return r;
 }
 static long shmctl_handler(const tawcroot_syscall_args *a,ucontext_t *uc) {
@@ -252,16 +329,26 @@ static long shmctl_handler(const tawcroot_syscall_args *a,ucontext_t *uc) {
     struct mapping m; long r=open_table(&m); if (r<0) return r;
     struct segment *s=lookup(&m,a->a); int command=a->b&~0x100;
     if (!s) { r=-22; goto done; }
-    r=refresh(s); if (r<0) goto done;
-    if (!s->used) { r=-22; goto done; }
     if (command==IPC_STAT) {
+        /* The only caller that needs exact counts. */
+        r=sweep(m.table); if (r<0) goto done;
+        if (!s->used) { r=-22; goto done; }
         r=access_segment(s,0);
         if (!r) r=tawc_copy_to_guest((void *)a->c,&s->ds,sizeof(s->ds));
     } else if (command==IPC_RMID || command==IPC_SET) {
+        if ((s->ds.shm_perm.mode&SHM_DEST) && s->used==USED) {
+            r=held(m.table,s); if (r<0) goto done;
+            if (!r) { r=-22; goto done; }
+        }
         unsigned uid=tawcroot_identity_euid();
         if (uid && uid!=s->ds.shm_perm.uid && uid!=s->ds.shm_perm.cuid) { r=-1; goto done; }
-        if (command==IPC_RMID) { s->ds.shm_perm.mode|=SHM_DEST; r=refresh(s); }
-        else {
+        if (command==IPC_RMID) {
+            /* Destroyed once nobody maps it: by held() or a reclaim pass,
+             * unless we still map it ourselves. */
+            s->ds.shm_perm.mode|=SHM_DEST;
+            s->used=mapped_by(tawc_getpid(),m.table,(int)(s-m.table->segments)) ? HELD : USED;
+            r=0;
+        } else {
             struct shmid64_ds ds;
             r=tawc_copy_from_guest(&ds,sizeof(ds),(void *)a->c);
             if (!r) {
