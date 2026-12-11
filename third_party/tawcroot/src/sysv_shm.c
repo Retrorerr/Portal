@@ -2,13 +2,23 @@
  * than process-local counters, determine attachment lifetime across fork,
  * exec and abnormal exit. No guest library or application interposition.
  *
- * Counting attachments means reading /proc/<pid>/maps of every process,
- * which costs ~100 ms with a desktop session running, so a full pass runs
- * only when an answer needs it: IPC_STAT, a removed segment whose
- * attachments are unknown, or batched reclaim in shmget. One pass counts
- * every segment at once. Live segments that were never removed are never
- * scanned (shmat/shmdt of them used to cost two passes each, and KIO
- * attaches one per thumbnail worker from the GUI thread). */
+ * Whether anything still maps a segment is asked of the kernel in O(1): a
+ * write lease on its backing file is refused while any other open file
+ * description, which every mapping holds, exists in any process. So a
+ * removed segment is destroyed at its last detach, exit or exec, as on
+ * Linux. shm_nattch is a counter of shmat minus shmdt that IPC_STAT reads
+ * as exactly 0 when the lease says nobody maps the segment and as at
+ * least 1 otherwise. Above 0 it is approximate (a forked child's inherited
+ * attachment is not counted; an attacher that died without detaching stays
+ * counted until nobody maps the segment), which no zero/non-zero decision
+ * sees: Qt removes a segment when it reads 0, and Xwayland stats every
+ * MIT-SHM segment right after attaching it.
+ *
+ * Only when the kernel cannot answer (leases disabled or refused) does a
+ * pass over /proc/<pid>/maps of every process count attachments. That
+ * costs ~25 ms with a desktop session running, and used to run on every
+ * call: KIO's thumbnail transfer and Xwayland's MIT-SHM attach made file
+ * dialogs and X11 windows stall. */
 #include <asm/unistd.h>
 #include <linux/ipc.h>
 #include <asm/shmbuf.h>
@@ -27,16 +37,33 @@
 #define SHM_DEST 01000
 #define SHM_HUGETLB 04000
 #define SHM_RDONLY 010000
-/* `used`: 0 free, USED live (for a removed segment: attachments unknown,
- * possibly none), HELD removed and seen attached by the caller or by the
- * last pass. Older builds test `used` only for non-zero, so the on-disk
- * table stays compatible both ways. */
+/* `used`: 0 free, non-zero live. When the lease probe cannot answer, a
+ * removed segment is USED while its attachments are unknown and HELD once
+ * the caller or the last pass saw it attached. Older builds test `used`
+ * only for non-zero, so the on-disk table stays compatible both ways. */
 #define USED 1
 #define HELD 2
-/* Removed segments whose attachments are unknown keep their backing file
- * until a reclaim pass; shmget runs one once this many accumulate. */
+/* Without the lease probe, removed segments whose attachments are unknown
+ * keep their backing file until a reclaim pass; shmget runs one once this
+ * many accumulate. */
 #define PENDING_MAX 4
 #define PENDING_BYTES (32ul<<20)
+#ifndef F_SETSIG
+#define F_SETSIG 10
+#endif
+#ifndef F_SETLEASE
+#define F_SETLEASE 1024
+#endif
+#ifndef F_WRLCK
+#define F_WRLCK 1
+#endif
+#ifndef F_UNLCK
+#define F_UNLCK 2
+#endif
+#ifndef SIGURG
+#define SIGURG 23
+#endif
+#define UNKNOWN 2
 struct segment { int used, id; unsigned long inode; struct shmid64_ds ds; };
 struct table { unsigned magic, next; struct segment segments[SETS]; };
 struct mapping { int fd; struct table *table; };
@@ -221,6 +248,41 @@ static long held(struct table *t,struct segment *s) {
     long r=sweep(t);
     return r<0 ? r : s->used!=0;
 }
+/* 1 if a mapping or open file in any process holds segment `s`, 0 if none
+ * does (or its file is gone), UNKNOWN if the kernel would not say. The
+ * lease is held for two syscalls under the table lock, which every shmat
+ * and shmget open of these files takes. A guest that opens one by name in
+ * that window breaks the lease: SIGURG, ignored by default, rather than
+ * SIGIO, which would kill the prober. */
+static long attached(struct segment *s) {
+#ifdef TAWCROOT_SHM_NO_LEASE
+    (void)s; return UNKNOWN;
+#endif
+    char path[64]; path_id(path,".tawcroot-shm-data-",s->id,"");
+    long fd=tawc_openat(tawcroot_rootfs_fd,path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW,0);
+    if (fd==-2) return 0;
+    if (fd<0) return UNKNOWN;
+    long r=tawc_fcntl((int)fd,F_SETSIG,SIGURG);
+    if (!r) r=tawc_fcntl((int)fd,F_SETLEASE,F_WRLCK);
+    if (!r) (void)tawc_fcntl((int)fd,F_SETLEASE,F_UNLCK);
+    tawc_close(fd);
+    return !r ? 0 : r==-11 ? 1 : UNKNOWN;
+}
+static long destroy(struct segment *s) {
+    char path[64]; path_id(path,".tawcroot-shm-data-",s->id,"");
+    long r=TAWC_RAW(__NR_unlinkat,tawcroot_rootfs_fd,(long)path,0,0,0,0);
+    if (r<0 && r!=-2) return r;
+    s->used=0; return 0;
+}
+/* Whether removed segment `s` still exists, destroying it if nobody maps
+ * it. 1 exists, 0 destroyed, <0 error. */
+static long settle(struct table *t,struct segment *s) {
+    long a=attached(s);
+    if (a==1) { s->used=HELD; return 1; }
+    if (a==0) { long r=destroy(s); return r<0 ? r : 0; }
+    if (s->used==HELD) return 1;
+    return held(t,s);
+}
 static long access_segment(struct segment *s,int write) {
     tawc_identity id; tawcroot_identity_get(&id);
     if (!id.euid) return 0;
@@ -244,12 +306,18 @@ static long shmget_handler(const tawcroot_syscall_args *a,ucontext_t *uc) {
     }
     if (a->a && !(a->c&IPC_CREAT)) { r=-2; goto done; }
     if (!a->b) { r=-22; goto done; }
-    /* Reclaim removed segments in batches, or when slots run out. Best
-     * effort: a failed pass only leaves their files for the next one. */
+    /* Reclaim removed segments whose holders exited or exec'd without
+     * detaching. Without the lease probe, reclaim in batches, or when
+     * slots run out. Best effort: a failure leaves their files for later. */
     {
         unsigned pending=0, vacant=0, removed=0; unsigned long bytes=0;
         for (int i=0;i<SETS;++i) {
             struct segment *s=&m.table->segments[i];
+            if (s->used && (s->ds.shm_perm.mode&SHM_DEST)) {
+                long a=attached(s);
+                if (a==0) (void)destroy(s);
+                else if (a==1) s->used=HELD;
+            }
             if (!s->used) { ++vacant; continue; }
             if (!(s->ds.shm_perm.mode&SHM_DEST)) continue;
             ++removed;
@@ -288,8 +356,8 @@ static long shmat_handler(const tawcroot_syscall_args *a,ucontext_t *uc) {
     struct mapping m; long r=open_table(&m); if (r<0) return r;
     struct segment *s=lookup(&m,a->a);
     if (!s) { r=-22; goto done; }
-    if ((s->ds.shm_perm.mode&SHM_DEST) && s->used==USED) {
-        r=held(m.table,s); if (r<0) goto done;
+    if (s->ds.shm_perm.mode&SHM_DEST) {
+        r=settle(m.table,s); if (r<0) goto done;
         if (!r) { r=-22; goto done; }
     }
     r=access_segment(s,0);
@@ -300,7 +368,7 @@ static long shmat_handler(const tawcroot_syscall_args *a,ucontext_t *uc) {
     if (fd<0) { r=fd; goto done; }
     r=tawc_mmap(0,s->ds.shm_segsz,PROT_READ|(a->c&SHM_RDONLY?0:PROT_WRITE),MAP_SHARED,fd,0);
     tawc_close(fd);
-    if (r>=0 || r<-4095) { s->ds.shm_atime=now(); s->ds.shm_lpid=tawc_getpid(); }
+    if (r>=0 || r<-4095) { s->ds.shm_atime=now(); s->ds.shm_lpid=tawc_getpid(); ++s->ds.shm_nattch; }
 done: close_table(&m); return r;
 }
 static long shmdt_handler(const tawcroot_syscall_args *a,ucontext_t *uc) {
@@ -319,9 +387,15 @@ static long shmdt_handler(const tawcroot_syscall_args *a,ucontext_t *uc) {
     r=tawc_munmap((void *)a->a,s->ds.shm_segsz);
     if (r) goto done;
     s->ds.shm_dtime=now(); s->ds.shm_lpid=tawc_getpid();
-    /* A removed segment we no longer map may have lost its last
-     * attachment: leave it to held() or the next reclaim pass. */
-    if ((s->ds.shm_perm.mode&SHM_DEST) && counts[at]<2) s->used=USED;
+    if (s->ds.shm_nattch) --s->ds.shm_nattch;
+    /* A removed segment is destroyed at its last detach. If the kernel
+     * cannot say whether this was it, leave it to held() or the next
+     * reclaim pass. */
+    if (s->ds.shm_perm.mode&SHM_DEST) {
+        long a=attached(s);
+        if (a==0) (void)destroy(s);
+        else if (a==UNKNOWN && counts[at]<2) s->used=USED;
+    }
 done: close_table(&m); return r;
 }
 static long shmctl_handler(const tawcroot_syscall_args *a,ucontext_t *uc) {
@@ -330,23 +404,30 @@ static long shmctl_handler(const tawcroot_syscall_args *a,ucontext_t *uc) {
     struct segment *s=lookup(&m,a->a); int command=a->b&~0x100;
     if (!s) { r=-22; goto done; }
     if (command==IPC_STAT) {
-        /* The only caller that needs exact counts. */
-        r=sweep(m.table); if (r<0) goto done;
+        long at=attached(s);
+        if (at==UNKNOWN) { r=sweep(m.table); if (r<0) goto done; }
+        else if (!at) {
+            s->ds.shm_nattch=0;
+            if (s->ds.shm_perm.mode&SHM_DEST) { r=destroy(s); if (r<0) goto done; }
+        } else if (!s->ds.shm_nattch) s->ds.shm_nattch=1;
         if (!s->used) { r=-22; goto done; }
         r=access_segment(s,0);
         if (!r) r=tawc_copy_to_guest((void *)a->c,&s->ds,sizeof(s->ds));
     } else if (command==IPC_RMID || command==IPC_SET) {
-        if ((s->ds.shm_perm.mode&SHM_DEST) && s->used==USED) {
-            r=held(m.table,s); if (r<0) goto done;
+        if (s->ds.shm_perm.mode&SHM_DEST) {
+            r=settle(m.table,s); if (r<0) goto done;
             if (!r) { r=-22; goto done; }
         }
         unsigned uid=tawcroot_identity_euid();
         if (uid && uid!=s->ds.shm_perm.uid && uid!=s->ds.shm_perm.cuid) { r=-1; goto done; }
         if (command==IPC_RMID) {
-            /* Destroyed once nobody maps it: by held() or a reclaim pass,
-             * unless we still map it ourselves. */
+            /* Destroyed now if nobody maps it, else at the last detach.
+             * Without the lease probe: by held() or a reclaim pass, unless
+             * we still map it ourselves. */
             s->ds.shm_perm.mode|=SHM_DEST;
-            s->used=mapped_by(tawc_getpid(),m.table,(int)(s-m.table->segments)) ? HELD : USED;
+            long at=attached(s);
+            if (!at) { r=destroy(s); goto done; }
+            s->used=at==1 || mapped_by(tawc_getpid(),m.table,(int)(s-m.table->segments)) ? HELD : USED;
             r=0;
         } else {
             struct shmid64_ds ds;

@@ -1252,6 +1252,21 @@ static int mi_find(const char *buf, size_t len, unsigned maj, unsigned min,
 	while (p < end) {
 		const char *nl = p;
 		while (nl < end && *nl != '\n') nl++;
+		/* Runs once per bind over Android's whole table (hundreds of
+		 * lines): read the third field, maj:min, before parsing all. */
+		const char *s = p;
+		size_t tl = 0;
+		for (int field = 0; field < 3 && s < nl; field++) {
+			while (s < nl && *s == ' ') s++;
+			if (field < 2) { mi_token(s, nl, &tl); s += tl; }
+		}
+		unsigned lmaj, lmin;
+		mi_token(s, nl, &tl);
+		if (!mi_parse_dev(s, tl, &lmaj, &lmin) ||
+		    lmaj != maj || lmin != min) {
+			p = nl + 1;
+			continue;
+		}
 		struct host_mount m;
 		if (mi_parse_line(p, nl, &m) && m.maj == maj && m.min == min) {
 			long k = host_path ? mi_prefix(m.mp, m.mp_len, host_path) : -1;

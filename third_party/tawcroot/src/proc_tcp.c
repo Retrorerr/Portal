@@ -20,6 +20,8 @@ struct endpoint {
     struct address local, peer;
     unsigned uid, state;
 };
+/* `live` is unused (the walk keeps its marks private) but stays for the
+ * on-disk layout. */
 struct registry { unsigned magic, overflow; struct endpoint entries[COUNT]; unsigned char live[COUNT]; };
 struct dent { unsigned long ino; long off; unsigned short size; unsigned char type; char name[]; };
 
@@ -54,13 +56,12 @@ static void registry_close(int fd, struct registry *r) {
     tawc_close(fd);
 }
 /* Scan only descriptors the kernel permits us to inspect. This also covers
- * dup, fork, exec and SCM_RIGHTS without keeping another descriptor alive. */
-static long live_entries(struct registry *r, unsigned char *live) {
+ * dup, fork, exec and SCM_RIGHTS without keeping another descriptor alive.
+ * Marks live[j] for each snap[j] some process holds; `mem` is 8 KiB. */
+static long walk(const unsigned long *snap, unsigned char *live, char *mem) {
     long proc = tawc_openat(-100, "/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
     if (proc < 0) return proc;
-    long mem = tawc_mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (mem < 0 && mem >= -4095) { tawc_close(proc); return mem; }
-    char *pbuf = (char *)mem, *fbuf = pbuf + 4096;
+    char *pbuf = mem, *fbuf = pbuf + 4096;
     char path[96], link[96];
     long n;
     while ((n = tawc_getdents64(proc, pbuf, 4096)) > 0) {
@@ -90,16 +91,39 @@ static long live_entries(struct registry *r, unsigned char *live) {
                     while (*s >= '0' && *s <= '9') ino = ino * 10 + *s++ - '0';
                     if (*s != ']') continue;
                     for (unsigned j = 0; j < COUNT; j++)
-                        if (r->entries[j].inode == ino) live[j] = 1;
+                        if (snap[j] == ino) live[j] = 1;
                 }
             }
             tawc_close(dir);
         }
     }
 done:
-    tawc_munmap((void *)mem, 8192);
     tawc_close(proc);
     return n;
+}
+/* Free the slots of sockets no process holds any more. The walk reads
+ * every process's fds, tens of ms with a desktop session running, so it
+ * runs on a snapshot with the registry unlocked: connect() and accept()
+ * in every process wait on that lock. Called and returns with it held;
+ * slots recorded meanwhile are kept. 0 or -errno. */
+static long reap(int fd, struct registry *r) {
+    size_t size = 8192 + COUNT * sizeof(unsigned long) + COUNT;
+    long mem = tawc_mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (mem < 0 && mem >= -4095) return mem;
+    unsigned long *snap = (unsigned long *)(mem + 8192);
+    unsigned char *live = (unsigned char *)(snap + COUNT);
+    for (unsigned j = 0; j < COUNT; j++) snap[j] = r->entries[j].inode;
+    TAWC_RAW(__NR_flock, fd, 8, 0, 0, 0, 0);
+    long n = walk(snap, live, (char *)mem);
+    long e;
+    while ((e = TAWC_RAW(__NR_flock, fd, 2, 0, 0, 0, 0)) == -4) {}
+    if (e < 0) n = e;
+    else if (n >= 0)
+        for (unsigned j = 0; j < COUNT; j++)
+            if (snap[j] && !live[j] && r->entries[j].inode == snap[j])
+                r->entries[j].inode = 0;
+    tawc_munmap((void *)mem, size);
+    return n < 0 ? n : 0;
 }
 void tawcroot_tcp_record(int socket) {
     if (!enabled()) return;
@@ -126,11 +150,13 @@ void tawcroot_tcp_record(int socket) {
         if (r->entries[j].inode == e.inode) { slot = j; break; }
         if (!r->entries[j].inode && slot < 0) slot = j;
     }
+    /* A full table costs a walk of every process's fds. Free every dead
+     * slot in that one walk, as tawcroot_tcp_open does, so the next
+     * connects find room without walking again. */
     if (slot < 0) {
-        memset(r->live, 0, COUNT);
-        if (live_entries(r, r->live) >= 0)
+        if (!reap((int)fd, r))
             for (unsigned j = 0; j < COUNT; j++)
-                if (!r->live[j]) { slot = j; break; }
+                if (!r->entries[j].inode || r->entries[j].inode == e.inode) { slot = j; break; }
     }
     if (slot >= 0) r->entries[slot] = e;
     else r->overflow = 1;
@@ -154,8 +180,7 @@ long tawcroot_tcp_open(int ipv6) {
     struct registry *r;
     long fd = registry_open(&r);
     if (fd < 0) return fd;
-    memset(r->live, 0, COUNT);
-    long result = live_entries(r, r->live);
+    long result = reap((int)fd, r);
     if (result < 0 || r->overflow) {
         registry_close(fd, r); return result < 0 ? result : -75;
     }
@@ -167,7 +192,7 @@ long tawcroot_tcp_open(int ipv6) {
         result = tawc_write(out, header, tawc_strlen(header));
         for (unsigned j = 0; j < COUNT && result >= 0; j++) {
             struct endpoint *e = &r->entries[j];
-            if (!r->live[j]) { e->inode = 0; continue; }
+            if (!e->inode) continue;
             if (e->local.family != (ipv6 ? 10 : 2)) continue;
             char line[320]; size_t len = 0;
             tawc_str_append_dec(line, sizeof(line), &len, j);
