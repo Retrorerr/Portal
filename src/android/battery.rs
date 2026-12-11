@@ -1,15 +1,27 @@
 //! Hands Android battery readings to the guest (`crate::core::battery`).
 
-use crate::core::battery::{BatteryReading, GUEST_FILE};
+use crate::core::battery::{current_amperes, proves_microamps, BatteryReading, GUEST_FILE};
 use jni::{
     objects::{JObject, JString},
     sys::{jboolean, jint, jlong},
     JNIEnv,
 };
-use std::{fs, path::Path, sync::Mutex};
+use std::{
+    fs,
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+};
 
 /// The latest rendered reading, rewritten into each workspace a session starts in.
 static LATEST: Mutex<Option<String>> = Mutex::new(None);
+/// Whether this device has reported a battery current only microamps can
+/// explain; until then small values are read as milliamps.
+static REPORTS_MICROAMPS: AtomicBool = AtomicBool::new(false);
+/// The first raw current is logged once, so a report shows the device's unit.
+static CURRENT_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// Write the latest reading into `rootfs`. Launch calls this, since the
 /// workspace may have changed since the last broadcast.
@@ -53,12 +65,21 @@ pub extern "system" fn Java_app_polarbear_AndroidBattery_nativeBatteryChanged(
     voltage: jint,
     technology: JString,
     time_to_full_ms: jlong,
+    current: jint,
 ) {
     let technology = if technology.is_null() {
         None
     } else {
         env.get_string(&technology).ok().map(String::from)
     };
+    if proves_microamps(current) {
+        REPORTS_MICROAMPS.store(true, Ordering::Relaxed);
+    }
+    let reports_microamps = REPORTS_MICROAMPS.load(Ordering::Relaxed);
+    let amperes = current_amperes(current, reports_microamps);
+    if !CURRENT_LOGGED.swap(true, Ordering::Relaxed) {
+        log::info!("Battery current: raw {current}, read as {amperes:?} A (microamps proven: {reports_microamps})");
+    }
     let Some(reading) = BatteryReading::from_android(
         present != 0,
         level,
@@ -69,6 +90,7 @@ pub extern "system" fn Java_app_polarbear_AndroidBattery_nativeBatteryChanged(
         voltage,
         technology,
         time_to_full_ms,
+        amperes,
     ) else {
         return;
     };

@@ -171,6 +171,8 @@ def device_properties(values, time_to_empty=0):
     if present:
         battery.update({
             "NativePath": "android-battery", "Model": "Android battery", "Voltage": number(values, "voltage"),
+            # Watts in or out, unsigned as upowerd reports it; 0 when Android gives no current.
+            "EnergyRate": max(0.0, number(values, "power")),
             "TimeToFull": int(number(values, "time_to_full")), "Percentage": percentage, "TimeToEmpty": time_to_empty,
             "Temperature": number(values, "temperature"), "IsPresent": True, "State": state,
             # Android does not tell apps how worn the battery is. upowerd reports
