@@ -23,7 +23,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/rice-fastfetch.png" width="860" alt="Portal running KDE Plasma with the Cloud Dark rice on a OnePlus Pad 3" />
+  <img src="docs/screenshots/arch-rice.webp" width="860" alt="Arch Linux ARM on a OnePlus Pad 3: fastfetch with the Arch logo, cava, VSCodium and btop tiled on the Plasma desktop" />
 </p>
 
 Portal is one app. Install it, tap through a short setup, and a few minutes later you're on a full KDE Plasma desktop. You don't need Termux, root, a PC or an unlocked bootloader. Nothing is streamed from somewhere else: Linux and its apps run on the phone itself, drawn by its GPU, with sound, keyboard, mouse, camera and clipboard all connected to Android.
