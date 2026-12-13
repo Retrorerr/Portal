@@ -183,33 +183,17 @@ object Workspaces {
         loadPreviews(state.value.workspaces.map { it.id })
     }
 
-    private suspend fun confirmSwitch(activity: Activity): Boolean =
-        suspendCancellableCoroutine { result ->
-            val dialog = android.app.AlertDialog.Builder(activity)
-                .setTitle("Close this desktop?")
-                .setMessage("Switching closes running apps and terminal jobs. Unsaved work may be lost. Save your files and finish installations first.")
-                .setNegativeButton("Return to desktop") { _, _ ->
-                    if (result.isActive) result.resume(false)
-                    ComposeOverlay.requestReturnToDesktop()
-                }
-                .setPositiveButton("Close and switch") { _, _ -> if (result.isActive) result.resume(true) }
-                .setOnCancelListener { if (result.isActive) result.resume(false) }
-                .show()
-            result.invokeOnCancellation { main.post { dialog.dismiss() } }
-        }
-
     /**
      * Open another workspace. The running one's frame is saved first, so its
      * card shows it as it was left. Main thread.
      */
     suspend fun switchTo(
-        context: Context,
+        @Suppress("UNUSED_PARAMETER") context: Context,
         id: String,
         surface: SurfaceView?,
         stillOpen: () -> Boolean = { true },
     ): Boolean {
-        val activity = context.findActivity() ?: return false
-        if (!confirmSwitch(activity) || !stillOpen()) return false
+        if (!stillOpen()) return false
         return startSwitch(id, surface, stillOpen)
     }
 
