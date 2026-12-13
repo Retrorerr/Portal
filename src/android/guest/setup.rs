@@ -1580,6 +1580,10 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
         include_str!("../../../assets/portal-logout.sh"),
     );
     write_executable(
+        &fs_root.join("etc/xdg/plasma-workspace/shutdown/portal-logout.sh"),
+        include_str!("../../../assets/portal-logout-approved.sh"),
+    );
+    write_executable(
         &fs_root.join("usr/local/bin/localdesktop-plasmashell-supervisor"),
         PLASMASHELL_SUPERVISOR,
     );

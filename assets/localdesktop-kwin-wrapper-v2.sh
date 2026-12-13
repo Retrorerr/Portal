@@ -545,7 +545,8 @@ trim_log "$debugger_output"
 
 # After a logout the launcher ends the session itself (KWin crashes as
 # Xwayland goes and KCrash hangs): that is no crash to recover from.
-if [ "$status" -ge 128 ] && [ -s "$state_dir/plasma-logout" ]; then
+if [ "$status" -ge 128 ] && [ -s "$state_dir/plasma-logout" ] &&
+    [ "$(<"$state_dir/plasma-logout")" = "$attempt_id" ]; then
     printf 'kwin-exit-after-logout attempt=%s status=%s\n' "$attempt_id" "$status" >> "$trace_file"
     exit "$status"
 fi

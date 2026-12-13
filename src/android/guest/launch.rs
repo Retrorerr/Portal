@@ -184,12 +184,10 @@ fn spawn_failure_monitor(cancel: Arc<AtomicBool>) -> JoinHandle<()> {
         let mut last_cpu = Instant::now();
         let mut sample_threads = crate::android::guest_procfs::thread_sampling();
         while !cancel.load(Ordering::Acquire) {
-            if !LOGOUT_REQUESTED.load(Ordering::Acquire) {
-                for name in ["plasma-failed", "kwin-crash"] {
-                    let path = state_dir.join(name);
-                    if path.is_file() {
-                        report_failure(marker_reason(&path, name));
-                    }
+            for name in ["plasma-failed", "kwin-crash"] {
+                let path = state_dir.join(name);
+                if path.is_file() {
+                    report_failure(marker_reason(&path, name));
                 }
             }
             let hidden = DISPLAY_PAUSED.load(Ordering::Acquire);
@@ -474,7 +472,6 @@ pub fn launch() {
             log::warn!("Portal app socket name not written: {error}");
         }
         extra_env.push(("PORTAL_CONTROL_SOCKET".into(), control_socket));
-        let broker_environment = broker_environment.into_iter().chain(extra_env);
         let files = Path::new(crate::core::config::APP_FILES_ROOT);
         let registry = crate::core::workspaces::Registry::load(files);
         let app = crate::android::utils::application_context::get_application_context().android_app;
@@ -483,10 +480,12 @@ pub fn launch() {
             .unwrap_or_default()
             .as_nanos();
         let id = format!("{}-{}-{timestamp}", std::process::id(), guard.owner);
+        extra_env.push(("LOCALDESKTOP_ATTEMPT_ID".into(), id.clone()));
+        let broker_environment = broker_environment.into_iter().chain(extra_env);
         let session = match crate::core::workspaces::DesktopSession::begin(
             files,
             registry.active(),
-            id,
+            id.clone(),
             crate::android::utils::ndk::desktop_profile_key(&app),
         ) {
             Ok((session, interrupted)) => {
@@ -510,13 +509,12 @@ pub fn launch() {
         .run_session(thread_cancel.clone(), broker_environment, extra_binds);
         crate::android::anland::consumer::note_desktop_session_ended();
         let status = output.status.code();
-        let logout_exit = LOGOUT_REQUESTED.load(Ordering::Acquire)
-            && !crate::core::config::rootfs()
-                .join("run/user/1000/portal-logout-declined")
-                .exists();
+        let requested = LOGOUT_REQUESTED.load(Ordering::Acquire);
+        let logout_exit =
+            requested && crate::core::workspaces::logout_confirmed(runtime.rootfs_path(), &id);
         let stopped_on_purpose = thread_cancel.load(Ordering::Acquire) || logout_exit;
         diagnostics::desktop_exit(status, started.elapsed().as_millis(), stopped_on_purpose);
-        let planned = output.status.success() || stopped_on_purpose;
+        let planned = stopped_on_purpose || (!requested && output.status.success());
         if let Some(session) = session.filter(|_| planned) {
             if let Err(error) = session.finish(files) {
                 log::warn!("Could not record desktop shutdown: {error}");
@@ -539,7 +537,7 @@ pub fn launch() {
         }
         // A session ended by `stop()` was ended on purpose (Retry Plasma, a
         // graphics repair, a system update); its signal exit is no failure.
-        if !output.status.success() && !thread_cancel.load(Ordering::Acquire) {
+        if !planned && !thread_cancel.load(Ordering::Acquire) {
             report_failure(format!("Desktop session exited with status {status:?}"));
         } else if output.status.success() && !thread_cancel.load(Ordering::Acquire) {
             // The launcher exits 0 only when the user ended the session
@@ -584,6 +582,7 @@ pub fn logout() -> anyhow::Result<()> {
     let dir = crate::core::config::rootfs().join("run/user/1000");
     let declined = dir.join("portal-logout-declined");
     let requested = dir.join("portal-logout-requested");
+    let cancel = dir.join("portal-logout-cancel");
     let mut fifo = fs::OpenOptions::new()
         .write(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
@@ -593,25 +592,50 @@ pub fn logout() -> anyhow::Result<()> {
         "Plasma logout unavailable"
     );
     let _ = fs::remove_file(&declined);
-    let _ = fs::OpenOptions::new()
+    let _ = fs::remove_file(&cancel);
+    fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&requested);
-    compose_overlay::dismiss_for_runtime_recovery(&app);
+        .open(&requested)?;
     let sent = fifo.write_all(b"logout\n");
     drop(fifo);
-    let deadline = Instant::now() + Duration::from_secs(120);
-    while sent.is_ok() && is_running() && !declined.exists() && Instant::now() < deadline {
+    let started = Instant::now();
+    // Keep the veil up during a normal graceful logout (~1.5-2.5 s) so workspace
+    // switches stay one continuous frosted veil. If Plasma has not exited after
+    // 3.5 s (e.g. an app popped up an unsaved-document dialog), cancel
+    // plasma-shutdown immediately so KDE's 2-minute forced-logout timer can
+    // never fire and close Portal, then smoothly uncover the current workspace.
+    let stall_limit = Duration::from_millis(3500);
+    let mut uncovered_for_prompt = false;
+    while sent.is_ok() && is_running() && !declined.exists() {
+        if !uncovered_for_prompt && started.elapsed() >= stall_limit {
+            uncovered_for_prompt = true;
+            let _ = fs::write(&cancel, b"cancel\n");
+            compose_overlay::uncover_for_logout_prompt(&app);
+            // Wait briefly for portal-logout to stop plasma-shutdown and reset
+            // ksmserver so no forced-logout timer remains active.
+            let cancel_deadline = Instant::now() + Duration::from_secs(5);
+            while is_running() && !declined.exists() && Instant::now() < cancel_deadline {
+                thread::sleep(Duration::from_millis(100));
+            }
+            break;
+        }
         thread::sleep(Duration::from_millis(100));
     }
+    if !uncovered_for_prompt && is_running() && declined.exists() {
+        compose_overlay::uncover_for_logout_prompt(&app);
+    }
     let _ = fs::remove_file(&requested);
+    let _ = fs::remove_file(&cancel);
     sent?;
     anyhow::ensure!(
         !is_running() && LOGOUT_CONFIRMED.load(Ordering::Acquire),
         "Plasma logout was cancelled or could not finish. Portal kept this workspace."
     );
     compose_overlay::notify_desktop_suspended(&app);
-    compose_overlay::show_compose_return(&app);
+    if uncovered_for_prompt || compose_overlay::is_hidden() {
+        compose_overlay::show_compose_return(&app);
+    }
     Ok(())
 }
 

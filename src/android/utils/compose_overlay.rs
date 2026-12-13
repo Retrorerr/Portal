@@ -811,6 +811,39 @@ pub fn set_compose_state(android_app: &AndroidApp, state: &str) {
     );
 }
 
+/// Smoothly uncover the desktop when a graceful logout is held open by an app
+/// prompt (e.g. an unsaved document dialog). Unlike `dismiss_for_runtime_recovery`,
+/// this crossfades the frosted veil back onto the current workspace and glides
+/// it upward with the reverse-pill lift so the prompt emerges cleanly.
+pub fn uncover_for_logout_prompt(android_app: &AndroidApp) {
+    if is_hidden() {
+        return;
+    }
+    super::ndk::run_in_jvm(
+        |env, app| {
+            let activity = activity_object(app);
+            let class = match overlay_class(env, &activity) {
+                Ok(class) => class,
+                Err(error) => {
+                    log::error!("Compose overlay class is unavailable: {error}");
+                    clear_exception(env, "find ComposeOverlay for logout prompt");
+                    return;
+                }
+            };
+            if let Err(error) = env.call_static_method(
+                class,
+                "uncoverForLogoutPrompt",
+                "(Landroid/app/Activity;)V",
+                &[JValue::Object(&activity)],
+            ) {
+                log::error!("Compose overlay logout-prompt uncover failed: {error}");
+                clear_exception(env, "uncoverForLogoutPrompt");
+            }
+        },
+        android_app.clone(),
+    );
+}
+
 /// Remove the Compose veil before showing the existing HTML runtime recovery
 /// page. This is used only when installation has already committed but the
 /// first Wayland/Anland handoff fails; it keeps that launch failure separate

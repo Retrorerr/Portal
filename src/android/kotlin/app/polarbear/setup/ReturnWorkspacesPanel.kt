@@ -26,8 +26,8 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.MutableTransitionState
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -35,6 +35,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -87,7 +88,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
@@ -153,8 +153,8 @@ import app.polarbear.setup.components.PortalEmphasizedDecelerate
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
-/** Long enough to see the chosen card answer the tap before the card folds. */
-private const val SWITCH_FOLD_DELAY_MS = 160L
+/** Long enough to see the chosen card's swell and ring transfer before the card folds. */
+private const val SWITCH_FOLD_DELAY_MS = 220L
 /** Also the widest the veil's pill row lets any of its cards grow. */
 internal val WorkspacesCardWidth = 560.dp
 /** Tiles share the card's width, within these bounds; more than fit scroll. */
@@ -167,10 +167,6 @@ private val TileGap = 12.dp
 private val CompactListHeight = 340.dp
 /** Name and status, or the rename field and its note: the same height, so renaming never moves the card. */
 private val TileFooterHeight = 46.dp
-/** Over the frozen old desktop, so the chosen one is what is seen. */
-private const val BACKDROP_ALPHA = 0.88f
-/** Over the preview, enough for white text on a bright wallpaper. */
-private const val BACKDROP_SHADE = 0.38f
 /** Long names end early so the pill stays beside Apps and Files; narrower where the row is short. */
 internal val WorkspacesCapsuleNameMaxWidth = 132.dp
 private val TileCorner = 14.dp
@@ -178,6 +174,7 @@ private val TileCorner = 14.dp
 private const val TILE_FOLD_MS = 420
 /** After the card's own opening morph, so composing the delete strip never shares its frames. */
 private const val STRIP_COMPOSE_DELAY_MS = 700L
+private val StackBreathEasing = CubicBezierEasing(0.37f, 0f, 0.63f, 1f)
 
 /**
  * The Workspaces pill in the veil's row beside Apps and Files, opening into
@@ -203,65 +200,18 @@ internal fun WorkspacesSurface(palette: PortalPalette, nameMaxWidth: Dp = Worksp
 }
 
 /**
- * Behind the veil's content while a switch runs: the chosen workspace's last
- * frame, softly blurred, so the desktop arriving looks like that one coming
- * into focus rather than a blank wait.
- */
-@Composable
-internal fun WorkspaceSwitchBackdrop() {
-    val state by Workspaces.state
-    val opening by Workspaces.opening
-    val target = opening ?: state.switching
-    // Keep the last target drawn while it fades out.
-    var shown by remember { mutableStateOf<ImageBitmap?>(null) }
-    val preview = target?.let { Workspaces.previews[it] }
-    LaunchedEffect(preview) { if (preview != null) shown = preview }
-    val alphaState = animateFloatAsState(
-        targetValue = if (preview != null) BACKDROP_ALPHA else 0f,
-        animationSpec = tween(if (preview != null) 520 else 360, easing = PortalEmphasized),
-        label = "workspace backdrop",
-    )
-    val visible by remember { derivedStateOf { alphaState.value > 0.001f } }
-    val bitmap = shown
-    if (bitmap != null && visible) {
-        Image(
-            bitmap = bitmap,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    val a = alphaState.value
-                    this.alpha = a
-                    // Settles from slightly enlarged, as if stepping back into it.
-                    val scale = 1.04f - 0.04f * (a / BACKDROP_ALPHA)
-                    scaleX = scale
-                    scaleY = scale
-                }
-                .blur(18.dp),
-        )
-        // A soft shade over a bright wallpaper, so the veil's words stay readable.
-        Box(
-            Modifier
-                .fillMaxSize()
-                .graphicsLayer { this.alpha = alphaState.value / BACKDROP_ALPHA }
-                .background(Color.Black.copy(alpha = BACKDROP_SHADE)),
-        )
-    }
-}
-
-/**
  * The capsule: two stacked panes and the running workspace's name. While one
  * opens, the veil's subtitle says so and the capsule names the one arriving.
  */
 @Composable
 private fun WorkspacesCapsule(state: Workspaces.State, palette: PortalPalette, nameMaxWidth: Dp, onClick: () -> Unit) {
     val openingId by Workspaces.opening
+    val logoutBlocked by Workspaces.logoutBlocked
     val opening = openingId ?: state.switching
     val tap = remember { MutableInteractionSource() }
     val pressed by tap.collectIsPressedAsState()
     val pressScale = animateFloatAsState(if (pressed) 0.975f else 1f, tween(110), label = "workspaces capsule press")
-    val label = opening?.let { state.name(it) } ?: state.name(state.active) ?: "Workspaces"
+    val label = (if (logoutBlocked) null else opening)?.let { state.name(it) } ?: state.name(state.active) ?: "Workspaces"
     Row(
         modifier = Modifier
             .graphicsLayer {
@@ -280,7 +230,7 @@ private fun WorkspacesCapsule(state: Workspaces.State, palette: PortalPalette, n
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        StackGlyph(palette, busy = opening != null)
+        StackGlyph(palette, busy = opening != null && !logoutBlocked)
         AnimatedContent(
             targetState = label,
             transitionSpec = {
@@ -302,7 +252,15 @@ private fun WorkspacesCapsule(state: Workspaces.State, palette: PortalPalette, n
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (opening == null) Text(text = "›", fontSize = 16.sp, color = palette.textMuted)
+        AnimatedVisibility(
+            visible = opening == null,
+            enter = expandHorizontally(tween(240, easing = PortalEmphasized)) +
+                fadeIn(tween(240, easing = PortalEmphasizedDecelerate)),
+            exit = shrinkHorizontally(tween(180, easing = PortalEmphasized)) +
+                fadeOut(tween(140, easing = PortalEmphasizedAccelerate)),
+        ) {
+            Text(text = "›", fontSize = 16.sp, color = palette.textMuted)
+        }
     }
 }
 
@@ -315,14 +273,18 @@ internal fun StackGlyph(palette: PortalPalette, busy: Boolean) {
         rememberInfiniteTransition(label = "workspace glyph").animateFloat(
             initialValue = 0f,
             targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse),
+            animationSpec = infiniteRepeatable(tween(1100, easing = StackBreathEasing), RepeatMode.Reverse),
             label = "workspace glyph phase",
         )
     } else {
         null
     }
     val back = palette.textMuted.copy(alpha = 0.55f)
-    val front = if (busy) palette.accent else palette.textPrimary.copy(alpha = 0.85f)
+    val front by animateColorAsState(
+        targetValue = if (busy) palette.accent else palette.textPrimary.copy(alpha = 0.85f),
+        animationSpec = tween(260, easing = PortalEmphasized),
+        label = "workspace glyph front",
+    )
     Canvas(Modifier.size(16.dp)) {
         val stroke = 1.4.dp.toPx()
         val pane = Size(size.width * 0.72f, size.height * 0.58f)
@@ -456,7 +418,7 @@ private fun WorkspacesCard(state: Workspaces.State, palette: PortalPalette, onCl
                 WorkspacesList(
                     state = state,
                     palette = palette,
-                    chosen = chosen,
+                    chosen = chosen ?: state.switching,
                     renaming = renaming,
                     restarting = restarting,
                     onNew = {
@@ -614,6 +576,7 @@ private fun WorkspacesBody(
                                 present = entry.present,
                                 running = workspace.id == state.active,
                                 chosen = chosen == workspace.id,
+                                choosing = chosen != null,
                                 renaming = renaming == workspace.id,
                                 renamingAny = renaming != null,
                                 selected = selection.selected == workspace.id,
@@ -704,6 +667,8 @@ private fun WorkspaceTile(
     present: Boolean,
     running: Boolean,
     chosen: Boolean,
+    /** Another workspace was chosen to open; the ring transfers to it and peers step back. */
+    choosing: Boolean,
     renaming: Boolean,
     /** Any tile is being renamed: a tap on this one, even the running one, ends it. */
     renamingAny: Boolean,
@@ -739,18 +704,19 @@ private fun WorkspaceTile(
     )
     // Ring, badge and emphasis are read only while drawing, so their
     // animations redraw the tile without composing it again each frame.
+    val ringActive = (running && !choosing) || chosen || selected
     val ring = animateColorAsState(
-        if (running || chosen || selected) palette.accent else palette.surfaceBorder,
+        if (ringActive) palette.accent else palette.surfaceBorder,
         tween(220),
         label = "workspace tile ring",
     )
     val ringWidth = animateFloatAsState(
-        if (running || chosen || selected) 2f else 1f,
+        if (ringActive) 2f else 1f,
         tween(220, easing = PortalEmphasized),
         label = "workspace tile ring width",
     )
     val emphasis by animateFloatAsState(
-        if (selecting && !selected) 0.5f else 1f,
+        if ((selecting && !selected) || (choosing && !chosen)) 0.52f else 1f,
         tween(260, easing = PortalEmphasized),
         label = "workspace tile emphasis",
     )

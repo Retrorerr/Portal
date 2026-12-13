@@ -90,7 +90,9 @@ fun PortalLaunchTransition(
     // READY prelude, scatter, translucency, veil, swipe and handoff.
     isReturn: Boolean = false,
     sessionControls: Boolean = false,
+    enterFromAbove: Boolean = sessionControls,
     dismissSignal: Int = 0,
+    dismissGentle: Boolean = false,
     // Portal settings' "Hide the Portal screen": the splash's mark stays until
     // the desktop is ready, then fades onto it; the veil lifts by itself.
     straightToDesktop: Boolean = false,
@@ -229,6 +231,9 @@ fun PortalLaunchTransition(
 
     val eligible = resolved && setupReady && desktopReady && !returnRepairBlocked
     val panelOpen = app.polarbear.ComposeOverlay.activePanel != null
+    val workspaces by app.polarbear.Workspaces.state
+    val workspaceOpening by app.polarbear.Workspaces.opening
+    val workspaceSwitching = workspaceOpening != null || workspaces.switching != null
     val quietNow = quietLaunch && !returnRepairBlocked && !panelOpen
     val currentCommitted by rememberUpdatedState(onRevealCommitted)
     val currentFinished by rememberUpdatedState(onRevealFinished)
@@ -255,9 +260,11 @@ fun PortalLaunchTransition(
                 .quietSemanticsHost(semanticsQuiet),
             onCommitted = onRevealCommitted,
             onFinished = onRevealFinished,
-            enterFromAbove = sessionControls,
-            hintPaused = app.polarbear.ComposeOverlay.activePanel != null,
+            enterFromAbove = enterFromAbove,
+            hintPaused = panelOpen || workspaceSwitching,
+            suppressAffordance = workspaceSwitching,
             dismissSignal = dismissSignal,
+            dismissGentle = dismissGentle,
         ) {
             // Keep this call at the same composition slot before/during/after intro:
             // no second screen, second fade, duplicated state or persistent capture.

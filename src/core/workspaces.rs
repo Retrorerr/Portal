@@ -222,6 +222,16 @@ impl MaintenanceOwner {
 
 const SESSION_FILE: &str = "desktop-session.json";
 
+/// Plasma's shutdown hook acknowledges this launch before KWin teardown.
+/// A request on its own, even followed by a zero exit, is not approval.
+pub fn logout_confirmed(rootfs: &Path, id: &str) -> bool {
+    let runtime = rootfs.join("run/user/1000");
+    runtime.join("portal-logout-requested").is_file()
+        && !runtime.join("portal-logout-declined").exists()
+        && fs::read_to_string(rootfs.join("var/lib/localdesktop/session/plasma-logout"))
+            .is_ok_and(|marker| marker.trim_end() == id)
+}
+
 /// A surface reattachment never starts a new desktop. Only the launch owner
 /// writes this record, while the workspace is reserved. No window contents,
 /// document names or command lines are persisted.

@@ -116,7 +116,9 @@ import app.polarbear.setup.components.rememberThemeReveal
 import app.polarbear.setup.components.setupChecklistApplies
 import app.polarbear.setup.components.setupPrepareNeeded
 import app.polarbear.setup.components.themeReveal
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private const val PREVIEW_TAG = "PortalComposeSetup"
@@ -710,16 +712,24 @@ internal fun PortalAmbientBackground(
     cardBounds: () -> Rect,
     readyPrelude: Boolean,
     cardCorner: Dp = PortalDimens.SurfaceCorner,
+    workspaceSwitchFrost: Boolean = false,
 ) {
     val finalLayerAlpha = remember { Animatable(1f) }
     // While the desktop is on a monitor, nothing of it is under the veil on this
     // screen, only the touchpad page: the veil stays solid over its chip and
     // buttons, and lifting it still uncovers the touchpad.
     val presenting = app.polarbear.TouchControls.presenting.value
-    LaunchedEffect(readyPrelude, presenting) {
-        val target = if (readyPrelude && !presenting) READY_BACKGROUND_ALPHA else 1f
+    val workspacesState by Workspaces.state
+    val workspaceOpening by Workspaces.opening
+    val settledFrost by Workspaces.settledFrost
+    val logoutBlocked by Workspaces.logoutBlocked
+    val switchTarget = if (workspaceSwitchFrost) (workspaceOpening ?: workspacesState.switching) else null
+    val switching = switchTarget != null
+    val switchPreview = if (switching && !presenting) Workspaces.previews[switchTarget] else null
+    LaunchedEffect(readyPrelude, presenting, switching) {
+        val target = if (readyPrelude && !presenting && !switching) READY_BACKGROUND_ALPHA else 1f
         if (ValueAnimator.areAnimatorsEnabled()) {
-            finalLayerAlpha.animateTo(target, tween(720))
+            finalLayerAlpha.animateTo(target, tween(if (switching) 320 else 720))
         } else {
             finalLayerAlpha.snapTo(target)
         }
@@ -729,14 +739,63 @@ internal fun PortalAmbientBackground(
     }
     // Live desktop frost: once the veil may be lifted, the desktop's own
     // colours glow through a blurred pane instead of a flat translucent dim.
+    // During a workspace switch, polling pauses while holding the previous
+    // frame so logout/splash frames never bleed into the glass; the target
+    // workspace's saved preview crossfades over it, then dissolves into the
+    // newly settled desktop's live frost before the veil glides up.
     val veil = LocalPortalVeil.current
-    val snapshot = rememberPlasmaSnapshot(active = readyPrelude && veil.eligible && !presenting)
-    val hasFrost by remember { derivedStateOf { snapshot.value != null } }
+    val snapshot = rememberPlasmaSnapshot(
+        active = readyPrelude && veil.eligible && !presenting && !switching,
+        holdLast = switching && !presenting,
+    )
+    var keptOverlay by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    LaunchedEffect(switchPreview) { if (switchPreview != null) keptOverlay = switchPreview }
+    val overlayWanted = switching && !presenting && !logoutBlocked && switchPreview != null && settledFrost == null
+    val overlayAlpha = remember { Animatable(0f) }
+    val overlayScale = remember { Animatable(1f) }
+    LaunchedEffect(overlayWanted) {
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            overlayAlpha.snapTo(if (overlayWanted) 1f else 0f)
+            overlayScale.snapTo(1f)
+            return@LaunchedEffect
+        }
+        if (overlayWanted) {
+            if (overlayAlpha.value <= 0.001f) overlayScale.snapTo(1.035f)
+            coroutineScope {
+                launch { overlayAlpha.animateTo(1f, tween(560, easing = PortalEmphasized)) }
+                launch { overlayScale.animateTo(1f, tween(560, easing = PortalEmphasized)) }
+            }
+        } else {
+            overlayScale.snapTo(1f)
+            overlayAlpha.animateTo(0f, tween(340, easing = PortalEmphasized))
+        }
+    }
+    val baseSnapshot = when {
+        presenting -> null
+        switching && settledFrost != null -> settledFrost
+        else -> snapshot.value
+    }
+    val hasFrost by remember(switching, presenting, switchPreview, settledFrost) {
+        derivedStateOf {
+            when {
+                presenting -> false
+                switching -> settledFrost != null || switchPreview != null
+                else -> snapshot.value != null
+            }
+        }
+    }
     val frost = remember { Animatable(0f) }
-    LaunchedEffect(hasFrost) {
+    LaunchedEffect(hasFrost, switching, settledFrost != null) {
         val target = if (hasFrost) 1f else 0f
         if (ValueAnimator.areAnimatorsEnabled()) {
-            frost.animateTo(target, tween(if (hasFrost) 1100 else 240, easing = PortalEmphasized))
+            val durationMs = when {
+                hasFrost && settledFrost != null -> 340
+                hasFrost && switching -> 560
+                hasFrost -> 1100
+                switching -> 420
+                else -> 240
+            }
+            frost.animateTo(target, tween(durationMs, easing = PortalEmphasized))
         } else {
             frost.snapTo(target)
         }
@@ -757,8 +816,11 @@ internal fun PortalAmbientBackground(
         }
         if (readyPrelude) {
             PlasmaFrostBackdrop(
-                snapshot = { snapshot.value },
+                snapshot = { baseSnapshot },
                 opacity = { frost.value },
+                overlaySnapshot = { keptOverlay },
+                overlayOpacity = { overlayAlpha.value },
+                overlayScale = { overlayScale.value },
             )
         }
         PortalAmbientFragments(

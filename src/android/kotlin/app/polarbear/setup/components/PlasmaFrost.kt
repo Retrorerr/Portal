@@ -41,9 +41,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.CompositingStrategy
+import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -56,13 +58,16 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private const val TAG = "PortalFrost"
 private const val REFRESH_MS = 140L
 
 private class PlasmaBlurCache(
     var recordedImage: ImageBitmap? = null,
+    var recordedSize: IntSize = IntSize.Zero,
     var maskedImage: ImageBitmap? = null,
+    var maskedSize: IntSize = IntSize.Zero,
     var maskedThaw: Float = Float.NaN,
     var maskedEdge: Float = Float.NaN,
     var maskedBandTop: Float = Float.NaN,
@@ -70,16 +75,18 @@ private class PlasmaBlurCache(
 
 /**
  * A low-resolution live copy of the native desktop, refreshed while [active].
- * Null until the first successful copy (e.g. no desktop frame yet).
+ * Null until the first successful copy (e.g. no desktop frame yet). When
+ * [holdLast] is true and [active] turns false, polling pauses while keeping
+ * the last good frame intact so transitions can crossfade off it cleanly.
  */
 @Composable
-fun rememberPlasmaSnapshot(active: Boolean): State<ImageBitmap?> {
+fun rememberPlasmaSnapshot(active: Boolean, holdLast: Boolean = false): State<ImageBitmap?> {
     val view = LocalView.current
     val resumed by rememberIsResumed()
     val snapshot = remember { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(active, resumed) {
+    LaunchedEffect(active, holdLast, resumed) {
         if (!active) {
-            snapshot.value = null
+            if (!holdLast) snapshot.value = null
             return@LaunchedEffect
         }
         if (!resumed) return@LaunchedEffect
@@ -168,82 +175,197 @@ internal fun findDesktopSurface(root: View): SurfaceView? {
 
 /**
  * Draws the frosted desktop copy. Place it inside the veil, beneath the
- * veil's tint. [opacity] fades the whole glass in and out.
+ * veil's tint. [opacity] fades the whole glass in and out. An optional
+ * [overlaySnapshot] (such as a target workspace's saved preview during a
+ * switch) blends over the base glass using the identical blur radius,
+ * vibrancy, counter-translation and leading-edge thaw.
  */
 @Composable
 fun PlasmaFrostBackdrop(
     snapshot: () -> ImageBitmap?,
     opacity: () -> Float,
+    overlaySnapshot: () -> ImageBitmap? = { null },
+    overlayOpacity: () -> Float = { 0f },
+    overlayScale: () -> Float = { 1f },
 ) {
     if (Build.VERSION.SDK_INT < 31) return
     val veil = LocalPortalVeil.current
     val strong = rememberGraphicsLayer()
     val light = rememberGraphicsLayer()
     val lightMasked = rememberGraphicsLayer()
+    val composed = rememberGraphicsLayer()
     val blurCache = remember { PlasmaBlurCache() }
+    val overlayStrong = rememberGraphicsLayer()
+    val overlayLight = rememberGraphicsLayer()
+    val overlayLightMasked = rememberGraphicsLayer()
+    val overlayComposed = rememberGraphicsLayer()
+    val overlayCache = remember { PlasmaBlurCache() }
     val strongEffect = remember { BlurEffect(PortalFrostStyle.StrongBlur, PortalFrostStyle.StrongBlur, TileMode.Clamp) }
     val lightEffect = remember { BlurEffect(PortalFrostStyle.LightBlur, PortalFrostStyle.LightBlur, TileMode.Clamp) }
     // Gentle vibrancy: blurred colour reads as light through glass, not mud.
     val vibrancy = PortalFrostStyle.vibrancy
     val softBandPx = with(LocalDensity.current) { 56.dp.toPx() }
     Canvas(Modifier.fillMaxSize()) {
-        val image = snapshot() ?: return@Canvas
-        val alpha = opacity().coerceIn(0f, 1f)
-        if (alpha <= 0.001f || size.width < 2f || size.height < 2f) return@Canvas
-        val imageSize = IntSize(image.width, image.height)
-        val sx = size.width / image.width
-        val sy = size.height / image.height
+        if (size.width < 2f || size.height < 2f) return@Canvas
+        val baseAlpha = opacity().coerceIn(0f, 1f)
+        val overAlpha = overlayOpacity().coerceIn(0f, 1f)
+        val image = snapshot()
+        val overlay = if (overAlpha > 0.001f) overlaySnapshot() else null
+        if ((image == null || baseAlpha <= 0.001f) && (overlay == null || overAlpha <= 0.001f)) return@Canvas
+
         val lift = veil.backdropLift
-
-        // Only re-record and re-blur when PixelCopy delivers a new snapshot (~7 Hz max),
-        // never on every 120 Hz veil lift frame.
-        if (blurCache.recordedImage !== image) {
-            strong.renderEffect = strongEffect
-            strong.record(size = imageSize) { drawImage(image, colorFilter = vibrancy) }
-            light.renderEffect = lightEffect
-            light.record(size = imageSize) { drawImage(image, colorFilter = vibrancy) }
-            blurCache.recordedImage = image
-        }
-
-        // Light frost fills the band above the leading edge and, as the veil
-        // lifts, thaws the whole pane. Mask in snapshot space (cheap), after
-        // the blur so the mask edge itself stays crisp in its falloff.
         val thaw = (veil.progress * 1.6f).coerceIn(0f, 0.85f)
         val band = veil.featherBand * 1.6f + softBandPx
-        // The veil's leading edge (local y = height) in snapshot coordinates.
-        val edge = (size.height - lift) / sy
-        val bandTop = edge - band / sy
-        val maskDirty = blurCache.maskedImage !== image ||
-            abs(thaw - blurCache.maskedThaw) > 0.005f ||
-            abs(edge - blurCache.maskedEdge) > 0.5f ||
-            abs(bandTop - blurCache.maskedBandTop) > 0.5f
-        if (maskDirty) {
-            lightMasked.compositingStrategy = CompositingStrategy.Offscreen
-            lightMasked.record(size = imageSize) {
-                drawLayer(light)
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        0f to Color.Black.copy(alpha = thaw),
-                        1f to Color.Black,
-                        startY = bandTop,
-                        endY = edge,
-                    ),
-                    blendMode = BlendMode.DstIn,
-                )
-            }
-            blurCache.maskedImage = image
-            blurCache.maskedThaw = thaw
-            blurCache.maskedEdge = edge
-            blurCache.maskedBandTop = bandTop
+
+        // Skip drawing the base pass while the overlay completely covers it.
+        if (image != null && baseAlpha > 0.001f && (overlay == null || overAlpha < 0.999f)) {
+            drawFrostPass(
+                image = image,
+                bufferSize = IntSize(image.width, image.height),
+                cropToBuffer = false,
+                alpha = baseAlpha,
+                extraScale = 1f,
+                lift = lift,
+                thaw = thaw,
+                band = band,
+                strong = strong,
+                light = light,
+                lightMasked = lightMasked,
+                composed = composed,
+                cache = blurCache,
+                strongEffect = strongEffect,
+                lightEffect = lightEffect,
+                vibrancy = vibrancy,
+            )
         }
-        strong.alpha = alpha
-        lightMasked.alpha = alpha
-        // Counter-translate so the copy stays registered to the real desktop.
-        translate(top = lift) {
-            scale(sx, sy, Offset.Zero) {
-                drawLayer(strong)
-                drawLayer(lightMasked)
+        if (overlay != null && overAlpha > 0.001f) {
+            // Record the overlay at the same 1/6 viewport resolution as the live
+            // snapshot so StrongBlur/LightBlur produce an identical blur radius
+            // and crop cleanly even if the device rotated since the preview was saved.
+            val targetSize = IntSize(
+                (size.width / PortalFrostStyle.SnapshotDivisor).roundToInt().coerceAtLeast(8),
+                (size.height / PortalFrostStyle.SnapshotDivisor).roundToInt().coerceAtLeast(8),
+            )
+            drawFrostPass(
+                image = overlay,
+                bufferSize = targetSize,
+                cropToBuffer = true,
+                alpha = overAlpha,
+                extraScale = overlayScale().coerceAtLeast(1f),
+                lift = lift,
+                thaw = thaw,
+                band = band,
+                strong = overlayStrong,
+                light = overlayLight,
+                lightMasked = overlayLightMasked,
+                composed = overlayComposed,
+                cache = overlayCache,
+                strongEffect = strongEffect,
+                lightEffect = lightEffect,
+                vibrancy = vibrancy,
+            )
+        }
+    }
+}
+
+private fun DrawScope.drawFrostPass(
+    image: ImageBitmap,
+    bufferSize: IntSize,
+    cropToBuffer: Boolean,
+    alpha: Float,
+    extraScale: Float,
+    lift: Float,
+    thaw: Float,
+    band: Float,
+    strong: GraphicsLayer,
+    light: GraphicsLayer,
+    lightMasked: GraphicsLayer,
+    composed: GraphicsLayer,
+    cache: PlasmaBlurCache,
+    strongEffect: BlurEffect,
+    lightEffect: BlurEffect,
+    vibrancy: androidx.compose.ui.graphics.ColorFilter,
+) {
+    val sx = size.width / bufferSize.width
+    val sy = size.height / bufferSize.height
+
+    // Only re-record and re-blur when the source image or buffer size changes,
+    // never on every 120 Hz crossfade or veil lift frame.
+    if (cache.recordedImage !== image || cache.recordedSize != bufferSize) {
+        val drawSource: DrawScope.() -> Unit = if (cropToBuffer) {
+            val fit = maxOf(
+                bufferSize.width.toFloat() / image.width,
+                bufferSize.height.toFloat() / image.height,
+            )
+            val dx = (bufferSize.width - image.width * fit) * 0.5f
+            val dy = (bufferSize.height - image.height * fit) * 0.5f
+            {
+                translate(dx, dy) {
+                    scale(fit, fit, Offset.Zero) {
+                        drawImage(image, colorFilter = vibrancy)
+                    }
+                }
             }
+        } else {
+            { drawImage(image, colorFilter = vibrancy) }
+        }
+        strong.renderEffect = strongEffect
+        strong.record(size = bufferSize, block = drawSource)
+        light.renderEffect = lightEffect
+        light.record(size = bufferSize, block = drawSource)
+        cache.recordedImage = image
+        cache.recordedSize = bufferSize
+    }
+
+    // Light frost fills the band above the leading edge and, as the veil
+    // lifts, thaws the whole pane. Mask in snapshot space (cheap), after
+    // the blur so the mask edge itself stays crisp in its falloff.
+    val edge = (size.height - lift) / sy
+    val bandTop = edge - band / sy
+    val maskDirty = cache.maskedImage !== image ||
+        cache.maskedSize != bufferSize ||
+        abs(thaw - cache.maskedThaw) > 0.005f ||
+        abs(edge - cache.maskedEdge) > 0.5f ||
+        abs(bandTop - cache.maskedBandTop) > 0.5f
+    if (maskDirty) {
+        lightMasked.compositingStrategy = CompositingStrategy.Offscreen
+        lightMasked.record(size = bufferSize) {
+            drawLayer(light)
+            drawRect(
+                brush = Brush.verticalGradient(
+                    0f to Color.Black.copy(alpha = thaw),
+                    1f to Color.Black,
+                    startY = bandTop,
+                    endY = edge,
+                ),
+                blendMode = BlendMode.DstIn,
+            )
+        }
+        // Flatten strong + lightMasked at 1/6 res so crossfading with alpha < 1
+        // applies uniformly across the whole pane without double-blending the
+        // leading thaw band.
+        composed.record(size = bufferSize) {
+            drawLayer(strong)
+            drawLayer(lightMasked)
+        }
+        cache.maskedImage = image
+        cache.maskedSize = bufferSize
+        cache.maskedThaw = thaw
+        cache.maskedEdge = edge
+        cache.maskedBandTop = bandTop
+    }
+    composed.alpha = alpha
+    // Counter-translate so the copy stays registered to the real desktop.
+    translate(top = lift) {
+        val drawLayers: DrawScope.() -> Unit = {
+            scale(sx, sy, Offset.Zero) {
+                drawLayer(composed)
+            }
+        }
+        if (extraScale > 1.0005f) {
+            scale(extraScale, extraScale, Offset(size.width * 0.5f, size.height * 0.5f), drawLayers)
+        } else {
+            drawLayers()
         }
     }
 }

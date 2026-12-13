@@ -528,9 +528,17 @@ private fun ReturnSubtitle(
     val veil = LocalPortalVeil.current
     val workspaces by app.polarbear.Workspaces.state
     val openingId by app.polarbear.Workspaces.opening
+    val logoutBlocked by app.polarbear.Workspaces.logoutBlocked
     val opening = (openingId ?: workspaces.switching)?.let { workspaces.name(it) }
+    val subtitle = when {
+        logoutBlocked -> "Save or close open apps"
+        opening != null -> "Opening $opening…"
+        sessionControls -> "Your desktop is running"
+        veil.eligible -> "Your desktop is ready"
+        else -> "Restoring your desktop"
+    }
     AnimatedContent(
-        targetState = veil.eligible to opening,
+        targetState = subtitle,
         transitionSpec = {
             (fadeIn(tween(420, delayMillis = 90, easing = PortalEmphasizedDecelerate)) +
                 slideInVertically(tween(560, easing = PortalEmphasized)) { it / 2 })
@@ -542,14 +550,9 @@ private fun ReturnSubtitle(
         },
         contentAlignment = Alignment.Center,
         label = "return subtitle",
-    ) { (desktopReady, openingName) ->
+    ) { text ->
         Text(
-            text = when {
-                openingName != null -> "Opening $openingName…"
-                sessionControls -> "Your desktop is running"
-                desktopReady -> "Your desktop is ready"
-                else -> "Restoring your desktop"
-            },
+            text = text,
             modifier = Modifier.dissolveBlur(this, radius = 8.dp),
             fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
@@ -571,7 +574,10 @@ internal fun PortalReturnScreen(
     val palette = LocalPortalPalette.current
     val veil = LocalPortalVeil.current
     SideEffect { veil.ink = palette.textPrimary }
-    var returnReady by remember { mutableStateOf(sessionControls) }
+    val workspacesState by app.polarbear.Workspaces.state
+    val workspaceOpening by app.polarbear.Workspaces.opening
+    val workspaceSwitching = workspaceOpening != null || workspacesState.switching != null
+    var returnReady by remember { mutableStateOf(sessionControls || quick || app.polarbear.Workspaces.switchPending()) }
     var repairRequested by remember { mutableStateOf(false) }
     var recoveryRequested by remember { mutableStateOf(false) }
     val repairState by ComposeOverlay.anlandRepairState()
@@ -608,7 +614,7 @@ internal fun PortalReturnScreen(
         currentRepairBlocked(repairBlocked || updateBlocked)
     }
     LaunchedEffect(Unit) {
-        if (!sessionControls && !quick) delay(RETURN_READY_DELAY_MS)
+        if (!sessionControls && !quick && !app.polarbear.Workspaces.switchPending()) delay(RETURN_READY_DELAY_MS)
         returnReady = true
         Log.i(TAG, "return READY; starting ambient scatter and translucent veil prelude")
         currentReturnReady()
@@ -618,8 +624,8 @@ internal fun PortalReturnScreen(
             palette = palette,
             cardBounds = { Rect.Zero },
             readyPrelude = returnReady && !repairBlocked && !updateBlocked,
+            workspaceSwitchFrost = true,
         )
-        WorkspaceSwitchBackdrop()
         // The swipe hint keeps its own band at the bottom; nothing scrolls under it.
         BoxWithConstraints(
             modifier = Modifier
@@ -765,12 +771,13 @@ internal fun PortalReturnScreen(
                             }
                         },
                     )
-                    // Debian updates share this slot; the graphics repair wins.
+                    // Debian updates share this slot; the graphics repair and an
+                    // active workspace switch win so updates never pop in mid-switch.
                     CompositionLocalProvider(LocalVeilPanelRoom provides updateRoom) {
                         ReturnUpdatePanel(
                             palette = palette,
                             desktopReady = veil.eligible,
-                            suppressed = repairPhase != ReturnRepairPhase.Hidden,
+                            suppressed = repairPhase != ReturnRepairPhase.Hidden || workspaceSwitching,
                             onBlockedChanged = { updateBlocked = it },
                             onExpandedChanged = { updateCardOpen = it },
                             immediate = sessionControls,

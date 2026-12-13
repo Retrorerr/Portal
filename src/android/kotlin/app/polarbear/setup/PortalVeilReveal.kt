@@ -99,6 +99,14 @@ private const val COMMIT_VELOCITY_DP_PER_SECOND = 1_450f
 private const val EFFECT_START_DP_PER_SECOND = 280f
 private const val EFFECT_FULL_DP_PER_SECOND = 2_600f
 private val MAX_SMEAR = 15.dp
+// Pill-triggered veil descent and its smooth upward mirror (used at the end of
+// a workspace switch). The upward glide uses a symmetric slow-in/slow-out curve
+// over 820 ms so the logo and feathered edge glide smoothly over ~550 ms of
+// visible travel, matching the unhurried pace of the 620 ms descent in reverse.
+private const val VEIL_RECALL_MS = 620
+private val VeilRecallEasing = androidx.compose.animation.core.CubicBezierEasing(0.32f, 0f, 0.18f, 1f)
+private const val VEIL_GENTLE_LIFT_MS = 820
+private val VeilGentleLiftEasing = androidx.compose.animation.core.CubicBezierEasing(0.62f, 0f, 0.38f, 1f)
 // Idle hint: the veil breathes up a touch, as if lifted by a draught, so the
 // progressive edge shows a sliver of the live desktop beneath.
 private val HINT_LIFT = 14.dp
@@ -120,7 +128,9 @@ internal fun PortalRevealVeil(
     onFinished: () -> Unit,
     enterFromAbove: Boolean = false,
     hintPaused: Boolean = false,
+    suppressAffordance: Boolean = false,
     dismissSignal: Int = 0,
+    dismissGentle: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val density = LocalDensity.current
@@ -133,13 +143,19 @@ internal fun PortalRevealVeil(
     val animationScope = rememberCoroutineScope()
     val entrance = remember { Animatable(if (enterFromAbove) 1f else 0f) }
     LaunchedEffect(Unit) {
-        if (enterFromAbove && ValueAnimator.areAnimatorsEnabled()) entrance.animateTo(0f, tween(620, easing = androidx.compose.animation.core.CubicBezierEasing(0.32f,0f,0.18f,1f)))
-        else entrance.snapTo(0f)
+        if (enterFromAbove && ValueAnimator.areAnimatorsEnabled()) {
+            entrance.animateTo(0f, tween(VEIL_RECALL_MS, easing = VeilRecallEasing))
+        } else {
+            entrance.snapTo(0f)
+        }
     }
     val settleJob = remember { arrayOfNulls<Job>(1) }
     val commitInFlight = remember { booleanArrayOf(false) }
+    var revealCommitting by remember { androidx.compose.runtime.mutableStateOf(false) }
     val currentCommitted by rememberUpdatedState(onCommitted)
     val currentFinished by rememberUpdatedState(onFinished)
+    val currentSuppressAffordance by rememberUpdatedState(suppressAffordance)
+    val currentDismissGentle by rememberUpdatedState(dismissGentle)
     val hintJob = remember { arrayOfNulls<Job>(1) }
     val lastTouchMs = remember { longArrayOf(0L) }
     var sweepKey by remember { mutableIntStateOf(0) }
@@ -155,6 +171,7 @@ internal fun PortalRevealVeil(
             settleJob[0]?.cancel()
             settleJob[0] = null
             commitInFlight[0] = false
+            revealCommitting = false
             effectStrength = 0f
             displacement = 0f
             motion.hint = 0f
@@ -208,6 +225,7 @@ internal fun PortalRevealVeil(
                     // committed removal atomically instead of resuming on a
                     // partially displaced veil.
                     commitInFlight[0] = false
+                    revealCommitting = false
                     currentFinished()
                 } else {
                     displacement = 0f
@@ -222,11 +240,15 @@ internal fun PortalRevealVeil(
         motion = motion,
         strength = { effectStrength },
     )
-    // The one commit path, shared by the upward gesture and by accessibility
-    // services (TalkBack, Switch Access, Voice Access), which cannot perform
-    // the swipe: TalkBack passes it through as two fingers, which cancels it.
-    fun commitReveal(fullHeight: Float, upwardVelocity: Float) {
-        if (!ValueAnimator.areAnimatorsEnabled()) {
+    // The one commit path, shared by the upward gesture, programmatic dismiss,
+    // and accessibility services (TalkBack, Switch Access, Voice Access).
+    // When [gentle] is true (workspace switch completion), the veil glides up
+    // slowly and smoothly without motion smear, mirroring the pill-triggered
+    // descent in reverse.
+    fun commitReveal(fullHeight: Float, upwardVelocity: Float, gentle: Boolean = false) {
+        if (!ValueAnimator.areAnimatorsEnabled() ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        ) {
             effectStrength = 0f
             currentCommitted()
             displacement = fullHeight
@@ -235,8 +257,28 @@ internal fun PortalRevealVeil(
         }
         Log.i(
             TAG,
-            "reveal committed travel=${displacement / fullHeight} velocityPx=$upwardVelocity",
+            "reveal committed travel=${displacement / fullHeight} velocityPx=$upwardVelocity gentle=$gentle",
         )
+        commitInFlight[0] = true
+        revealCommitting = true
+        currentCommitted()
+        if (gentle) {
+            effectStrength = 0f
+            settleJob[0] = animationScope.launch {
+                Animatable(displacement).animateTo(
+                    targetValue = fullHeight,
+                    animationSpec = tween(VEIL_GENTLE_LIFT_MS, easing = VeilGentleLiftEasing),
+                ) {
+                    displacement = value.coerceIn(0f, fullHeight)
+                }
+                effectStrength = 0f
+                displacement = fullHeight
+                commitInFlight[0] = false
+                revealCommitting = false
+                currentFinished()
+            }
+            return
+        }
         effectStrength = maxOf(
             effectStrength,
             effectStrengthFor(upwardVelocity, densityScale),
@@ -244,8 +286,6 @@ internal fun PortalRevealVeil(
         val peakEffectStrength = effectStrength
         val releaseDisplacement = displacement
         val remainingTravel = (fullHeight - releaseDisplacement).coerceAtLeast(1f)
-        commitInFlight[0] = true
-        currentCommitted()
         val launchVelocity = upwardVelocity.coerceAtMost(fullHeight * 4f)
         settleJob[0] = animationScope.launch {
             Animatable(displacement).animateTo(
@@ -270,17 +310,21 @@ internal fun PortalRevealVeil(
             effectStrength = 0f
             displacement = fullHeight
             commitInFlight[0] = false
+            revealCommitting = false
             currentFinished()
         }
     }
 
     val lastDismissHandled = remember { intArrayOf(dismissSignal) }
-    LaunchedEffect(dismissSignal, eligible) {
+    LaunchedEffect(dismissSignal, eligible, motion.height) {
         if (dismissSignal != lastDismissHandled[0]) {
-            lastDismissHandled[0] = dismissSignal
+            val gentle = currentDismissGentle
             if (dismissSignal > 0 && eligible && !commitInFlight[0] && motion.height > 0f) {
+                lastDismissHandled[0] = dismissSignal
                 settleJob[0]?.cancel(); hintJob[0]?.cancel(); motion.hint = 0f
-                commitReveal(motion.height, 0f)
+                commitReveal(motion.height, 0f, gentle = gentle)
+            } else if (!gentle || dismissSignal == 0) {
+                lastDismissHandled[0] = dismissSignal
             }
         }
     }
@@ -323,7 +367,7 @@ internal fun PortalRevealVeil(
             )
             // Any touch on the veil (including scrolling cards) quiets the idle hint.
             lastTouchMs[0] = SystemClock.uptimeMillis()
-            if (commitInFlight[0] || motion.excludes(down.position)) {
+            if (commitInFlight[0] || currentSuppressAffordance || motion.excludes(down.position)) {
                 return@awaitEachGesture
             }
             // Read current viewport height per gesture so rotation never leaves stale travel bounds.
@@ -420,7 +464,7 @@ internal fun PortalRevealVeil(
                 .onSizeChanged { motion.height = it.height.toFloat() }
                 .onGloballyPositioned { motion.shellOrigin = it.positionInRoot() }
                 .semantics {
-                    if (eligible) {
+                    if (eligible && !suppressAffordance) {
                         onClick(label = "Enter Portal") {
                             if (commitInFlight[0] || motion.height <= 0f) return@onClick false
                             settleJob[0]?.cancel()
@@ -442,7 +486,7 @@ internal fun PortalRevealVeil(
             ) {
                 content()
                 AnimatedVisibility(
-                    visible = eligible,
+                    visible = eligible && !suppressAffordance && !revealCommitting,
                     enter = fadeIn(tween(520, delayMillis = 60, easing = PortalEmphasizedDecelerate)) +
                         slideInVertically(
                             animationSpec = tween(640, delayMillis = 20, easing = PortalEmphasizedDecelerate),

@@ -121,9 +121,12 @@ ready_marker="$state_dir/plasma-ready"
 failure_marker="$state_dir/plasma-failed"
 crash_marker="$state_dir/kwin-crash"
 session_log="$state_dir/plasma.log"
-attempt_id="$(date +%s)-$$"
+logout_marker="$state_dir/plasma-logout"
+attempt_id="${LOCALDESKTOP_ATTEMPT_ID:-$(date +%s)-$$}"
 export LOCALDESKTOP_ATTEMPT_ID="$attempt_id"
-rm -f "$ready_marker" "$failure_marker" "$crash_marker"
+rm -f "$ready_marker" "$failure_marker" "$crash_marker" "$logout_marker" \
+    "$XDG_RUNTIME_DIR/portal-logout-requested" "$XDG_RUNTIME_DIR/portal-logout-declined" \
+    "$XDG_RUNTIME_DIR/portal-logout-cancel"
 
 started=$(date +%s)
 printf 'stage=launch timestamp=%s attempt=%s mode=classic-dbus-run-session\n' \
@@ -338,8 +341,6 @@ fi
 # drkonqi waits forever with no display, while the shell supervisor keeps
 # respawning plasmashell. Once ksmserver is gone, end the whole session so
 # Portal can close instead of showing a frozen desktop.
-logout_marker="$state_dir/plasma-logout"
-rm -f "$logout_marker"
 # Spawning pgrep and sleep every second for the whole session costs two
 # execs a second under PRoot, so wait on ksmserver's PID with tail instead,
 # which only wakes in-process, and look again once it is gone.
@@ -352,8 +353,7 @@ rm -f "$logout_marker"
             tail -s 2 --pid="$ksmserver_pid" -f /dev/null 2>/dev/null || sleep 2
             sleep 1
         elif [ "$seen" -eq 1 ]; then
-            printf 'stage=logout timestamp=%s\n' "$(date +%s)" >> "$session_log"
-            date +%s > "$logout_marker"
+            printf 'stage=ksmserver-exit timestamp=%s\n' "$(date +%s)" >> "$session_log"
             reap_session
             break
         else
@@ -370,17 +370,16 @@ runtime=$(( $(date +%s) - started ))
 printf 'stage=exit status=%s runtime=%s timestamp=%s\n' "$status" "$runtime" "$(date +%s)" >> "$session_log"
 trim_log "$session_log"
 
-# The user ended the session, or Portal requested a graceful logout for a
-# workspace switch. KWin's Anland backend can segfault during
-# WaylandServer::~WaylandServer() after ksmserver has already ended the
-# session, so treat a completed requested logout as clean.
-if [ -s "$logout_marker" ] || { [ -e "$XDG_RUNTIME_DIR/portal-logout-requested" ] && [ ! -e "$XDG_RUNTIME_DIR/portal-logout-declined" ]; }; then
+# Plasma's shutdown hook runs before Anland can fault in WaylandServer
+# teardown. Neither the request nor ksmserver disappearing proves approval.
+if [ -s "$logout_marker" ] && [ "$(<"$logout_marker")" = "$attempt_id" ] &&
+    { [ ! -e "$XDG_RUNTIME_DIR/portal-logout-requested" ] || [ ! -e "$XDG_RUNTIME_DIR/portal-logout-declined" ]; }; then
     rm -f "$crash_marker" "$failure_marker"
     [ -z "$clipboard_bridge_pid" ] || signal_tree "$clipboard_bridge_pid" TERM
     exit 0
 fi
 
-if [ "$status" -ne 0 ] || [ "$runtime" -lt 30 ]; then
+if [ "$status" -ne 0 ] || [ "$runtime" -lt 30 ] || [ -e "$crash_marker" ] || [ -e "$XDG_RUNTIME_DIR/portal-logout-requested" ]; then
     printf 'reason=session-exit status=%s runtime=%s attempt=%s timestamp=%s\n' \
         "$status" "$runtime" "$attempt_id" "$(date +%s)" > "$failure_marker"
     exec /usr/local/bin/start-localdesktop-recovery

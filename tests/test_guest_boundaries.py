@@ -106,6 +106,34 @@ class GuestBoundaries(unittest.TestCase):
         self.assertNotIn(secret, log.getvalue())
         self.assertNotIn(encoded, log.getvalue())
 
+    def test_plasma_exit_requires_current_teardown(self):
+        launcher = (ASSETS / "localdesktop-startplasma.sh").read_text()
+        # Exercise the actual decision after wait, substituting a distinct
+        # exit for the graphical recovery session.
+        decision = launcher.split('trim_log "$session_log"\n')[-1].replace(
+            "exec /usr/local/bin/start-localdesktop-recovery", "exit 73")
+        for status, marker, declined, expected in (
+            (139, None, False, 73), (0, None, False, 73),
+            (139, "previous", False, 73), (139, "current", True, 73),
+            (139, "current", False, 0), (0, "current", False, 0),
+        ):
+            with self.subTest(status=status, marker=marker, declined=declined), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                (root / "portal-logout-requested").touch()
+                (root / "kwin-crash").write_text("crash evidence")
+                if marker:
+                    (root / "plasma-logout").write_text(marker + "\n")
+                if declined:
+                    (root / "portal-logout-declined").touch()
+                env = dict(os.environ, state_dir=".", XDG_RUNTIME_DIR=".", attempt_id="current",
+                           logout_marker="plasma-logout", failure_marker="plasma-failed",
+                           crash_marker="kwin-crash", runtime="90", status=str(status),
+                           clipboard_bridge_pid="")
+                result = subprocess.run(["bash", "-c", decision], cwd=work, env=env, timeout=5)
+                self.assertEqual(result.returncode, expected)
+                self.assertEqual((root / "kwin-crash").exists(), expected == 73)
+                self.assertEqual((root / "plasma-failed").exists(), expected == 73)
+
     def test_plasma_logout_decline_and_missing_bus_leave_session_alive(self):
         for mode in ("cancel", "unavailable", "accept"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as work:

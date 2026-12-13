@@ -828,6 +828,26 @@ fn set_distro_updates_before_setup_and_blocks_after_ready() {
 }
 
 #[test]
+fn requested_logout_needs_approval_for_this_desktop() {
+    use localdesktop::core::workspaces::logout_confirmed;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let runtime = root.join("run/user/1000");
+    let state = root.join("var/lib/localdesktop/session");
+    fs::create_dir_all(&runtime).unwrap();
+    fs::create_dir_all(&state).unwrap();
+    let marker = state.join("plasma-logout");
+    fs::write(runtime.join("portal-logout-requested"), "").unwrap();
+    assert!(!logout_confirmed(root, "current"));
+    fs::write(&marker, "previous\n").unwrap();
+    assert!(!logout_confirmed(root, "current"));
+    fs::write(&marker, "current\n").unwrap();
+    assert!(logout_confirmed(root, "current"));
+    fs::write(runtime.join("portal-logout-declined"), "").unwrap();
+    assert!(!logout_confirmed(root, "current"));
+}
+
+#[test]
 fn interrupted_desktops_are_scoped_to_the_install_and_launch() {
     use localdesktop::core::workspaces::DesktopSession;
     let temp = tempfile::tempdir().unwrap();

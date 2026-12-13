@@ -44,8 +44,8 @@ object Workspaces {
     /** Previews are a third of the desktop's size: sharp on a card, small on disk. */
     private const val PREVIEW_DIVISOR = 3
     private const val PREVIEW_QUALITY = 85
-    /** How long "Opening …" outlasts the lift, so it leaves with the veil. */
-    private const val OPENING_CLEAR_DELAY_MS = 700L
+    /** Safety fallback if the veil somehow does not lift; normal lifts clear in onOverlayRemoved. */
+    private const val OPENING_CLEAR_DELAY_MS = 2_200L
 
     @Immutable
     data class Workspace(
@@ -91,11 +91,26 @@ object Workspaces {
      * show.
      */
     val opening = mutableStateOf<String?>(null)
+    /**
+     * One low-resolution snapshot of the freshly settled desktop, captured right
+     * before the post-switch veil lift so the frosted glass morphs smoothly from
+     * the saved preview onto the live desktop before gliding up.
+     */
+    val settledFrost = mutableStateOf<ImageBitmap?>(null)
+    /**
+     * True while an in-flight switch is smoothly uncovering the current
+     * workspace because an open app (e.g. an unsaved document) paused logout.
+     */
+    val logoutBlocked = mutableStateOf(false)
     private val returnAfterSwitch = AtomicBoolean(false)
     private val loadingPreviews = ConcurrentHashMap.newKeySet<String>()
     private val io = Executors.newSingleThreadExecutor { Thread(it, "portal-workspace-previews") }
     private val main = Handler(Looper.getMainLooper())
-    private val clearOpening = Runnable { opening.value = null }
+    private val clearOpening = Runnable {
+        opening.value = null
+        settledFrost.value = null
+        logoutBlocked.value = false
+    }
     private var previewDir: File? = null
 
     /** Main thread: also reads the list, so the Portal menu knows whether to offer Workspaces. */
@@ -157,7 +172,12 @@ object Workspaces {
             if (next.switching == null && next.error != null) {
                 main.removeCallbacks(clearOpening)
                 returnAfterSwitch.set(false)
-                opening.value = null
+                // Keep the abort uncover's visual state steady while the veil
+                // is gliding up; [onOverlayRemoved] clears it once offscreen.
+                if (!logoutBlocked.value) {
+                    opening.value = null
+                    settledFrost.value = null
+                }
             }
             applyState(next)
         }
@@ -222,6 +242,8 @@ object Workspaces {
                 if (started) {
                     main.removeCallbacks(clearOpening)
                     returnAfterSwitch.set(true)
+                    settledFrost.value = null
+                    logoutBlocked.value = false
                     opening.value = id
                     state.value = state.value.copy(switching = id, error = null)
                 }
@@ -322,6 +344,8 @@ object Workspaces {
                         // The veil shows the one arriving and lifts onto it.
                         main.removeCallbacks(clearOpening)
                         returnAfterSwitch.set(true)
+                        settledFrost.value = null
+                        logoutBlocked.value = false
                         opening.value = next
                         previews.remove(id)
                         done(null)
@@ -385,10 +409,50 @@ object Workspaces {
     fun onDesktopSettled(lift: () -> Unit) {
         if (!returnAfterSwitch.getAndSet(false)) return
         lift()
-        // The reveal animates over the new desktop; the "Opening" line goes
-        // with it rather than changing under the user's eyes.
+        // Normal lifts clear [opening] in [onOverlayRemoved] once offscreen;
+        // this timer is only a safety fallback if the veil could not lift.
         main.removeCallbacks(clearOpening)
         main.postDelayed(clearOpening, OPENING_CLEAR_DELAY_MS)
+    }
+
+    /** Main thread: the veil has completely left the screen. */
+    fun onOverlayRemoved() {
+        main.removeCallbacks(clearOpening)
+        settledFrost.value = null
+        logoutBlocked.value = false
+        if (!returnAfterSwitch.get()) {
+            opening.value = null
+        }
+    }
+
+    /**
+     * Capture one 1/6-resolution frame of the newly settled desktop for the
+     * veil's frosted glass handoff, then run [then] on the main thread.
+     */
+    fun captureSettledFrost(surface: SurfaceView?, then: () -> Unit) {
+        val divisor = app.polarbear.setup.components.PortalFrostStyle.SnapshotDivisor
+        val width = (surface?.width ?: 0) / divisor
+        val height = (surface?.height ?: 0) / divisor
+        if (Build.VERSION.SDK_INT < 31 || surface == null ||
+            width < 8 || height < 8 || surface.holder.surface?.isValid != true
+        ) {
+            then()
+            return
+        }
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        try {
+            PixelCopy.request(surface, bitmap, { code ->
+                if (code == PixelCopy.SUCCESS) {
+                    bitmap.prepareToDraw()
+                    settledFrost.value = bitmap.asImageBitmap()
+                }
+                then()
+            }, main)
+        } catch (_: IllegalArgumentException) {
+            then()
+        } catch (_: IllegalStateException) {
+            then()
+        }
     }
 
     /** Null when renamed, else the reason shown under the name. Main thread. */

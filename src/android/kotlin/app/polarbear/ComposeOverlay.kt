@@ -376,10 +376,20 @@ object ComposeOverlay {
     fun desktopIsReady() = desktopReadyLatched.get()
     fun controlsVisible() = isShowing() && (sessionMode || returnMode && desktopReadyLatched.get())
     private val dismissSignal = mutableStateOf(0)
+    private val dismissGentle = mutableStateOf(false)
+    private var switchLiftHandoff: Runnable? = null
 
-    fun requestReturnToDesktop() {
+    private fun cancelSwitchLiftHandoff() {
+        switchLiftHandoff?.let(mainHandler::removeCallbacks)
+        switchLiftHandoff = null
+    }
+
+    fun requestReturnToDesktop(gentle: Boolean = false) {
         interruptWorkspaceSwitch()
-        if (desktopReadyLatched.get()) dismissSignal.value++
+        if (desktopReadyLatched.get()) {
+            dismissGentle.value = gentle
+            dismissSignal.value++
+        }
     }
     fun backFromControls() {
         if (activePanel == "files" && FileTransfers.back()) return
@@ -459,14 +469,47 @@ object ComposeOverlay {
                 }
                 // The surface the desktop draws on: the monitor's while it is
                 // presented there, not this screen's empty one.
-                DesktopSettle.watch((composeView?.context as? PortalActivity)?.desktopSurface(), panels) {
+                val surface = (composeView?.context as? PortalActivity)?.desktopSurface()
+                DesktopSettle.watch(surface, panels) {
                     if (!desktopReadyLatched.get()) return@watch
                     desktopSettled = true
-                    desktopReadyState.value = true
-                    SessionControls.overlayChanged()
-                    Workspaces.onDesktopSettled { requestReturnToDesktop() }
+                    if (Workspaces.switchPending()) {
+                        val presenting = TouchControls.presenting.value
+                        val finishSettle = {
+                            if (desktopReadyLatched.get()) {
+                                desktopReadyState.value = true
+                                SessionControls.overlayChanged()
+                                Workspaces.onDesktopSettled {
+                                    cancelSwitchLiftHandoff()
+                                    // Brief beat so the frosted veil begins morphing from the
+                                    // saved preview onto the live settled desktop before gliding up.
+                                    val handoffMs = if (!presenting && android.animation.ValueAnimator.areAnimatorsEnabled()) 150L else 0L
+                                    if (handoffMs > 0L) {
+                                        val task = Runnable {
+                                            switchLiftHandoff = null
+                                            if (desktopReadyLatched.get() && isShowing()) {
+                                                requestReturnToDesktop(gentle = true)
+                                            }
+                                        }
+                                        switchLiftHandoff = task
+                                        mainHandler.postDelayed(task, handoffMs)
+                                    } else {
+                                        requestReturnToDesktop(gentle = true)
+                                    }
+                                }
+                            }
+                        }
+                        if (presenting) finishSettle()
+                        else Workspaces.captureSettledFrost(surface) { finishSettle() }
+                    } else {
+                        desktopReadyState.value = true
+                        SessionControls.overlayChanged()
+                    }
                 }
             } else if (!ready) {
+                cancelSwitchLiftHandoff()
+                Workspaces.logoutBlocked.value = false
+                Workspaces.settledFrost.value = null
                 DesktopSettle.cancel()
                 desktopSettled = false
             }
@@ -928,6 +971,44 @@ object ComposeOverlay {
     }
 
     /**
+     * Smoothly uncover the current desktop when Plasma holds logout open for an
+     * app prompt (such as an unsaved-document dialog): crossfade the frosted
+     * glass back onto the live desktop, show why we're returning, then glide
+     * the veil upward with the slow reverse-pill lift.
+     */
+    @JvmStatic fun uncoverForLogoutPrompt(activity: Activity) {
+        activity.runOnUiThread {
+            if (!isShowing() || !desktopReadyLatched.get() || revealCommitted.get() || removalRequested.get()) {
+                return@runOnUiThread
+            }
+            cancelSwitchLiftHandoff()
+            if (activePanel != null) activePanel = null
+            Workspaces.logoutBlocked.value = true
+            val surface = (activity as? PortalActivity)?.desktopSurface()
+            val presenting = TouchControls.presenting.value
+            val startUncover = {
+                if (isShowing() && desktopReadyLatched.get() && !revealCommitted.get() && !removalRequested.get()) {
+                    val handoffMs = if (android.animation.ValueAnimator.areAnimatorsEnabled()) 520L else 0L
+                    if (handoffMs > 0L) {
+                        val task = Runnable {
+                            switchLiftHandoff = null
+                            if (isShowing() && desktopReadyLatched.get() && !revealCommitted.get() && !removalRequested.get()) {
+                                requestReturnToDesktop(gentle = true)
+                            }
+                        }
+                        switchLiftHandoff = task
+                        mainHandler.postDelayed(task, handoffMs)
+                    } else {
+                        requestReturnToDesktop(gentle = true)
+                    }
+                }
+            }
+            if (presenting) startUncover()
+            else Workspaces.captureSettledFrost(surface) { startUncover() }
+        }
+    }
+
+    /**
      * Remove the Compose veil immediately so the existing runtime-error page
      * can present its Retry Plasma action after a committed install fails to
      * bind or resume Wayland. No native surface is recreated or touched.
@@ -997,12 +1078,15 @@ object ComposeOverlay {
             readyPreludeActive.set(false)
             this.returnMode = returnMode
             this.sessionMode = sessionMode
+            cancelSwitchLiftHandoff()
+            dismissGentle.value = false
             dismissSignal.value = 0
             // "Open straight to the desktop": an ordinary return launch shows
             // no intro and nothing to swipe. It lifts by itself once ready,
             // unless a panel was asked for (Files from another app).
             val straightToDesktop = returnMode && !sessionMode && activePanel == null &&
                 (activity as? PortalActivity)?.openStraightToDesktop == true
+            val enterFromAbove = sessionMode || (returnMode && Workspaces.switchPending())
             hiddenScreenLaunch = straightToDesktop
             if (straightToDesktop) launchIntroResolved = true
             val frame = FrameLayout(activity).apply {
@@ -1012,7 +1096,7 @@ object ComposeOverlay {
                 )
                 // Match the active theme surface from pixel one (dark charcoal or light cream).
                 setBackgroundColor(
-                    if (sessionMode) 0x00000000
+                    if (enterFromAbove) 0x00000000
                     else app.polarbear.setup.PortalColors.windowBackgroundArgb(activity),
                 )
                 isClickable = true
@@ -1058,7 +1142,9 @@ object ComposeOverlay {
                             onRevealFinished = { removeNow() },
                             isReturn = returnMode,
                             sessionControls = sessionMode,
+                            enterFromAbove = enterFromAbove,
                             dismissSignal = dismissSignal.value,
+                            dismissGentle = dismissGentle.value,
                             straightToDesktop = straightToDesktop,
                         )
                     }
@@ -1164,6 +1250,8 @@ object ComposeOverlay {
         } finally {
             val portal = container?.context as? PortalActivity
             portal?.setOverlayHighRefresh(false)
+            cancelSwitchLiftHandoff()
+            Workspaces.onOverlayRemoved()
             val reopenFiles = filesAfterReveal && revealCommitted.get()
             filesAfterReveal = false
             container = null

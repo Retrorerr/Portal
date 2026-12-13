@@ -419,18 +419,13 @@ fn android_logging_is_local_and_warn_in_release() {
 
 #[test]
 fn logout_ends_the_session_and_is_not_a_kwin_crash() {
-    // ksmserver gone => the launcher reaps the hung session and exits 0, which
-    // closes Portal; KWin's exit during that teardown is no crash.
+    // The watcher reaps a hung session. Only Plasma's shutdown hook
+    // records approval, before KWin gets its quit request.
     assert!(PLASMA_LAUNCHER.contains("pgrep -o -x ksmserver"));
     assert!(PLASMA_LAUNCHER.contains("tail -s 2 --pid=\"$ksmserver_pid\" -f /dev/null"));
-    assert!(PLASMA_LAUNCHER.contains("date +%s > \"$logout_marker\""));
-    let marker = PLASMA_LAUNCHER
-        .find("if [ -s \"$logout_marker\" ] || { [ \"$status\" -eq 0 ] && [ -e \"$XDG_RUNTIME_DIR/portal-logout-requested\" ]")
-        .unwrap();
-    let recovery = PLASMA_LAUNCHER
-        .rfind("exec /usr/local/bin/start-localdesktop-recovery")
-        .unwrap();
-    assert!(marker < recovery);
+    assert!(SETUP.contains("etc/xdg/plasma-workspace/shutdown/portal-logout.sh"));
+    assert!(SETUP.contains("assets/portal-logout-approved.sh"));
+    assert!(!PLASMA_LAUNCHER.contains("> \"$logout_marker\""));
     let skip = KWIN_WRAPPER.find("plasma-logout").unwrap();
     assert!(skip < KWIN_WRAPPER.find("> \"$crash_file\"").unwrap());
 }
