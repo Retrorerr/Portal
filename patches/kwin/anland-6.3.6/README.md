@@ -11,7 +11,7 @@ directory inside Debian 13 (trixie) on a native ARM64 runner.
 | --- | --- |
 | Debian KWin 6.3.6 | `kwin_6.3.6.orig.tar.xz`, SHA-256 `27f2205f06d58f1d1f480d2a94ae24022c2f95b9c1fdc5a549f8e143713fce12` |
 | lfdevs Debian packaging with the Anland backend | [lfdevs/kwin](https://github.com/lfdevs/kwin) tag `anland-5.13-debian-4_6.3.6-95`, commit `beea4c3d22f08100b1b3acda1bd502e87bb1a347` |
-| Portal patches | `0001-*.patch` to `0016-*.patch` here, appended to the lfdevs quilt series |
+| Portal patches | `0001-*.patch` to `0017-*.patch` here, appended to the lfdevs quilt series |
 
 The lfdevs tag is the source of the `kwin` 4:6.3.6-95 packages installed in
 Portal's guest (lfdevs/anland-termux release 5.13.3, pinned in
@@ -104,6 +104,17 @@ Portal's guest (lfdevs/anland-termux release 5.13.3, pinned in
   corner-mask specks, hoists `glBlitFramebuffer(GL_NEAREST)` across coalesced
   dirty rects, paces continuous below-window re-blurs to ~20 Hz with a settle
   repaint, and preserves untouched cached blur across panel/drawer resizes.
+* `0017` sends `wl_buffer.release` for a wl_shm buffer as soon as the
+  OpenGL renderer has copied it into a texture, as Mutter and Weston do,
+  instead of when the client commits its next buffer. GTK 3 keeps one staging
+  buffer and, while the last one is still held, allocated, page-faulted and
+  backfilled a new window-sized buffer on every frame (about half of a 21 ms
+  scroll frame on the Pad 3). The early release only happens when the
+  surface's current state and the uploaded pixmap hold the last references
+  (no unapplied commit, explicit-sync release point, previous pixmap, scanout
+  or screencast), and the later release on the last unref is then skipped
+  until the client commits the buffer again; 1×1 buffers are never released
+  early.
 
 The library is linked without `-Bsymbolic`, as Debian builds it, which
 `assets/guest-arm64/anland-damage.c` relies on to interpose KWin's repaint
