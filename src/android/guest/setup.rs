@@ -1614,7 +1614,7 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
     }
     write_executable(&fs_root.join("usr/local/bin/kwin_wayland"), KWIN_WRAPPER);
     sync_screen_inhibition(fs_root);
-    sync_portal_menu_app(fs_root);
+    retire_portal_menu_app(fs_root);
     sync_bwrap_shim(fs_root);
     write_executable(
         &fs_root.join("usr/local/lib/portal/portal-flatpak-bwrap"),
@@ -5137,55 +5137,68 @@ fn setup_plasma_wayland(_options: &SetupOptions) -> StageOutput {
     );
     upsert_kconfig_value(&kwinrc, "Wayland", "VirtualKeyboardMode", "1");
 
-    // The Portal app (sync_portal_menu_app) takes the Desktop's place of the
-    // old Stuff folder; the session start puts it there.
-    let _ = fs::create_dir_all(home_dir.join("Desktop"));
+    // First setup only (this stage does not run on an installed runtime), so
+    // a file the user deletes stays deleted.
+    let desktop_dir = home_dir.join("Desktop");
+    if let Err(error) = seed_desktop_files(&desktop_dir) {
+        log::warn!("Desktop link and note not created: {error:#}");
+    }
 
     None
 }
 
-/// The Portal app in the Linux menu and on the Desktop: it opens Portal's
-/// menu, settings, keyboard and screens over the desktop through the
-/// PortalControl socket, so Portal stays reachable with its capsule hidden.
-/// It replaces the Stuff folder of earlier releases.
-fn sync_portal_menu_app(fs_root: &Path) {
-    write_executable(
-        &fs_root.join("usr/local/bin/portal-menu"),
-        include_str!("../../../assets/portal-menu.py"),
-    );
-    write_executable(
-        &fs_root.join("usr/local/bin/portal-app"),
-        include_str!("../../../assets/portal-app.py"),
-    );
-    let entry = normalize_guest_text(include_str!("../../../assets/portal-menu.desktop"));
-    let assets: [(&str, &[u8]); 2] = [
-        (PORTAL_MENU_ENTRY, entry.as_bytes()),
-        (
-            "usr/local/share/portal/portal.svg",
-            include_bytes!("../../../assets/portal-icon.svg"),
-        ),
-    ];
-    for (relative, contents) in assets {
-        if let Err(error) = sync_guest_asset(&fs_root.join(relative), contents, 0o644) {
-            log::warn!("Portal app in Linux not installed ({relative}): {error:#}");
-            return;
+/// New installs start with a link to Portal's GitHub page and a short note.
+const DESKTOP_FILES: [(&str, &str, u32); 2] = [
+    (
+        "Portal on GitHub.desktop",
+        include_str!("../../../assets/desktop/Portal on GitHub.desktop"),
+        // Plasma only opens a .desktop link that is executable.
+        0o755,
+    ),
+    (
+        "Thanks for trying Portal.txt",
+        include_str!("../../../assets/desktop/Thanks for trying Portal.txt"),
+        0o644,
+    ),
+];
+
+fn seed_desktop_files(desktop_dir: &Path) -> anyhow::Result<()> {
+    fs::create_dir_all(desktop_dir)?;
+    for (name, contents, mode) in DESKTOP_FILES {
+        let path = desktop_dir.join(name);
+        // A resumed stage keeps whatever is already there.
+        if fs::symlink_metadata(&path).is_ok() {
+            continue;
         }
+        fs::write(&path, normalize_guest_text(contents))
+            .with_context(|| format!("write {}", path.display()))?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
+}
+
+/// 3.2.1 installed a Portal app in Linux (`portal-app`, `portal-menu`, a
+/// menu entry and a Desktop shortcut). It is gone; remove what it left. The
+/// Desktop shortcut goes only while it is still Portal's own symlink.
+fn retire_portal_menu_app(fs_root: &Path) {
+    const MENU_ENTRY: &str = "usr/local/share/applications/portal-menu.desktop";
+    for relative in [
+        "usr/local/bin/portal-app",
+        "usr/local/bin/portal-menu",
+        MENU_ENTRY,
+        "usr/local/share/portal/portal.svg",
+        "usr/local/lib/portal/control-socket",
+        "var/lib/localdesktop/portal-desktop-icon",
+    ] {
+        let _ = fs::remove_file(fs_root.join(relative));
     }
     let user = crate::core::desktop_account::active_desktop_user(fs_root);
     let home = fs_root
         .join(crate::core::desktop_account::desktop_home_guest(&user).trim_start_matches('/'));
-    if let Err(error) = place_portal_on_desktop(fs_root, &home) {
-        log::warn!("Portal app not placed on the Desktop: {error:#}");
+    let shortcut = home.join("Desktop/Portal.desktop");
+    if fs::read_link(&shortcut).ok().as_deref() == Some(Path::new(&format!("/{MENU_ENTRY}"))) {
+        let _ = fs::remove_file(shortcut);
     }
-}
-
-const PORTAL_MENU_ENTRY: &str = "usr/local/share/applications/portal-menu.desktop";
-
-fn place_portal_on_desktop(fs_root: &Path, home: &Path) -> anyhow::Result<()> {
-    crate::core::desktop_icon::place_once(fs_root, home, |icon| {
-        symlink(format!("/{PORTAL_MENU_ENTRY}"), icon)
-    })
-    .context("place Portal.desktop")
 }
 
 fn fix_xkb_symlink(_options: &SetupOptions) -> StageOutput {

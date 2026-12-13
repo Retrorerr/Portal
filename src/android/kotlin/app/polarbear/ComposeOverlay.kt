@@ -156,8 +156,6 @@ object ComposeOverlay {
     private val desktopReadyState = mutableStateOf(false)
     /** Main thread: the ready desktop is past Plasma's splash (see DesktopSettle). */
     private var desktopSettled = false
-    /** Main thread: this launch hides the Portal screen, so it fades onto a desktop that has drawn. */
-    private var hiddenScreenLaunch = false
     data class InstallUiState(
         val phase: String,
         val progress: Int,
@@ -452,16 +450,14 @@ object ComposeOverlay {
                 if (changed) Workspaces.refresh()
                 FileTransfers.cleanInterruptedImports()
             }
-            if (isReady && !Workspaces.switchPending() && !hiddenScreenLaunch) {
+            if (isReady && !Workspaces.switchPending()) {
                 // At launch the veil turns ready at once, as it always has:
                 // sampling the desktop here held its reveal back by seconds
                 // and made the intro stutter.
                 desktopSettled = true
             } else if (isReady) {
                 // A workspace switch stays on "Opening …" until the new
-                // desktop shows past Plasma's splash, then lifts onto it. A
-                // launch with the Portal screen hidden waits the same way,
-                // so its fade lands on the desktop rather than on black.
+                // desktop shows past Plasma's splash, then lifts onto it.
                 val panels = try {
                     nativePanelEdges()?.split(',')?.filter { it.isNotEmpty() }?.toSet().orEmpty()
                 } catch (_: UnsatisfiedLinkError) {
@@ -612,12 +608,6 @@ object ComposeOverlay {
         anlandRepairStateSnapshot = next
         mainHandler.post { anlandRepairStateValue.value = anlandRepairStateSnapshot }
     }
-
-    /** Opens the Return screen's update card once (the Portal app in Linux). */
-    internal val updatesRequest = androidx.compose.runtime.mutableStateOf(false)
-
-    /** The latest update state, for the Portal app in Linux. Any thread. */
-    internal fun currentSystemUpdate(): SystemUpdateUiState = systemUpdateStateSnapshot
 
     /** Subscribe to the update state shown on the Return screen. */
     @Composable
@@ -1081,14 +1071,7 @@ object ComposeOverlay {
             cancelSwitchLiftHandoff()
             dismissGentle.value = false
             dismissSignal.value = 0
-            // "Open straight to the desktop": an ordinary return launch shows
-            // no intro and nothing to swipe. It lifts by itself once ready,
-            // unless a panel was asked for (Files from another app).
-            val straightToDesktop = returnMode && !sessionMode && activePanel == null &&
-                (activity as? PortalActivity)?.openStraightToDesktop == true
             val enterFromAbove = sessionMode || (returnMode && Workspaces.switchPending())
-            hiddenScreenLaunch = straightToDesktop
-            if (straightToDesktop) launchIntroResolved = true
             val frame = FrameLayout(activity).apply {
                 layoutParams = FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1145,7 +1128,6 @@ object ComposeOverlay {
                             enterFromAbove = enterFromAbove,
                             dismissSignal = dismissSignal.value,
                             dismissGentle = dismissGentle.value,
-                            straightToDesktop = straightToDesktop,
                         )
                     }
                 }

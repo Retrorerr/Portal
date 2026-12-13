@@ -146,16 +146,6 @@ internal fun ReturnUpdatePanel(
     val icons by rememberAppIcons(listOf("chatgpt"))
     var expanded by rememberSaveable { mutableStateOf(false) }
     var dismissed by rememberSaveable { mutableStateOf(false) }
-    // The Portal app in Linux asked to see the updates ("Review and install").
-    val openRequested = ComposeOverlay.updatesRequest.value
-    LaunchedEffect(openRequested) {
-        if (!openRequested) return@LaunchedEffect
-        ComposeOverlay.updatesRequest.value = false
-        if (state.count > 0) {
-            dismissed = false
-            expanded = true
-        }
-    }
     // Portal needs Android's "Install unknown apps" before it can update
     // itself; the card detours through Settings and resumes on return.
     var askPermission by rememberSaveable { mutableStateOf(false) }

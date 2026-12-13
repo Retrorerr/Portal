@@ -3,7 +3,6 @@ package app.polarbear
 import kotlin.math.hypot
 
 fun main() {
-    testControlDispatch()
     val bounds = CapsulePosition.bounds(1000f,700f,120f,48f,24f,30f,20f,25f,8f)
     check(bounds.clamp(-50f,-50f) == 32f to 38f)
     check(bounds.clamp(2000f,2000f) == 852f to 619f)

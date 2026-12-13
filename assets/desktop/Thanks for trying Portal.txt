@@ -1,0 +1,9 @@
+Thanks for trying Portal!
+
+Portal is free and open source. It started as a fork of Local Desktop,
+which did the groundwork for running Linux on Android without root.
+
+Found a bug or have an idea? The "Portal on GitHub" link next to this
+note opens the project, where you can report issues.
+
+- Retro

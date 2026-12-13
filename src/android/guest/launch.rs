@@ -462,16 +462,6 @@ pub fn launch() {
             "PORTAL_SCREEN_INHIBIT_SOCKET".into(),
             format!("portal-screen-inhibit.{}", std::process::id()),
         ));
-        // Listened on by PortalControl in PortalActivity, for the Portal app
-        // in Linux (portal-menu). The file serves apps started without the
-        // session's environment.
-        let control_socket = format!("portal-control.{}", std::process::id());
-        let control_file =
-            crate::core::config::rootfs().join("usr/local/lib/portal/control-socket");
-        if let Err(error) = std::fs::write(&control_file, format!("{control_socket}\n")) {
-            log::warn!("Portal app socket name not written: {error}");
-        }
-        extra_env.push(("PORTAL_CONTROL_SOCKET".into(), control_socket));
         let files = Path::new(crate::core::config::APP_FILES_ROOT);
         let registry = crate::core::workspaces::Registry::load(files);
         let app = crate::android::utils::application_context::get_application_context().android_app;

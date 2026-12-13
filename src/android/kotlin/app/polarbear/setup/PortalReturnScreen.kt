@@ -566,8 +566,6 @@ private fun ReturnSubtitle(
 internal fun PortalReturnScreen(
     launchMarkModifier: Modifier,
     sessionControls: Boolean = false,
-    // The Portal screen is hidden: nobody is reading it, so it is ready at once.
-    quick: Boolean = false,
     onReturnReady: () -> Unit = {},
     onRepairBlockedChanged: (Boolean) -> Unit = {},
 ) {
@@ -577,7 +575,7 @@ internal fun PortalReturnScreen(
     val workspacesState by app.polarbear.Workspaces.state
     val workspaceOpening by app.polarbear.Workspaces.opening
     val workspaceSwitching = workspaceOpening != null || workspacesState.switching != null
-    var returnReady by remember { mutableStateOf(sessionControls || quick || app.polarbear.Workspaces.switchPending()) }
+    var returnReady by remember { mutableStateOf(sessionControls || app.polarbear.Workspaces.switchPending()) }
     var repairRequested by remember { mutableStateOf(false) }
     var recoveryRequested by remember { mutableStateOf(false) }
     val repairState by ComposeOverlay.anlandRepairState()
@@ -614,7 +612,7 @@ internal fun PortalReturnScreen(
         currentRepairBlocked(repairBlocked || updateBlocked)
     }
     LaunchedEffect(Unit) {
-        if (!sessionControls && !quick && !app.polarbear.Workspaces.switchPending()) delay(RETURN_READY_DELAY_MS)
+        if (!sessionControls && !app.polarbear.Workspaces.switchPending()) delay(RETURN_READY_DELAY_MS)
         returnReady = true
         Log.i(TAG, "return READY; starting ambient scatter and translucent veil prelude")
         currentReturnReady()

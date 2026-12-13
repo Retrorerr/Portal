@@ -154,24 +154,6 @@ internal fun PortalSettingsContent(
                 }
             }
         }
-        SettingsSectionHeading("Portal interface", palette)
-        SettingsGroup(palette) {
-            SettingsToggle(
-                title = "Hide the Portal screen",
-                subtitle = "Portal opens straight to Linux. The Portal app there has updates, workspaces and settings",
-                checked = host.openStraightToDesktop,
-                palette = palette,
-                onChange = host::setOpenStraightToDesktop,
-            )
-            SettingsDivider(palette)
-            SettingsToggle(
-                title = "Hide the capsule",
-                subtitle = "Open the keyboard and controls from the Portal app in Linux",
-                checked = host.capsuleHidden,
-                palette = palette,
-                onChange = host::setCapsuleHidden,
-            )
-        }
         ExternalDisplaySettings(host.portalDisplays, palette, settingsOpen, onDisplayMove)
     }
 }

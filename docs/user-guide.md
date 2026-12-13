@@ -174,36 +174,11 @@ headset shared with a phone is free to switch. **Low-latency audio** (off by
 default) trades those effects for a shorter delay, which some games and music
 tools want.
 
-To make Portal feel like opening your Linux desktop and nothing else, use
-the two switches under **Portal interface** in Portal settings. Both are off
-by default.
+Press **Ctrl+Alt+P** on a keyboard to open the Portal screen.
 
-- **Hide the Portal screen:** Portal opens on its logo, which fades straight
-  into the desktop as soon as it is ready. There is no veil to swipe away. The
-  Portal screen still appears when it has something you need to act on: a
-  graphics repair, the first-run checklist, an update that stops the desktop,
-  or a workspace switch.
-- **Hide the capsule:** the floating tab is gone. The Portal keyboard still
-  opens for text fields when **Use Portal keyboard** is on.
-
-On Debian and Arch, open Plasma's application launcher and search for
-**Portal**, or run `portal-app` in Konsole. Its window shows the updates
-waiting and opens them for review.
-It lists your workspaces and switches between them. It holds Portal's
-settings, including these two switches. It also opens the keyboard, Files,
-game controls, all of Portal's settings and the problem report. Right-click
-its icon for **Keyboard**, **Portal settings** and **Files**. In a terminal,
-`portal-menu` opens the floating controls. Use `portal-menu keyboard`, `settings`, `updates`,
-`workspaces`, `files`, `game`, `report`, and `screen` for the Portal screen.
-Without Linux, long-press Portal's Android icon and choose **Portal menu**,
-or press **Ctrl+Alt+P** for the Portal screen.
-
-Portal adds `~/Desktop/Portal.desktop` once per workspace. Plasma's **Folder
-View** layout shows shortcuts from that folder. The **Desktop** layout hides
-them. To keep that layout and still see Portal, right-click the app in the
-launcher and choose **Pin to Task Manager**. You can remove the shortcut.
-The Portal app replaces **Stuff** on new installs. Upgrades leave any existing
-**Stuff** folder and its contents untouched.
+New installs put a **Portal on GitHub** link and a short note on the Linux
+desktop. You can delete both. Plasma's **Folder View** layout shows them; the
+**Desktop** layout hides Desktop files.
 
 Swipe up or activate the bottom veil affordance to return to the desktop.
 Tap outside an expanded Apps or Files card to collapse it. The veil's idle

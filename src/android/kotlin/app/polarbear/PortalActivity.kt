@@ -39,11 +39,9 @@ package app.polarbear
 
 import android.content.Intent
 import android.content.pm.ApplicationInfo
-import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
 import android.content.res.Configuration
 import android.graphics.PixelFormat
-import android.graphics.drawable.Icon
 import android.media.audiofx.AudioEffect
 import android.os.Build
 import android.os.Bundle
@@ -151,7 +149,6 @@ open class PortalActivity : GameActivity() {
         useAndroidScreenTimeout = preferences.getBoolean(PREF_USE_ANDROID_SCREEN_TIMEOUT, true)
         usePortalKeyboard = preferences.getBoolean(PREF_USE_PORTAL_KEYBOARD, false)
         SessionControls.replaceAndroidKeyboard = usePortalKeyboard
-        openStraightToDesktop = preferences.getBoolean(PREF_OPEN_STRAIGHT_TO_DESKTOP, false)
         val savedModifier = preferences.getInt(PREF_FUNCTION_KEY_MODIFIER, 0)
         functionKeyModifier = FunctionKeyModifier.entries.firstOrNull {
             it.evdevCode == savedModifier
@@ -160,8 +157,7 @@ open class PortalActivity : GameActivity() {
         FunctionKeyStrip.attach(this)
         lowLatencyAudio = runCatching { audioOutputFile().readText().trim() == "low-latency" }.getOrDefault(false)
         screenInhibition.start()
-        PortalControl(this).start()
-        publishMenuShortcut()
+        retireMenuShortcut()
         AndroidBattery.start(this)
         watchEnvironment()
         applyScreenTimeout()
@@ -171,7 +167,6 @@ open class PortalActivity : GameActivity() {
         DesktopControlActivity.bindDesktop(this)
         FileTransfers.attach(this)
         if (intent.getBooleanExtra("portal_open_files", false)) SessionControls.requestFiles(this)
-        if (intent.getBooleanExtra(EXTRA_OPEN_MENU, false)) TouchControls.openPage(UtilityPage.Menu)
         applyImmersive("onCreate")
         activityDisplayId = currentDisplay()?.displayId
         GamepadBridge.attach(this)
@@ -263,7 +258,6 @@ open class PortalActivity : GameActivity() {
         if (intent.getBooleanExtra("portal_open_files", false)) {
             SessionControls.requestFiles(this)
         }
-        if (intent.getBooleanExtra(EXTRA_OPEN_MENU, false)) TouchControls.openPage(UtilityPage.Menu)
         // Debug builds only: open the first-run stages on demand.
         //   adb shell am start -n app.polarbear/.PortalActivity --activity-single-top --ez portal_preview_setup true
         //   (add --es portal_preview_install ok|fail to play a scripted install,
@@ -751,37 +745,17 @@ open class PortalActivity : GameActivity() {
         SessionControls.replaceAndroidKeyboard = enabled
     }
 
-    /** Read by ComposeOverlay at launch: no veil to swipe, the desktop appears once it is ready. */
-    internal var openStraightToDesktop by mutableStateOf(false)
-        private set
-
-    internal fun setOpenStraightToDesktop(enabled: Boolean) {
-        openStraightToDesktop = enabled
-        getPreferences(MODE_PRIVATE).edit().putBoolean(PREF_OPEN_STRAIGHT_TO_DESKTOP, enabled).apply()
-    }
-
-    internal val capsuleHidden: Boolean get() = TouchControls.capsuleHidden.value
-
-    internal fun setCapsuleHidden(hidden: Boolean) = TouchControls.setCapsuleHidden(this, hidden)
-
     /**
-     * "Portal menu" on a long press of Portal's launcher icon: the capsule's
-     * menu, with every setting, whether or not the capsule shows and without
-     * Linux or a keyboard.
+     * 3.2.1 published a "Portal menu" launcher shortcut for the Linux Portal
+     * app's hidden-capsule mode. Both are gone; drop the shortcut so a pinned
+     * copy shows as disabled instead of failing to open.
      */
-    private fun publishMenuShortcut() {
-        try {
+    private fun retireMenuShortcut() {
+        runCatching {
             val manager = getSystemService(ShortcutManager::class.java) ?: return
-            val shortcut = ShortcutInfo.Builder(this, "portal-menu")
-                .setShortLabel("Portal menu")
-                .setLongLabel("Open the Portal menu")
-                .setIcon(Icon.createWithResource(this, applicationInfo.icon))
-                .setIntent(Intent(this, PortalMenuShortcut::class.java).setAction(Intent.ACTION_VIEW))
-                .build()
-            manager.dynamicShortcuts = listOf(shortcut)
-        } catch (e: Exception) {
-            Log.w(TAG, "launcher shortcut unavailable", e)
-        }
+            manager.removeDynamicShortcuts(listOf("portal-menu"))
+            manager.disableShortcuts(listOf("portal-menu"))
+        }.onFailure { Log.w(TAG, "launcher shortcut cleanup failed", it) }
     }
 
     internal var functionKeyModifier by mutableStateOf(FunctionKeyModifier.Off)
@@ -1176,8 +1150,6 @@ open class PortalActivity : GameActivity() {
         private const val PREF_USE_ANDROID_SCREEN_TIMEOUT = "use_android_screen_timeout"
         private const val PREF_USE_PORTAL_KEYBOARD = "use_portal_keyboard"
         private const val PREF_FUNCTION_KEY_MODIFIER = "function_key_modifier"
-        private const val PREF_OPEN_STRAIGHT_TO_DESKTOP = "open_straight_to_desktop"
-        internal const val EXTRA_OPEN_MENU = "portal_open_menu"
         private const val EXTRA_DEBUG_DISPLAY = "portal_display"
         private const val EXTRA_DEBUG_DISPLAY_SLOW = "portal_display_slow"
         private const val EXTRA_DEBUG_DISPLAY_SETUP = "portal_display_setup"
