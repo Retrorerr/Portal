@@ -8,7 +8,7 @@ import time
 cli = argparse.ArgumentParser()
 cli.add_argument("serial")
 cli.add_argument("out",type=Path)
-cli.add_argument("cases", nargs="+", help="label,wait_us,hinted_ms,release_estimate,raw,[predict|drain|off,]move[,scroll,...]")
+cli.add_argument("cases", nargs="+", help="label,wait_us,hinted_ms,release_estimate,raw,[predict|drain|off,][grace=us,][futex=0|1,]move[,scroll,...]")
 args = cli.parse_args()
 path = "files/anland-tuning"
 
@@ -29,6 +29,10 @@ try:
         if scenes and scenes[0] in ("predict", "drain", "off"):
             gate = scenes.pop(0)
             config += f"latch_pacing={int(gate != 'off')}\npredict_defer={int(gate == 'predict')}\n"
+        if scenes and scenes[0].startswith("grace="):
+            config += f"damage_grace_us={int(scenes.pop(0).split('=')[1])}\n"
+        if scenes and scenes[0].startswith("futex="):
+            config += f"input_futex={int(scenes.pop(0).split('=')[1])}\n"
         print(spec,flush=True)
         adb(f"run-as app.polarbear sh -c 'cat > {path}'", input=config.encode())
         raw(int(finger))

@@ -43,6 +43,21 @@ def analyze(path, phase=None):
         start, end = lo-offset, hi-offset
     summary = dict(run=path.parent.name + "/" + path.name, seconds=round((hi-lo)/1e9,3),
                    context=data["context"], frames=info.get("frames"))
+    if info.get("mode") == "apps":
+        # Attribute scheduler residency per page. The last 5 s leave out
+        # navigation, first layout and the JS scroll warm-up.
+        for page in info["pages"]:
+            finish = page["end"] + offset
+            begin = finish-5_000_000_000
+            query = f"""SELECT t.name, round(sum(min(s.ts+s.dur,{finish})-max(s.ts,{begin}))/1e6,2)
+                FROM thread_state s JOIN thread t USING(utid) JOIN process p USING(upid)
+                WHERE s.state='Running' AND s.ts<{finish} AND s.ts+s.dur>{begin}
+                AND p.name='firefox' AND t.name IN ('Cache2 I/O','firefox-bin','Renderer','Compositor')
+                GROUP BY t.name"""
+            result = subprocess.check_output([sys.argv[1], "-Q", query, str(path / "flow.pftrace")],stderr=subprocess.DEVNULL)
+            page["running_ms_last_5s"] = {k:float(v) for k,v in list(csv.reader(io.StringIO(result.decode())))[1:]}
+        summary["first_request_ms"] = info["first_request_ms"]
+        summary["pages"] = info["pages"]
     if phase:
         summary["run"] += "/" + phase
     if "geometry" in info:
@@ -82,7 +97,7 @@ def analyze(path, phase=None):
     select 'sf',ts,dur from slice where name='setBuffer {data["layer"]} - hasBuffer=true' and ts between {lo} and {hi}
     union all
     select name,ts,cast(value*1000 as int) from counter join counter_track on track_id=counter_track.id
-    where name in ('portal.threadsSampled','anland.damageHints','anland.deferred','anland.drained','anland.inputAgeUs','anland.damageBatches','anland.selection','anland.flushedBatch','anland.selectedBatch','anland.queuedSelection','anland.skippedSelection') and ts between {lo} and {hi}
+    where name in ('portal.threadsSampled','anland.damageHints','anland.damageGrace','anland.deferred','anland.drained','anland.inputAgeUs','anland.damageBatches','anland.selection','anland.flushedBatch','anland.selectedBatch','anland.queuedSelection','anland.skippedSelection') and ts between {lo} and {hi}
     union all
     select 'long:'||t.name||':'||s.state, s.ts, min(s.ts+s.dur,c.ts+c.dur)-max(s.ts,c.ts)
     from thread_state s join thread t using(utid) join slice c on s.ts<c.ts+c.dur and s.ts+s.dur>c.ts
@@ -143,7 +158,48 @@ def analyze(path, phase=None):
         flushes = {v:t for t,v in ids["flushedBatch"]}
         ages = [t-flushes[batches[i]] for i,(t,s) in enumerate(selected.items())
                 if i and batches[i]!=batches[i-1] and batches[i] in flushes and t>=flushes[batches[i]]]
+        if info.get("mode") == "move":
+            from bisect import bisect_left
+            damage = sorted(t for t,_ in metrics.get("anland.damageHints", []))
+            candidates, late = [], []
+            deliveries = sorted(t for t,_ in metrics.get("event_to_dispatch", []))
+            late_after_dispatch = []
+            all_dispatch = []
+            waits = sorted((t+d,d) for t,d in metrics.get("anland.waitInput", []))
+            late_wait = []
+            already_selected = 0
+            for i,(stamp,identifier) in enumerate(sels):
+                if not i:
+                    continue
+                prev, prev_id = sels[i-1]
+                batch = batches[i]
+                if batch == batches[i-1] and prev_id in queued and bisect_left(damage,stamp) == bisect_left(damage,prev):
+                    candidates.append(identifier)
+                if batch != batches[i-1] and batch in flushes:
+                    arrival = flushes[batch]
+                    j = bisect_left(deliveries, arrival)
+                    if j:
+                        all_dispatch.append(arrival-deliveries[j-1])
+                    if stamp-arrival >= 3_000_000:
+                        late.append(arrival-prev)
+                        k = bisect_left(waits, (prev+1,0))
+                        if k and prev-waits[k-1][0] < 500_000:
+                            late_wait.append(waits[k-1][1])
+                        if i>1 and batches[i-1] != batches[i-2]:
+                            already_selected += 1
+                        if j:
+                            late_after_dispatch.append(deliveries[j-1]-prev)
+            # Nearest preceding delivery only. No Android event identity on the host trace.
+            summary["late_previous_wait"] = stats(late_wait)
+            summary["late_after_changed_batch"] = already_selected
+            summary["preceding_delivery_to_flush"] = stats(all_dispatch)
+            summary["late_preceding_delivery_after_select"] = stats(late_after_dispatch)
+            summary["late_with_delivery_before_selection"] = sum(x <= 0 for x in late_after_dispatch)
+            summary["unchanged_after_queue"] = dict(count=len(candidates), queued=sum(k in queued for k in candidates),
+                                                  skipped=sum(k in skipped for k in candidates))
+            summary["late_flush_after_previous_select"] = stats(late)
         summary["flush_to_changed_select"] = stats(ages)
+        summary["changed_select_after_3ms"] = sum(age >= 3_000_000 for age in ages)
         summary["host"] = dict(flushes=len(ids["flushedBatch"]), changes=len(changes),
                                changed_queued=sum(v in queued for v in changes),
                                changed_skipped=sum(v in skipped for v in changes),
@@ -152,6 +208,8 @@ def analyze(path, phase=None):
         vals = [x[1] for x in pairs]
         if key == "portal.threadsSampled":
             summary[key] = [v//1000 for _,v in sorted(pairs)]
+        elif key == "anland.damageGrace":
+            summary[key] = dict(attempts=len(vals), pending=sum(v>0 for v in vals))
         elif key == "anland.damageHints":
             # One trace counter per receive, value is the cumulative datagram count.
             summary[key] = len(vals)
@@ -194,6 +252,10 @@ def analyze(path, phase=None):
                     motion.add(fields[1])
                 if start <= fields[1] <= end:
                     rows[fields[1]] = fields
+        if info.get("mode") == "apps":
+            for page in summary["pages"]:
+                stamps = sorted(t for t in rows if page["end"]-5500000000 <= t <= page["end"]-1250000000)
+                page["layer_interior_4250ms"] = stats([b-a for a,b in zip(stamps,stamps[1:])])
         if info.get("mode") == "pulse":
             summary["pulse_gaps_ms"] = [round((b-a)/1e6, 3) for a,b in zip(sorted(rows),sorted(rows)[1:])]
         if samples and info.get("mode") == "move":

@@ -14,7 +14,7 @@ import app_compat as compat
 parser = argparse.ArgumentParser()
 parser.add_argument("serial")
 parser.add_argument("output", type=Path)
-parser.add_argument("cases", nargs="+", choices=["wayland", "x11", "quick6", "quickpyside6", "pulse", "cpu-reader", "idle", "finger", "fullscreen", "scroll", "move"])
+parser.add_argument("cases", nargs="+", choices=["revisit", "apps", "wayland", "x11", "quick6", "quickpyside6", "pulse", "cpu-reader", "idle", "finger", "fullscreen", "scroll", "move"])
 parser.add_argument("--seconds", type=int, default=8)
 parser.add_argument("--latency", action="store_true")
 parser.add_argument("--interior", action="store_true", help="Use a 600 logical pixel window for the same drags, clear of the Pad's snap zone.")
@@ -43,7 +43,10 @@ def capture(case, index):
     (dest / "before.png").write_bytes(session.adb("exec-out", "screencap", "-p",
                                                    check=True, capture_output=True).stdout)
     env = {}
-    if case == "idle":
+    if case in ("apps", "revisit"):
+        assert args.seconds >= (50 if case == "revisit" else 36)
+        source = Path(__file__).with_name("apps.py").read_text(encoding="utf8")
+    elif case == "idle":
         source = "import time; time.sleep(%d)" % args.seconds
     elif case == "pulse":
         source = Path(__file__).with_name("motion.py").read_text()
@@ -85,6 +88,8 @@ print(json.dumps(dict(samples=len(samples), changes=len(set(samples)))))
         if case == "fullscreen":
             source = source.replace("flags = 0x26", "flags = 0x26 | 0x1001 | 0x2000")
     argv = [case] if case.startswith("quick") or case in ("move", "scroll", "finger", "pulse") else []
+    if case == "revisit":
+        argv.append("--revisit")
     body = """import time, json
 def mark():
     print(json.dumps(dict(boot=time.clock_gettime_ns(time.CLOCK_BOOTTIME), mono=time.monotonic_ns())), flush=True)
@@ -105,6 +110,8 @@ data_sources { config { name: "linux.ftrace" ftrace_config {
 } } }
 duration_ms: %d
 """ % (1000 * duration)
+    if case == "revisit":
+        config = config.replace("98304", "155648")
     if case == "finger":
         config = config.replace('ftrace_events: "sched/sched_switch" ftrace_events: "sched/sched_waking"', '')
     (dest / "config.txt").write_text(config)

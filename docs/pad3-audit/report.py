@@ -14,6 +14,11 @@ groups = dict(
     stream=["recover","recover2","fast","early"],
     fences=["fences"],
     batch=["batch","geometry2"],
+    inputwake=["efd1","direct1","efd2","capA","capB","capC"],
+    touch=["touch"],
+    chat=["apps","revisit"],
+    grace=["off1","on1","on2","off2","on3"],
+    ticks=["predict1","drain1","drain2","predict2"],
     readers=["readers","speed","slow","est-a","gpu-a","gpu-b","est-b"],
 )
 

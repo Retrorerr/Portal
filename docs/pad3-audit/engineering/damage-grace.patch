@@ -1,0 +1,167 @@
+diff --git a/src/android/anland/consumer.rs b/src/android/anland/consumer.rs
+index d5c74ae5..6a61f56e 100644
+--- a/src/android/anland/consumer.rs
++++ b/src/android/anland/consumer.rs
+@@ -423,6 +423,7 @@ struct Inner {
+     hinted_input_ms: AtomicU64,
+     /// A KWin damage hint arrived since the last select.
+     damage_pending: AtomicBool,
++    waiting_damage: AtomicBool,
+     /// Latest forwarded user input (monotonic ns), see `interactive`.
+     user_input_ns: AtomicU64,
+     /// A touch point went out since the last touch frame.
+@@ -837,6 +838,7 @@ impl AnlandSession {
+             full_rate_until_ns: AtomicU64::new(0),
+             hinted_input_ms: AtomicU64::new(HINTED_INPUT_MS),
+             damage_pending: AtomicBool::new(false),
++            waiting_damage: AtomicBool::new(false),
+             user_input_ns: AtomicU64::new(0),
+             touch_frame_pending: AtomicBool::new(false),
+             input_unflushed: AtomicBool::new(false),
+@@ -2401,14 +2403,16 @@ fn damage_listener(inner: Arc<Inner>, socket: std::os::unix::net::UnixDatagram)
+         // A pending hint already guarantees a select. Only the first
+         // notification needs to arm the gate. A hint racing a select either
+         // precedes its clear (covered) or observes false and arms anew.
+-        if inner.damage_pending.swap(true, Ordering::AcqRel) {
++        if inner.damage_pending.swap(true, Ordering::SeqCst) {
+             continue;
+         }
+         sys::trace::counter(c"anland.damageBatches", hints as i64);
+         let now = sys::now_ns();
+         let until = now.wrapping_add(DAMAGE_BURST_NS);
+         // A fresh clock: the loop may have seen the burst lapse since `now`.
+-        if sys::extend_demand_until(&inner.demand_until_ns, until) {
++        if sys::extend_demand_until(&inner.demand_until_ns, until)
++            || inner.waiting_damage.load(Ordering::SeqCst)
++        {
+             wakes += 1;
+             let _ = sys::eventfd_write(&inner.wake, 1);
+         }
+@@ -2504,6 +2508,14 @@ fn render_loop(inner: Arc<Inner>) {
+     let mut last_select_ns: u64 = 0;
+     // Start and latest rendered frame of the current animation.
+     let mut frame_streak: (u64, u64) = (0, 0);
++    let mut consecutive = 0u8;
++    let grace = |cfg: &str| {
++        parse_tuning(cfg, "damage_grace_us")
++            .unwrap_or(1800)
++            .clamp(0, 2000) as u64
++            * 1000
++    };
++    let mut grace_ns = grace(&config);
+     let mut win_start_ns = sys::now_ns();
+     let mut win_frames: u64 = 0;
+     let mut win_comp_us: u64 = 0;
+@@ -2614,6 +2626,42 @@ fn render_loop(inner: Arc<Inner>) {
+         if wake_ready {
+             drain_fd(&wake);
+         }
++        // A busy client can finish its next commit just after this tick.
++        // Wait only in the unused part of a high-rate tick, never during
++        // input or on sparse updates. No speculative dequeue or select.
++        let mut wake_ready = wake_ready;
++        if tick_ready
++            && !wake_ready
++            && !external_display
++            && !deferred
++            && consecutive >= 4
++            && grace_ns != 0
++            && !inner.damage_pending.load(Ordering::Acquire)
++        {
++            let now = sys::now_ns();
++            let period = vsync_gate.live_period_ns(0);
++            let budget =
++                sys::damage_grace_ns(now, vsync_gate.vsync_ns(), period, last_select_ns, grace_ns);
++            if budget > 0
++                && inner.full_rate_until_ns.load(Ordering::Acquire) <= now
++                && inner.demand_until_ns.load(Ordering::Acquire) > now
++            {
++                // Pair publish/recheck with the listener's pending swap then
++                // waiter load. A racing commit either sees us or is visible.
++                inner.waiting_damage.store(true, Ordering::SeqCst);
++                if !inner.damage_pending.load(Ordering::SeqCst)
++                    && matches!(sys::poll_readable_ns(&wake, budget), Ok(true))
++                {
++                    drain_fd(&wake);
++                    wake_ready = true;
++                }
++                inner.waiting_damage.store(false, Ordering::SeqCst);
++                sys::trace::counter(
++                    c"anland.damageGrace",
++                    inner.damage_pending.load(Ordering::Acquire) as i64,
++                );
++            }
++        }
+         let now = sys::now_ns();
+         let burst = inner.demand_until_ns.load(Ordering::Acquire) > now;
+         // An unserved hint outlives its burst: the client that sent it waits
+@@ -2678,6 +2726,7 @@ fn render_loop(inner: Arc<Inner>) {
+             let config = read_tuning();
+             idle_select_override_ns = idle_select_override(&config);
+             input_wait_ns = input_wait(&config);
++            grace_ns = grace(&config);
+             inner.hinted_input_ms.store(
+                 parse_tuning(&config, "hinted_input_ms")
+                     .map_or(HINTED_INPUT_MS, |ms| ms.clamp(50, 1500) as u64),
+@@ -3054,6 +3103,7 @@ fn render_loop(inner: Arc<Inner>) {
+                 unsafe { inner.anw.cancel(window, anb, skip_fence) };
+                 sys::trace::counter(c"anland.skippedSelection", select_id);
+                 inner.frames_skipped.fetch_add(1, Ordering::Relaxed);
++                consecutive = 0;
+                 last_select_ns = t_select_ns;
+                 // KWin leaves the connection open with m_bufCount == 0 when
+                 // importBuffers() rejects DRM_FORMAT_MOD_QCOM_COMPRESSED, replying
+@@ -3173,6 +3223,11 @@ fn render_loop(inner: Arc<Inner>) {
+             inner.frames_queued.fetch_add(1, Ordering::Relaxed);
+             crate::android::utils::desktop_frames::rendered_on(window);
+             let queued_ns = sys::now_ns();
++            consecutive = if t_select_ns.saturating_sub(last_select_ns) < period_ns * 3 / 2 {
++                consecutive.saturating_add(1)
++            } else {
++                1
++            };
+             note_rendered_frame(&inner, &mut frame_streak, queued_ns);
+             frames_since_drain = frames_since_drain.saturating_add(1);
+             frame_seq = frame_seq.saturating_add(1);
+diff --git a/src/android/anland/sys.rs b/src/android/anland/sys.rs
+index 123665ff..c92058ba 100644
+--- a/src/android/anland/sys.rs
++++ b/src/android/anland/sys.rs
+@@ -505,6 +505,18 @@ pub fn now_ns() -> u64 {
+         .wrapping_add(ts.tv_nsec.max(0) as u64)
+ }
+ 
++/// Grace is measured from the display tick, so a late wake never adds
++/// another full wait. Ignore stale ticks, lower rates and sparse scenes.
++pub fn damage_grace_ns(now: u64, tick: u64, period: u64, last: u64, cap: u64) -> u64 {
++    if !(4_000_000..=8_500_000).contains(&period)
++        || tick > now
++        || now.saturating_sub(last) >= period * 3 / 2
++    {
++        return 0;
++    }
++    cap.min(period / 3).saturating_sub(now - tick)
++}
++
+ /// Extend demand without submitting another off-vsync frame for every input
+ /// sample. Only an idle-to-active transition needs to wake the render loop;
+ /// an active loop already receives display ticks. Read the clock after the
+@@ -1907,6 +1919,18 @@ pub fn wait_fence(fence_fd: &OwnedFd, timeout_ms: i32) -> io::Result<()> {
+ mod pacing_tests {
+     use super::*;
+ 
++    #[test]
++    fn damage_wait_is_bounded_to_the_current_fast_tick() {
++        let t = 100_000_000;
++        let p = 6_944_444;
++        let wait = |now, period, last| damage_grace_ns(now, t, period, last, 1_800_000);
++        assert_eq!(wait(t + 400_000, p, t - p), 1_400_000);
++        assert_eq!(wait(t + 2_000_000, p, t - p), 0);
++        assert_eq!(wait(t, p, t - 2 * p), 0);
++        assert_eq!(wait(t, 20_000_000, t - p), 0);
++        assert_eq!(wait(t - 1, p, t - p), 0);
++    }
++
+     #[test]
+     fn damage_drains_a_burst_without_waiting_for_another_hint() {
+         let (tx, rx) = std::os::unix::net::UnixDatagram::pair().unwrap();

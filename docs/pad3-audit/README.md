@@ -1,6 +1,6 @@
 # Portal on OnePlus Pad 3 · 144 Hz architecture audit
 
-**Implementation follow-up** — [Debug 3.2 engineering results and reproduction](engineering.md) supersede the installed-build baseline below. The original audit is preserved here for comparison.
+**Implementation follow-up** — [Debug 3.2 engineering results and reproduction](engineering.md) supersede the installed-build baseline below. See also [the ChatGPT drag fix and real application trials](engineering.md#real-applications-on-debian-and-the-chatgpt-drag-fix). The original audit is preserved here for comparison.
 
 **12–13 December 2026 · Android 17 · Portal Debug 3.1.1 · Arch Plasma 6.8.4 · Adreno 830**
 
