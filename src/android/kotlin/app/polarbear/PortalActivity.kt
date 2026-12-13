@@ -891,15 +891,6 @@ open class PortalActivity : GameActivity() {
      */
     fun overlayHost(): FrameLayout = findViewById(contentViewId)
 
-    private val recoveryShown = mutableSetOf<String>()
-
-    fun offerSessionRecovery() {
-        runOnUiThread {
-            if (isFinishing || isDestroyed || !recoveryShown.add(Workspaces.state.value.active)) return@runOnUiThread
-            ComposeOverlay.offerSessionRecovery()
-        }
-    }
-
     /**
      * Native (any thread): the user logged out of Plasma (or chose Restart /
      * Shut down). Leave the task, then end the process so its guest

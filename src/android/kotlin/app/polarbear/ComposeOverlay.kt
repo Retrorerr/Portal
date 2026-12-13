@@ -154,10 +154,6 @@ object ComposeOverlay {
     // can latch this before the Compose hierarchy has finished presenting.
     private val desktopReadyLatched = AtomicBoolean(false)
     private val desktopReadyState = mutableStateOf(false)
-    private val sessionRecoveryState = mutableStateOf(false)
-    fun sessionRecoveryState(): State<Boolean> = sessionRecoveryState
-    fun offerSessionRecovery() { sessionRecoveryState.value = true }
-    fun dismissSessionRecovery() { sessionRecoveryState.value = false }
     /** Main thread: the ready desktop is past Plasma's splash (see DesktopSettle). */
     private var desktopSettled = false
     /** Main thread: this launch hides the Portal screen, so it fades onto a desktop that has drawn. */
@@ -1131,7 +1127,6 @@ object ComposeOverlay {
             composeView = null
             sessionMode = false
             activePanelState.value = null
-            sessionRecoveryState.value = false
             FileTransfers.closeSave()
             SessionControls.overlayChanged()
             readyPreludeActive.set(false)
@@ -1175,7 +1170,6 @@ object ComposeOverlay {
             composeView = null
             sessionMode = false
             activePanelState.value = null
-            sessionRecoveryState.value = false
             FileTransfers.closeSave()
             SessionControls.overlayChanged()
             readyPreludeActive.set(false)

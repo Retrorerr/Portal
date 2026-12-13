@@ -489,7 +489,7 @@ pub fn launch() {
         ) {
             Ok((session, interrupted)) => {
                 if interrupted && committed {
-                    crate::android::utils::ndk::offer_session_recovery(&app);
+                    log::info!("Previous desktop session ended without a clean logout");
                 }
                 Some(session)
             }
