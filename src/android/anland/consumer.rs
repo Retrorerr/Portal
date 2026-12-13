@@ -432,7 +432,8 @@ struct Inner {
     input_batch_id: AtomicU64,
     /// When the latest batch of Android input was flushed to KWin (ns).
     input_flush_ns: AtomicU64,
-    /// Written on every flush; the render thread waits on it for a batch.
+    input_wake: sys::BatchWake,
+    /// Compatibility path for a kernel without private timed futex waits.
     input_flush: OwnedFd,
     /// Selects KWin rendered nothing for (slot returned unpresented).
     frames_skipped: AtomicU64,
@@ -842,6 +843,7 @@ impl AnlandSession {
             input_unflushed: AtomicBool::new(false),
             input_batch_id: AtomicU64::new(0),
             input_flush_ns: AtomicU64::new(0),
+            input_wake: sys::BatchWake::default(),
             input_flush,
             frames_skipped: AtomicU64::new(0),
             last_pointer: Mutex::new(None),
@@ -1288,8 +1290,8 @@ fn notify_input_flush(inner: &Inner) {
     sys::trace::counter(c"anland.flushedBatch", batch as i64);
     inner
         .input_flush_ns
-        .fetch_max(sys::now_ns(), Ordering::Release);
-    let _ = sys::eventfd_write(&inner.input_flush, 1);
+        .fetch_max(sys::now_ns(), Ordering::SeqCst);
+    inner.input_wake.notify(&inner.input_flush);
 }
 
 fn send_sample(
@@ -1366,12 +1368,18 @@ fn send_sample(
             inner.input_unflushed.store(true, Ordering::Release);
         }
     }
-    // Deliver input before waking the renderer. Otherwise the select can
-    // overtake the input write and render the previous pointer position.
-    inner.user_input_ns.store(sys::now_ns(), Ordering::Release);
+    // Points are sent immediately, but the frame marker closes their batch.
+    // Publish that boundary before releasing io_lock, so an idle kick cannot
+    // select a half-delivered batch. A new contact may close a frame early.
+    if ev.ev_type == INPUT_TYPE_TOUCH_FRAME && inner.input_unflushed.swap(false, Ordering::AcqRel) {
+        notify_input_flush(inner);
+    }
+    inner.user_input_ns.store(sent, Ordering::Release);
     drop(gen_guard);
     drop(_guard);
-    kick_input(inner);
+    if ev.ev_type != INPUT_TYPE_TOUCH {
+        kick_input(inner);
+    }
     // Log only slow samples and never their values. Age starts at Android
     // sampling, so it includes time before entry into this function.
     static LAST_REPORT: AtomicU64 = AtomicU64::new(0);
@@ -2458,6 +2466,8 @@ fn render_loop(inner: Arc<Inner>) {
     };
     let config = read_tuning();
     let mut input_wait_ns = input_wait(&config);
+    let mut futex_ok = true;
+    let mut use_futex = parse_tuning(&config, "input_futex") != Some(0);
     // `idle_select_us` in anland-tuning overrides the panel-rate grid of
     // `sys::idle_select_interval_ns`; re-read once a second so an A/B needs no
     // restart.
@@ -2678,6 +2688,7 @@ fn render_loop(inner: Arc<Inner>) {
             let config = read_tuning();
             idle_select_override_ns = idle_select_override(&config);
             input_wait_ns = input_wait(&config);
+            use_futex = parse_tuning(&config, "input_futex") != Some(0);
             inner.hinted_input_ms.store(
                 parse_tuning(&config, "hinted_input_ms")
                     .map_or(HINTED_INPUT_MS, |ms| ms.clamp(50, 1500) as u64),
@@ -2978,6 +2989,8 @@ fn render_loop(inner: Arc<Inner>) {
             wait_for_input_batch(
                 &inner,
                 &input_flush,
+                use_futex,
+                &mut futex_ok,
                 vsync_gate.vsync_ns(),
                 deadline_ns,
                 expected_present_ns,
@@ -3371,6 +3384,8 @@ fn drain_fd(fd: &OwnedFd) {
 fn wait_for_input_batch(
     inner: &Inner,
     flush: &OwnedFd,
+    use_futex: bool,
+    futex_ok: &mut bool,
     latest_vsync_ns: u64,
     latch_deadline_ns: u64,
     expected_present_ns: u64,
@@ -3402,9 +3417,35 @@ fn wait_for_input_batch(
         if now >= wait_deadline_ns {
             return;
         }
-        match sys::poll_readable_ns(flush, wait_deadline_ns - now) {
-            Ok(true) => drain_fd(flush),
-            _ => return,
+        let direct = use_futex && *futex_ok;
+        inner.input_wake.arm(direct);
+        // Pair with notify_input_flush. If the flush raced arm, either the
+        // new timestamp is visible here or the producer observes the waiter.
+        if inner.input_flush_ns.load(Ordering::SeqCst) != flushed_ns {
+            inner.input_wake.clear();
+            continue;
+        }
+        let result = if direct {
+            inner.input_wake.wait_until(wait_deadline_ns)
+        } else {
+            match sys::poll_readable_ns(flush, wait_deadline_ns.saturating_sub(sys::now_ns())) {
+                Ok(true) => {
+                    drain_fd(flush);
+                    Ok(())
+                }
+                _ => {
+                    inner.input_wake.clear();
+                    return;
+                }
+            }
+        };
+        inner.input_wake.clear();
+        if let Err(error) = result {
+            if error.raw_os_error() == Some(libc::ETIMEDOUT) {
+                return;
+            }
+            log::warn!("anland.input timed futex unavailable: {error}, using eventfd");
+            *futex_ok = false;
         }
     }
 }

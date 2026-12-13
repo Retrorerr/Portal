@@ -505,6 +505,71 @@ pub fn now_ns() -> u64 {
         .wrapping_add(ts.tv_nsec.max(0) as u64)
 }
 
+/// Single render waiter, multiple input producers. Publish the wait mode
+/// before rechecking the flush timestamp. A notification is not a token
+/// for a future frame. The timestamp remains the authoritative predicate.
+#[derive(Default)]
+pub struct BatchWake(std::sync::atomic::AtomicU32);
+
+impl BatchWake {
+    pub fn arm(&self, futex: bool) {
+        self.0.store(if futex { 1 } else { 2 }, Ordering::SeqCst);
+    }
+
+    pub fn clear(&self) {
+        self.0.store(0, Ordering::SeqCst);
+    }
+
+    pub fn notify(&self, fallback: &OwnedFd) {
+        match self.0.swap(0, Ordering::SeqCst) {
+            1 => {
+                // SAFETY: the aligned atomic is alive for the syscall.
+                unsafe {
+                    libc::syscall(
+                        libc::SYS_futex,
+                        self.0.as_ptr(),
+                        libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG,
+                        1,
+                    );
+                }
+            }
+            2 => {
+                let _ = eventfd_write(fallback, 1);
+            }
+            _ => {}
+        }
+    }
+
+    /// Absolute CLOCK_MONOTONIC deadline, including time preempted between
+    /// the last predicate check and sleeping. EAGAIN means notify won.
+    pub fn wait_until(&self, deadline: u64) -> io::Result<()> {
+        let timeout = libc::timespec {
+            tv_sec: (deadline / 1_000_000_000) as _,
+            tv_nsec: (deadline % 1_000_000_000) as _,
+        };
+        // SAFETY: both pointers live through the call. The kernel compares
+        // the aligned atomic with 1 before blocking, and never modifies it.
+        let result = unsafe {
+            libc::syscall(
+                libc::SYS_futex,
+                self.0.as_ptr(),
+                libc::FUTEX_WAIT_BITSET | libc::FUTEX_PRIVATE_FLAG,
+                1,
+                &timeout,
+                std::ptr::null::<u32>(),
+                u32::MAX,
+            )
+        };
+        if result < 0 {
+            let error = io::Error::last_os_error();
+            if !matches!(error.raw_os_error(), Some(libc::EAGAIN | libc::EINTR)) {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Extend demand without submitting another off-vsync frame for every input
 /// sample. Only an idle-to-active transition needs to wake the render loop;
 /// an active loop already receives display ticks. Read the clock after the
@@ -1906,6 +1971,39 @@ pub fn wait_fence(fence_fd: &OwnedFd, timeout_ms: i32) -> io::Result<()> {
 #[cfg(test)]
 mod pacing_tests {
     use super::*;
+
+    #[test]
+    fn batch_wake_coalesces_and_handles_both_sides_of_wait() {
+        let fd = make_eventfd().unwrap();
+        let wake = BatchWake::default();
+        wake.notify(&fd);
+        assert!(!poll_readable(&fd, 0).unwrap());
+        wake.arm(true);
+        wake.notify(&fd);
+        wake.wait_until(now_ns() + 100_000_000).unwrap();
+        wake.arm(true);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                wake.notify(&fd);
+            });
+            wake.wait_until(now_ns() + 500_000_000).unwrap();
+        });
+        wake.arm(true);
+        assert_eq!(
+            wake.wait_until(now_ns() + 500_000)
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::ETIMEDOUT)
+        );
+        wake.clear();
+        wake.notify(&fd);
+        assert!(!poll_readable(&fd, 0).unwrap());
+        wake.arm(false);
+        wake.notify(&fd);
+        wake.notify(&fd);
+        assert_eq!(eventfd_read(&fd).unwrap(), 1);
+    }
 
     #[test]
     fn damage_drains_a_burst_without_waiting_for_another_hint() {

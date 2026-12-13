@@ -1233,20 +1233,7 @@ impl<T: 'static> EventLoop<T> {
                         _ => None,
                     };
                     if let Some(phase) = phase {
-                        let pointers: Box<dyn Iterator<Item = input::Pointer<'_>>> = match phase {
-                            event::TouchPhase::Started | event::TouchPhase::Ended => {
-                                // Validated action pointer (Down/PointerDown/
-                                // Up/PointerUp); empty only if the event
-                                // somehow carries no pointer, which the
-                                // entry guard above already excluded.
-                                Box::new(action_pointer(motion_event).into_iter())
-                            },
-                            event::TouchPhase::Moved | event::TouchPhase::Cancelled => {
-                                Box::new(motion_event.pointers())
-                            },
-                        };
-
-                        for pointer in pointers {
+                        let mut emit = |pointer: input::Pointer<'_>| {
                             let location =
                                 PhysicalPosition { x: pointer.x() as _, y: pointer.y() as _ };
                             trace!(
@@ -1264,6 +1251,18 @@ impl<T: 'static> EventLoop<T> {
                                 }),
                             };
                             callback(event, self.window_target());
+                        };
+                        // Preserve action-pointer filtering without allocating
+                        // a boxed iterator for every touch sample.
+                        match phase {
+                            event::TouchPhase::Started | event::TouchPhase::Ended => {
+                                if let Some(pointer) = action_pointer(motion_event) {
+                                    emit(pointer);
+                                }
+                            },
+                            event::TouchPhase::Moved | event::TouchPhase::Cancelled => {
+                                motion_event.pointers().for_each(emit);
+                            },
                         }
                     }
                 }
