@@ -65,11 +65,48 @@ fn clipboard_manager<'local>(
     .map_err(|error| jni_error("read ClipboardManager", error))
 }
 
+// A bridge owns exactly one installed workspace, including its creation
+// generation. Pass this value to Android even when a late worker exits.
+fn clipboard_owner() -> String {
+    let files = std::path::Path::new(crate::core::config::APP_FILES_ROOT);
+    let registry = crate::core::workspaces::Registry::load(files);
+    let active = registry.active();
+    format!("{}/{}", active.id, active.created_unix)
+}
+
+fn clip_allowed(
+    env: &mut JNIEnv,
+    activity: &JObject,
+    owner: &str,
+    outgoing: bool,
+    clip: &JObject,
+) -> Result<bool, ClipboardError> {
+    let owner = env
+        .new_string(owner)
+        .map_err(|e| jni_error("clipboard owner", e))?;
+    env.call_method(
+        activity,
+        "allowWorkspaceClip",
+        "(Ljava/lang/String;ZLandroid/content/ClipData;)Z",
+        &[
+            JValue::Object(&owner),
+            JValue::Bool(outgoing.into()),
+            JValue::Object(clip),
+        ],
+    )
+    .and_then(|v| v.z())
+    .map_err(|e| jni_error("clipboard permission", e))
+}
+
 fn read_text_inner<'local>(
     env: &mut JNIEnv<'local>,
     android_app: &AndroidApp,
+    owner: &str,
 ) -> Result<Option<String>, ClipboardError> {
     let activity = activity(android_app);
+    if !clip_allowed(env, &activity, owner, false, &JObject::null())? {
+        return Err(ClipboardError("clipboard sharing disabled".into()));
+    }
     let manager = clipboard_manager(env, &activity)?;
     if manager.is_null() {
         return Ok(None);
@@ -90,6 +127,58 @@ fn read_text_inner<'local>(
     // unavailable: a clear manufactured from a denial would wipe the guest.
     if clip.is_null() {
         return Err(ClipboardError("no readable Android clip".into()));
+    }
+
+    // Do not ask a content provider to coerce a URI or screenshot to text.
+    let description = env
+        .call_method(
+            &clip,
+            "getDescription",
+            "()Landroid/content/ClipDescription;",
+            &[],
+        )
+        .and_then(|v| v.l())
+        .map_err(|e| jni_error("read clip description", e))?;
+    let mime = env
+        .new_string("text/plain")
+        .map_err(|e| jni_error("create MIME string", e))?;
+    let plain = env
+        .call_method(
+            &description,
+            "hasMimeType",
+            "(Ljava/lang/String;)Z",
+            &[JValue::Object(&mime)],
+        )
+        .and_then(|v| v.z())
+        .map_err(|e| jni_error("read clipboard MIME type", e))?;
+    let extras = env
+        .call_method(
+            &description,
+            "getExtras",
+            "()Landroid/os/PersistableBundle;",
+            &[],
+        )
+        .and_then(|v| v.l())
+        .map_err(|e| jni_error("read clipboard flags", e))?;
+    let key = env
+        .new_string("android.content.extra.IS_SENSITIVE")
+        .map_err(|e| jni_error("create flag", e))?;
+    if !plain
+        || !clip_allowed(env, &activity, owner, false, &clip)?
+        || (!extras.is_null()
+            && env
+                .call_method(
+                    &extras,
+                    "getBoolean",
+                    "(Ljava/lang/String;)Z",
+                    &[JValue::Object(&key)],
+                )
+                .and_then(|v| v.z())
+                .map_err(|e| jni_error("read clipboard sensitivity", e))?)
+    {
+        return Err(ClipboardError(
+            "clipboard item unavailable for automatic sync".into(),
+        ));
     }
 
     let item_count = env
@@ -116,17 +205,12 @@ fn read_text_inner<'local>(
     }
 
     let text = env
-        .call_method(
-            &item,
-            "coerceToText",
-            "(Landroid/content/Context;)Ljava/lang/CharSequence;",
-            &[JValue::Object(&activity)],
-        )
-        .map_err(|error| jni_error("coerce Android clip to text", error))?
+        .call_method(&item, "getText", "()Ljava/lang/CharSequence;", &[])
+        .map_err(|error| jni_error("get Android clip text", error))?
         .l()
         .map_err(|error| jni_error("read Android clip text", error))?;
     if text.is_null() {
-        return Ok(None);
+        return Err(ClipboardError("no Android text selection".into()));
     }
 
     let text = env
@@ -135,7 +219,7 @@ fn read_text_inner<'local>(
         .l()
         .map_err(|error| jni_error("read Android clip string", error))?;
     if text.is_null() {
-        return Ok(None);
+        return Err(ClipboardError("no Android text selection".into()));
     }
     let text = env
         .get_string(&JString::from(text))
@@ -163,6 +247,7 @@ fn write_text_inner<'local>(
     env: &mut JNIEnv<'local>,
     android_app: &AndroidApp,
     text: &str,
+    owner: &str,
 ) -> Result<(), ClipboardError> {
     let activity = activity(android_app);
     let manager = clipboard_manager(env, &activity)?;
@@ -187,6 +272,9 @@ fn write_text_inner<'local>(
         .map_err(|error| jni_error("create Android plain-text clip", error))?
         .l()
         .map_err(|error| jni_error("read Android plain-text clip", error))?;
+    if !clip_allowed(env, &activity, owner, true, &clip)? {
+        return Ok(());
+    }
     env.call_method(
         &manager,
         "setPrimaryClip",
@@ -197,15 +285,18 @@ fn write_text_inner<'local>(
     Ok(())
 }
 
-/// Read the Android primary clipboard, coercing the first item to UTF-8 text.
-pub fn read_text(android_app: &AndroidApp) -> Result<Option<String>, ClipboardError> {
-    run_in_jvm(read_text_inner, android_app.clone())
+/// Read the Android primary clipboard, accepting only explicit plain text.
+fn read_text(android_app: &AndroidApp, owner: &str) -> Result<Option<String>, ClipboardError> {
+    run_in_jvm(
+        |env, app| read_text_inner(env, app, owner),
+        android_app.clone(),
+    )
 }
 
 /// Replace the Android primary clipboard with a plain-text item.
-pub fn write_text(android_app: &AndroidApp, text: &str) -> Result<(), ClipboardError> {
+fn write_text(android_app: &AndroidApp, text: &str, owner: &str) -> Result<(), ClipboardError> {
     run_in_jvm(
-        |env, app| write_text_inner(env, app, text),
+        |env, app| write_text_inner(env, app, text, owner),
         android_app.clone(),
     )
 }
@@ -269,7 +360,8 @@ impl ClipboardBridge {
         };
         let stop = Arc::new(AtomicBool::new(false));
         let wake_proxy = event_loop_proxy();
-        let guest_writes = spawn_guest_android_writer(android_app.clone(), Arc::clone(&sync));
+        let guest_writes =
+            spawn_guest_android_writer(android_app.clone(), Arc::clone(&sync), Arc::clone(&stop));
         let on_guest_change: GuestClipboardCallback = Arc::new(move |value| {
             if let Ok(writes) = guest_writes.lock() {
                 let _ = writes.send(value);
@@ -350,17 +442,22 @@ pub extern "system" fn Java_app_polarbear_ClipboardWatch_nativeClipChanged(
 fn spawn_guest_android_writer(
     android_app: AndroidApp,
     sync: Arc<Mutex<ExternalClipboardSync>>,
+    stop: Arc<AtomicBool>,
 ) -> Mutex<mpsc::Sender<String>> {
+    let owner = clipboard_owner();
     let (sender, receiver) = mpsc::channel::<String>();
     spawn_named("clip-writer", move || {
         while let Ok(mut text) = receiver.recv() {
             while let Ok(newer) = receiver.try_recv() {
                 text = newer;
             }
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
             if let Ok(mut tracker) = sync.lock() {
                 tracker.mark_guest_write(Some(text.clone()));
             }
-            if let Err(error) = write_text(&android_app, &text) {
+            if let Err(error) = write_text(&android_app, &text, &owner) {
                 log::warn!("Failed copying guest clipboard to Android: {error}");
                 if let Ok(mut tracker) = sync.lock() {
                     tracker.clear_echo_for(Some(text));
@@ -398,6 +495,7 @@ fn spawn_android_poller(
     resync_signal: Arc<(Mutex<bool>, Condvar)>,
     wake_proxy: Option<EventLoopProxy<AppUserEvent>>,
 ) {
+    let owner = clipboard_owner();
     spawn_named("clip-reader", move || {
         let mut first_read = true;
         // Index into DENIED_READ_RETRY_MS while a denied resync read is
@@ -441,7 +539,7 @@ fn spawn_android_poller(
                 break;
             }
             // Binder read happens off the event-loop/render thread.
-            let observed = match read_text(&android_app) {
+            let observed = match read_text(&android_app, &owner) {
                 Ok(current) => Ok(current),
                 Err(error) => {
                     // Clipboard access is denied while Android's activity is

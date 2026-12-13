@@ -304,10 +304,6 @@ pub struct AuthoritativeDisplayState {
     pub last_buffer_size: Option<(f64, f64)>,
     /// Last seen integer buffer scale.
     pub last_buffer_scale: Option<i32>,
-    /// mtime of `kwinoutputconfig.json` at last successful parse, nanos since
-    /// UNIX epoch. Lets the compositor refresh Plasma scale only when the
-    /// authoritative file actually changes (no per-frame JSON parsing).
-    pub kwin_config_mtime_ns: Option<u64>,
     /// Re-configure repair attempts for current generation.
     pub configure_repair_count: u32,
 }
@@ -354,7 +350,6 @@ impl AuthoritativeDisplayState {
             last_surface_size: None,
             last_buffer_size: None,
             last_buffer_scale: None,
-            kwin_config_mtime_ns: None,
             configure_repair_count: 0,
         };
         state.guest_logical_size = state.fresh_logical_geometry();
@@ -1050,6 +1045,9 @@ pub fn parse_kwin_scale_from_json(content: &str) -> Option<f64> {
         if entry.get("name").and_then(|n| n.as_str()) == Some("outputs") {
             if let Some(data) = entry.get("data").and_then(|d| d.as_array()) {
                 for output in data {
+                    if output["enabled"] == false || output["connected"] == false {
+                        continue;
+                    }
                     if let Some(scale) = output.get("scale").and_then(|s| s.as_f64()) {
                         if scale > 0.0 && scale.is_finite() {
                             return Some(scale);

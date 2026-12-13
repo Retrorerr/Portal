@@ -217,18 +217,19 @@ pub fn parse_process_stat(pid: u32, line: &str) -> Option<ProcessSample> {
     // The command name may contain spaces and parentheses; fields resume
     // after the last ')'.
     let rest = &line[line.rfind(')')? + 1..];
-    let fields: Vec<&str> = rest.split_whitespace().collect();
-    // fields[0] is field 3 (state); utime/stime are 14/15, starttime 22,
-    // processor 39.
-    let utime: u64 = fields.get(11)?.parse().ok()?;
-    let stime: u64 = fields.get(12)?.parse().ok()?;
-    let start: u64 = fields.get(19)?.parse().ok()?;
+    // /proc fields after the command are ASCII. Stop at processor (39)
+    // without allocating a vector for each process and each thread.
+    let mut fields = rest.split_ascii_whitespace();
+    let runnable = fields.next()? == "R"; // 3
+    let utime: u64 = fields.nth(10)?.parse().ok()?; // 14
+    let stime: u64 = fields.next()?.parse().ok()?; // 15
+    let start: u64 = fields.nth(6)?.parse().ok()?; // 22
     Some(ProcessSample {
         pid,
         start,
         cpu_ticks: utime + stime,
-        runnable: fields.first() == Some(&"R"),
-        processor: fields.get(36).and_then(|field| field.parse().ok()),
+        runnable,
+        processor: fields.nth(16).and_then(|field| field.parse().ok()), // 39
     })
 }
 
@@ -823,6 +824,11 @@ pub fn classify_thermal_zone(zone_type: &str) -> Option<ThermalZoneKind> {
     if lower.is_empty() {
         return None;
     }
+    // Qualcomm exposes the fixed shutdown threshold (e.g. 95000) as
+    // cpu-hw-trip-0/temp alongside live die sensors.
+    if lower.contains("hw-trip") {
+        return None;
+    }
     if lower == "battery" || lower.starts_with("battery-") || lower.starts_with("battery_") {
         return Some(ThermalZoneKind::Battery);
     }
@@ -1364,6 +1370,8 @@ mod tests {
             Some(ThermalZoneKind::Battery)
         );
         assert_eq!(classify_thermal_zone("socd"), None);
+        assert_eq!(classify_thermal_zone("cpu-hw-trip-1"), None);
+        assert_eq!(classify_thermal_zone("gpu-hw-trip-0"), None);
         assert_eq!(
             pick_max_temp_mdeg(&[25, -1000, 58_300, 62_900, 999_999]),
             Some(62_900)

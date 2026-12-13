@@ -4,13 +4,22 @@ const ROOTFS: &str = include_str!("../scripts/build_debian_rootfs.py");
 
 #[test]
 fn desktop_portal_is_provisioned_before_plasma_and_not_globally_disabled() {
-    for package in ["xdg-desktop-portal", "xdg-desktop-portal-kde", "xdg-desktop-portal-gtk"] {
+    for package in [
+        "xdg-desktop-portal",
+        "xdg-desktop-portal-kde",
+        "xdg-desktop-portal-gtk",
+    ] {
         assert!(ROOTFS.contains(package));
         assert!(SETUP.contains(package));
     }
     assert!(SETUP.contains("ensure_desktop_services(&rootfs())?"));
-    assert!(PLASMA_LAUNCHER.contains("dbus-run-session -- /usr/bin/startplasma-wayland"));
-    for disabled in ["QT_NO_XDG_DESKTOP_PORTAL=1", "KDE_NO_PORTAL=1", "GTK_USE_PORTAL=0"] {
+    assert!(PLASMA_LAUNCHER
+        .contains("dbus-run-session -- /usr/local/bin/portal-logout /usr/bin/startplasma-wayland"));
+    for disabled in [
+        "QT_NO_XDG_DESKTOP_PORTAL=1",
+        "KDE_NO_PORTAL=1",
+        "GTK_USE_PORTAL=0",
+    ] {
         assert!(!PLASMA_LAUNCHER.contains(disabled));
     }
 }
@@ -24,7 +33,10 @@ fn guest_pipewire_clients_cannot_clamp_rttime_through_the_realtime_portal() {
     // Disabling only rtportal/rtkit makes PipeWire 1.4 abort KWin in libdbus.
     assert!(!NO_RT.contains("rtportal.enabled"));
     assert!(!NO_RT.contains("rtkit.enabled"));
-    for path in ["etc/pipewire/client.conf.d/", "etc/pipewire/client-rt.conf.d/"] {
+    for path in [
+        "etc/pipewire/client.conf.d/",
+        "etc/pipewire/client-rt.conf.d/",
+    ] {
         assert!(SETUP.contains(path));
     }
     assert!(SETUP.contains("PIPEWIRE_CLIENT_NO_RT_PATHS[0],"));

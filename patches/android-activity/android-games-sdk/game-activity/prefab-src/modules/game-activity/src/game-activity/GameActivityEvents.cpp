@@ -128,9 +128,9 @@ static struct {
 } gMotionEventClassInfo;
 
 extern "C" void GameActivityMotionEvent_destroy(GameActivityMotionEvent* c_event) {
-    delete c_event->historicalAxisValues;
-    delete c_event->historicalEventTimesMillis;
-    delete c_event->historicalEventTimesNanos;
+    delete[] c_event->historicalAxisValues;
+    delete[] c_event->historicalEventTimesMillis;
+    delete[] c_event->historicalEventTimesNanos;
 }
 
 static void initMotionEvents(JNIEnv* env) {
@@ -212,9 +212,9 @@ extern "C" void GameActivityMotionEvent_fromJava(JNIEnv* env, jobject motionEven
 
     out_event->historySize = historySize;
     out_event->historicalAxisValues =
-            new float[historySize * pointerCount * GAME_ACTIVITY_POINTER_INFO_AXIS_COUNT];
-    out_event->historicalEventTimesMillis = new int64_t[historySize];
-    out_event->historicalEventTimesNanos = new int64_t[historySize];
+            historySize ? new float[historySize * pointerCount * GAME_ACTIVITY_POINTER_INFO_AXIS_COUNT] : nullptr;
+    out_event->historicalEventTimesMillis = historySize ? new int64_t[historySize] : nullptr;
+    out_event->historicalEventTimesNanos = historySize ? new int64_t[historySize] : nullptr;
 
     for (int historyIndex = 0; historyIndex < historySize; historyIndex++) {
         out_event->historicalEventTimesMillis[historyIndex] =

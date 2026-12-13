@@ -48,6 +48,24 @@ class OutputScaleTests(unittest.TestCase):
         HELPER.apply_size(PHONE)
         self.assertEqual(self.applied, [1.0, HELPER.quantized(1.9875 * 0.8)])
 
+    def test_same_resolution_different_densities_and_profiles(self):
+        self.live_scale = 1.5
+        HELPER.apply_size((1080, 1920, 240, "portable"))
+        HELPER.apply_size((1080, 1920, 160, "tv"))
+        self.assertEqual(self.applied, [1.0])
+        self.live_scale = 1.25
+        HELPER.apply_size((1080, 1920, 240, "portable"))
+        self.assertEqual(self.live_scale, 1.5)
+        HELPER.apply_size((800, 1200, 160, "tv"))
+        self.assertEqual(self.live_scale, 1.25)
+        self.assertEqual(len(HELPER.load_state()["scales"]), 2)
+
+    def test_migrate_size_only_and_recalculate_on_density_change(self):
+        self.live_scale = 1.5
+        HELPER.save_state({"current": "1080x1920", "density": 240, "scales": {"1080x1920": 1.5}})
+        HELPER.apply_size(MONITOR)
+        self.assertEqual(self.applied, [1.0])
+
     def test_large_interface_carries_to_the_monitor(self):
         self.live_scale = HELPER.quantized(1.9875 * 1.15)
         HELPER.apply_size(PHONE)

@@ -10,6 +10,17 @@ use std::thread;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
+static DISPLAY_PAUSED: AtomicBool = AtomicBool::new(false);
+static NETWORK_CHANGED: AtomicBool = AtomicBool::new(false);
+
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_PortalActivity_nativeEnvironmentChanged(
+    _env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+) {
+    NETWORK_CHANGED.store(true, Ordering::Release);
+}
+
 static LAUNCH_RUNNING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Default)]
@@ -48,6 +59,8 @@ fn report_failure(reason: impl Into<String>) {
     }
 }
 
+static LOGOUT_REQUESTED: AtomicBool = AtomicBool::new(false);
+static LOGOUT_CONFIRMED: AtomicBool = AtomicBool::new(false);
 static SESSION_ENDED: AtomicBool = AtomicBool::new(false);
 
 /// Whether the user ended the Plasma session since the last call.
@@ -75,6 +88,10 @@ fn clear_failure_markers() {
 /// to show the desktop in. While it has not, no frame can prove Plasma
 /// ready, so the wait stops counting instead of failing a healthy start.
 pub fn set_display_paused(paused: bool) {
+    DISPLAY_PAUSED.store(paused, Ordering::Release);
+    if !paused {
+        NETWORK_CHANGED.store(true, Ordering::Release);
+    }
     let runtime = crate::android::runtime::guest::GuestRuntime::active();
     let marker = runtime
         .rootfs_path()
@@ -153,7 +170,7 @@ fn spawn_failure_monitor(cancel: Arc<AtomicBool>) -> JoinHandle<()> {
     spawn_named("portal-monitor", move || {
         let runtime = crate::android::runtime::guest::GuestRuntime::active();
         let state_dir = runtime.rootfs_path().join("var/lib/localdesktop/session");
-        // The DNS sync below calls into Java every 5 s. Stay attached for the
+        // Network and clock sync call into Java. Stay attached for the
         // whole session: attaching and detaching each time built a new Java
         // thread object per call. The attachment ends with this thread.
         let app = crate::android::utils::application_context::get_application_context().android_app;
@@ -165,6 +182,7 @@ fn spawn_failure_monitor(cancel: Arc<AtomicBool>) -> JoinHandle<()> {
         let mut last_net_sync = Instant::now();
         let mut last_procfs = Instant::now();
         let mut last_cpu = Instant::now();
+        let mut sample_threads = crate::android::guest_procfs::thread_sampling();
         while !cancel.load(Ordering::Acquire) {
             for name in ["plasma-failed", "kwin-crash"] {
                 let path = state_dir.join(name);
@@ -172,20 +190,30 @@ fn spawn_failure_monitor(cancel: Arc<AtomicBool>) -> JoinHandle<()> {
                     report_failure(marker_reason(&path, name));
                 }
             }
-            if last_net_sync.elapsed() >= Duration::from_secs(5) {
+            let hidden = DISPLAY_PAUSED.load(Ordering::Acquire);
+            let changed = NETWORK_CHANGED.swap(false, Ordering::AcqRel);
+            if changed
+                || last_net_sync.elapsed() >= Duration::from_secs(if hidden { 30 } else { 5 })
+            {
                 last_net_sync = Instant::now();
                 crate::android::guest::setup::sync_guest_network_config(runtime.rootfs_path());
+                crate::android::guest::setup::sync_android_timezone(runtime.rootfs_path());
             }
-            if last_procfs.elapsed() >= Duration::from_secs(2) {
+            // A presentation keeps the desktop surface attached. Only reduce
+            // sampling when that surface has actually been suspended.
+            if last_procfs.elapsed() >= Duration::from_secs(if hidden { 10 } else { 2 }) {
                 last_procfs = Instant::now();
-                crate::android::guest_procfs::refresh();
-            } else if last_cpu.elapsed() >= Duration::from_millis(500) {
+                // A full snapshot already includes fresh CPU counters.
+                last_cpu = last_procfs;
+                let _trace = crate::android::anland::sys::trace::section(c"portal.procfs");
+                crate::android::guest_procfs::refresh(sample_threads());
+            } else if !hidden && last_cpu.elapsed() >= Duration::from_millis(500) {
                 last_cpu = Instant::now();
                 crate::android::guest_procfs::refresh_cpu();
             }
             // Markers only need noticing promptly, not within 100 ms; stay
             // well under STOP_JOIN_BUDGET so a stop still joins cleanly.
-            thread::sleep(Duration::from_millis(250));
+            thread::park_timeout(Duration::from_millis(if hidden { 1000 } else { 250 }));
         }
         crate::android::guest_procfs::forget_steam();
     })
@@ -197,6 +225,7 @@ struct LaunchRunningGuard {
     owner: i64,
     cancel: Arc<AtomicBool>,
     failure_monitor: Option<JoinHandle<()>>,
+    maintenance: Option<JoinHandle<()>>,
 }
 
 impl LaunchRunningGuard {
@@ -208,6 +237,7 @@ impl LaunchRunningGuard {
             owner,
             cancel,
             failure_monitor: None,
+            maintenance: None,
         }
     }
 }
@@ -215,6 +245,15 @@ impl LaunchRunningGuard {
 impl Drop for LaunchRunningGuard {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);
+        if let Some(worker) = self.maintenance.take() {
+            worker.thread().unpark();
+            if worker.join().is_err() {
+                log::warn!("Session maintenance stopped unexpectedly");
+            }
+        }
+        if let Some(monitor) = &self.failure_monitor {
+            monitor.thread().unpark();
+        }
         join_bounded(self.failure_monitor.take(), "guest failure monitor");
         let app = crate::android::utils::application_context::get_application_context().android_app;
         crate::android::utils::ndk::set_desktop_session_active(&app, self.owner, false);
@@ -354,6 +393,7 @@ pub fn launch() {
         guard.failure_monitor = Some(spawn_failure_monitor(thread_cancel.clone()));
         diagnostics::host_event("desktop-launch", "starting configured Plasma session");
 
+        let login_start = Instant::now();
         if let Err(error) = crate::android::guest::setup::prepare_desktop_login(committed) {
             log::error!("Refusing graphical launch: {error:#}");
             report_failure(format!(
@@ -361,7 +401,13 @@ pub fn launch() {
             ));
             return;
         }
-        crate::android::guest::setup::spawn_background_installs();
+        diagnostics::host_event(
+            "launch",
+            &format!("desktop-login ms={}", login_start.elapsed().as_millis()),
+        );
+        guard.maintenance = Some(crate::android::guest::setup::spawn_background_installs(
+            thread_cancel.clone(),
+        ));
 
         // Clean up potential leftover files for display :1 in one guest process.
         ArchProcess {
@@ -416,7 +462,42 @@ pub fn launch() {
             "PORTAL_SCREEN_INHIBIT_SOCKET".into(),
             format!("portal-screen-inhibit.{}", std::process::id()),
         ));
+        // Listened on by PortalControl in PortalActivity, for the Portal app
+        // in Linux (portal-menu). The file serves apps started without the
+        // session's environment.
+        let control_socket = format!("portal-control.{}", std::process::id());
+        let control_file =
+            crate::core::config::rootfs().join("usr/local/lib/portal/control-socket");
+        if let Err(error) = std::fs::write(&control_file, format!("{control_socket}\n")) {
+            log::warn!("Portal app socket name not written: {error}");
+        }
+        extra_env.push(("PORTAL_CONTROL_SOCKET".into(), control_socket));
         let broker_environment = broker_environment.into_iter().chain(extra_env);
+        let files = Path::new(crate::core::config::APP_FILES_ROOT);
+        let registry = crate::core::workspaces::Registry::load(files);
+        let app = crate::android::utils::application_context::get_application_context().android_app;
+        let timestamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let id = format!("{}-{}-{timestamp}", std::process::id(), guard.owner);
+        let session = match crate::core::workspaces::DesktopSession::begin(
+            files,
+            registry.active(),
+            id,
+            crate::android::utils::ndk::desktop_profile_key(&app),
+        ) {
+            Ok((session, interrupted)) => {
+                if interrupted && committed {
+                    crate::android::utils::ndk::offer_session_recovery(&app);
+                }
+                Some(session)
+            }
+            Err(error) => {
+                log::warn!("Could not record desktop launch: {error}");
+                None
+            }
+        };
         let output = ArchProcess {
             // Graphical login is a fixed, validated unprivileged boundary;
             // legacy config commands must not restore a root Plasma session.
@@ -433,6 +514,11 @@ pub fn launch() {
             thread_cancel.load(Ordering::Acquire),
         );
         let planned = output.status.success() || thread_cancel.load(Ordering::Acquire);
+        if let Some(session) = session.filter(|_| planned) {
+            if let Err(error) = session.finish(files) {
+                log::warn!("Could not record desktop shutdown: {error}");
+            }
+        }
         log::log!(
             if planned {
                 log::Level::Info
@@ -448,6 +534,10 @@ pub fn launch() {
         if !output.status.success() && !thread_cancel.load(Ordering::Acquire) {
             report_failure(format!("Desktop session exited with status {status:?}"));
         } else if output.status.success() && !thread_cancel.load(Ordering::Acquire) {
+            if LOGOUT_REQUESTED.load(Ordering::Acquire) {
+                LOGOUT_CONFIRMED.store(true, Ordering::Release);
+                return;
+            }
             // The launcher exits 0 only when the user ended the session
             // (Log out / Restart / Shut down): close Portal.
             SESSION_ENDED.store(true, Ordering::Release);
@@ -457,6 +547,68 @@ pub fn launch() {
     });
 
     state.handle = Some(handle);
+}
+
+/// Called on a worker after reserving a workspace operation. Never escalate
+/// a declined or timed-out logout into a signal. Recovery has its own stop path.
+pub fn logout() -> anyhow::Result<()> {
+    use crate::android::utils::compose_overlay;
+    use std::io::Write;
+    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+    if !is_running() {
+        return Ok(());
+    }
+    anyhow::ensure!(
+        !super::system_updates::package_work_busy(),
+        "Waiting for package installation. Try again after it finishes."
+    );
+    anyhow::ensure!(
+        LOGOUT_REQUESTED
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok(),
+        "Another logout is in progress."
+    );
+    struct Reservation;
+    impl Drop for Reservation {
+        fn drop(&mut self) {
+            LOGOUT_REQUESTED.store(false, Ordering::Release);
+        }
+    }
+    let _reservation = Reservation;
+    LOGOUT_CONFIRMED.store(false, Ordering::Release);
+    let app = crate::android::utils::application_context::get_application_context().android_app;
+    let dir = crate::core::config::rootfs().join("run/user/1000");
+    let declined = dir.join("portal-logout-declined");
+    let requested = dir.join("portal-logout-requested");
+    let mut fifo = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(dir.join("portal-logout.fifo"))?;
+    anyhow::ensure!(
+        fifo.metadata()?.file_type().is_fifo(),
+        "Plasma logout unavailable"
+    );
+    let _ = fs::remove_file(&declined);
+    let _ = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&requested);
+    compose_overlay::dismiss_for_runtime_recovery(&app);
+    let sent = fifo.write_all(b"logout\n");
+    drop(fifo);
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while sent.is_ok() && is_running() && !declined.exists() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(100));
+    }
+    let _ = fs::remove_file(&requested);
+    sent?;
+    anyhow::ensure!(
+        !is_running() && LOGOUT_CONFIRMED.load(Ordering::Acquire),
+        "Plasma logout was cancelled or could not finish. Portal kept this workspace."
+    );
+    compose_overlay::notify_desktop_suspended(&app);
+    compose_overlay::show_compose_return(&app);
+    Ok(())
 }
 
 /// Cancel and reap the currently tracked Plasma/PRoot session.

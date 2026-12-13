@@ -7,9 +7,9 @@ Galaxy Z Fold5) therefore inherited the inner screen's scale and left Plasma
 402 logical pixels wide: the panel clock clipped and windows spilled off.
 
 Portal rewrites /tmp/localdesktop-output whenever its window changes size.
-This helper remembers the scale in use for every screen size (keyed by the
-shorter and longer side, so rotating changes nothing) and, when the size
-changes, restores that size's scale. A size seen for the first time keeps
+This helper remembers each display by the profile and density Android
+reports. Older hosts fall back to the sorted window dimensions. Rotating a
+window keeps the same profile. A new display inherits
 the user's interface-size choice relative to the device baseline that setup
 uses (src/core/install_plan.rs): Android's density, held back so the shorter
 side keeps at least 640 logical pixels.
@@ -46,7 +46,7 @@ def log(message):
 
 
 def read_output_state():
-    """Return (short, long, density) from Portal's output file, or None."""
+    """Return (short, long, density, profile) from Portal's output file, or None."""
     values = {}
     try:
         for line in OUTPUT_STATE.read_text(encoding="utf-8").splitlines():
@@ -61,7 +61,7 @@ def read_output_state():
         return None
     if width <= 0 or height <= 0 or density <= 0:
         return None
-    return min(width, height), max(width, height), density
+    return min(width, height), max(width, height), density, values.get("LOCALDESKTOP_OUTPUT_PROFILE")
 
 
 def baseline_scale(short_side, density):
@@ -145,10 +145,20 @@ def remembered_density(state, fallback):
 
 
 def apply_size(observed):
-    short_side, long_side, density = observed
-    key = size_key(short_side, long_side)
+    short_side, long_side, density = observed[:3]
+    profile = observed[3] if len(observed) > 3 else None
+    size = size_key(short_side, long_side)
+    # Android reports physical mode separately from freeform window bounds.
+    # A density change on the same reported monitor may mean a different dock.
+    key = f"{profile or size}@{density}"
     state = load_state()
     previous = state.get("current")
+    if previous and "@" not in previous:
+        old_key = f"{profile if previous == size and profile else previous}@{remembered_density(state, density)}"
+        if previous in state["scales"]:
+            state["scales"][old_key] = state["scales"].pop(previous)
+        previous = state["current"] = old_key
+        save_state(state)
     if previous == key:
         if state.get("density") != density:
             state["density"] = density
@@ -167,6 +177,7 @@ def apply_size(observed):
             set_scale(output_id, target)
         scales[key] = target
         state["current"] = key
+        state["short"] = short_side
         state["density"] = density
         save_state(state)
         log(f"tracking size={key} scale={scale_text(live_scale)}->{scale_text(target)}")
@@ -176,10 +187,10 @@ def apply_size(observed):
     # change the user made in System Settings while on it.
     scales.pop(previous, None)
     scales[previous] = live_scale
-    target = scales.get(key)
+    target = scales.get(key, scales.pop(size, None))
     if target is None:
         try:
-            old_short = int(previous.split("x")[0])
+            old_short = int(state.get("short") or previous.split("x")[0])
         except ValueError:
             old_short = short_side
         # The live scale is relative to the screen Portal left, so measure it
@@ -191,6 +202,7 @@ def apply_size(observed):
     scales.pop(key, None)
     scales[key] = target
     state["current"] = key
+    state["short"] = short_side
     state["density"] = density
     if abs(target - live_scale) > 0.001:
         set_scale(output_id, target)
@@ -206,38 +218,49 @@ def watch_fd():
     mask = IN_CLOSE_WRITE | IN_MOVED_TO
     if libc.inotify_add_watch(fd, str(OUTPUT_STATE.parent).encode(), mask) < 0:
         raise OSError(ctypes.get_errno(), "inotify_add_watch")
+    config = Path.home() / ".config"
+    libc.inotify_add_watch(fd, os.fsencode(config), mask)
     return fd
+
+
+def publish_live_scale():
+    output, scale = live_output()
+    path = Path("/run/user/1000/portal-output-scale")
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(f"{output} {scale}\n")
+    os.replace(temporary, path)
 
 
 def main():
     fd = watch_fd()
-    pending = True
+    deadline = time.monotonic() + SETTLE_SECONDS
     retries = 0
     while True:
-        timeout = SETTLE_SECONDS if pending else None
+        timeout = None if deadline is None else max(0, deadline - time.monotonic())
         ready, _, _ = select.select([fd], [], [], timeout)
         if ready:
             events = os.read(fd, 4096)
-            if OUTPUT_STATE.name.encode() in events:
-                pending = True
+            if OUTPUT_STATE.name.encode() in events or b"kwinoutputconfig.json" in events:
+                deadline = time.monotonic() + SETTLE_SECONDS
                 retries = 0
+        # Other applications also write to ~/.config. Those events must
+        # neither postpone an outstanding update nor trigger a new one.
+        if deadline is None or time.monotonic() < deadline:
             continue
-        if not pending:
-            continue
-        pending = False
+        deadline = None
         observed = read_output_state()
         if observed is None:
             continue
         try:
             apply_size(observed)
+            publish_live_scale()
         except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
             log(f"could not apply the scale for {size_key(observed[0], observed[1])}: {error}")
             # KWin may still be starting or restarting: try again shortly,
             # then wait for the next size change.
             if retries < 6:
                 retries += 1
-                time.sleep(5)
-                pending = True
+                deadline = time.monotonic() + 5
 
 
 if __name__ == "__main__":

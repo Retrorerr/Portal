@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run Portal's pure Kotlin capsule geometry tests with the Android build's cached compiler."""
+"""Run Portal's pure Kotlin control tests with the Android build's cached compiler."""
 from pathlib import Path
 import os
 import subprocess
@@ -32,6 +32,8 @@ with tempfile.TemporaryDirectory(prefix="portal-controls-") as output:
         str(root / "src/android/kotlin/app/polarbear/CapsulePosition.kt"),
         str(root / "src/android/kotlin/app/polarbear/UtilityMenuGeometry.kt"),
         str(root / "src/android/kotlin/app/polarbear/UtilitySuggestion.kt"),
+        str(root / "src/android/kotlin/app/polarbear/ControlDispatch.kt"),
+        str(root / "tests/kotlin/ControlDispatchTest.kt"),
         str(root / "tests/kotlin/CapsulePositionTest.kt"),
     ], check=True)
     subprocess.run(["java", "-cp", output + os.pathsep + stdlib, "app.polarbear.CapsulePositionTestKt"], check=True)

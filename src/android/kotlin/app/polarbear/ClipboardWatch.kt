@@ -18,6 +18,18 @@ object ClipboardWatch {
 
     private var attached = false
 
+    private fun key(owner: String, outgoing: Boolean) = "clipboard/$owner/$outgoing"
+
+    fun enabled(context: Context, owner: String, outgoing: Boolean): Boolean =
+        context.getSharedPreferences("portal_sharing", Context.MODE_PRIVATE)
+            .getBoolean(key(owner, outgoing), true)
+
+    fun set(context: Context, owner: String, outgoing: Boolean, value: Boolean) {
+        context.getSharedPreferences("portal_sharing", Context.MODE_PRIVATE)
+            .edit().putBoolean(key(owner, outgoing), value).apply()
+        if (value && !outgoing) nativeClipChanged()
+    }
+
     fun attach(context: Context) {
         if (attached) return
         val manager = context.applicationContext.getSystemService(ClipboardManager::class.java) ?: return

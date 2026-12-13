@@ -39,7 +39,7 @@ fn sink_slot() -> &'static Mutex<Option<AnlandPointerSink>> {
 
 /// Logical px per raw mouse count: KWin divides host deltas by its output
 /// scale, so scaling them up first gives games one logical px per count, as
-/// on a desktop. Read when capture starts.
+/// on a desktop. Refresh off the input path throughout capture.
 static GAIN: Mutex<f32> = Mutex::new(1.0);
 static CAPTURED_FUNCTION_KEYS: LazyLock<Mutex<FunctionKeys>> = LazyLock::new(Default::default);
 
@@ -56,7 +56,20 @@ fn worker() -> Option<&'static Mutex<mpsc::Sender<bool>>> {
                         while let Ok(next) = rx.try_recv() {
                             capture = next;
                         }
+                        if capture {
+                            refresh_gain();
+                        }
                         apply(capture);
+                        while capture {
+                            match rx.recv_timeout(std::time::Duration::from_millis(500)) {
+                                Ok(next) => {
+                                    capture = next;
+                                    apply(capture);
+                                }
+                                Err(mpsc::RecvTimeoutError::Timeout) => refresh_gain(),
+                                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                            }
+                        }
                     }
                 })
                 .map_err(|error| log::warn!("pointer capture worker unavailable: {error}"))
@@ -78,15 +91,16 @@ pub fn attach(android_app: &AndroidApp, sink: AnlandPointerSink) {
 
 /// Take (or release) Android pointer capture. Non-blocking.
 pub fn request(capture: bool) {
-    if capture {
-        let scale = crate::android::backend::wayland::output_state::read_kwin_output_scale()
-            .unwrap_or(1.0) as f32;
-        if let Ok(mut gain) = GAIN.lock() {
-            *gain = scale.max(1.0);
-        }
-    }
     if let Some(tx) = worker().and_then(|tx| tx.lock().ok()) {
         let _ = tx.send(capture);
+    }
+}
+
+fn refresh_gain() {
+    let scale = crate::android::backend::wayland::output_state::read_kwin_output_scale()
+        .unwrap_or(1.0) as f32;
+    if let Ok(mut gain) = GAIN.lock() {
+        *gain = scale;
     }
 }
 
@@ -125,9 +139,10 @@ pub extern "system" fn Java_app_polarbear_PortalActivity_nativeCapturedMotion(
     _class: JClass,
     dx: jfloat,
     dy: jfloat,
+    time_ns: jlong,
 ) {
     let gain = GAIN.lock().map(|gain| *gain).unwrap_or(1.0);
-    with_sink(|sink| sink.send_relative(dx * gain, dy * gain));
+    with_sink(|sink| sink.send_relative(dx * gain, dy * gain, time_ns));
 }
 
 #[no_mangle]
@@ -136,8 +151,9 @@ pub extern "system" fn Java_app_polarbear_PortalActivity_nativeCapturedButton(
     _class: JClass,
     code: jint,
     pressed: jboolean,
+    time_ns: jlong,
 ) {
-    with_sink(|sink| sink.send_button(code as u32, pressed != 0));
+    with_sink(|sink| sink.send_button(code as u32, pressed != 0, time_ns));
 }
 
 #[no_mangle]
@@ -146,15 +162,16 @@ pub extern "system" fn Java_app_polarbear_PortalActivity_nativeCapturedWheel(
     _class: JClass,
     horizontal: jfloat,
     vertical: jfloat,
+    time_ns: jlong,
 ) {
     with_sink(|sink| {
         // Android's positive vertical delta means up, and its positive
         // horizontal delta means right. Match the uncaptured wheel path.
         if vertical != 0.0 {
-            sink.send_wheel(0, -vertical);
+            sink.send_wheel(0, -vertical, time_ns);
         }
         if horizontal != 0.0 {
-            sink.send_wheel(1, horizontal);
+            sink.send_wheel(1, horizontal, time_ns);
         }
     });
 }

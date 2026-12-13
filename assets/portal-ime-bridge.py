@@ -25,28 +25,20 @@ import time
 EVENTS_FIFO = "/tmp/portal-ime-events.fifo"
 COMMANDS_FIFO = "/tmp/portal-ime-commands.fifo"
 LEGACY_FIFO = "/tmp/portal-ime.fifo"
-LOG_PATH = "/tmp/portal_ime.log"
 # Verified on LibreOffice: a BackSpace keysym and the commit right behind it
 # reorder; spaced by human typing intervals they do not.
 KEY_SETTLE_S = 0.06
 
-try:
-    log_file = open(LOG_PATH, "w")
-except Exception:
-    log_file = None
+# Only static event categories may reach diagnostics. Never log commands,
+# key values, client data or exceptions (which may contain decoded input).
+def log(event):
+    if os.environ.get("PORTAL_IME_DEBUG") == "1":
+        print(f"[{time.monotonic():.3f}] {event}", file=sys.stderr)
 
 
-def log(msg: str):
-    if log_file:
-        try:
-            log_file.write(f"[{time.time():.3f}] {msg}\n")
-            log_file.flush()
-        except Exception:
-            pass
-
-
-def notify_portal(active: bool):
-    val = b"ACTIVATE\n" if active else b"DEACTIVATE\n"
+def notify_portal(active, token, private=None):
+    kind = "PRIVATE" if private is not None else ("ACTIVATE" if active else "DEACTIVATE")
+    val = f"{kind}:wayland:{token}:{int(bool(private))}\n".encode()
     legacy_val = b"1\n" if active else b"0\n"
 
     # Write to both the events FIFO and legacy FIFO for compatibility
@@ -55,11 +47,11 @@ def notify_portal(active: bool):
             fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
             try:
                 os.write(fd, payload)
-                log(f"Notified Portal ({path}): {payload.strip().decode()}")
+                log("Notified Portal")
             finally:
                 os.close(fd)
-        except Exception as e:
-            log(f"Could not write to FIFO {path}: {e}")
+        except Exception:
+            log("Could not write to FIFO")
 
 
 def set_tablet_mode(mode: str):
@@ -69,7 +61,7 @@ def set_tablet_mode(mode: str):
     user's kwinrc and --notify tells KWin (and Plasma) to apply it now.
     """
     if mode not in ("on", "off"):
-        log(f"Ignoring invalid tablet mode: {mode!r}")
+        log("Ignoring invalid tablet mode")
         return
     try:
         # Rare (accessory hotplug) and quick; waiting also reaps the child.
@@ -79,9 +71,9 @@ def set_tablet_mode(mode: str):
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, timeout=5, check=True,
         )
-        log(f"Tablet mode set to {mode}")
-    except Exception as e:
-        log(f"Failed to set tablet mode: {e}")
+        log("Tablet mode set")
+    except Exception:
+        log("Failed to set tablet mode")
 
 
 def main():
@@ -93,11 +85,11 @@ def main():
     try:
         sock_fd = int(sock_fd_str)
         s = socket.fromfd(sock_fd, socket.AF_UNIX, socket.SOCK_STREAM)
-    except Exception as e:
-        log(f"Failed to wrap WAYLAND_SOCKET ({sock_fd_str}): {e}")
+    except Exception:
+        log("Failed to wrap WAYLAND_SOCKET")
         sys.exit(1)
 
-    log(f"portal-ime-bridge started with WAYLAND_SOCKET={sock_fd}")
+    log("portal-ime-bridge started with WAYLAND_SOCKET")
 
     # Open commands FIFO (create if missing). Using O_RDWR ensures read never gets EOF.
     for path in (EVENTS_FIFO, COMMANDS_FIFO, LEGACY_FIFO):
@@ -111,9 +103,9 @@ def main():
     cmd_fd = None
     try:
         cmd_fd = os.open(COMMANDS_FIFO, os.O_RDWR | os.O_NONBLOCK)
-        log(f"Opened {COMMANDS_FIFO} fd={cmd_fd}")
-    except Exception as e:
-        log(f"Failed to open {COMMANDS_FIFO}: {e}")
+        log("Opened")
+    except Exception:
+        log("Failed to open")
 
     # 1. Send get_registry on wl_display (id=1, opcode=1, size=12, new_id=2)
     s.sendall(struct.pack("<III", 1, (12 << 16) | 1, 2))
@@ -128,6 +120,7 @@ def main():
     current_preedit = ""
     last_key_time = 0.0
     wayland_buf = b""
+    token = 0
     cmd_buf = b""
 
     def settle():
@@ -156,14 +149,14 @@ def main():
             body = struct.pack("<I", latest_serial) + wl_string(text) + wl_string(text)
             s.sendall(struct.pack("<II", active_context_id, ((8 + len(body)) << 16) | 2) + body)
             current_preedit = text
-            log(f"Sent preedit_string(text={text!r})")
-        except Exception as e:
-            log(f"Failed to send preedit_string: {e}")
+            log("Sent preedit_string")
+        except Exception:
+            log("Failed to send preedit_string")
 
     def send_commit_string(text: str):
         nonlocal active_context_id, latest_serial, s, current_preedit
         if active_context_id is None:
-            log(f"Warning: commit_string requested with no active context (text={text!r})")
+            log("Warning: commit_string requested with no active context")
             return
         settle()
         try:
@@ -178,14 +171,14 @@ def main():
             s.sendall(msg)
             # KWin replaces the preedit with the commit in one text-input frame.
             current_preedit = ""
-            log(f"Sent commit_string(serial={latest_serial}, text={text!r}, bytes={len(utf8_bytes)})")
-        except Exception as e:
-            log(f"Failed to send commit_string: {e}")
+            log("Sent commit_string")
+        except Exception:
+            log("Failed to send commit_string")
 
     def send_keysym(sym: int):
         nonlocal active_context_id, latest_serial, s, last_key_time
         if active_context_id is None:
-            log(f"Warning: keysym requested with no active context (sym={hex(sym)})")
+            log("Warning: keysym requested with no active context")
             return
         try:
             now_ms = int(time.time() * 1000) & 0xFFFFFFFF
@@ -198,9 +191,9 @@ def main():
             k_msg_rel = struct.pack("<II", active_context_id, (28 << 16) | 8) + k_body_rel
             s.sendall(k_msg_rel)
             last_key_time = time.monotonic()
-            log(f"Sent keysym({hex(sym)}) Pressed+Released via input_method_context")
-        except Exception as e:
-            log(f"Failed to send keysym {hex(sym)}: {e}")
+            log("Sent keysym")
+        except Exception:
+            log("Failed to send keysym")
 
     def send_enter():
         # XKB_KEY_Return is 0xff0d
@@ -208,7 +201,7 @@ def main():
 
     def send_delete(count: int):
         if active_context_id is None:
-            log(f"Warning: delete requested with no active context (count={count})")
+            log("Warning: delete requested with no active context")
             return
         if current_preedit:
             send_preedit("")
@@ -219,7 +212,11 @@ def main():
         line = line.strip()
         if not line:
             return
-        log(f"Processing command: {line[:60]}")
+        if not line.startswith("TABLET_MODE:"):
+            prefix, _, line = line.partition(":")
+            if not active_context_id or prefix != f"@{token}" or len(line) > 4050:
+                return
+        log("command")
         if line == "ENTER" or line.startswith("ENTER:"):
             send_enter()
         elif line.startswith("COMMIT:"):
@@ -231,8 +228,8 @@ def main():
                     send_enter()
                 else:
                     send_commit_string(text)
-            except Exception as e:
-                log(f"Failed to decode COMMIT payload: {e}")
+            except Exception:
+                log("Failed to decode COMMIT payload")
         elif line.startswith("DELETE:"):
             try:
                 count = int(line[7:])
@@ -242,8 +239,8 @@ def main():
         elif line.startswith("PREEDIT:"):
             try:
                 send_preedit(base64.b64decode(line[8:]).decode("utf-8", errors="ignore"))
-            except Exception as e:
-                log(f"Failed to decode PREEDIT payload: {e}")
+            except Exception:
+                log("Failed to decode PREEDIT payload")
         elif line == "FLUSH":
             # Android dropped its composing state while the field kept focus.
             if current_preedit:
@@ -251,7 +248,7 @@ def main():
         elif line.startswith("TABLET_MODE:"):
             set_tablet_mode(line[12:])
         else:
-            log(f"Unknown command: {line}")
+            log("Unknown command")
 
     poll_fds = [s]
     if cmd_fd is not None:
@@ -260,28 +257,16 @@ def main():
     while True:
         try:
             rlist, _, _ = select.select(poll_fds, [], [])
-        except Exception as e:
-            log(f"select error: {e}")
+        except Exception:
+            log("select error")
             break
-
-        # Handle Portal command FIFO
-        if cmd_fd is not None and cmd_fd in rlist:
-            try:
-                chunk = os.read(cmd_fd, 4096)
-                if chunk:
-                    cmd_buf += chunk
-                    while b"\n" in cmd_buf:
-                        raw_line, cmd_buf = cmd_buf.split(b"\n", 1)
-                        process_command(raw_line.decode("utf-8", errors="ignore"))
-            except Exception as e:
-                log(f"cmd_fd read error: {e}")
 
         # Handle Wayland events from KWin
         if s in rlist:
             try:
                 data = s.recv(4096)
-            except Exception as e:
-                log(f"recv error: {e}")
+            except Exception:
+                log("recv error")
                 break
 
             if not data:
@@ -308,7 +293,7 @@ def main():
                         version = struct.unpack("<I", msg_body[8 + pad_len : 12 + pad_len])[0]
                         if iface_name == "zwp_input_method_v1":
                             im_global_name = name
-                            log(f"Found zwp_input_method_v1 name={name} version={version}")
+                            log("Found zwp_input_method_v1 name")
                 elif obj_id == 3:  # wl_callback
                     if opcode == 0:  # done
                         log("Sync completed by KWin")
@@ -323,7 +308,7 @@ def main():
                             )
                             req_size = 8 + len(body)
                             s.sendall(struct.pack("<II", 2, (req_size << 16) | 0) + body)
-                            log(f"Sent bind zwp_input_method_v1 obj_id={im_obj_id}")
+                            log("Sent bind zwp_input_method_v1 obj_id")
                         else:
                             log("zwp_input_method_v1 was not advertised by KWin!")
                 elif obj_id == im_obj_id:
@@ -333,11 +318,12 @@ def main():
                         # A preedit of the previous field (whose deactivate may
                         # come later and is then skipped) must not land here.
                         current_preedit = ""
-                        log(f">>> KWIN EVENT: ACTIVATE context_id={context_id} <<<")
-                        notify_portal(True)
+                        log("KWin ACTIVATE")
+                        token = time.monotonic_ns()
+                        notify_portal(True, token)
                     elif opcode == 1:  # deactivate(object<zwp_input_method_context_v1>)
                         context_id = struct.unpack("<I", msg_body[:4])[0]
-                        log(f">>> KWIN EVENT: DEACTIVATE context_id={context_id} <<<")
+                        log("KWin DEACTIVATE")
                         if active_context_id is not None and context_id != active_context_id:
                             # A late deactivate of a replaced context must not
                             # drop the field that has focus now.
@@ -345,7 +331,7 @@ def main():
                         active_context_id = None
                         # KWin commits a pending preedit itself on focus changes.
                         current_preedit = ""
-                        notify_portal(False)
+                        notify_portal(False, token)
                 elif active_context_id is not None and obj_id == active_context_id:
                     # zwp_input_method_context_v1 events:
                     # 0: surrounding_text(text, cursor, anchor)
@@ -356,10 +342,27 @@ def main():
                     # 5: preferred_language(language)
                     if opcode == 1:  # reset: KWin committed or dropped the preedit
                         current_preedit = ""
+                    elif opcode == 2:
+                        hint, purpose = struct.unpack("<II", msg_body[:8])
+                        # text-input-v1 password, hidden text or sensitive data.
+                        notify_portal(True, token, purpose == 8 or bool(hint & 0xc0))
                     elif opcode == 4:  # commit_state
                         latest_serial = struct.unpack("<I", msg_body[:4])[0]
-                        log(f"Updated latest_serial={latest_serial}")
+                        log("Updated latest_serial")
 
+        # Handle Portal command FIFO
+        if cmd_fd is not None and cmd_fd in rlist:
+            try:
+                chunk = os.read(cmd_fd, 4096)
+                if chunk:
+                    cmd_buf += chunk
+                    while b"\n" in cmd_buf:
+                        raw_line, cmd_buf = cmd_buf.split(b"\n", 1)
+                        process_command(raw_line.decode("utf-8", errors="ignore"))
+                    if len(cmd_buf) > 4096:
+                        cmd_buf = b""
+            except Exception:
+                log("cmd_fd read error")
 
 if __name__ == "__main__":
     main()

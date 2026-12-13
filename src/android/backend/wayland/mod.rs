@@ -20,11 +20,10 @@ pub use compositor::{Compositor, State};
 pub use event_centralizer::{centralize, centralize_injected_keyboard, CentralizedEvent};
 pub use event_handler::{
     dispatch_wayland, handle, log_presentation_state, poll_anland_convergence,
+    poll_startup_presentation,
 };
 pub use socket_watcher::WaylandSocketWatcher;
-pub use winit_backend::{
-    bind, AndroidFrameTimestampSample, AndroidFrameTimestampSupport, WinitGraphicsBackend,
-};
+pub use winit_backend::{bind, WinitGraphicsBackend};
 
 use smithay::{
     backend::renderer::{damage::OutputDamageTracker, gles::GlesRenderer},
@@ -87,11 +86,6 @@ pub struct WaylandBackend {
     pub continuous_scroll_axes: ScrollAxisState,
     /// Monotonic sequence sent with wp_presentation feedback.
     pub presentation_sequence: u64,
-    /// An EGL frame that contained the identified KWin surface and its
-    /// presentation-feedback request, awaiting Android's physical display
-    /// timestamp. The frame id prevents a later recovery or KWin generation
-    /// from satisfying this attempt.
-    pub pending_kwin_presentation: Option<PendingKwinPresentation>,
     /// Stable nominal Android display refresh in Wayland mode units (millihertz).
     /// Resolved once from `Display.getSupportedModes()` (preferred target;
     /// 144 Hz on the OnePlus Pad 3, otherwise the device maximum):
@@ -165,12 +159,6 @@ pub struct WaylandBackend {
     /// native window are rejected by epoch; re-based on every Anland
     /// session start. The single rotation transaction runs through this.
     pub surface_convergence: crate::core::surface_geometry::SurfaceConvergence,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PendingKwinPresentation {
-    pub generation: u64,
-    pub egl_frame_id: u64,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -249,10 +237,13 @@ impl WaylandBackend {
         self.touch_down_generation = None;
     }
 
-    /// Release any synthesized pointer grab and clear pending presentation state on suspend.
+    /// Drop any pending proof with the Android window, even if its EGL
+    /// frame ids are reused on resume.
     pub fn suspend_input_and_presentation(&mut self) {
         self.release_guest_input();
-        self.pending_kwin_presentation = None;
+        if let Some(renderer) = self.graphic_renderer.as_mut() {
+            renderer.clear_presentations();
+        }
     }
 
     /// Let an Android overlay take input without disturbing presentation.

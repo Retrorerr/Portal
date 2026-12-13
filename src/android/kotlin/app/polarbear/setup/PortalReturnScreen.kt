@@ -39,11 +39,16 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -563,6 +568,8 @@ private fun ReturnSubtitle(
 internal fun PortalReturnScreen(
     launchMarkModifier: Modifier,
     sessionControls: Boolean = false,
+    // The Portal screen is hidden: nobody is reading it, so it is ready at once.
+    quick: Boolean = false,
     onReturnReady: () -> Unit = {},
     onRepairBlockedChanged: (Boolean) -> Unit = {},
 ) {
@@ -606,7 +613,7 @@ internal fun PortalReturnScreen(
         currentRepairBlocked(repairBlocked || updateBlocked)
     }
     LaunchedEffect(Unit) {
-        if (!sessionControls) delay(RETURN_READY_DELAY_MS)
+        if (!sessionControls && !quick) delay(RETURN_READY_DELAY_MS)
         returnReady = true
         Log.i(TAG, "return READY; starting ambient scatter and translucent veil prelude")
         currentReturnReady()
@@ -748,6 +755,19 @@ internal fun PortalReturnScreen(
                     // The line settles from "restoring" to "ready" the moment the
                     // veil may be lifted, dissolving through a soft blur.
                     ReturnSubtitle(sessionControls = sessionControls, palette = palette)
+                    val sessionRecovery by ComposeOverlay.sessionRecoveryState()
+                    ReturnSessionRecoveryNotice(
+                        visible = sessionRecovery && !sessionControls && !anyCardOpen &&
+                            repairPhase == ReturnRepairPhase.Hidden,
+                        palette = palette,
+                        onOpenFiles = {
+                            ComposeOverlay.dismissSessionRecovery()
+                            (context as? app.polarbear.PortalActivity)?.let {
+                                app.polarbear.SessionControls.requestFiles(it)
+                            }
+                        },
+                        onDismiss = { ComposeOverlay.dismissSessionRecovery() },
+                    )
                     ReturnAnlandAffordance(
                         phase = repairPhase,
                         progress = repairState.progress,
@@ -871,6 +891,69 @@ internal fun PortalReturnScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ReturnSessionRecoveryNotice(
+    visible: Boolean,
+    palette: PortalPalette,
+    onOpenFiles: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val shape = RoundedCornerShape(999.dp)
+    AnimatedVisibility(
+        visible = visible,
+        enter = expandVertically(tween(260, easing = FastOutSlowInEasing), expandFrom = Alignment.Top) +
+            fadeIn(tween(260, easing = PortalEmphasizedDecelerate)),
+        exit = fadeOut(tween(180, easing = PortalEmphasizedAccelerate)) +
+            shrinkVertically(tween(220, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Top),
+    ) {
+        Row(
+            modifier = Modifier
+                .padding(top = 12.dp)
+                .clip(shape)
+                .background(palette.surfaceTop, shape)
+                .border(1.dp, palette.surfaceBorder, shape)
+                .padding(start = 14.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "Previous session ended unexpectedly",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Normal,
+                color = palette.textSecondary,
+            )
+            Text(
+                text = "Files",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.accentText,
+                modifier = Modifier
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onOpenFiles,
+                    )
+                    .padding(horizontal = 2.dp),
+            )
+            Text(
+                text = "×",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.textMuted,
+                modifier = Modifier
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onDismiss,
+                    )
+                    .padding(horizontal = 4.dp),
+            )
         }
     }
 }

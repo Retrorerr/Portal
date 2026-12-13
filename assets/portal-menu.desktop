@@ -1,0 +1,25 @@
+[Desktop Entry]
+Type=Application
+Name=Portal
+GenericName=Portal
+Comment=Updates, workspaces, keyboard and Portal settings
+Exec=/usr/local/bin/portal-app
+Icon=/usr/local/share/portal/portal.svg
+Terminal=false
+Categories=System;Settings;
+Keywords=Portal;Android;keyboard;settings;updates;workspaces;
+StartupNotify=true
+StartupWMClass=app.polarbear.PortalApp
+Actions=keyboard;settings;files;
+
+[Desktop Action keyboard]
+Name=Keyboard
+Exec=/usr/local/bin/portal-menu keyboard
+
+[Desktop Action settings]
+Name=Portal settings
+Exec=/usr/local/bin/portal-menu settings
+
+[Desktop Action files]
+Name=Files
+Exec=/usr/local/bin/portal-menu files

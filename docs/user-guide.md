@@ -28,9 +28,9 @@ Portal 2.4.x predates the updater, so install the current version once by hand f
 
 ## Workspaces
 
-A workspace is a separate Debian install with its own home folder, apps and desktop settings, so another person can use Portal without seeing yours. Your original install is the **Main** workspace. Only one workspace runs at a time.
+Each workspace has its own Linux install, home folder, apps and desktop settings. Anyone with access to Portal can open any workspace or see its preview. All workspaces share Portal's Android permissions. Your original install is the **Main** workspace. Only one workspace runs at a time.
 
-- Open **Workspaces** on the veil to see each one as it was last left. Tap one to open it; Portal restarts only the desktop.
+- Open **Workspaces** on the veil to see each one as it was last left. Save your work, then tap a workspace and confirm the switch. If you cancel the logout in a Linux app, Portal keeps the current workspace open.
 - To make one, tap **New workspace**, type a name and press Enter. Portal closes the running desktop, restarts and opens the setup screen for the new workspace, which downloads and installs a fresh Debian (several GB). Your other workspaces stay as they are.
 - Until its setup finishes, the workspace shows **Not set up yet**; tapping it carries on with the setup. On its setup screen, **Back to …** deletes the unfinished workspace and returns to the one you came from.
 - Tap a workspace's name to rename it.
@@ -174,6 +174,37 @@ headset shared with a phone is free to switch. **Low-latency audio** (off by
 default) trades those effects for a shorter delay, which some games and music
 tools want.
 
+To make Portal feel like opening your Linux desktop and nothing else, use
+the two switches under **Portal interface** in Portal settings. Both are off
+by default.
+
+- **Hide the Portal screen:** Portal opens on its logo, which fades straight
+  into the desktop as soon as it is ready. There is no veil to swipe away. The
+  Portal screen still appears when it has something you need to act on: a
+  graphics repair, the first-run checklist, an update that stops the desktop,
+  or a workspace switch.
+- **Hide the capsule:** the floating tab is gone. The Portal keyboard still
+  opens for text fields when **Use Portal keyboard** is on.
+
+On Debian and Arch, open Plasma's application launcher and search for
+**Portal**, or run `portal-app` in Konsole. Its window shows the updates
+waiting and opens them for review.
+It lists your workspaces and switches between them. It holds Portal's
+settings, including these two switches. It also opens the keyboard, Files,
+game controls, all of Portal's settings and the problem report. Right-click
+its icon for **Keyboard**, **Portal settings** and **Files**. In a terminal,
+`portal-menu` opens the floating controls. Use `portal-menu keyboard`, `settings`, `updates`,
+`workspaces`, `files`, `game`, `report`, and `screen` for the Portal screen.
+Without Linux, long-press Portal's Android icon and choose **Portal menu**,
+or press **Ctrl+Alt+P** for the Portal screen.
+
+Portal adds `~/Desktop/Portal.desktop` once per workspace. Plasma's **Folder
+View** layout shows shortcuts from that folder. The **Desktop** layout hides
+them. To keep that layout and still see Portal, right-click the app in the
+launcher and choose **Pin to Task Manager**. You can remove the shortcut.
+The Portal app replaces **Stuff** on new installs. Upgrades leave any existing
+**Stuff** folder and its contents untouched.
+
 Swipe up or activate the bottom veil affordance to return to the desktop.
 Tap outside an expanded Apps or Files card to collapse it. The veil's idle
 motion pauses while either card is open.
@@ -194,6 +225,8 @@ Open **Files**, beside **Apps**:
 - You can also drag files from a compatible Android app onto the open Files
   window. Bringing an external drag into Portal opens Files automatically.
 
+Files lists up to 200 entries per page. A directory change may restart the list. If an editor replaces a selected file, refresh the folder and select it again before exporting. Use Dolphin for folders over 100,000 entries.
+
 Transfers continue when you lift the veil or switch apps. Open **Details** for
 individual progress, cancellation, and retry. Copies never remove the originals
 or replace an existing Linux file; duplicate names receive a number. An
@@ -205,7 +238,7 @@ it. No All files access permission or permanent shared folder is needed.
 
 ## Installing software
 
-**Discover**, KDE's app store, is the easiest way: it installs Debian packages and Flatpak apps from Flathub, and shows updates for both. Flatpak apps run with their normal sandbox, and Portal installs its GPU driver for them during setup, so they are hardware accelerated from their first start.
+**Discover**, KDE's app store, is the easiest way: it installs Debian packages and Flatpak apps from Flathub, and shows updates for both. Portal installs a Flatpak GPU driver during setup on supported devices. Flatpak compatibility depends on the runtime and kernel. See the isolation limits below before installing unfamiliar apps.
 
 Under the hood Portal uses Debian's standard package manager. You are the `desktop` user and `sudo` works without a password (the account has none), so ordinary Debian instructions apply as written:
 
@@ -264,11 +297,27 @@ and required kernel features. Extraction or a successful launch alone does
 not verify graphics, input or every application feature. See the
 [compatibility coverage](app-compatibility.md) for tested paths and limits.
 
+### Clipboard and workspace changes
+
+In **Portal settings**, **Copy from Android** and **Copy to Android** control plain-text sharing separately for each workspace. Both start enabled. Portal skips Android clips flagged as sensitive and uses Files for document transfers. An app can omit the sensitive flag, so disable sharing before copying confidential text.
+
+Save documents and finish installations before switching. Portal asks Plasma to log out and keeps the desktop accessible for save prompts. Cancel a prompt to stay in the current workspace. After an unexpected end, reopen your applications to check their recovery options. **Review saved files** opens Files. Unsaved work depends on each application's recovery support.
+
+If Arch reports a locked package database, let any installation finish. If Android interrupted an installation and the lock persists, restart Android and reopen the workspace before retrying. Portal leaves same-boot locks in place.
+
+### Network and clock
+
+Portal follows Android network and time zone changes. Its managed resolver uses the active network's DNS servers and has no public fallback when offline. A custom resolver file is preserved. Applications using their own DNS or Android's Private DNS may resolve names differently.
+
 ### Firefox
 
 Portal ships Mozilla's own Firefox from Mozilla's APT repository, so the launcher shows a single Firefox. Installs set up before 2.6 keep Debian's Firefox ESR installed, hidden from the menu, as a fallback; the `firefox-beta`, `firefox-devedition` and `firefox-nightly` channels install from the same repository. Portal applies the settings it needs for Android (GPU compositing on) to every Firefox under `/usr/lib`, at each launch and again after every `apt`/`dpkg` run, so a new install or upgrade needs nothing extra. **System Settings → Default Applications** chooses the default browser.
 
-Android's kernel has no user or PID namespaces, so Portal's guest engine emulates the parts browser sandboxes rely on. Chrome, Chromium, Electron apps and Firefox run with their own sandboxes on, as on a desktop Linux install, without `--no-sandbox`.
+Portal preserves explicit browser preferences in `prefs.js` and `user.js`. To disable the managed `user.js` block for one profile, create an empty file named `.portal-no-prefs` in its profile directory and restart the workspace. Firefox's installation-wide defaults still apply where you haven't set a value.
+
+### Isolation and permissions
+
+Install only apps you trust. Linux apps share Portal's Android permissions. Guest user accounts, workspaces and browser or Flatpak sandboxes rely on compatibility features and provide less separation than independent Android apps. The bubblewrap wrapper refuses to run the command if the backend is missing or its session probe failed. A successful probe checks the tested operation only. Diagnostics include the probe result.
 
 ## Display and input
 
@@ -305,7 +354,7 @@ Linux apps see the tablet's cameras as ordinary video devices and its microphone
 
 ## Android storage
 
-Grant **All files access** only if you want the Linux guest to work with shared Android files. Fully close and reopen Portal after granting permission, then type `/android` into Dolphin's address bar or run `ls /android` in a terminal. Android downloads are in `/android/Download`, and photos taken on the device are in `/android/DCIM`. Portal's own Debian runtime remains in the app's private storage.
+Grant **All files access** only if you want the Linux guest to work with shared Android files. Fully close and reopen Portal after granting permission, then type `/android` into Dolphin's address bar or run `ls /android` in a terminal. Android downloads are in `/android/Download`, and photos taken on the device are in `/android/DCIM`. Drag the folder to Dolphin's Places sidebar to keep a shortcut. Removing the shortcut leaves your files in place. Editing a file under `/android` changes the original. **Add files** in Portal's Files panel makes a separate copy in Linux without requiring broad storage access.
 
 Uninstalling Portal removes that private storage. Export important files before uninstalling, changing signing keys, or moving between incompatible builds.
 
@@ -320,7 +369,14 @@ The device details are shown before you continue: Portal version, device model, 
 
 ## Battery and system resources
 
-Plasma's battery indicator shows the Android battery's charge and whether it is charging. Portal publishes it as a UPower service, so other Linux apps that read the battery see it too.
+Plasma and `upower -d` show the Android battery. On devices that hide the battery from Linux, Portal supplies `/sys/class/power_supply/BAT0` and `AC` for tools that read Linux power supplies directly. Run `sensors` to see available temperatures and battery voltage.
+
+For scripts, read these snapshots. Portal refreshes them on battery broadcasts and every 30 seconds while the device is awake.
+
+- `cat /run/portal/battery` shows the charge, plug source, battery status, health, cycle count, temperature in °C, voltage in V and power in W when available. Signed current readings use Android's documented µA units. `charge_uah` is remaining charge in µAh and `energy_nwh` is remaining energy in nWh. The current and average are separate samples. Some phones report inconsistent current units. Portal does not guess a conversion or infer battery wear from charge percentage.
+- `cat /run/portal/android-system` shows Android's power saver, idle and interactive flags, memory pressure and thermal readings. Thermal status runs from 0 (none) to 6 (shutdown). Thermal headroom is a ratio where 1 means severe throttling.
+
+Missing counters are omitted. UPower can show zero for unknown power or energy. The GPU activity figure tracks Portal's renderer. Android may restrict access to device-wide disk and GPU counters.
 
 `free`, htop and System Monitor show the whole Android device's RAM and swap, since Portal shares Android's kernel. The swap is Android's compressed memory for every app, not only Portal's.
 

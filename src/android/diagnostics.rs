@@ -816,8 +816,20 @@ pub fn export_archive(codecs: &str) -> Result<PathBuf, String> {
         .write_all(format!("{}{codecs}\n", device_report()).as_bytes())
         .map_err(|error| error.to_string())?;
 
+    let bwrap = if root.join("run/portal-bwrap-ok").is_file() {
+        "passed"
+    } else if root.join("run/portal-bwrap-failed").is_file() {
+        "unavailable"
+    } else {
+        "unknown"
+    };
+    let renderer = if crate::android::anland::is_anland_requested() {
+        "anland"
+    } else {
+        "smithay"
+    };
     let metadata = format!(
-        "Portal diagnostics\nversion={VERSION}\ntimestamp_ms={}\narch={}\nrootfs={}\nguest_state={guest_state_status}\nbytes={}\n",
+        "Portal diagnostics\nversion={VERSION}\ntimestamp_ms={}\narch={}\nrootfs={}\nguest_state={guest_state_status}\nbubblewrap_probe={bwrap}\nrequested_renderer={renderer}\nbytes={}\n",
         now_ms(),
         std::env::consts::ARCH,
         root.display(),

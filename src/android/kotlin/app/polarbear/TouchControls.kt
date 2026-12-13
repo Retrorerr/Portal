@@ -55,6 +55,7 @@ object TouchControls {
     private const val PREF_RUMBLE = "rumble"
     private const val PREF_ANALOG = "analog_triggers"
     private const val PREF_SCREEN_SCALE = "screen_scale"
+    private const val PREF_CAPSULE_HIDDEN = "capsule_hidden"
     private const val PREF_HANDLE_X = "handle_x"
     private const val PREF_HANDLE_Y = "handle_y"
     private const val POLL_MS = 2500L
@@ -75,6 +76,8 @@ object TouchControls {
     val layout = mutableStateOf(ControllerLayout())
     val appLayout = mutableStateOf(false)
     val panelClosing = mutableStateOf(false)
+    /** Portal settings' "Hide capsule": the tab is out of sight, its pages open from elsewhere. */
+    val capsuleHidden = mutableStateOf(false)
 
     /** The desktop is on a monitor and this screen is its touchpad page. */
     val presenting = mutableStateOf(false)
@@ -140,6 +143,7 @@ object TouchControls {
             rumble.value = prefs.getBoolean(PREF_RUMBLE, true)
             analog.value = prefs.getBoolean(PREF_ANALOG, false)
             screenScale.value = prefs.getFloat(PREF_SCREEN_SCALE, 1f).coerceIn(PadLayout.MIN_USER_SCALE, PadLayout.MAX_USER_SCALE)
+            capsuleHidden.value = prefs.getBoolean(PREF_CAPSULE_HIDDEN, false)
             padHaptics(host).enabled = haptics.value
         }
         if (!deviceListenerRegistered) {
@@ -701,11 +705,53 @@ object TouchControls {
         handle?.hideDockAt(x, y, face)
     }
 
-    /** The touchpad page left; the capsule's tab returns to its edge. */
+    /** The touchpad page left; the capsule's tab returns to its edge, unless it is hidden. */
     fun restoreCapsule() {
         padButton = null
         padButtonFace = null
-        handle?.showDock()
+        if (capsuleHidden.value) placeHandle() else handle?.showDock()
+    }
+
+    fun setCapsuleHidden(context: Context, hidden: Boolean) {
+        capsuleHidden.value = hidden
+        prefs(context).edit().putBoolean(PREF_CAPSULE_HIDDEN, hidden).apply()
+        // The touchpad page owns the tab while it is up; restoreCapsule applies this after.
+        if (padButton != null) return
+        if (hidden) placeHandle() else handle?.showDock()
+    }
+
+    // A page asked for before the capsule could open one (a cold launch from
+    // the launcher shortcut): opened once the desktop shows and it is placed.
+    private var pendingPage: UtilityPage? = null
+    private var pendingTries = 0
+    private val openPending = object : Runnable {
+        override fun run() {
+            val page = pendingPage ?: return
+            val view = handle
+            if (view != null && view.canOpen && !ComposeOverlay.isShowing()) {
+                pendingPage = null
+                if (page == UtilityPage.Menu) view.reveal() else view.openPage(page)
+            } else if (++pendingTries < 480) {
+                main.postDelayed(this, 250)
+            } else {
+                pendingPage = null
+            }
+        }
+    }
+
+    /**
+     * Opens a capsule page ([UtilityPage.Menu] for the whole menu) from outside
+     * it: the Linux Portal app or the launcher shortcut. Works with the capsule hidden.
+     */
+    internal fun openPage(page: UtilityPage) {
+        main.removeCallbacks(openPending)
+        if (SessionControls.isUtilityVisible()) {
+            handle?.openPage(page)
+            return
+        }
+        pendingPage = page
+        pendingTries = 0
+        openPending.run()
     }
 
     /**
@@ -780,7 +826,9 @@ object TouchControls {
         val overlay = root ?: return
         if (overlay.width <= 0 || view.width <= 0) return
         val preferences = prefs(overlay.context)
-        view.place(preferences.getFloat(PREF_HANDLE_X, 0.5f), preferences.getFloat(PREF_HANDLE_Y, -1f))
+        val x = preferences.getFloat(PREF_HANDLE_X, 0.5f)
+        val y = preferences.getFloat(PREF_HANDLE_Y, -1f)
+        if (capsuleHidden.value && padButton == null) view.hideInPlace(x, y) else view.place(x, y)
     }
 
     private fun saveHandle(x: Float, y: Float) {

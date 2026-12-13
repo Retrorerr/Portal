@@ -826,3 +826,62 @@ fn set_distro_updates_before_setup_and_blocks_after_ready() {
     );
     set_active_distro(GuestDistro::Debian13);
 }
+
+#[test]
+fn interrupted_desktops_are_scoped_to_the_install_and_launch() {
+    use localdesktop::core::workspaces::DesktopSession;
+    let temp = tempfile::tempdir().unwrap();
+    let files = temp.path();
+    let mut owner = Registry::implicit().active().clone();
+    let start = |owner: &localdesktop::core::workspaces::Workspace, id: &str| {
+        DesktopSession::begin(files, owner, id.into(), 1).unwrap()
+    };
+    let (first, interrupted) = start(&owner, "one");
+    assert!(!interrupted);
+    let (second, interrupted) = start(&owner, "two");
+    assert!(interrupted);
+    assert!(first.finish(files).is_err());
+    second.finish(files).unwrap();
+    assert!(!start(&owner, "three").1);
+    owner.created_unix += 1;
+    assert!(!start(&owner, "four").1);
+    owner.id = "second".into();
+    assert!(!start(&owner, "five").1);
+}
+
+#[test]
+fn delayed_maintenance_checks_the_install_again_before_recording_a_step() {
+    use localdesktop::core::{
+        distro::GuestDistro::{ArchArm, Debian13},
+        workspaces::MaintenanceOwner,
+    };
+    use std::time::Duration;
+    let files = Path::new("/app/files");
+    for (from, to) in [
+        (Debian13, ArchArm),
+        (ArchArm, Debian13),
+        (Debian13, Debian13),
+    ] {
+        for second in [1, 19, 21] {
+            let mut first = Registry::implicit().active().clone();
+            first.distro = from;
+            let mut second_home = first.clone();
+            second_home.id = "second".into();
+            second_home.distro = to;
+            let original = MaintenanceOwner::capture(files, &first);
+            let next = MaintenanceOwner::capture(files, &second_home);
+            let elapsed = Duration::from_secs(second);
+            assert_eq!(
+                original.ready(&first, &original.root, elapsed, false),
+                second >= 20
+            );
+            let after = elapsed + MaintenanceOwner::DELAY;
+            assert!(!original.ready(&first, &original.root, after, true));
+            assert!(!original.ready(&second_home, &next.root, after, false));
+            assert!(!original.ready(&second_home, &original.root, after, false));
+            assert!(next.ready(&second_home, &next.root, MaintenanceOwner::DELAY, false));
+            first.created_unix += 1;
+            assert!(!original.ready(&first, &original.root, after, false));
+        }
+    }
+}

@@ -253,6 +253,10 @@ impl State {
             && self.readiness.configure_acked
             && self.readiness.buffer_committed
             && !self.readiness.frame_presented
+            && self
+                .kwin_surface
+                .as_ref()
+                .is_some_and(|surface| self.is_known_kwin_surface(surface))
         {
             Some(generation)
         } else {

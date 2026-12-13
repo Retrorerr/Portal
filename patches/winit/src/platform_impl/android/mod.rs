@@ -861,16 +861,7 @@ impl<T: 'static> EventLoop<T> {
         let window_id = window::WindowId(WindowId);
         let eraser = tool_type == ToolType::Eraser;
 
-        let mut samples = Vec::new();
-        if matches!(action, MotionAction::Move | MotionAction::HoverMove) {
-            for historical in pointer.history() {
-                let axes = STYLUS_AXES.map(|axis| historical.axis_value(axis));
-                samples.push((historical.x(), historical.y(), axes));
-            }
-        }
-        samples.push((pointer.x(), pointer.y(), STYLUS_AXES.map(|axis| pointer.axis_value(axis))));
-
-        for (x, y, [pressure, orientation, distance, tilt]) in samples {
+        let mut emit = |x: f32, y: f32, [pressure, orientation, distance, tilt]: [f32; 4]| {
             callback(
                 Event::WindowEvent {
                     window_id,
@@ -890,7 +881,15 @@ impl<T: 'static> EventLoop<T> {
                 },
                 self.window_target(),
             );
+        };
+
+        if matches!(action, MotionAction::Move | MotionAction::HoverMove) {
+            for historical in pointer.history() {
+                let axes = STYLUS_AXES.map(|axis| historical.axis_value(axis));
+                emit(historical.x(), historical.y(), axes);
+            }
         }
+        emit(pointer.x(), pointer.y(), STYLUS_AXES.map(|axis| pointer.axis_value(axis)));
     }
 
     fn handle_input_event<F>(

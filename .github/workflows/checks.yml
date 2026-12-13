@@ -29,6 +29,12 @@ jobs:
       - name: cargo test
         run: cargo test --tests --locked
 
+      - name: Guest and tooling tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+          python3 -B -m unittest discover -s tests
+
   android-clippy:
     name: Android clippy
     runs-on: ubuntu-latest
@@ -40,6 +46,9 @@ jobs:
           curl -sSfL -o android-ndk-r28-linux.zip https://dl.google.com/android/repository/android-ndk-r28-linux.zip
           unzip -q android-ndk-r28-linux.zip
           rm android-ndk-r28-linux.zip
+
+      - name: Verify AAudio playback symbols on Android 8 and 9
+        run: python3 scripts/check_aaudio_api.py android-ndk-r28/toolchains/llvm/prebuilt/linux-x86_64
 
       # Clippy's deny-by-default lints fail the job; warnings do not.
       - name: cargo clippy (aarch64-linux-android)

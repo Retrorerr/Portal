@@ -50,6 +50,21 @@ public final class SoftKeyboardBridge {
     // and autocorrect it on commit instead of rewriting already committed text.
     private static final int INPUT_TYPE =
         InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
+    private static boolean privateInput;
+    private static volatile long fieldGeneration;
+
+    public static void privateField(Activity activity) { changeField(activity, true); }
+    public static void ordinaryField(Activity activity) { changeField(activity, false); }
+
+    private static void changeField(Activity activity, boolean sensitive) {
+        final long generation = ++fieldGeneration;
+        activity.runOnUiThread(() -> {
+            if (generation != fieldGeneration) return;
+            privateInput = sensitive;
+            if (editor != null && editorActivity == activity) editor.resetMirror(true);
+        });
+    }
+
     private static BridgeEditText editor;
     private static Activity editorActivity;
     private static InputManager monitoredInputManager;
@@ -438,6 +453,7 @@ public final class SoftKeyboardBridge {
         private String sent = "";
         private String sentPreedit = "";
         private int batchDepth;
+        private long editorGeneration = fieldGeneration;
         private boolean resetting;
         private boolean syncPosted;
         boolean pendingShow;
@@ -552,17 +568,23 @@ public final class SoftKeyboardBridge {
 
         /** Commit the preedit shown in the guest, for resets the guest does not see itself. */
         void flushPreedit() {
-            if (!sentPreedit.isEmpty()) {
+            if (editorGeneration == fieldGeneration && !sentPreedit.isEmpty()) {
                 nativeOnPreeditFlush();
                 sentPreedit = "";
             }
         }
 
         /** Forget the mirrored text without touching the guest and restart the IME on empty. */
-        void resetMirror() {
+        void resetMirror() { resetMirror(false); }
+
+        void resetMirror(boolean fieldChanged) {
+            if (fieldChanged) {
+                editorGeneration = fieldGeneration;
+                batchDepth = 0;
+            }
             Editable content = getText();
             sentPreedit = "";
-            if (content == null || (content.length() == 0 && sent.isEmpty())) {
+            if (content == null || (!fieldChanged && content.length() == 0 && sent.isEmpty())) {
                 sent = "";
                 return;
             }
@@ -621,7 +643,7 @@ public final class SoftKeyboardBridge {
          * guest client has no input-method channel to show one.
          */
         void sync(boolean commitComposing) {
-            if (resetting) {
+            if (resetting || editorGeneration != fieldGeneration) {
                 return;
             }
             Editable content = getText();
@@ -634,7 +656,7 @@ public final class SoftKeyboardBridge {
                 // Only a word composed at the end and not yet sent is held back: recomposing a
                 // word the guest already has keeps it as text, it is never taken away again.
                 if (start >= 0 && start < end && end == now.length()
-                    && start >= commonPrefix(now, sent)) {
+                    && end - start <= 1000 && start >= commonPrefix(now, sent)) {
                     committed = now.substring(0, start);
                     preedit = now.substring(start);
                 }
@@ -751,8 +773,12 @@ public final class SoftKeyboardBridge {
             // TextView's own connection keeps batch edits, selection updates and extracted
             // text consistent for the IME; the wrapper only forwards the resulting edits.
             InputConnection target = super.onCreateInputConnection(outAttrs);
-            outAttrs.inputType = INPUT_TYPE;
-            outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI;
+            final long generation = fieldGeneration;
+            outAttrs.inputType = privateInput
+                ? InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                : INPUT_TYPE;
+            outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                | (privateInput ? EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING : 0);
             if (target == null) {
                 return null;
             }
@@ -767,12 +793,14 @@ public final class SoftKeyboardBridge {
 
                 @Override
                 public boolean beginBatchEdit() {
+                    if (generation != fieldGeneration) return false;
                     batchDepth++;
                     return super.beginBatchEdit();
                 }
 
                 @Override
                 public boolean endBatchEdit() {
+                    if (generation != fieldGeneration) return false;
                     boolean result = super.endBatchEdit();
                     if (batchDepth > 0) {
                         batchDepth--;
@@ -782,41 +810,49 @@ public final class SoftKeyboardBridge {
 
                 @Override
                 public boolean commitText(CharSequence text, int newCursorPosition) {
+                    if (generation != fieldGeneration) return false;
                     return edited(super.commitText(text, newCursorPosition));
                 }
 
                 @Override
                 public boolean setComposingText(CharSequence text, int newCursorPosition) {
+                    if (generation != fieldGeneration) return false;
                     return edited(super.setComposingText(text, newCursorPosition));
                 }
 
                 @Override
                 public boolean setComposingRegion(int start, int end) {
+                    if (generation != fieldGeneration) return false;
                     return edited(super.setComposingRegion(start, end));
                 }
 
                 @Override
                 public boolean finishComposingText() {
+                    if (generation != fieldGeneration) return false;
                     return edited(super.finishComposingText());
                 }
 
                 @Override
                 public boolean commitCompletion(CompletionInfo text) {
+                    if (generation != fieldGeneration) return false;
                     return edited(super.commitCompletion(text));
                 }
 
                 @Override
                 public boolean commitCorrection(CorrectionInfo correctionInfo) {
+                    if (generation != fieldGeneration) return false;
                     return edited(super.commitCorrection(correctionInfo));
                 }
 
                 @Override
                 public boolean performContextMenuAction(int id) {
+                    if (generation != fieldGeneration) return false;
                     return edited(super.performContextMenuAction(id));
                 }
 
                 @Override
                 public boolean deleteSurroundingText(int beforeLength, int afterLength) {
+                    if (generation != fieldGeneration) return false;
                     // Deletes reaching past the mirrored text still remove guest text (e.g.
                     // Backspace in an empty editor), so the excess goes out as Backspace.
                     int excess = Math.max(0, beforeLength - charsBeforeCaret());
@@ -827,6 +863,7 @@ public final class SoftKeyboardBridge {
 
                 @Override
                 public boolean deleteSurroundingTextInCodePoints(int beforeLength, int afterLength) {
+                    if (generation != fieldGeneration) return false;
                     int excess = Math.max(0, beforeLength - codePointsBeforeCaret());
                     boolean result =
                         edited(super.deleteSurroundingTextInCodePoints(beforeLength, afterLength));
@@ -836,6 +873,7 @@ public final class SoftKeyboardBridge {
 
                 @Override
                 public boolean sendKeyEvent(KeyEvent event) {
+                    if (generation != fieldGeneration) return false;
                     // Some IMEs send Enter/Backspace through sendKeyEvent instead of text edits.
                     if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
                         switch (event.getKeyCode()) {
@@ -856,6 +894,7 @@ public final class SoftKeyboardBridge {
 
                 @Override
                 public boolean performEditorAction(int actionCode) {
+                    if (generation != fieldGeneration) return false;
                     sync(true);
                     nativeOnTextCommit("\n");
                     postReset();
@@ -864,6 +903,7 @@ public final class SoftKeyboardBridge {
 
                 @Override
                 public void closeConnection() {
+                    if (generation != fieldGeneration) return;
                     super.closeConnection();
                     batchDepth = 0;
                     sync();

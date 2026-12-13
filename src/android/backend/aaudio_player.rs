@@ -88,14 +88,14 @@ mod aaudio {
         pub set_sample_rate: unsafe extern "C" fn(*mut Builder, i32),
         pub set_channel_count: unsafe extern "C" fn(*mut Builder, i32),
         pub set_buffer_capacity: unsafe extern "C" fn(*mut Builder, i32),
-        pub set_usage: unsafe extern "C" fn(*mut Builder, i32),
-        pub set_content_type: unsafe extern "C" fn(*mut Builder, i32),
-        pub set_session_id: unsafe extern "C" fn(*mut Builder, i32),
+        pub set_usage: Option<unsafe extern "C" fn(*mut Builder, i32)>,
+        pub set_content_type: Option<unsafe extern "C" fn(*mut Builder, i32)>,
+        pub set_session_id: Option<unsafe extern "C" fn(*mut Builder, i32)>,
         pub set_error_callback: unsafe extern "C" fn(*mut Builder, ErrorCallback, *mut c_void),
         pub open_stream: unsafe extern "C" fn(*mut Builder, *mut *mut Stream) -> Res,
         pub sample_rate: unsafe extern "C" fn(*mut Stream) -> i32,
         pub channel_count: unsafe extern "C" fn(*mut Stream) -> i32,
-        pub session_id: unsafe extern "C" fn(*mut Stream) -> i32,
+        pub session_id: Option<unsafe extern "C" fn(*mut Stream) -> i32>,
         pub frames_per_burst: unsafe extern "C" fn(*mut Stream) -> i32,
         pub buffer_capacity: unsafe extern "C" fn(*mut Stream) -> i32,
         pub buffer_size: unsafe extern "C" fn(*mut Stream) -> i32,
@@ -141,14 +141,14 @@ mod aaudio {
                         &lib,
                         b"AAudioStreamBuilder_setBufferCapacityInFrames\0",
                     )?,
-                    set_usage: sym(&lib, b"AAudioStreamBuilder_setUsage\0")?,
-                    set_content_type: sym(&lib, b"AAudioStreamBuilder_setContentType\0")?,
-                    set_session_id: sym(&lib, b"AAudioStreamBuilder_setSessionId\0")?,
+                    set_usage: sym(&lib, b"AAudioStreamBuilder_setUsage\0").ok(),
+                    set_content_type: sym(&lib, b"AAudioStreamBuilder_setContentType\0").ok(),
+                    set_session_id: sym(&lib, b"AAudioStreamBuilder_setSessionId\0").ok(),
                     set_error_callback: sym(&lib, b"AAudioStreamBuilder_setErrorCallback\0")?,
                     open_stream: sym(&lib, b"AAudioStreamBuilder_openStream\0")?,
                     sample_rate: sym(&lib, b"AAudioStream_getSampleRate\0")?,
                     channel_count: sym(&lib, b"AAudioStream_getChannelCount\0")?,
-                    session_id: sym(&lib, b"AAudioStream_getSessionId\0")?,
+                    session_id: sym(&lib, b"AAudioStream_getSessionId\0").ok(),
                     frames_per_burst: sym(&lib, b"AAudioStream_getFramesPerBurst\0")?,
                     buffer_capacity: sym(&lib, b"AAudioStream_getBufferCapacityInFrames\0")?,
                     buffer_size: sym(&lib, b"AAudioStream_getBufferSizeInFrames\0")?,
@@ -226,8 +226,13 @@ impl Player {
 
             (api.set_direction)(builder, aaudio::DIRECTION_OUTPUT);
             (api.set_format)(builder, aaudio::FORMAT_PCM_FLOAT);
-            (api.set_usage)(builder, aaudio::USAGE_MEDIA);
-            (api.set_content_type)(builder, aaudio::CONTENT_TYPE_MUSIC);
+            // API 26/27 have playback but no usage, content or effect-session API.
+            if let Some(set) = api.set_usage {
+                set(builder, aaudio::USAGE_MEDIA);
+            }
+            if let Some(set) = api.set_content_type {
+                set(builder, aaudio::CONTENT_TYPE_MUSIC);
+            }
             (api.set_sharing_mode)(builder, aaudio::SHARING_MODE_SHARED);
             (api.set_sample_rate)(builder, rate as i32);
             (api.set_channel_count)(builder, channels as i32);
@@ -240,7 +245,9 @@ impl Player {
                 // mixer has them.
                 Output::Media => {
                     (api.set_performance_mode)(builder, aaudio::PERFORMANCE_MODE_POWER_SAVING);
-                    (api.set_session_id)(builder, aaudio::SESSION_ID_ALLOCATE);
+                    if let (Some(set), Some(_)) = (api.set_session_id, api.session_id) {
+                        set(builder, aaudio::SESSION_ID_ALLOCATE);
+                    }
                     if larger_buffer {
                         let capacity =
                             (u64::from(rate) * u64::from(MEDIA_BUFFER_CAPACITY_MS) / 1_000) as i32;
@@ -316,7 +323,9 @@ impl Player {
     /// The stream's audio session, or 0 when it has none.
     fn session(&self) -> i32 {
         // SAFETY: the stream is open.
-        unsafe { (self.api.session_id)(self.stream) }.max(0)
+        self.api
+            .session_id
+            .map_or(0, |get| unsafe { get(self.stream) }.max(0))
     }
 
     /// Start playing, with the buffer primed with silence up to where it

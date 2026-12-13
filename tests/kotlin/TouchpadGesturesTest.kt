@@ -68,6 +68,30 @@ fun main() {
         expect("L+", "L-", "L+", "L-", "L+", "L-")
     }
 
+    // A lift just before the drag threshold still completes a double click.
+    Recorder().apply {
+        tap(0)
+        tap(150, TouchpadGestures.DRAG_HOLD_MS - 1)
+        gestures.timeout(150 + TouchpadGestures.DRAG_HOLD_MS + gap)
+        expect("L+", "L-", "L+", "L-")
+    }
+
+    // ACTION_UP may reach the recognizer before the scheduled hold callback.
+    // The same contact must produce the same click count in either order.
+    for (length in listOf(TouchpadGestures.DRAG_HOLD_MS, TouchpadGestures.TAP_TIME_MS)) {
+        for (timerFirst in listOf(true, false)) {
+            Recorder().apply {
+                tap(0)
+                gestures.down(150, Point(10f, 10f), buttonsDown = false)
+                if (timerFirst) gestures.timeout(150 + length)
+                gestures.up(150 + length)
+                gestures.timeout(150 + length + gap)
+                expect("L+", "L-")
+                check(gestures.nextDeadline == 0L)
+            }
+        }
+    }
+
     // A second touch that rests becomes a drag without moving first.
     Recorder().apply {
         tap(0)

@@ -119,11 +119,19 @@ class DesktopLoginMigrationTests(unittest.TestCase):
                 self.script.validate_desktop_ownership()
 
     def test_account_database_is_repaired_once_and_validated_as_desktop(self):
+        self.check_database("desktop", "desktop")
+        self.script.NSS_MARKER.unlink()
+        self.check_database("renamed", "staff")
+
+    def check_database(self, user, group):
+        self.script.USER = user
         results = [
-            types.SimpleNamespace(stdout="desktop:x:1000:1000:desktop:/home/desktop:/bin/bash\n"),
-            types.SimpleNamespace(stdout="desktop:x:1000:\n"),
+            types.SimpleNamespace(stdout=f"{user}:x:1000:1000:{user}:/home/{user}:/bin/bash\n"),
+            types.SimpleNamespace(stdout=f"{group}:x:1000:\n"),
         ]
-        with patch.object(self.script.subprocess, "run", side_effect=results) as probe:
+        grp = types.SimpleNamespace(getgrgid=lambda gid: types.SimpleNamespace(gr_name=group))
+        with patch.dict("sys.modules", grp=grp), patch.object(
+                self.script.subprocess, "run", side_effect=results) as probe:
             self.script.prepare_account_database()
         self.assertEqual(probe.call_count, 2)
         self.assertTrue(self.script.NSS_MARKER.is_file())

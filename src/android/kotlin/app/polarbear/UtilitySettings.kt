@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -129,6 +130,46 @@ internal fun PortalSettingsContent(
                 checked = host.lowLatencyAudio,
                 palette = palette,
                 onChange = host::setLowLatencyAudioEnabled,
+            )
+        }
+        Workspaces.state.value.activeWorkspace()?.let { workspace ->
+            val owner = "${workspace.id}/${workspace.createdUnix}"
+            SettingsSectionHeading("Clipboard in ${workspace.name}", palette)
+            SettingsGroup(palette) {
+                for (outgoing in listOf(false, true)) {
+                    val enabled = remember(owner, outgoing) {
+                        mutableStateOf(ClipboardWatch.enabled(host, owner, outgoing))
+                    }
+                    if (outgoing) SettingsDivider(palette)
+                    SettingsToggle(
+                        title = if (outgoing) "Copy to Android" else "Copy from Android",
+                        subtitle = if (outgoing) "Share plain text copied in Linux" else "Skip sensitive clips, files and images",
+                        checked = enabled.value,
+                        palette = palette,
+                        onChange = {
+                            ClipboardWatch.set(host, owner, outgoing, it)
+                            enabled.value = it
+                        },
+                    )
+                }
+            }
+        }
+        SettingsSectionHeading("Portal interface", palette)
+        SettingsGroup(palette) {
+            SettingsToggle(
+                title = "Hide the Portal screen",
+                subtitle = "Portal opens straight to Linux. The Portal app there has updates, workspaces and settings",
+                checked = host.openStraightToDesktop,
+                palette = palette,
+                onChange = host::setOpenStraightToDesktop,
+            )
+            SettingsDivider(palette)
+            SettingsToggle(
+                title = "Hide the capsule",
+                subtitle = "Open the keyboard and controls from the Portal app in Linux",
+                checked = host.capsuleHidden,
+                palette = palette,
+                onChange = host::setCapsuleHidden,
             )
         }
         ExternalDisplaySettings(host.portalDisplays, palette, settingsOpen, onDisplayMove)

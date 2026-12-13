@@ -100,7 +100,7 @@ object ComposeOverlay {
     /** Off the main thread: delete a workspace that isn't running; null on success. */
     @JvmStatic external fun nativeDeleteWorkspace(id: String): String?
     /** Off the main thread: stop the session before a restart into another workspace. */
-    @JvmStatic external fun nativeStopForWorkspaceRestart()
+    @JvmStatic external fun nativeStopForWorkspaceRestart(): Boolean
     /** Change the running workspace's distribution before setup starts; null on success. */
     @JvmStatic external fun nativeSetActiveWorkspaceDistro(distro: String): String?
     /** Record whether Arch setup should install AUR tooling (base-devel, git, yay). */
@@ -154,8 +154,14 @@ object ComposeOverlay {
     // can latch this before the Compose hierarchy has finished presenting.
     private val desktopReadyLatched = AtomicBoolean(false)
     private val desktopReadyState = mutableStateOf(false)
+    private val sessionRecoveryState = mutableStateOf(false)
+    fun sessionRecoveryState(): State<Boolean> = sessionRecoveryState
+    fun offerSessionRecovery() { sessionRecoveryState.value = true }
+    fun dismissSessionRecovery() { sessionRecoveryState.value = false }
     /** Main thread: the ready desktop is past Plasma's splash (see DesktopSettle). */
     private var desktopSettled = false
+    /** Main thread: this launch hides the Portal screen, so it fades onto a desktop that has drawn. */
+    private var hiddenScreenLaunch = false
     data class InstallUiState(
         val phase: String,
         val progress: Int,
@@ -348,9 +354,25 @@ object ComposeOverlay {
     // A Files request after the final reveal commits has no veil left to open
     // in, so removeNow issues it again once the overlay is gone.
     private var filesAfterReveal = false
+    // A guest switch belongs to one uninterrupted visit to the Workspaces panel.
+    private var switchGeneration = 0L
+    private var veilDrawn = false
+    internal fun interruptWorkspaceSwitch() { switchGeneration++ }
+
+    internal fun workspaceSwitchGuard(): (() -> Boolean)? {
+        val view = composeView ?: return null
+        if (!controlsVisible() || activePanel != "workspaces" || revealCommitted.get()) return null
+        val generation = ++switchGeneration
+        return {
+            generation == switchGeneration && composeView === view && veilDrawn && view.isShown &&
+                view.hasWindowFocus() && desktopIsReady() && !revealCommitted.get() && !removalRequested.get()
+        }
+    }
+
     var activePanel: String?
         get() = activePanelState.value
         set(value) {
+            if (value != "workspaces") interruptWorkspaceSwitch()
             if (value != "files") filesAfterReveal = false
             else if (revealCommitted.get() && composeView != null && FileTransfers.filesRequested) filesAfterReveal = true
             activePanelState.value = value; SessionControls.overlayChanged()
@@ -360,6 +382,7 @@ object ComposeOverlay {
     private val dismissSignal = mutableStateOf(0)
 
     fun requestReturnToDesktop() {
+        interruptWorkspaceSwitch()
         if (desktopReadyLatched.get()) dismissSignal.value++
     }
     fun backFromControls() {
@@ -423,14 +446,16 @@ object ComposeOverlay {
                 if (changed) Workspaces.refresh()
                 FileTransfers.cleanInterruptedImports()
             }
-            if (isReady && !Workspaces.switchPending()) {
+            if (isReady && !Workspaces.switchPending() && !hiddenScreenLaunch) {
                 // At launch the veil turns ready at once, as it always has:
                 // sampling the desktop here held its reveal back by seconds
                 // and made the intro stutter.
                 desktopSettled = true
             } else if (isReady) {
                 // A workspace switch stays on "Opening …" until the new
-                // desktop shows past Plasma's splash, then lifts onto it.
+                // desktop shows past Plasma's splash, then lifts onto it. A
+                // launch with the Portal screen hidden waits the same way,
+                // so its fade lands on the desktop rather than on black.
                 val panels = try {
                     nativePanelEdges()?.split(',')?.filter { it.isNotEmpty() }?.toSet().orEmpty()
                 } catch (_: UnsatisfiedLinkError) {
@@ -548,6 +573,12 @@ object ComposeOverlay {
         anlandRepairStateSnapshot = next
         mainHandler.post { anlandRepairStateValue.value = anlandRepairStateSnapshot }
     }
+
+    /** Opens the Return screen's update card once (the Portal app in Linux). */
+    internal val updatesRequest = androidx.compose.runtime.mutableStateOf(false)
+
+    /** The latest update state, for the Portal app in Linux. Any thread. */
+    internal fun currentSystemUpdate(): SystemUpdateUiState = systemUpdateStateSnapshot
 
     /** Subscribe to the update state shown on the Return screen. */
     @Composable
@@ -812,7 +843,11 @@ object ComposeOverlay {
      * no Running in between for the panel to see).
      */
     @JvmStatic fun beginSystemUpdate(includeApp: Boolean): Boolean = try {
-        val started = previewBegin?.invoke(includeApp) ?: nativeBeginSystemUpdate(includeApp)
+        val started = if (FileTransfers.blocksWorkspaceSwitch) {
+            appContext?.let { android.widget.Toast.makeText(it,
+                "Finish choosing or copying files before updating.", android.widget.Toast.LENGTH_LONG).show() }
+            false
+        } else previewBegin?.invoke(includeApp) ?: nativeBeginSystemUpdate(includeApp)
         if (started) systemUpdateStateValue.value = systemUpdateStateSnapshot
         started
     } catch (_: UnsatisfiedLinkError) {
@@ -967,6 +1002,13 @@ object ComposeOverlay {
             this.returnMode = returnMode
             this.sessionMode = sessionMode
             dismissSignal.value = 0
+            // "Open straight to the desktop": an ordinary return launch shows
+            // no intro and nothing to swipe. It lifts by itself once ready,
+            // unless a panel was asked for (Files from another app).
+            val straightToDesktop = returnMode && !sessionMode && activePanel == null &&
+                (activity as? PortalActivity)?.openStraightToDesktop == true
+            hiddenScreenLaunch = straightToDesktop
+            if (straightToDesktop) launchIntroResolved = true
             val frame = FrameLayout(activity).apply {
                 layoutParams = FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -996,7 +1038,14 @@ object ComposeOverlay {
                             playIntro = !sessionMode && !launchIntroResolved,
                             splashRemoved = systemSplashRemovedState.value,
                             desktopReady = desktopReadyState.value,
-                            onContentPreDraw = { markFirstFrameReady() },
+                            onContentPreDraw = {
+                                markFirstFrameReady()
+                                if (Build.VERSION.SDK_INT >= 29 && view.isHardwareAccelerated) {
+                                    view.viewTreeObserver.registerFrameCommitCallback {
+                                        if (composeView === view) veilDrawn = true
+                                    }
+                                } else if (composeView === view) veilDrawn = true
+                            },
                             onIntroResolved = { launchIntroResolved = true },
                             onReadyPreludeChanged = { active ->
                                 val changed = readyPreludeActive.getAndSet(active) != active
@@ -1014,6 +1063,7 @@ object ComposeOverlay {
                             isReturn = returnMode,
                             sessionControls = sessionMode,
                             dismissSignal = dismissSignal.value,
+                            straightToDesktop = straightToDesktop,
                         )
                     }
                 }
@@ -1030,6 +1080,7 @@ object ComposeOverlay {
             frame.addView(view)
             view.requestFocus()
             container = frame
+            veilDrawn = false
             composeView = view
             SessionControls.overlayChanged()
             (activity as? PortalActivity)?.let { portal ->
@@ -1080,6 +1131,7 @@ object ComposeOverlay {
             composeView = null
             sessionMode = false
             activePanelState.value = null
+            sessionRecoveryState.value = false
             FileTransfers.closeSave()
             SessionControls.overlayChanged()
             readyPreludeActive.set(false)
@@ -1123,6 +1175,7 @@ object ComposeOverlay {
             composeView = null
             sessionMode = false
             activePanelState.value = null
+            sessionRecoveryState.value = false
             FileTransfers.closeSave()
             SessionControls.overlayChanged()
             readyPreludeActive.set(false)

@@ -151,7 +151,8 @@ fn crash_handler_intercepts_fstat_and_fstat64_for_proot_sockets() {
 #[test]
 fn plasma_launcher_waits_for_host_presented_marker() {
     assert!(PLASMA_LAUNCHER.contains("plasma-ready"));
-    assert!(PLASMA_LAUNCHER.contains("dbus-run-session -- /usr/bin/startplasma-wayland"));
+    assert!(PLASMA_LAUNCHER
+        .contains("dbus-run-session -- /usr/local/bin/portal-logout /usr/bin/startplasma-wayland"));
     assert!(PLASMA_LAUNCHER.contains("KDE_USE_SYSTEMD=0"));
     assert!(!PLASMA_LAUNCHER.contains("systemdBoot false"));
     assert!(!PLASMA_LAUNCHER.contains("loginMode emptySession"));
@@ -424,7 +425,7 @@ fn logout_ends_the_session_and_is_not_a_kwin_crash() {
     assert!(PLASMA_LAUNCHER.contains("tail -s 2 --pid=\"$ksmserver_pid\" -f /dev/null"));
     assert!(PLASMA_LAUNCHER.contains("date +%s > \"$logout_marker\""));
     let marker = PLASMA_LAUNCHER
-        .find("if [ -s \"$logout_marker\" ]; then")
+        .find("if [ -s \"$logout_marker\" ] || { [ \"$status\" -eq 0 ] && [ -e \"$XDG_RUNTIME_DIR/portal-logout-requested\" ]")
         .unwrap();
     let recovery = PLASMA_LAUNCHER
         .rfind("exec /usr/local/bin/start-localdesktop-recovery")

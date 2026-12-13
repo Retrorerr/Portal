@@ -183,35 +183,67 @@ object Workspaces {
         loadPreviews(state.value.workspaces.map { it.id })
     }
 
+    private suspend fun confirmSwitch(activity: Activity): Boolean =
+        suspendCancellableCoroutine { result ->
+            val dialog = android.app.AlertDialog.Builder(activity)
+                .setTitle("Close this desktop?")
+                .setMessage("Switching closes running apps and terminal jobs. Unsaved work may be lost. Save your files and finish installations first.")
+                .setNegativeButton("Return to desktop") { _, _ ->
+                    if (result.isActive) result.resume(false)
+                    ComposeOverlay.requestReturnToDesktop()
+                }
+                .setPositiveButton("Close and switch") { _, _ -> if (result.isActive) result.resume(true) }
+                .setOnCancelListener { if (result.isActive) result.resume(false) }
+                .show()
+            result.invokeOnCancellation { main.post { dialog.dismiss() } }
+        }
+
     /**
      * Open another workspace. The running one's frame is saved first, so its
      * card shows it as it was left. Main thread.
      */
-    suspend fun switchTo(id: String, surface: SurfaceView?): Boolean = suspendCancellableCoroutine { result ->
-        val current = state.value.active
-        capture(current, surface) {
-            if (!result.isActive) return@capture
-            transferRefusal()?.let { reason ->
-                state.value = state.value.copy(error = reason)
-                result.resume(false)
-                return@capture
-            }
-            val started = try {
-                ComposeOverlay.nativeSwitchWorkspace(id)
-            } catch (_: UnsatisfiedLinkError) {
-                Log.e(TAG, "nativeSwitchWorkspace unavailable")
-                state.value = state.value.copy(error = "Portal couldn't open that workspace.")
-                false
-            }
-            if (started) {
-                main.removeCallbacks(clearOpening)
-                returnAfterSwitch.set(true)
-                opening.value = id
-                state.value = state.value.copy(switching = id, error = null)
-            }
-            result.resume(started)
-        }
+    suspend fun switchTo(
+        context: Context,
+        id: String,
+        surface: SurfaceView?,
+        stillOpen: () -> Boolean = { true },
+    ): Boolean {
+        val activity = context.findActivity() ?: return false
+        if (!confirmSwitch(activity) || !stillOpen()) return false
+        return startSwitch(id, surface, stillOpen)
     }
+
+    private suspend fun startSwitch(id: String, surface: SurfaceView?, stillOpen: () -> Boolean): Boolean =
+        suspendCancellableCoroutine { result ->
+            val current = state.value.active
+            capture(current, surface) {
+                if (!result.isActive) return@capture
+                // PixelCopy can finish after the guest's panel lost focus or closed.
+                if (!stillOpen()) {
+                    result.resume(false)
+                    return@capture
+                }
+                transferRefusal()?.let { reason ->
+                    state.value = state.value.copy(error = reason)
+                    result.resume(false)
+                    return@capture
+                }
+                val started = try {
+                    ComposeOverlay.nativeSwitchWorkspace(id)
+                } catch (_: UnsatisfiedLinkError) {
+                    Log.e(TAG, "nativeSwitchWorkspace unavailable")
+                    state.value = state.value.copy(error = "Portal couldn't open that workspace.")
+                    false
+                }
+                if (started) {
+                    main.removeCallbacks(clearOpening)
+                    returnAfterSwitch.set(true)
+                    opening.value = id
+                    state.value = state.value.copy(switching = id, error = null)
+                }
+                result.resume(started)
+            }
+        }
 
     private fun transferRefusal(): String? =
         "Finish choosing or copying files before switching workspaces.".takeIf { FileTransfers.blocksWorkspaceSwitch }
@@ -328,12 +360,13 @@ object Workspaces {
         val activity = context.findActivity()
         capture(state.value.active, surface) {
             Thread({
-                try {
+                val stopped = try {
                     ComposeOverlay.nativeStopForWorkspaceRestart()
                 } catch (_: UnsatisfiedLinkError) {
                     Log.e(TAG, "nativeStopForWorkspaceRestart unavailable")
+                    false
                 }
-                main.post { relaunch(activity?.takeUnless { it.isFinishing || it.isDestroyed } ?: app) }
+                if (stopped) main.post { relaunch(activity?.takeUnless { it.isFinishing || it.isDestroyed } ?: app) }
             }, "portal-workspace-restart").start()
         }
     }

@@ -13,7 +13,7 @@ use jni::{
 };
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::{
-    atomic::{AtomicBool, AtomicI8, AtomicU8, Ordering},
+    atomic::{AtomicBool, AtomicI8, AtomicU64, AtomicU8, Ordering},
     Mutex, OnceLock,
 };
 use winit::{
@@ -24,6 +24,7 @@ use winit::{
 use crate::android::{accessibility::AppUserEvent, utils::ndk::run_in_jvm};
 use crate::core::ime_policy::{CommitQueue, TapDetector};
 
+static FIELD_GENERATION: AtomicU64 = AtomicU64::new(0);
 static COMMITS: OnceLock<Mutex<CommitQueue>> = OnceLock::new();
 static TAPS: Mutex<TapDetector> = Mutex::new(TapDetector::new());
 static EVENT_LOOP_PROXY: Mutex<Option<EventLoopProxy<AppUserEvent>>> = Mutex::new(None);
@@ -118,26 +119,128 @@ pub fn is_wayland_text_input_active() -> bool {
     ACTIVE_SOURCES.load(Ordering::Acquire) != 0
 }
 
-static IME_CMD_FIFO: Mutex<Option<std::fs::File>> = Mutex::new(None);
-static ENGINE_CMD_FIFO: Mutex<Option<std::fs::File>> = Mutex::new(None);
-
-pub fn is_ime_context_active() -> bool {
-    ACTIVE_SOURCES.load(Ordering::Acquire) & GUEST_IM_SOURCES != 0
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Focus {
+    source: u8,
+    token: u64,
+    private: bool,
 }
 
-/// Write to a command FIFO without ever stalling the caller (often the
-/// Android UI thread inside an IME callback). The FIFOs are opened O_RDWR
-/// so the pipe always has a reader: with the bridge or engine down, nothing
-/// drains it and a blocking write would hang once ~64 KiB of commits pile
-/// up. Waits briefly for room so a live reader still gets large commits.
-fn write_fifo(file: &mut std::fs::File, mut bytes: &[u8]) -> bool {
+static FOCUS: Mutex<Focus> = Mutex::new(Focus {
+    source: 0,
+    token: 0,
+    private: false,
+});
+
+fn focus() -> Focus {
+    *FOCUS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn is_ime_context_active() -> bool {
+    focus().source != 0
+}
+
+enum Edit {
+    Commit(String),
+    Preedit(String),
+    Command(String),
+}
+
+struct Message {
+    focus: Focus,
+    edit: Edit,
+}
+
+static WRITER: Mutex<Option<std::sync::mpsc::SyncSender<Message>>> = Mutex::new(None);
+
+fn enqueue(target: Focus, edit: Edit) -> bool {
+    let Ok(writer) = WRITER.lock() else {
+        return false;
+    };
+    writer.as_ref().is_some_and(|tx| {
+        tx.try_send(Message {
+            focus: target,
+            edit,
+        })
+        .is_ok()
+    })
+}
+
+// Only tablet-mode requests are independent of the active text field.
+pub fn send_ime_command(cmd: &str) -> bool {
+    cmd.starts_with("TABLET_MODE:")
+        && enqueue(Focus::default(), Edit::Command(cmd.trim_end().into()))
+}
+
+fn writer_loop(root: std::path::PathBuf, rx: std::sync::mpsc::Receiver<Message>) {
+    use std::os::unix::fs::FileTypeExt;
+    let mut pending = None;
+    while let Some(mut msg) = pending.take().or_else(|| rx.recv().ok()) {
+        while matches!(msg.edit, Edit::Preedit(_)) {
+            match rx.try_recv() {
+                Ok(next) if matches!(next.edit, Edit::Preedit(_)) && next.focus == msg.focus => {
+                    msg = next
+                }
+                other => {
+                    pending = other.ok();
+                    break;
+                }
+            }
+        }
+        let target = msg.focus;
+        let current = || target.source == 0 || focus() == target;
+        if !current() {
+            continue;
+        }
+        let path = if target.source == SOURCE_IBUS {
+            "portal-ime-engine.fifo"
+        } else {
+            "portal-ime-commands.fifo"
+        };
+        // Leave the read end to the guest. A dead engine cannot accumulate commands.
+        let Ok(mut file) = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(root.join(path))
+        else {
+            log::warn!("Input-method reader unavailable");
+            continue;
+        };
+        if !file.metadata().is_ok_and(|m| m.file_type().is_fifo()) {
+            continue;
+        }
+        let mut send = |command: &str| {
+            let frame = if target.source == 0 {
+                format!("{command}\n")
+            } else {
+                format!("@{}:{command}\n", target.token)
+            };
+            frame.len() <= 4096 && current() && write_fifo(&mut file, frame.as_bytes(), target)
+        };
+        let encode = crate::core::clipboard_broker::encode_base64;
+        let delivered = match msg.edit {
+            Edit::Command(cmd) => send(&cmd),
+            Edit::Commit(text) => crate::core::ime_policy::commit_chunks(&text).all(|chunk| {
+                encode(chunk.as_bytes()).is_ok_and(|data| send(&format!("COMMIT:{data}")))
+            }),
+            Edit::Preedit(text) => {
+                encode(text.as_bytes()).is_ok_and(|data| send(&format!("PREEDIT:{data}")))
+            }
+        };
+        if !delivered && current() {
+            log::warn!("Input-method channel interrupted");
+        }
+    }
+}
+
+fn write_fifo(file: &mut std::fs::File, bytes: &[u8], target: Focus) -> bool {
     use std::io::Write;
     use std::os::fd::AsRawFd;
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
-    while !bytes.is_empty() {
+    while target.source == 0 || focus() == target {
         match file.write(bytes) {
             Ok(0) => return false,
-            Ok(count) => bytes = &bytes[count..],
+            Ok(count) => return count == bytes.len(),
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -150,132 +253,95 @@ fn write_fifo(file: &mut std::fs::File, mut bytes: &[u8]) -> bool {
                     events: libc::POLLOUT,
                     revents: 0,
                 };
-                unsafe { libc::poll(&mut poll, 1, left.as_millis().max(1) as libc::c_int) };
+                unsafe { libc::poll(&mut poll, 1, left.as_millis().clamp(1, 10) as libc::c_int) };
             }
             Err(_) => return false,
         }
     }
-    true
+    false
 }
 
-pub fn send_ime_command(cmd: &str) -> bool {
-    let mut guard = match IME_CMD_FIFO.lock() {
-        Ok(g) => g,
-        Err(_) => return false,
-    };
-    guard
-        .as_mut()
-        .is_some_and(|file| write_fifo(file, cmd.as_bytes()))
-}
-
-/// Write one line to the IBus engine command FIFO (X11/GTK delivery; the
-/// engine self-gates on real editable focus). False when the engine side is
-/// unreachable (daemon/engine down) — caller degrades, never duplicates.
-pub fn send_engine_command(cmd: &str) -> bool {
-    let mut guard = match ENGINE_CMD_FIFO.lock() {
-        Ok(g) => g,
-        Err(_) => return false,
-    };
-    guard
-        .as_mut()
-        .is_some_and(|file| write_fifo(file, cmd.as_bytes()))
-}
-
-/// Format + send a commit through the IBus engine (any UTF-8).
-pub fn send_engine_text(text: &str) -> bool {
-    match crate::core::clipboard_broker::encode_base64(text.as_bytes()) {
-        Ok(b64) => send_engine_command(&format!("COMMIT:{b64}\n")),
-        Err(_) => false,
-    }
-}
-
-/// Format + send a backspace run through the IBus engine.
-pub fn send_engine_delete(count: usize) -> bool {
-    send_engine_command(&format!("DELETE:{count}\n"))
-}
-
-/// Send Return through the IBus engine.
-pub fn send_engine_enter() -> bool {
-    send_engine_command("ENTER\n")
-}
-
-/// Events FIFO protocol: `ACTIVATE`/`DEACTIVATE` with an optional `:<source>` suffix
-/// (`:ibus` from the IBus engine). Untagged lines and the legacy `1`/`0` come from the KWin
-/// input-method bridge. `KEY:<evdev code>:<count>` is the IBus engine asking for BackSpace or
-/// Return presses, which X11 clients only take as real keys.
 pub fn handle_fifo_line(line: &str) {
     let trimmed = line.trim();
-    log::info!("Portal IME FIFO line received: '{trimmed}'");
-    if let Some((scancode, count)) = crate::core::ime_policy::parse_ime_key_request(trimmed) {
-        if !crate::android::accessibility::tap_ime_key(scancode, count) {
-            log::info!("Dropped IME key request {scancode} x{count}: no desktop session");
-        }
-        return;
-    }
-    let (command, source) = match trimmed.split_once(':') {
-        Some((command, "ibus")) => (command, SOURCE_IBUS),
-        Some((command, _)) => (command, SOURCE_IM_BRIDGE),
-        None => (trimmed, SOURCE_IM_BRIDGE),
+    let mut parts = trimmed.split(':');
+    let command = parts.next().unwrap_or_default();
+    let source = match parts.next() {
+        Some("ibus") => SOURCE_IBUS,
+        Some("wayland") => SOURCE_IM_BRIDGE,
+        _ => return,
     };
+    let Some(token) = parts.next().and_then(|s| s.parse::<u64>().ok()) else {
+        return;
+    };
+    let mut target = FOCUS.lock().unwrap_or_else(|e| e.into_inner());
+    let previous = *target;
     match command {
-        "1" | "ACTIVATE" => set_source_active(source, true),
-        "0" | "DEACTIVATE" => set_source_active(source, false),
-        _ => {}
+        "ACTIVATE" if token > target.token => {
+            *target = Focus {
+                source,
+                token,
+                private: parts.next() == Some("1"),
+            }
+        }
+        "DEACTIVATE" if target.source == source && target.token == token => {
+            *target = Focus::default()
+        }
+        "PRIVATE" if target.source == source && target.token == token => {
+            target.private = parts.next() == Some("1")
+        }
+        "REQUEST" if source == SOURCE_IBUS && target.source == source && target.token == token => {
+            drop(target);
+            if let Some((code, count)) =
+                crate::core::ime_policy::parse_ime_key_request(&parts.collect::<Vec<_>>().join(":"))
+            {
+                crate::android::accessibility::tap_ime_key(code, count);
+            }
+            return;
+        }
+        _ => return,
+    }
+    let next = *target;
+    if previous != next {
+        invalidate_fallback();
+    }
+    drop(target);
+    if previous != next {
+        let app = crate::android::utils::application_context::get_application_context().android_app;
+        let _ = call_bridge(
+            &app,
+            if next.private {
+                "privateField"
+            } else {
+                "ordinaryField"
+            },
+        );
+        ACTIVE_SOURCES.fetch_and(!GUEST_IM_SOURCES, Ordering::AcqRel);
+        set_source_active(next.source, next.source != 0);
     }
 }
 
 pub fn dispatch_committed_text(text: String) -> bool {
-    // 1. If an input-method context is active in KWin, dispatch via the
-    // guest input-method channels. Both bridges report through the same
-    // ACTIVATE flag but self-gate on real focus, so a dual send delivers
-    // exactly once:
-    // - Wayland text client focused: portal-ime-bridge holds the
-    //   zwp_input_method_context_v1 (commit_string / delete / keysym);
-    //   the IBus engine has no editable focus and drops the command.
-    // - X11/GTK client focused (e.g. Firefox URL bar): the Portal IBus
-    //   engine holds the editable FocusIn (CommitText, and BackSpace/Return
-    //   typed as real keys it asks for on the events FIFO); the bridge
-    //   has no active context and drops the command.
-    // FIFO writes only mean "framed"; delivery is decided focus-side.
-    // (X11 must NOT go through clipboard+Ctrl+V: direct commits only.)
-    if is_ime_context_active() {
-        if text.chars().all(|c| c == '\x08') && !text.is_empty() {
-            let count = text.len();
-            let mut framed = send_ime_command(&format!("DELETE:{count}\n"));
-            framed |= send_engine_delete(count);
-            if framed {
-                log::info!("Dispatched {count} backspace(s) via input-method channels");
-                return true;
-            }
-        } else if text == "\n" || text == "\r\n" || text == "\r" {
-            let mut framed = send_ime_command("ENTER\n");
-            framed |= send_engine_enter();
-            if framed {
-                log::info!("Dispatched enter key via input-method channels");
-                return true;
-            }
-        } else {
-            let mut framed = false;
-            if let Ok(b64) = crate::core::clipboard_broker::encode_base64(text.as_bytes()) {
-                framed |= send_ime_command(&format!("COMMIT:{b64}\n"));
-            }
-            framed |= send_engine_text(&text);
-            if framed {
-                log::info!(
-                    "Dispatched commit_string via input-method channels ({} bytes)",
-                    text.len()
-                );
-                return true;
-            }
-        }
+    let generation = FIELD_GENERATION.load(Ordering::Acquire);
+    let target = focus();
+    if generation != FIELD_GENERATION.load(Ordering::Acquire) {
+        return false;
     }
-
-    // 2. Fallback to evdev key synthesis for non-text clients or if protocol bridge is unready
-    log::debug!(
-        "Falling back to evdev key synthesis ({} chars)",
-        text.chars().count()
-    );
-    if enqueue_commit(text) {
+    if target.source != 0 {
+        let edit = if !text.is_empty() && text.chars().all(|c| c == '\x08') {
+            Edit::Command(format!("DELETE:{}", text.len()))
+        } else if matches!(text.as_str(), "\n" | "\r\n" | "\r") {
+            Edit::Command("ENTER".into())
+        } else {
+            Edit::Commit(text)
+        };
+        let queued = enqueue(target, edit);
+        if !queued {
+            log::warn!("Input-method queue full");
+        }
+        return queued;
+    }
+    // Falling back to evdev key synthesis for non-text clients.
+    if enqueue_commit(text, generation) {
         wake_event_loop();
         true
     } else {
@@ -293,6 +359,10 @@ pub fn start_ime_fifo_listener(rootfs_path: &std::path::Path) {
     // A new guest session starts with no focused field. Bridges of the previous one that died
     // with a field focused never sent DEACTIVATE, and a stale flag would route commits into
     // channels nobody reads instead of the key fallback.
+    *FOCUS.lock().unwrap_or_else(|e| e.into_inner()) = Focus::default();
+    invalidate_fallback();
+    let app = crate::android::utils::application_context::get_application_context().android_app;
+    let _ = call_bridge(&app, "ordinaryField");
     set_source_active(GUEST_IM_SOURCES, false);
     #[cfg(target_os = "android")]
     {
@@ -327,29 +397,13 @@ pub fn start_ime_fifo_listener(rootfs_path: &std::path::Path) {
             }
         }
 
-        if let Ok(file) = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(&commands_fifo_path)
-        {
-            if let Ok(mut guard) = IME_CMD_FIFO.lock() {
-                *guard = Some(file);
-            }
-        }
-
-        // O_RDWR open never blocks even with no reader yet (engine starts
-        // with the session); a failed open just leaves degraded mode.
-        if let Ok(file) = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(&engine_fifo_path)
-        {
-            if let Ok(mut guard) = ENGINE_CMD_FIFO.lock() {
-                *guard = Some(file);
-            }
-        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(256);
+        let root = rootfs_path.join("tmp");
+        *WRITER.lock().unwrap_or_else(|e| e.into_inner()) = std::thread::Builder::new()
+            .name("portal-ime-write".into())
+            .spawn(move || writer_loop(root, rx))
+            .ok()
+            .map(|_| tx);
 
         let previous = EVENTS_FIFO
             .lock()
@@ -609,28 +663,34 @@ fn wants_soft_keyboard() -> bool {
 
 /// Clear any queued commits after a surface loss or focus transition.
 pub fn reset() {
-    if let Ok(mut queue) = commits().lock() {
-        queue.clear();
-    }
+    invalidate_fallback();
     if let Ok(mut taps) = TAPS.lock() {
         taps.clear();
     }
     VISIBILITY_REQUEST.store(0, Ordering::Release);
 }
 
-/// Drain committed text from Android's input connection.
-pub fn drain_commits() -> Vec<String> {
-    commits()
-        .lock()
-        .map(|mut queue| queue.drain())
-        .unwrap_or_default()
+fn invalidate_fallback() {
+    let mut queue = commits().lock().unwrap_or_else(|e| e.into_inner());
+    FIELD_GENERATION.fetch_add(1, Ordering::AcqRel);
+    queue.clear();
 }
 
-fn enqueue_commit(text: String) -> bool {
+/// Drain committed text from Android's input connection.
+pub fn drain_commits() -> (u64, Vec<String>) {
+    let mut queue = commits().lock().unwrap_or_else(|e| e.into_inner());
+    (FIELD_GENERATION.load(Ordering::Acquire), queue.drain())
+}
+
+pub fn fallback_current(generation: u64) -> bool {
+    generation == FIELD_GENERATION.load(Ordering::Acquire) && !is_ime_context_active()
+}
+
+fn enqueue_commit(text: String, generation: u64) -> bool {
     let Ok(mut queue) = commits().lock() else {
         return false;
     };
-    queue.push(text)
+    generation == FIELD_GENERATION.load(Ordering::Acquire) && queue.push(text)
 }
 
 /// JNI callback used by `SoftKeyboardBridge`.
@@ -642,8 +702,8 @@ pub extern "system" fn Java_app_polarbear_SoftKeyboardBridge_nativeOnTextCommit(
 ) {
     let text = match env.get_string(&text) {
         Ok(text) => text.to_string_lossy().into_owned(),
-        Err(error) => {
-            log::warn!("Failed to decode software-keyboard commit: {error}");
+        Err(_) => {
+            log::warn!("Failed to decode software-keyboard commit");
             return;
         }
     };
@@ -653,18 +713,9 @@ pub extern "system" fn Java_app_polarbear_SoftKeyboardBridge_nativeOnTextCommit(
 /// Show `text` as the guest preedit (empty clears it). Preedit only exists on the input-method
 /// channels, so without an active context there is nothing to show it in.
 fn send_preedit(text: &str) {
-    if !is_ime_context_active() {
-        return;
-    }
-    let Ok(b64) = crate::core::clipboard_broker::encode_base64(text.as_bytes()) else {
-        return;
-    };
-    let line = format!("PREEDIT:{b64}\n");
-    // Dual send as for commits: each bridge self-gates on real focus.
-    let mut framed = send_ime_command(&line);
-    framed |= send_engine_command(&line);
-    if !framed {
-        log::warn!("Preedit update dropped: no input-method channel");
+    let target = focus();
+    if target.source != 0 && !enqueue(target, Edit::Preedit(text.into())) {
+        log::warn!("Input-method queue full");
     }
 }
 
@@ -677,7 +728,7 @@ pub extern "system" fn Java_app_polarbear_SoftKeyboardBridge_nativeOnPreedit(
 ) {
     match env.get_string(&text) {
         Ok(text) => send_preedit(&text.to_string_lossy()),
-        Err(error) => log::warn!("Failed to decode software-keyboard preedit: {error}"),
+        Err(_) => log::warn!("Failed to decode software-keyboard preedit"),
     }
 }
 
@@ -688,9 +739,9 @@ pub extern "system" fn Java_app_polarbear_SoftKeyboardBridge_nativeOnPreeditFlus
     _env: JNIEnv,
     _bridge: JObject,
 ) {
-    if is_ime_context_active() {
-        send_ime_command("FLUSH\n");
-        send_engine_command("FLUSH\n");
+    let target = focus();
+    if target.source != 0 {
+        enqueue(target, Edit::Command("FLUSH".into()));
     }
 }
 

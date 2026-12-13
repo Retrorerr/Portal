@@ -12,6 +12,48 @@ use std::sync::{
     Arc, Mutex, OnceLock,
 };
 
+/// Both queueBuffer and cancelBuffer consume the fd, even on failure.
+pub fn transfer_fence(fence: Option<OwnedFd>, submit: impl FnOnce(i32) -> i32) -> i32 {
+    use std::os::fd::IntoRawFd;
+    submit(fence.map_or(-1, IntoRawFd::into_raw_fd))
+}
+
+/// KWin sends a one-byte datagram per repaint. Consume only what is ready
+/// after the first, without waiting for a batch to fill. A bounded vector
+/// keeps shutdown and the first wake responsive under a continuous flood.
+pub fn recv_damage(socket: &std::os::unix::net::UnixDatagram) -> io::Result<u64> {
+    // Bionic exports recvmmsg but the Android libc crate lacks the declaration.
+    unsafe extern "C" {
+        fn recvmmsg(
+            fd: libc::c_int,
+            msgs: *mut libc::mmsghdr,
+            count: libc::c_uint,
+            flags: libc::c_int,
+            timeout: *const libc::timespec,
+        ) -> libc::c_int;
+    }
+    // The payload is irrelevant, even on the existing socket. A null iov
+    // with iovlen zero consumes the datagram and discards its contents.
+    // SAFETY: both headers are C POD, null pointers pair with zero lengths.
+    let mut messages: [libc::mmsghdr; 16] = unsafe { mem::zeroed() };
+    // SAFETY: messages is writable and lives through this call. SO_RCVTIMEO
+    // limits the first receive and WAITFORONE makes the rest non-blocking.
+    let n = unsafe {
+        recvmmsg(
+            socket.as_raw_fd(),
+            messages.as_mut_ptr(),
+            messages.len() as _,
+            libc::MSG_WAITFORONE,
+            std::ptr::null(),
+        )
+    };
+    if n < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(n as u64)
+    }
+}
+
 /// Return the backing size in bytes of a dma-buf fd via `lseek(SEEK_END)`.
 pub fn dmabuf_size(fd: libc::c_int) -> Option<u64> {
     if fd < 0 {
@@ -1085,12 +1127,15 @@ impl VsyncPump {
 }
 
 /// Whether the render thread should wait for this vsync's input batch before
-/// it selects: input is streaming (the previous vsync's batch reached KWin
-/// after that vsync) and this vsync's batch has not arrived yet.
+/// it selects. Allow one empty tick within a stream. At 120 Hz input on
+/// a 144 Hz display, regularly receiving no batch is expected. Going early
+/// on the next tick and waiting on the following one merges two positions
+/// into one selection. The latch/GPU deadline still limits both waits.
 pub fn awaiting_input_batch(last_flush_ns: u64, vsync_ns: u64, period_ns: u64) -> bool {
     vsync_ns != 0
         && last_flush_ns < vsync_ns
-        && last_flush_ns >= vsync_ns.saturating_sub(period_ns.saturating_mul(3) / 2)
+        && last_flush_ns != 0
+        && last_flush_ns >= vsync_ns.saturating_sub(period_ns.saturating_mul(5) / 2)
 }
 
 /// Minimum spacing of damage-driven selects while nobody interacts, on a
@@ -1246,8 +1291,8 @@ const HWC_MIN_GPU_MARGIN_NS: u64 = 1_500_000;
 /// Frames per bucket of the frame-time estimate, which is the worst of the
 /// current and the previous bucket.
 const FRAME_TIME_BUCKET: u32 = 8;
-/// Number of recent queued frames tracked until their GPU fence and actual
-/// presentation timestamp are observed.
+/// Number of recent queued frames tracked for GPU completion and release
+/// estimates.
 const MAX_TRACKED_FRAMES: usize = 16;
 
 /// The first slot on the `anchor_ns` lattice (step `period_ns`) at or after
@@ -1283,20 +1328,20 @@ struct TrackedFrame {
     present_slot_ns: u64,
     /// Observed GPU render-fence signal time (`CLOCK_MONOTONIC` ns), if done.
     gpu_done_ns: Option<u64>,
-    /// Observed hardware presentation time (`CLOCK_MONOTONIC` ns), if known.
-    actual_present_ns: Option<u64>,
+    /// Estimated successor slot from a release fence, if available.
+    release_estimate_ns: Option<u64>,
 }
 
 /// Keeps the render loop to one frame per SurfaceFlinger presentation slot,
 /// accounting for both CPU queue submission AND actual GPU completion and
-/// display presentation timestamps.
+/// release-based display estimates.
 ///
 /// SurfaceFlinger shows a layer's frames in order, one per vsync. A frame
 /// only lands on a presentation slot when both its `queueBuffer` submission
 /// meets the latch deadline AND its GPU render fence finishes in time for
 /// SurfaceFlinger/HWC to scan it out. Relying on `queueBuffer` alone misses
 /// multi-millisecond GPU tails (causing frames to pile up behind a slow GPU
-/// frame) and misses real presentation slips reported by release fences.
+/// frame) and ignores backlog suggested by release fences.
 ///
 /// A slow frame keeps the completion-time estimate up for the next 8 to 16
 /// frames, so a heavy GPU load settles into a steady one-frame pipeline
@@ -1521,7 +1566,7 @@ impl LatchPacer {
             } else {
                 expected_present_ns
             };
-            let new_slot = if let Some(actual) = frame.actual_present_ns {
+            let new_slot = if let Some(actual) = frame.release_estimate_ns {
                 if let Some((anchor, _, _)) = Self::timeline_params(f_dl, f_ep, period_ns) {
                     Self::snap_to_timeline(actual, anchor, period_ns).unwrap_or(actual)
                 } else {
@@ -1679,7 +1724,7 @@ impl LatchPacer {
             expected_present_ns,
             present_slot_ns: slot,
             gpu_done_ns: None,
-            actual_present_ns: None,
+            release_estimate_ns: None,
         });
         if !has_gpu_fence {
             self.frame_gpu_completed(seq, queued_ns, deadline_ns, expected_present_ns, period_ns);
@@ -1769,7 +1814,7 @@ impl LatchPacer {
         };
         let frame = self.recent[pos];
         if frame.gpu_done_ns.is_some()
-            || frame.actual_present_ns.is_some()
+            || frame.release_estimate_ns.is_some()
             || now_ns <= frame.queued_ns
         {
             return;
@@ -1793,7 +1838,7 @@ impl LatchPacer {
             self.recent[pos].present_slot_ns = lower_slot;
             let mut prev = lower_slot;
             for idx in (pos + 1)..self.recent.len() {
-                if self.recent[idx].actual_present_ns.is_none() {
+                if self.recent[idx].release_estimate_ns.is_none() {
                     let next_min = prev.saturating_add(period_ns);
                     if next_min > self.recent[idx].present_slot_ns {
                         self.recent[idx].present_slot_ns = next_min;
@@ -1807,13 +1852,12 @@ impl LatchPacer {
         }
     }
 
-    /// Record an observed hardware presentation timestamp for frame `seq`
-    /// (e.g., from the superseded slot's release fence) and reconciles the
-    /// predicted presentation timeline.
-    pub fn frame_presented(
+    /// Reconcile the prediction using a possible successor's release time.
+    /// A release fence carries no identity for the frame displayed instead.
+    pub fn estimate_from_release(
         &mut self,
         seq: u64,
-        actual_present_ns: u64,
+        release_estimate_ns: u64,
         deadline_ns: u64,
         expected_present_ns: u64,
         period_ns: u64,
@@ -1823,13 +1867,13 @@ impl LatchPacer {
         };
         let frame = self.recent[pos];
         // Ignore stale or out-of-order release timestamps (e.g. after idle).
-        if actual_present_ns < frame.queued_ns
-            || actual_present_ns.saturating_sub(frame.queued_ns) >= 500_000_000
+        if release_estimate_ns < frame.queued_ns
+            || release_estimate_ns.saturating_sub(frame.queued_ns) >= 500_000_000
         {
             return;
         }
         let prev_slot = frame.present_slot_ns;
-        self.recent[pos].actual_present_ns = Some(actual_present_ns);
+        self.recent[pos].release_estimate_ns = Some(release_estimate_ns);
         // A late present is not evidence that SurfaceFlinger needs more GPU
         // lead time: a frame that SurfaceFlinger missed once leaves every
         // later frame queued a vsync behind it. Widening the GPU margin on
@@ -1838,7 +1882,7 @@ impl LatchPacer {
         // the Pad 3). The reconciled slots below let the next start defer.
         if prev_slot != 0
             && period_ns != 0
-            && actual_present_ns > prev_slot.saturating_add(period_ns / 2)
+            && release_estimate_ns > prev_slot.saturating_add(period_ns / 2)
         {
             self.present_slips = self.present_slips.saturating_add(1);
         }
@@ -1862,6 +1906,46 @@ pub fn wait_fence(fence_fd: &OwnedFd, timeout_ms: i32) -> io::Result<()> {
 #[cfg(test)]
 mod pacing_tests {
     use super::*;
+
+    #[test]
+    fn damage_drains_a_burst_without_waiting_for_another_hint() {
+        let (tx, rx) = std::os::unix::net::UnixDatagram::pair().unwrap();
+        rx.set_read_timeout(Some(std::time::Duration::from_millis(100)))
+            .unwrap();
+        tx.send(&[1]).unwrap();
+        assert_eq!(recv_damage(&rx).unwrap(), 1);
+        for _ in 0..8 {
+            tx.send(&[1]).unwrap();
+        }
+        assert_eq!(recv_damage(&rx).unwrap(), 8);
+        rx.set_nonblocking(true).unwrap();
+        assert_eq!(
+            recv_damage(&rx).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        tx.send(&[1]).unwrap();
+        assert_eq!(recv_damage(&rx).unwrap(), 1);
+    }
+
+    #[test]
+    fn failed_submission_does_not_close_reused_fd() {
+        use std::os::fd::FromRawFd;
+        let fence = make_eventfd().unwrap();
+        let mut reused = None;
+        assert_eq!(
+            transfer_fence(Some(fence), |fd| {
+                // Simulate a platform queue error after it consumed the fd.
+                // dup2 atomically recycles the number without a test-thread race.
+                let other = make_eventfd().unwrap();
+                assert_eq!(unsafe { libc::dup2(other.as_raw_fd(), fd) }, fd);
+                reused = Some(unsafe { OwnedFd::from_raw_fd(fd) });
+                -22
+            }),
+            -22
+        );
+        eventfd_write(&reused.unwrap(), 1).unwrap();
+        assert_eq!(transfer_fence(None, |fd| fd), -1);
+    }
 
     #[test]
     fn idle_selects_keep_an_even_60_hz_grid_or_every_vsync() {
@@ -2174,7 +2258,7 @@ mod pacing_tests {
             if i >= 2 {
                 // Frame i-1 presented cleanly on its N+2 slot (+13.735ms).
                 let t_prev = 1_000_000_000 + (i - 2) * period;
-                pacer.frame_presented(i - 1, t_prev + 13_735_000, dl, ep, period);
+                pacer.estimate_from_release(i - 1, t_prev + 13_735_000, dl, ep, period);
             }
         }
         assert_eq!(pacer.present_slips(), 0);
@@ -2310,7 +2394,7 @@ mod pacing_tests {
                     present += period;
                     slipped = true;
                 }
-                pacer.frame_presented(seq - 1, present, dl, ep, period);
+                pacer.estimate_from_release(seq - 1, present, dl, ep, period);
             }
         }
         let at = drained_at.expect("the backlog was never drained");
@@ -2318,7 +2402,7 @@ mod pacing_tests {
     }
 
     #[test]
-    fn actual_presentation_timestamp_reconciles_late_surfaceflinger_present() {
+    fn release_estimate_reconciles_late_predicted_slot() {
         let period = 6_944_444;
         let tick = 1_000_000_000;
         let deadline = tick + 4_500_000;
@@ -2338,7 +2422,7 @@ mod pacing_tests {
         );
         pacer.frame_gpu_completed(1, tick + 4_000_000, deadline, expected_present, period);
         // ...but SurfaceFlinger actually presented it one vsync late!
-        pacer.frame_presented(
+        pacer.estimate_from_release(
             1,
             expected_present + period,
             deadline,
@@ -2349,6 +2433,22 @@ mod pacing_tests {
         // Next tick would collide with frame 1's actual late slot -> defer once.
         let t2 = tick + period;
         assert!(pacer.should_defer_for_timeline(t2, t2 + 4_500_000, t2 + 2 * period, period,));
+    }
+
+    #[test]
+    fn an_empty_tick_does_not_break_a_120hz_stream_on_144hz() {
+        let period = 6_944_444;
+        let start = 1_000_000_000;
+        let mut last = start + 800_000;
+        for tick in 1..=144 {
+            let vsync = start + tick * period;
+            assert!(awaiting_input_batch(last, vsync, period));
+            if tick % 6 != 0 {
+                last = vsync + 800_000;
+                assert!(!awaiting_input_batch(last, vsync, period));
+            }
+        }
+        assert!(!awaiting_input_batch(last, last + 3 * period, period));
     }
 
     #[test]

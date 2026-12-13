@@ -1,0 +1,18 @@
+[{'toolkit': 'SDL2', 'backend': 'wayland', 'frames': 25853, 'renderer': 'Adreno (TM) 830', 'version': '4.3 (Compatibility Profile) Mesa 27.0.0-arch1.93.3', 'flow_start_ns': 765726086172106, 'flow_end_ns': 765906089831829}, {'flow_start_ns': 765727053472471, 'flow_end_ns': 765907724882871, 'mode': 'scroll'}]
+temperature n first last min max 13 220 220 219 220
+Thermal Status n first last min max 13 0 0 0 0
+level n first last min max 13 72 72 72 72
+Charge counter n first last min max 13 7341000 7297000 7297000 7341000
+periods {6944444} breaks 0
+seconds 172.036359358 presents 24727
+layer presents/s 143.7312
+p50 p95 p99 max [6.9455, 6.9457, 6.9457, 13.8912]
+extra refresh slots 43
+seconds 30.0 presents 4315
+layer presents/s 143.8333
+p50 p95 p99 max [6.9455, 6.9457, 6.9457, 13.8912]
+extra refresh slots 5
+seconds 30.0 presents 4309
+layer presents/s 143.6333
+p50 p95 p99 max [6.9455, 6.9457, 6.9457, 13.8912]
+extra refresh slots 11

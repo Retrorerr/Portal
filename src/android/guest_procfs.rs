@@ -1,6 +1,8 @@
 //! Writes the generated `/proc` stand-ins (see `core::guest_procfs`) and
 //! the binds that put them over the paths Android denies.
 
+mod readers;
+
 use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::fs::symlink;
@@ -127,6 +129,11 @@ pub fn session_binds() -> Vec<BindMount> {
     if let Some(bind) = prepare_sys_net_bind() {
         binds.push(bind);
     }
+    // Keep native power supplies on devices that actually expose them.
+    let supply = sys_directory().join("power_supply");
+    if !native_power_supply() && fs::create_dir_all(&supply).is_ok() {
+        binds.push(BindMount::new(supply, "/sys/class/power_supply"));
+    }
     if let Some(bind) = prepare_hwmon_bind() {
         binds.push(bind);
     }
@@ -141,7 +148,7 @@ pub fn session_binds() -> Vec<BindMount> {
         *sample = clock_secs(libc::CLOCK_MONOTONIC)
             .map(|now| (now, crate::android::anland::consumer::gpu_busy_total_ns()));
     }
-    refresh();
+    refresh(true);
     binds
 }
 
@@ -480,6 +487,79 @@ fn discover_thermal_zones() -> ThermalZones {
     zones
 }
 
+fn native_power_supply() -> bool {
+    static NATIVE: OnceLock<bool> = OnceLock::new();
+    *NATIVE.get_or_init(|| {
+        fs::read_dir("/sys/class/power_supply").is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                let path = entry.path();
+                fs::read_to_string(path.join("type")).is_ok_and(|kind| kind.trim() == "Battery")
+                    && File::open(path.join("capacity")).is_ok()
+            })
+        })
+    })
+}
+
+/// Only touch Portal-generated attributes. Never write to real sysfs.
+fn update_attribute(dir: &Path, name: &str, value: Option<String>) {
+    let path = dir.join(name);
+    if let Some(value) = value {
+        let line = format!("{}\n", value.trim_end());
+        if fs::read_to_string(path).as_deref().ok() != Some(line.as_str()) {
+            write(dir, name, &line);
+        }
+    } else {
+        let _ = fs::remove_file(path);
+    }
+}
+
+pub fn sync_power_supply(reading: &crate::core::battery::BatteryReading) {
+    // hwmon uses millidegrees and millivolts, unlike power_supply.
+    let sensor = sys_directory().join("hwmon/hwmon2");
+    if fs::create_dir_all(&sensor).is_ok() {
+        update_attribute(&sensor, "name", Some("battery".into()));
+        update_attribute(
+            &sensor,
+            "temp1_input",
+            reading
+                .temperature_celsius
+                .map(|v| format!("{:.0}", v * 1000.0)),
+        );
+        update_attribute(
+            &sensor,
+            "in0_input",
+            reading.voltage.map(|v| format!("{:.0}", v * 1000.0)),
+        );
+    }
+    if native_power_supply() {
+        return;
+    }
+    let root = sys_directory().join("power_supply");
+    let battery = root.join("BAT0");
+    let charger = root.join("AC");
+    if fs::create_dir_all(&battery).is_err() || fs::create_dir_all(&charger).is_err() {
+        return;
+    }
+    for (name, value) in reading.supply_files() {
+        update_attribute(&battery, name, value);
+    }
+    let kind = match reading.source {
+        Some("usb") => "USB",
+        Some("wireless") => "Wireless",
+        _ => "Mains",
+    };
+    let online = u8::from(reading.source.is_some());
+    update_attribute(&charger, "type", Some(kind.into()));
+    update_attribute(&charger, "online", Some(online.to_string()));
+    update_attribute(
+        &charger,
+        "uevent",
+        Some(format!(
+            "POWER_SUPPLY_NAME=AC\nPOWER_SUPPLY_TYPE={kind}\nPOWER_SUPPLY_ONLINE={online}"
+        )),
+    );
+}
+
 fn prepare_hwmon_bind() -> Option<BindMount> {
     if fs::read_dir("/sys/class/hwmon").is_ok() {
         if let Ok(mut slot) = THERMAL_ZONES.lock() {
@@ -488,12 +568,6 @@ fn prepare_hwmon_bind() -> Option<BindMount> {
         return None;
     }
     let mut zones = discover_thermal_zones();
-    if zones.cpu.is_empty() && zones.gpu.is_empty() {
-        if let Ok(mut slot) = THERMAL_ZONES.lock() {
-            *slot = ThermalZones::default();
-        }
-        return None;
-    }
     let hwmon_root = sys_directory().join("hwmon");
     if let Err(error) = fs::create_dir_all(&hwmon_root) {
         log::warn!("fake /sys/class/hwmon could not be created: {error}");
@@ -537,11 +611,11 @@ fn prepare_hwmon_bind() -> Option<BindMount> {
         let _ = fs::remove_dir_all(&hwmon1);
     }
 
-    let any = zones.has_cpu_hwmon || zones.has_gpu_hwmon;
+    // BatteryManager can supply temperature even with no readable thermal zones.
     if let Ok(mut slot) = THERMAL_ZONES.lock() {
         *slot = zones;
     }
-    any.then(|| BindMount::new(hwmon_root, "/sys/class/hwmon"))
+    Some(BindMount::new(hwmon_root, "/sys/class/hwmon"))
 }
 
 fn prepare_dmi_bind(hw: &DeviceHardwareInfo) -> Option<BindMount> {
@@ -620,15 +694,43 @@ pub fn sync_network_routes(routes: &[procfs::NetworkRoute]) {
     }
 }
 
+/// Only the refinement of CPU estimates for cores without an idle exit
+/// needs /proc/PID/task/TID/stat. Keep the process, Steam, uptime, network
+/// and thermal samplers independent of this optional extra work.
+pub fn thread_sampling() -> impl FnMut() -> bool {
+    let mut readers = None;
+    let mut enabled = crate::android::anland::consumer::tuning_value("watch_cpu") != Some(0);
+    move || {
+        if !enabled {
+            return true;
+        }
+        // Session setup creates the files after this thread starts.
+        if readers.is_none() {
+            readers = readers::Readers::watch(&directory()).ok();
+        }
+        match readers.as_mut().map(|r| r.due(std::time::Instant::now())) {
+            Some(Ok(due)) => due,
+            _ => {
+                enabled = false;
+                readers = None;
+                true
+            }
+        }
+    }
+}
+
 /// Rewrite the live files (uptime, CPU time, load) and the Steam scan in
 /// one pass over Portal's own processes in `/proc`. Listing `/proc` is the
 /// expensive part (the kernel walks every task on the device), so the Steam
 /// detection shares this walk instead of making its own.
-pub fn refresh() {
+pub fn refresh(sample_threads: bool) {
     let Some(uptime) = clock_secs(libc::CLOCK_BOOTTIME) else {
         return;
     };
-    let (samples, threads, steam) = sample_processes();
+    let (samples, threads, steam) = {
+        let _trace = crate::android::anland::sys::trace::section(c"portal.sampleProcesses");
+        sample_processes(sample_threads)
+    };
     if let Ok(mut slot) = STEAM.lock() {
         *slot = Some(steam);
     }
@@ -638,8 +740,12 @@ pub fn refresh() {
     };
     let account = guard.get_or_insert_with(CpuAccount::default);
     account.update(uptime, &samples);
-    account.update_threads(&threads);
-    write_cpu(account, Some(&account.cpu_secs(clock_ticks())));
+    let per_cpu = sample_threads.then(|| {
+        account.update_threads(&threads);
+        account.cpu_secs(clock_ticks())
+    });
+    crate::android::anland::sys::trace::counter(c"portal.threadsSampled", threads.len() as i64);
+    write_cpu(account, per_cpu.as_deref());
     rewrite("loadavg", &procfs::render_loadavg(account, last_pid));
     drop(guard);
     refresh_network();
@@ -725,7 +831,11 @@ fn write_cpu(account: &CpuAccount, guest_cpu_secs: Option<&[f64]>) {
         return;
     };
     let host = host.get_or_insert_with(HostCpuAccount::default);
-    host.update(now, &sample_idle());
+    let idle = {
+        let _trace = crate::android::anland::sys::trace::section(c"portal.sampleIdle");
+        sample_idle()
+    };
+    host.update(now, &idle);
     if let Some(guest) = guest_cpu_secs {
         host.presume(now, guest);
     }
@@ -815,7 +925,7 @@ fn write(dir: &Path, name: &str, contents: &str) {
 }
 
 /// Portal's processes, their threads, and the Steam scan.
-fn sample_processes() -> (Vec<ProcessSample>, Vec<ProcessSample>, SteamScan) {
+fn sample_processes(sample_threads: bool) -> (Vec<ProcessSample>, Vec<ProcessSample>, SteamScan) {
     let (mut samples, mut threads) = (Vec::new(), Vec::new());
     let mut steam = SteamScan::default();
     let Ok(entries) = fs::read_dir("/proc") else {
@@ -847,21 +957,25 @@ fn sample_processes() -> (Vec<ProcessSample>, Vec<ProcessSample>, SteamScan) {
             samples.push(sample);
         }
         path.truncate(base);
-        for task in fs::read_dir(format!("{path}/task"))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let Some(tid) = task.file_name().to_str().and_then(|tid| tid.parse().ok()) else {
-                continue;
-            };
-            text.clear();
-            if File::open(task.path().join("stat"))
-                .and_then(|mut file| file.read_to_string(&mut text))
-                .is_ok()
-            {
-                threads.extend(procfs::parse_process_stat(tid, &text));
+        if sample_threads {
+            path.push_str("/task/");
+            let task_base = path.len();
+            for task in fs::read_dir(&path).into_iter().flatten().flatten() {
+                let name = task.file_name();
+                let Some(id) = name.to_str() else { continue };
+                let Ok(tid) = id.parse() else { continue };
+                path.truncate(task_base);
+                path.push_str(id);
+                path.push_str("/stat");
+                text.clear();
+                if File::open(&path)
+                    .and_then(|mut file| file.read_to_string(&mut text))
+                    .is_ok()
+                {
+                    threads.extend(procfs::parse_process_stat(tid, &text));
+                }
             }
+            path.truncate(base);
         }
         path.push_str("/cmdline");
         cmdline.clear();

@@ -77,13 +77,28 @@ def desktop_visibility(raw):
                 surface_bounds=surface, entry_bounds=entry)
 
 
+def focused_hierarchy(raw):
+    """A multi-window dump may also contain an obscured Portal or another app."""
+    if '<displays' not in raw:
+        return raw
+    root = ET.fromstring(raw)
+    focused = root.findall("./display[@id='0']/window[@focused='true'][@active='true']/hierarchy")
+    if len(focused) != 1:
+        raise RuntimeError('No unique foreground window on the main display')
+    return ET.tostring(focused[0], encoding='utf-8', xml_declaration=True).decode('utf-8')
+
+
 def desktop_ui(session):
     # Some Android builds do not send a /dev/tty dump over ADB.
     path = '/data/local/tmp/portal-compat-ui-' + uuid.uuid4().hex + '.xml'
+    # On some Android builds the default dump gets a null accessibility
+    # root even when the app has focus. Ask for explicit windows in that case.
     command = (f'trap "rm -f {path}" EXIT; '
-               f'uiautomator dump {path} >/dev/null && cat {path}')
+               f'uiautomator dump {path} >/dev/null; '
+               f'if [ ! -s {path} ]; then uiautomator dump --windows {path} >/dev/null; fi; '
+               f'cat {path}')
     result = session.adb('shell', '-T', command, capture_output=True, text=True, timeout=20)
-    return result.stdout
+    return focused_hierarchy(result.stdout.strip())
 
 
 def visible_desktop(session, dismiss_veil=False):

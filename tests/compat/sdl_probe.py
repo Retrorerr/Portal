@@ -73,17 +73,18 @@ try:
         # The reference scene has no text fields. SDL starts text input by
         # default, which can put Portal's keyboard over the sampled tiles.
         stop_text_input()
-        if backend == 'x11':
-            # KWin may animate the initially mapped X11 window into
-            # fullscreen. Give that transition a neutral frame before
-            # showing the pixel-check markers.
-            deadline = time.monotonic() + 0.6
+        # KWin fades both Wayland and X11 windows on map and unmap. Keep
+        # the pattern fully opaque between its markers. Do not discard
+        # any mixed or missing frames within that interval.
+        def neutral(seconds):
+            deadline = time.monotonic() + seconds
             clear_color(0.1, 0.1, 0.1, 1)
             while time.monotonic() < deadline:
                 while poll(event):
                     pass
                 clear(0x4000)
                 swap(window)
+        neutral(0.6)
         scissor = C.CFUNCTYPE(None, C.c_int, C.c_int, C.c_int, C.c_int)(proc(b'glScissor'))
         enable = C.CFUNCTYPE(None, C.c_uint)(proc(b'glEnable'))
         enable(0x0C11)  # GL_SCISSOR_TEST
@@ -106,9 +107,14 @@ try:
             clear(0x4000)
         swap(window)
         frames += 1
+    end_ns = time.monotonic_ns()
+    if args.visual_pattern:
+        disable = C.CFUNCTYPE(None, C.c_uint)(proc(b'glDisable'))
+        disable(0x0C11)
+        neutral(0.25)
     print(json.dumps(dict(toolkit='SDL2', backend=backend, frames=frames,
                           renderer=get_string(0x1F01).decode(), version=get_string(0x1F02).decode(),
-                          flow_start_ns=start_ns, flow_end_ns=time.monotonic_ns())), flush=True)
+                          flow_start_ns=start_ns, flow_end_ns=end_ns)), flush=True)
 finally:
     if gl:
         delete(gl)

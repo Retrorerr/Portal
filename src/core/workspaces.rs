@@ -172,6 +172,8 @@ pub fn is_set_up(app_files: &Path, id: &str, system_ready: SystemReady) -> bool 
 /// diagnostics, `workspaces/`) is shared and is never deleted with Main.
 const MAIN_INSTALL_ENTRIES: &[&str] = &[
     ROOTFS_DIR,
+    SESSION_FILE,
+    ".desktop-session.json.tmp",
     // With its resumable `.part` and `.part.offset`.
     "portal-runtime.tar.xz",
     "portal-arch-runtime.tar.zst",
@@ -184,6 +186,93 @@ const MAIN_INSTALL_ENTRIES: &[&str] = &[
     ARCH_NOCTALIA_SETUP_FILE,
     ARCH_NEXTKDE_SETUP_FILE,
 ];
+/// Deferred jobs may outlive a display and wait behind a foreground
+/// installer. They must still belong to this exact installation at every
+/// command and completion, even after deletion and reuse of the same ID.
+pub struct MaintenanceOwner {
+    pub workspace: Workspace,
+    pub root: PathBuf,
+}
+
+impl MaintenanceOwner {
+    pub const DELAY: std::time::Duration = std::time::Duration::from_secs(20);
+
+    pub fn capture(files: &Path, workspace: &Workspace) -> Self {
+        Self {
+            workspace: workspace.clone(),
+            root: workspace_rootfs(files, &workspace.id),
+        }
+    }
+
+    pub fn ready(
+        &self,
+        active: &Workspace,
+        root: &Path,
+        elapsed: std::time::Duration,
+        cancelled: bool,
+    ) -> bool {
+        !cancelled
+            && elapsed >= Self::DELAY
+            && self.root == root
+            && active.id == self.workspace.id
+            && active.created_unix == self.workspace.created_unix
+            && active.distro == self.workspace.distro
+    }
+}
+
+const SESSION_FILE: &str = "desktop-session.json";
+
+/// A surface reattachment never starts a new desktop. Only the launch owner
+/// writes this record, while the workspace is reserved. No window contents,
+/// document names or command lines are persisted.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DesktopSession {
+    workspace: String,
+    created: u64,
+    id: String,
+    display: i64,
+    clean: bool,
+}
+
+impl DesktopSession {
+    pub fn begin(
+        files: &Path,
+        owner: &Workspace,
+        id: String,
+        display: i64,
+    ) -> anyhow::Result<(Self, bool)> {
+        let path = workspace_dir(files, &owner.id).join(SESSION_FILE);
+        let interrupted = fs::read(&path)
+            .ok()
+            .and_then(|data| serde_json::from_slice::<Self>(&data).ok())
+            .is_some_and(|last| {
+                !last.clean && last.workspace == owner.id && last.created == owner.created_unix
+            });
+        let session = Self {
+            workspace: owner.id.clone(),
+            created: owner.created_unix,
+            id,
+            display,
+            clean: false,
+        };
+        crate::core::provisioning::write_atomic(&path, &serde_json::to_vec(&session)?)?;
+        Ok((session, interrupted))
+    }
+
+    pub fn finish(mut self, files: &Path) -> anyhow::Result<()> {
+        let path = workspace_dir(files, &self.workspace).join(SESSION_FILE);
+        let current: Self = serde_json::from_slice(&fs::read(&path)?)?;
+        anyhow::ensure!(
+            current.id == self.id
+                && current.created == self.created
+                && current.workspace == self.workspace,
+            "Desktop session changed"
+        );
+        self.clean = true;
+        crate::core::provisioning::write_atomic(&path, &serde_json::to_vec(&self)?)
+    }
+}
+
 /// Optional apps the installer left for the desktop's first start.
 pub const DEFERRED_OPTIONAL_APPS_FILE: &str = "optional-apps-deferred";
 /// One-shot opt-in marker set during Arch setup to install `base-devel`, `git`

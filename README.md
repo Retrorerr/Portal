@@ -66,7 +66,7 @@ Samsung DeX does something similar for Android apps. Portal gives you a Linux de
 
 ### Workspaces
 
-Keep several separate Linux setups on one device, each with its own apps, files and settings: one for work, one for games, one for someone else who borrows the tablet. Switch between them from the veil in a few seconds, without restarting Portal. Touch and hold a workspace to delete it.
+Keep several Linux setups on one device, each with its own apps, files and settings. All workspaces share Portal's Android identity and permissions. Anyone with access to Portal can open them. Save your work before switching from the veil. Portal asks Plasma to log out before opening the next desktop. Touch and hold a workspace to delete it.
 
 <!-- screenshot: Workspaces card -->
 
@@ -122,7 +122,7 @@ Pick Steam during setup and you get the ARM64 Steam client. Native ARM64 games r
 sudo apt install gnome-calculator
 ```
 
-Third-party arm64 `.deb` files and APT repositories work too. Flatpak apps keep their sandbox and get the GPU. AppImages and other portable apps open with **Open with Portal** in Dolphin, or `portal-run <path>`.
+Third-party arm64 `.deb` files and APT repositories work too. Flatpak GPU support depends on the runtime and device. Check the [isolation limits](docs/user-guide.md#isolation-and-permissions) before installing apps. AppImages and other portable apps open with **Open with Portal** in Dolphin, or `portal-run <path>`.
 
 ## Requirements
 

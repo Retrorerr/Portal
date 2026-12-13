@@ -46,12 +46,14 @@ data class TransferItem(
     val workspaceCreated: Long = 0,
     /** The guest verifies this length before opening the source for copying. */
     val expectedSaveSize: Long? = null,
+    val expectedModified: Long? = null,
+    val expectedIdentity: String? = null,
 )
-data class GuestFile(val id: String, val name: String, val directory: Boolean, val size: Long, val modified: Long = 0)
+data class GuestFile(val id: String, val name: String, val directory: Boolean, val size: Long, val modified: Long, val identity: String)
 data class GuestFolder(
     val id: String = "", val parent: String = "", val name: String = "Downloads",
     val entries: List<GuestFile> = emptyList(), val loading: Boolean = false,
-    val more: Boolean = false, val error: String? = null,
+    val more: Boolean = false, val error: String? = null, val cursor: String = "",
 )
 
 /** Process-owned transfers. No worker or URI permission is owned by a composition. */
@@ -220,17 +222,22 @@ object FileTransfers {
         val hidden = showHidden
         listings.execute {
             val result = runCatching { run(JSONObject().put("action", "list").put("directory", id)
-                .put("hidden", hidden).put("offset", previous.size), owner) }
+                .put("hidden", hidden).put("cursor", if (append) previousFolder.cursor else ""), owner) }
             main.post {
                 if (generation != listingGeneration) return@post
                 result.onSuccess { value ->
                     val entries = value.getJSONArray("entries")
+                    val restart = value.getBoolean("restart")
+                    val retained = if (restart) emptyList() else previous
                     folder = GuestFolder(value.getString("directory"), value.getString("parent"),
-                        value.getString("name"), previous + (0 until entries.length()).map {
+                        value.getString("name"), (retained + (0 until entries.length()).map {
                             entries.getJSONObject(it).let { entry -> GuestFile(entry.getString("id"),
-                                entry.getString("name"), entry.getBoolean("directory"), entry.getLong("size"), entry.getLong("modified")) }
-                        }.distinctBy { it.id }, more = value.getBoolean("more"))
-                    if (keepSelection) selected = selected.intersect(folder.entries.map { it.id }.toSet())
+                                entry.getString("name"), entry.getBoolean("directory"), entry.getLong("size"), entry.getLong("modified"), entry.getString("identity")) }
+                        }).distinctBy { it.id }, more = value.getBoolean("more"), cursor = value.getString("cursor"))
+                    if (keepSelection || restart) {
+                        val old = previousFolder.entries.associateBy { it.id }
+                        selected = selected.intersect(folder.entries.filter { it == old[it.id] }.map { it.id }.toSet())
+                    }
                 }.onFailure {
                     folder = if (previousFolder.id.isNotEmpty() && id != previousFolder.id) {
                         previousFolder.copy(loading = false, error = it.message ?: "Could not open folder")
@@ -387,7 +394,8 @@ object FileTransfers {
         val transfer = TransferItem(name = file.name, kind = TransferKind.Save, total = file.size,
             source = file.id, destination = (if (directory) "tree:" else "") + destination,
             output = if (directory) null else destination.toString(), permission = permission,
-            workspace = workspace, workspaceCreated = workspaceCreated, expectedSaveSize = file.size.takeIf { it >= 0 })
+            workspace = workspace, workspaceCreated = workspaceCreated, expectedSaveSize = file.size,
+            expectedModified = file.modified, expectedIdentity = file.identity)
         var started = false
         enqueue(transfer, completed = {
             if (!started && !directory) runCatching { DocumentsContract.deleteDocument(app.contentResolver, destination) }
@@ -414,7 +422,7 @@ object FileTransfers {
                 app.contentResolver.openFileDescriptor(target, "w", signal)?.use { output ->
                     check(item.id !in canceled) { "Transfer canceled" }
                     val request = JSONObject().put("action", "export").put("entry", file.id)
-                        .put("size", item.expectedSaveSize)
+                        .put("size", item.expectedSaveSize).put("modified", item.expectedModified).put("identity", item.expectedIdentity)
                     run(request, item.workspace, output = output.fd, job = item.id)
                     output.checkError()
                 } ?: error("This Android destination is unavailable")
@@ -435,15 +443,20 @@ object FileTransfers {
         when (item.kind) {
             TransferKind.Import -> importUris(listOf(Uri.parse(item.source)), destination = item.destination)
             TransferKind.Save -> listings.execute {
-                val size = runCatching {
+                val version = runCatching {
                     run(JSONObject().put("action", "file_info").put("entry", item.source), item.workspace)
-                        .getLong("size")
+                        .also {
+                            check(it.getLong("size") == item.expectedSaveSize &&
+                                it.getLong("modified") == item.expectedModified &&
+                                it.getString("identity") == item.expectedIdentity)
+                        }
                 }
                 main.post {
                     if (item.workspace != workspace || item.workspaceCreated != workspaceCreated ||
                         Workspaces.state.value.switching != null
                     ) return@post
-                    size.onSuccess { chooseSaveDestination(listOf(GuestFile(item.source, item.name, false, it))) }
+                    version.onSuccess { chooseSaveDestination(listOf(GuestFile(item.source, item.name, false,
+                        it.getLong("size"), it.getLong("modified"), it.getString("identity")))) }
                         .onFailure { message = "Could not open this Linux file again. Refresh Files and choose it again." }
                 }
             }
@@ -565,6 +578,7 @@ object FileTransfers {
             .put("destination", item.destination).put("total", item.total)
             .put("output", item.output).put("permission", item.permission).put("cleaned", item.cleaned)
             .put("workspace", item.workspace).put("workspaceCreated", item.workspaceCreated)
+            .put("expectedModified", item.expectedModified).put("expectedIdentity", item.expectedIdentity)
             .put("expectedSaveSize", item.expectedSaveSize).put("importCleanupPending", item.id in interruptedImports)) }
         val bytes = state.toString().toByteArray()
         return journal.submit {
@@ -606,6 +620,8 @@ object FileTransfers {
                             permission = value.optString("permission").takeUnless { it.isEmpty() || it == "null" },
                             cleaned = value.optBoolean("cleaned"), workspace = owner,
                             workspaceCreated = value.optLong("workspaceCreated"),
+                            expectedModified = if (value.has("expectedModified")) value.getLong("expectedModified") else null,
+                            expectedIdentity = value.optString("expectedIdentity").takeIf { it.isNotEmpty() },
                             expectedSaveSize = value.optLong("expectedSaveSize", -1).takeIf { it >= 0 })
                     }.getOrNull()
                 }

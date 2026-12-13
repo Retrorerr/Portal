@@ -15,6 +15,36 @@ pub const MAX_PENDING_BYTES: usize = 256 * 1024;
 /// Maximum size of one commit, measured in UTF-8 bytes.
 pub const MAX_COMMIT_BYTES: usize = 64 * 1024;
 
+/// 4000 Base64 bytes plus a focus token, command and newline fit PIPE_BUF.
+pub fn commit_chunks(mut text: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        if text.is_empty() {
+            return None;
+        }
+        let mut end = text.len().min(3000);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        // IBus turns each CR or LF into Return. A CRLF pair is one key.
+        if text[..end].ends_with('\r') && text[end..].starts_with('\n') {
+            end -= 1;
+        }
+        let (chunk, rest) = text.split_at(end);
+        text = rest;
+        Some(chunk)
+    })
+}
+
+#[test]
+fn long_commits_preserve_unicode_and_atomic_frame_size() {
+    let text = "é中🦀".repeat(30_000);
+    let chunks = commit_chunks(&text).collect::<Vec<_>>();
+    assert!(chunks.iter().all(|c| c.len().div_ceil(3) * 4 + 32 <= 4096));
+    assert_eq!(chunks.concat(), text);
+    let with_newline = format!("{}\r\nnext", "x".repeat(2999));
+    assert_eq!(commit_chunks(&with_newline).nth(1), Some("\r\nnext"));
+}
+
 /// Bounded FIFO of committed text from the Android software keyboard.
 #[derive(Debug, Default)]
 pub struct CommitQueue {

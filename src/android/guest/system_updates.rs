@@ -278,10 +278,51 @@ fn runs_started() -> u64 {
         .unwrap_or(0)
 }
 
+static APT: Mutex<()> = Mutex::new(());
+
+pub(super) fn try_package_lock() -> Option<MutexGuard<'static, ()>> {
+    match APT.try_lock() {
+        Ok(lock) => Some(lock),
+        Err(std::sync::TryLockError::Poisoned(error)) => Some(error.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
+/// Linux apt and dpkg hold POSIX write locks. File existence alone is
+/// normal. Query without taking a lock or modifying the package database.
+pub(crate) fn package_work_busy() -> bool {
+    use std::os::fd::AsRawFd;
+    let Some(_guard) = try_package_lock() else {
+        return true;
+    };
+    let root = rootfs();
+    if crate::core::config::active_distro().supports_pacman_updates() {
+        return root.join(LIVE_LOCK_REL).try_exists().unwrap_or(true) || pacman_running();
+    }
+    [
+        "var/lib/dpkg/lock-frontend",
+        "var/lib/dpkg/lock",
+        "var/lib/apt/lists/lock",
+        "var/cache/apt/archives/lock",
+    ]
+    .iter()
+    .any(|path| {
+        let file = match fs::File::open(root.join(path)) {
+            Ok(file) => file,
+            Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
+        };
+        // SAFETY: all fields of flock are numeric. The file and the query
+        // remain live for the duration of the non-blocking F_GETLK call.
+        let mut query: libc::flock = unsafe { std::mem::zeroed() };
+        query.l_type = libc::F_WRLCK as _;
+        (unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &mut query) < 0 })
+            || i32::from(query.l_type) != libc::F_UNLCK
+    })
+}
+
 /// Serialises every apt run Portal starts (checks, updates, optional apps):
 /// apt's own locks fail rather than wait for some of them.
 pub fn apt_lock() -> MutexGuard<'static, ()> {
-    static APT: Mutex<()> = Mutex::new(());
     APT.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
@@ -365,7 +406,7 @@ fn has_system_packages() -> bool {
 /// the loader's, so the program name in argv counts too.
 fn pacman_running() -> bool {
     let Ok(entries) = fs::read_dir("/proc") else {
-        return false;
+        return true;
     };
     let is_pacman = |name: &[u8]| name.rsplit(|&b| b == b'/').next() == Some(b"pacman");
     entries.flatten().any(|entry| {
@@ -383,19 +424,29 @@ fn pacman_running() -> bool {
     })
 }
 
-/// pacman's lock outlives a pacman that was killed (with the session, or by
-/// Android), and then every later pacman refuses to start. Clear it when no
-/// pacman runs; fail while one does, so a transaction is never cut short.
+/// A Discover/libalpm writer need not have "pacman" in its name. Only
+/// automatically clear a leftover lock from an earlier device boot and
+/// only before starting the desktop. Never unlink a same-boot lock.
 pub fn clear_stale_pacman_lock(fs_root: &Path) -> anyhow::Result<()> {
+    use std::os::unix::fs::MetadataExt;
     let lock = fs_root.join(LIVE_LOCK_REL);
-    if !lock.exists() {
-        return Ok(());
-    }
+    let metadata = match fs::symlink_metadata(&lock) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut uptime = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: uptime is a writable timespec, including time in suspend.
+    let known = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut uptime) } == 0;
+    let boot = now_secs().saturating_sub(uptime.tv_sec as u64);
     anyhow::ensure!(
-        !pacman_running(),
-        "pacman is already running in this workspace; let it finish, then try again"
+        known && metadata.is_file() && metadata.ctime() > 0 && (metadata.ctime() as u64) < boot
+        && !pacman_running() && fs::symlink_metadata(&lock)?.ino() == metadata.ino(),
+        "The package database is locked. Let installations finish. If a previous install was interrupted, restart Android before retrying."
     );
-    log::info!("updates: removing a stale pacman lock");
     fs::remove_file(&lock).with_context(|| format!("could not remove {}", lock.display()))
 }
 
@@ -1009,10 +1060,7 @@ pub fn begin_update(include_app: bool) -> bool {
         log::warn!("Ignoring update while an app is being installed or removed");
         return false;
     }
-    // Stopping Plasma would cut the user's own pacman transaction short.
-    let pacman_busy = crate::core::config::active_distro().supports_pacman_updates()
-        && fs_root.join(LIVE_LOCK_REL).exists()
-        && pacman_running();
+    let packages_busy = package_work_busy();
     let plan = {
         let Ok(mut coordinator) = coordinator().lock() else {
             return false;
@@ -1026,12 +1074,12 @@ pub fn begin_update(include_app: bool) -> bool {
         if coordinator.result.is_some() {
             return false;
         }
-        if pacman_busy {
-            log::warn!("Ignoring update while pacman runs in the workspace");
+        if packages_busy {
+            log::warn!("Ignoring update during package work");
             let snapshot = &mut coordinator.snapshot;
             snapshot.status = UpdateStatus::Failed;
             snapshot.message =
-                "pacman is running in this workspace. Let it finish, then try again.".to_owned();
+                "Waiting for package installation. Try again after it finishes.".to_owned();
             snapshot.steps.clear();
             drop(coordinator);
             publish();
@@ -1236,20 +1284,7 @@ fn run_update(plan: &Plan, fs_root: &Path) -> RunReport {
 }
 
 fn stop_plasma() -> anyhow::Result<()> {
-    let android_app = get_application_context().android_app;
-    compose_overlay::notify_desktop_suspended(&android_app);
-    crate::android::guest::launch::stop();
-    // `stop` bounds its own wait; the session must be gone before its
-    // libraries are replaced.
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while crate::android::guest::launch::is_running() {
-        anyhow::ensure!(
-            Instant::now() < deadline,
-            "Plasma did not stop, so nothing was changed"
-        );
-        thread::sleep(Duration::from_millis(50));
-    }
-    Ok(())
+    super::launch::logout()
 }
 
 fn free_bytes(path: &Path) -> Option<u64> {

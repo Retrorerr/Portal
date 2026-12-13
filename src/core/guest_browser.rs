@@ -320,65 +320,83 @@ fn portal_user_js_block() -> String {
     block
 }
 
-/// `user_js` with Portal's block replaced by `block` (or appended), keeping
-/// everything the user wrote around it.
-fn merge_user_js(user_js: &str, block: &str) -> String {
-    let mut kept = String::new();
-    let mut inside = false;
-    let mut unclosed = Vec::new();
-    for line in user_js.lines() {
-        if line == USER_JS_BEGIN {
-            inside = true;
-        } else if line == USER_JS_END {
-            inside = false;
-            unclosed.clear();
-        } else if inside {
-            unclosed.push(line);
-        } else {
-            kept.push_str(line);
-            kept.push('\n');
-        }
+/// Remove only a complete, recognisable Portal block. An edited marker,
+/// unknown line or duplicate block makes the whole file user-owned.
+fn unmanaged_user_js(current: &str, block: &str) -> Option<String> {
+    if !current.contains(USER_JS_BEGIN) && !current.contains(USER_JS_END) {
+        return Some(current.to_owned());
     }
-    // A BEGIN whose END was deleted: only Portal's own lines are dropped, the
-    // user's lines after it are kept.
-    for line in unclosed {
-        if !block.lines().any(|managed| managed == line) {
-            kept.push_str(line);
-            kept.push('\n');
-        }
+    let (before, rest) = current.split_once(USER_JS_BEGIN)?;
+    let (body, after) = rest.split_once(USER_JS_END)?;
+    if (!before.is_empty() && !before.ends_with('\n'))
+        || before.contains(USER_JS_END)
+        || after.contains(USER_JS_BEGIN)
+        || after.contains(USER_JS_END)
+        || !body.starts_with(['\n', '\r'])
+        || !body.ends_with('\n')
+        || !body
+            .lines()
+            .skip(1)
+            .all(|l| l.starts_with("user_pref(") && block.lines().any(|known| l == known))
+    {
+        return None;
     }
-    if !kept.is_empty() && !kept.ends_with("\n\n") {
-        kept.push('\n');
-    }
-    kept + block
+    let tail = if after.is_empty() {
+        after
+    } else {
+        after
+            .strip_prefix("\r\n")
+            .or_else(|| after.strip_prefix('\n'))?
+    };
+    Some(format!("{before}{tail}"))
 }
 
-/// Gecko profile roots under `base`: dot-directories holding a
-/// `profiles.ini` themselves (`.zen`, `.librewolf`, `.floorp`, `.waterfox`)
-/// or one level down (`.mozilla/firefox`, `.thunderbird` style).
-fn gecko_profile_roots(base: &Path, roots: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(base) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if !name.starts_with('.') || matches!(&*name, ".cache" | ".local" | ".var" | ".ld.so") {
-            continue;
-        }
-        let dir = entry.path();
-        if !dir.is_dir() {
-            continue;
-        }
-        if dir.join("profiles.ini").is_file() {
-            roots.push(dir.clone());
-        }
-        if let Ok(children) = fs::read_dir(&dir) {
-            for child in children.flatten() {
-                if child.path().join("profiles.ini").is_file() {
-                    roots.push(child.path());
-                }
+fn merge_user_js(current: &str, block: &str, prefs: &str, enabled: bool) -> Option<String> {
+    let mut kept = unmanaged_user_js(current, block)?;
+    if enabled {
+        let mut lines = String::new();
+        for line in block.lines().filter(|line| line.starts_with("user_pref(")) {
+            let key = line.split('"').nth(1)?;
+            // Be conservative with comments, whitespace and alternate JS syntax.
+            if !kept.contains(key) && !prefs.contains(key) {
+                lines.push_str(line);
+                lines.push('\n');
             }
+        }
+        if !lines.is_empty() {
+            if !kept.is_empty() && !kept.ends_with('\n') {
+                kept.push('\n');
+            }
+            kept.push_str(&format!("{USER_JS_BEGIN}\n{lines}{USER_JS_END}\n"));
+        }
+    }
+    Some(kept)
+}
+
+fn read_optional_profile_file(path: &Path) -> Option<String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && meta.len() <= 4 * 1024 * 1024 => {
+            fs::read_to_string(path).ok()
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(String::new()),
+        _ => None,
+    }
+}
+
+fn gecko_profile_roots(base: &Path, roots: &mut Vec<PathBuf>) {
+    for relative in [
+        ".mozilla/firefox",
+        ".config/mozilla/firefox",
+        ".zen",
+        ".librewolf",
+        ".floorp",
+        ".waterfox",
+        ".thunderbird",
+        ".config/thunderbird",
+    ] {
+        let path = base.join(relative);
+        if path.join("profiles.ini").is_file() {
+            roots.push(path);
         }
     }
 }
@@ -394,7 +412,15 @@ fn gecko_profiles(root: &Path) -> Vec<PathBuf> {
     let mut flush = |relative: bool, path: &mut Option<String>| {
         if let Some(path) = path.take() {
             // Absolute paths are guest paths; only relative ones resolve here.
-            if relative {
+            if relative
+                && !path.is_empty()
+                && Path::new(&path).components().all(|c| {
+                    matches!(
+                        c,
+                        std::path::Component::Normal(_) | std::path::Component::CurDir
+                    )
+                })
+            {
                 profiles.push(root.join(path));
             }
         }
@@ -433,11 +459,39 @@ pub fn sync_gecko_profiles(fs_root: &Path) {
         }
     }
     let block = portal_user_js_block();
+    let Ok(boundary) = home.canonicalize() else {
+        return;
+    };
     for root in roots {
+        // Old versions also injected preferences into mail profiles. Only
+        // remove intact Portal blocks there, never create new ones.
+        let browser = !root.ends_with(".thunderbird") && !root.ends_with("thunderbird");
         for profile in gecko_profiles(&root) {
+            if !profile
+                .canonicalize()
+                .is_ok_and(|p| p.starts_with(&boundary))
+            {
+                continue;
+            }
             let path = profile.join("user.js");
-            let current = fs::read_to_string(&path).unwrap_or_default();
-            let merged = merge_user_js(&current, &block);
+            let Some(current) = read_optional_profile_file(&path) else {
+                continue;
+            };
+            let Some(prefs) = read_optional_profile_file(&profile.join("prefs.js")) else {
+                continue;
+            };
+            let enabled = browser && !profile.join(".portal-no-prefs").exists();
+            let Some(merged) = merge_user_js(&current, &block, &prefs, enabled) else {
+                continue;
+            };
+            if current == merged
+                || profile
+                    .join(".user.js.portal-tmp")
+                    .symlink_metadata()
+                    .is_ok()
+            {
+                continue;
+            }
             if let Err(error) = write_if_changed(&path, &merged, None) {
                 log::warn!(
                     "Browser prefs {} could not be written: {error}",
@@ -703,10 +757,61 @@ mod tests {
         let managed = block.lines().nth(1).unwrap();
         let user_js =
             format!("user_pref(\"a\", 1);\n{USER_JS_BEGIN}\n{managed}\nuser_pref(\"b\", 2);\n");
-        let merged = merge_user_js(&user_js, &block);
-        assert!(merged.contains("user_pref(\"a\", 1);"));
-        assert!(merged.contains("user_pref(\"b\", 2);"));
-        assert_eq!(merged.matches(managed).count(), 1);
-        assert!(merged.ends_with(&block));
+        assert!(merge_user_js(&user_js, &block, "", true).is_none());
+    }
+
+    #[test]
+    fn explicit_profile_settings_survive_both_sides_of_a_managed_block() {
+        let block = portal_user_js_block();
+        let own = "user_pref( \"dom.webgpu.enabled\", false);\r\n";
+        for current in [format!("{own}{block}"), format!("{block}{own}")] {
+            let merged = merge_user_js(&current, &block, "", true).unwrap();
+            assert!(merged.starts_with(own));
+            assert_eq!(merged.matches("dom.webgpu.enabled").count(), 1);
+            assert_eq!(merge_user_js(&merged, &block, "", true).unwrap(), merged);
+            assert_eq!(merge_user_js(&merged, &block, "", false).unwrap(), own);
+        }
+    }
+
+    #[test]
+    fn renamed_login_scopes_browser_defaults_and_mail_cleanup() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let login = root.join(super::super::desktop_account::DESKTOP_USER_FILE_REL);
+        fs::create_dir_all(login.parent().unwrap()).unwrap();
+        fs::write(login, "alex\n").unwrap();
+        let profile = |path: &str| {
+            let parent = root.join(path);
+            fs::create_dir_all(parent.join("one")).unwrap();
+            fs::write(
+                parent.join("profiles.ini"),
+                "[Profile0]\nIsRelative=1\nPath=one\n",
+            )
+            .unwrap();
+            parent.join("one/user.js")
+        };
+        let fork = profile("home/alex/.var/app/app.zen_browser.zen/.zen");
+        let old = profile("home/desktop/.mozilla/firefox");
+        let mail = profile("home/alex/.thunderbird");
+        let malformed = profile("home/alex/.librewolf");
+        fs::write(&malformed, [0xff]).unwrap();
+        fs::write(&mail, format!("// keep\n{}", portal_user_js_block())).unwrap();
+        fs::write(
+            fork.with_file_name("prefs.js"),
+            "user_pref(\"dom.webgpu.enabled\", true);\n",
+        )
+        .unwrap();
+        for _ in 0..2 {
+            sync_gecko_profiles(root);
+            assert_eq!(fs::read(&malformed).unwrap(), [0xff]);
+            assert_eq!(fs::read_to_string(&mail).unwrap(), "// keep\n");
+            assert!(!old.exists());
+            let text = fs::read_to_string(&fork).unwrap();
+            assert!(text.contains(USER_JS_BEGIN));
+            assert!(!text.contains("dom.webgpu.enabled"));
+        }
+        fs::write(fork.with_file_name(".portal-no-prefs"), "").unwrap();
+        sync_gecko_profiles(root);
+        assert_eq!(fs::read_to_string(&fork).unwrap(), "");
     }
 }

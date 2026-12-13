@@ -268,7 +268,7 @@ printf 'stage=audio-wait ready=%s waited_ms=%s\n' "$audio_ready" \
 
 # A normal dbus-run-session owns the bus for the complete Plasma process tree;
 # no user systemd daemon is started in PRoot.
-dbus-run-session -- /usr/bin/startplasma-wayland >> "$session_log" 2>&1 &
+dbus-run-session -- /usr/local/bin/portal-logout /usr/bin/startplasma-wayland >> "$session_log" 2>&1 &
 session_pid=$!
 printf 'stage=session-start pid=%s timestamp=%s\n' "$session_pid" "$(date +%s)" >> "$session_log"
 clipboard_bridge_pid=''
@@ -290,7 +290,7 @@ trap 'kill "$log_monitor_pid" 2>/dev/null || true' EXIT
 display_paused="$state_dir/display-paused"
 ready=0
 waited=0
-while [ "$waited" -lt 120 ]; do
+while :; do
     if [ -s "$crash_marker" ] && grep -Fq "attempt=$attempt_id" "$crash_marker"; then
         break
     fi
@@ -305,6 +305,9 @@ while [ "$waited" -lt 120 ]; do
     if ! kill -0 "$session_pid" 2>/dev/null; then
         break
     fi
+    # Check the markers once more after the final sleep. A slow first
+    # frame can arrive during that last second.
+    [ "$waited" -lt 120 ] || break
     sleep 1
     if [ ! -e "$display_paused" ]; then
         waited=$((waited + 1))
@@ -314,12 +317,16 @@ done
 if [ "$ready" -ne 1 ]; then
     kill "$log_monitor_pid" 2>/dev/null || true
     runtime=$(( $(date +%s) - started ))
-    reason=startup-timeout-or-exit
+    reason=startup-timeout
     if [ -s "$crash_marker" ] && grep -Fq "attempt=$attempt_id" "$crash_marker"; then
         reason=kwin-crash
+    elif ! kill -0 "$session_pid" 2>/dev/null; then
+        reason=startup-exit
     fi
-    printf 'reason=%s runtime=%s pid=%s attempt=%s timestamp=%s\n' \
-        "$reason" "$runtime" "$session_pid" "$attempt_id" "$(date +%s)" > "$failure_marker"
+    renderer=qpainter
+    [ -z "${ANLAND_SOCKET:-}" ] || renderer=anland
+    printf 'reason=%s renderer=%s waited=%s runtime=%s pid=%s attempt=%s timestamp=%s\n' \
+        "$reason" "$renderer" "$waited" "$runtime" "$session_pid" "$attempt_id" "$(date +%s)" > "$failure_marker"
     printf 'stage=failed reason=%s runtime=%s\n' "$reason" "$runtime" >> "$session_log"
     reap_session
     trim_log "$session_log"
@@ -364,7 +371,7 @@ printf 'stage=exit status=%s runtime=%s timestamp=%s\n' "$status" "$runtime" "$(
 trim_log "$session_log"
 
 # The user ended the session: a clean exit tells Portal to close.
-if [ -s "$logout_marker" ]; then
+if [ -s "$logout_marker" ] || { [ "$status" -eq 0 ] && [ -e "$XDG_RUNTIME_DIR/portal-logout-requested" ]; }; then
     [ -z "$clipboard_bridge_pid" ] || signal_tree "$clipboard_bridge_pid" TERM
     exit 0
 fi

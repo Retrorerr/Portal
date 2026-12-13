@@ -9,6 +9,7 @@
 //! Layouts must match the platform ABI exactly; see the vendored header.
 
 use std::ffi::c_void;
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::raw::c_int;
 
 pub const QUERY_MIN_UNDEQUEUED_BUFFERS: c_int = 3;
@@ -401,8 +402,8 @@ impl AnwApi {
         }
     }
 
-    /// Blocking dequeue. Returns (buffer, acquire fence or -1).
-    /// The acquire fence must be waited on (or closed) by the caller.
+    /// Wait before writing, or return the outstanding acquire fence with
+    /// the unchanged buffer when queuing/cancelling without rendering.
     ///
     /// # Safety
     ///
@@ -410,7 +411,7 @@ impl AnwApi {
     pub unsafe fn dequeue(
         &self,
         window: *mut c_void,
-    ) -> Result<(*mut ANativeWindowBuffer, c_int), c_int> {
+    ) -> Result<(*mut ANativeWindowBuffer, Option<OwnedFd>), c_int> {
         unsafe {
             let mut buf: *mut ANativeWindowBuffer = std::ptr::null_mut();
             let mut fence: c_int = -1;
@@ -421,7 +422,7 @@ impl AnwApi {
                 }
                 return Err(r);
             }
-            Ok((buf, fence))
+            Ok((buf, (fence >= 0).then(|| OwnedFd::from_raw_fd(fence))))
         }
     }
 
@@ -433,9 +434,12 @@ impl AnwApi {
         &self,
         window: *mut c_void,
         buf: *mut ANativeWindowBuffer,
-        fence: c_int,
+        fence: Option<OwnedFd>,
     ) -> c_int {
-        let r = unsafe { (self.queue_buffer)(window, buf, fence) };
+        // Surface takes ownership on entry, including on error. Never close
+        // this descriptor after returning. Its number may already be reused.
+        let r =
+            super::sys::transfer_fence(fence, |fd| unsafe { (self.queue_buffer)(window, buf, fd) });
         if r == 0 {
             crate::android::utils::desktop_frames::presented();
         }
@@ -450,9 +454,9 @@ impl AnwApi {
         &self,
         window: *mut c_void,
         buf: *mut ANativeWindowBuffer,
-        fence: c_int,
+        fence: Option<OwnedFd>,
     ) -> c_int {
-        unsafe { (self.cancel_buffer)(window, buf, fence) }
+        super::sys::transfer_fence(fence, |fd| unsafe { (self.cancel_buffer)(window, buf, fd) })
     }
 
     /// Read the dma-buf fd, stride, dimensions, and gralloc usage flags out of
@@ -475,6 +479,9 @@ impl AnwApi {
                 return None;
             }
             let fd = *(h.data_ptr());
+            if fd < 0 {
+                return None;
+            }
             Some((fd, b.stride, b.width, b.height, b.usage))
         }
     }

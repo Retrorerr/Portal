@@ -39,8 +39,11 @@ package app.polarbear
 
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
 import android.content.res.Configuration
 import android.graphics.PixelFormat
+import android.graphics.drawable.Icon
 import android.media.audiofx.AudioEffect
 import android.os.Build
 import android.os.Bundle
@@ -148,6 +151,7 @@ open class PortalActivity : GameActivity() {
         useAndroidScreenTimeout = preferences.getBoolean(PREF_USE_ANDROID_SCREEN_TIMEOUT, true)
         usePortalKeyboard = preferences.getBoolean(PREF_USE_PORTAL_KEYBOARD, false)
         SessionControls.replaceAndroidKeyboard = usePortalKeyboard
+        openStraightToDesktop = preferences.getBoolean(PREF_OPEN_STRAIGHT_TO_DESKTOP, false)
         val savedModifier = preferences.getInt(PREF_FUNCTION_KEY_MODIFIER, 0)
         functionKeyModifier = FunctionKeyModifier.entries.firstOrNull {
             it.evdevCode == savedModifier
@@ -156,7 +160,10 @@ open class PortalActivity : GameActivity() {
         FunctionKeyStrip.attach(this)
         lowLatencyAudio = runCatching { audioOutputFile().readText().trim() == "low-latency" }.getOrDefault(false)
         screenInhibition.start()
+        PortalControl(this).start()
+        publishMenuShortcut()
         AndroidBattery.start(this)
+        watchEnvironment()
         applyScreenTimeout()
         applyDesktopPointerIcon()
         ComposeOverlay.attachContext(this)
@@ -164,6 +171,7 @@ open class PortalActivity : GameActivity() {
         DesktopControlActivity.bindDesktop(this)
         FileTransfers.attach(this)
         if (intent.getBooleanExtra("portal_open_files", false)) SessionControls.requestFiles(this)
+        if (intent.getBooleanExtra(EXTRA_OPEN_MENU, false)) TouchControls.openPage(UtilityPage.Menu)
         applyImmersive("onCreate")
         activityDisplayId = currentDisplay()?.displayId
         GamepadBridge.attach(this)
@@ -190,7 +198,7 @@ open class PortalActivity : GameActivity() {
             (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP)
         ) {
             val code = if (event.keyCode == KeyEvent.KEYCODE_BACK) 0x113 else 0x114
-            nativeCapturedButton(code, event.action == KeyEvent.ACTION_DOWN)
+            nativeCapturedButton(code, event.action == KeyEvent.ACTION_DOWN, event.eventTime * 1_000_000L)
         }
         return true
     }
@@ -212,8 +220,18 @@ open class PortalActivity : GameActivity() {
         offerToCursorShield(event) || dispatchCaptured(event) || GamepadBridge.dispatchMotion(event) ||
             super.dispatchGenericMotionEvent(event)
 
-    override fun dispatchTouchEvent(event: MotionEvent): Boolean =
-        offerToCursorShield(event) || super.dispatchTouchEvent(event)
+    // Debug A/B. Request only for a finger stream, never for the pen or
+    // captured pointer. Android resets this request at the end of the stream.
+    private var rawFinger = false
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (offerToCursorShield(event)) return true
+        if (rawFinger && event.actionMasked == MotionEvent.ACTION_DOWN &&
+            event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER &&
+            !SessionControls.blocksDesktopInput()
+        ) window.decorView.requestUnbufferedDispatch(event)
+        return super.dispatchTouchEvent(event)
+    }
 
     /**
      * This activity can be the window under the arrow while [AndroidCursorShield]
@@ -234,6 +252,9 @@ open class PortalActivity : GameActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            rawFinger = intent.getBooleanExtra("portal_raw_finger", rawFinger)
+        }
         if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER) &&
             !intent.getBooleanExtra(PortalDisplays.EXTRA_DISPLAY_MOVE, false)
         ) {
@@ -242,6 +263,7 @@ open class PortalActivity : GameActivity() {
         if (intent.getBooleanExtra("portal_open_files", false)) {
             SessionControls.requestFiles(this)
         }
+        if (intent.getBooleanExtra(EXTRA_OPEN_MENU, false)) TouchControls.openPage(UtilityPage.Menu)
         // Debug builds only: open the first-run stages on demand.
         //   adb shell am start -n app.polarbear/.PortalActivity --activity-single-top --ez portal_preview_setup true
         //   (add --es portal_preview_install ok|fail to play a scripted install,
@@ -306,8 +328,26 @@ open class PortalActivity : GameActivity() {
         DesktopControlActivity.displayChanged()
     }
 
+    // The native session worker coalesces these hints and rereads the active
+    // default network. No paths are captured across workspace changes.
+    private fun watchEnvironment() {
+        runCatching {
+            getSystemService(android.net.ConnectivityManager::class.java)?.registerDefaultNetworkCallback(
+                object : android.net.ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: android.net.Network) = nativeEnvironmentChanged()
+                    override fun onLost(network: android.net.Network) = nativeEnvironmentChanged()
+                    override fun onLinkPropertiesChanged(network: android.net.Network, properties: android.net.LinkProperties) =
+                        nativeEnvironmentChanged()
+                })
+        }.onFailure { Log.w(TAG, "Using periodic network checks", it) }
+        applicationContext.registerReceiver(object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: android.content.Context, intent: android.content.Intent) = nativeEnvironmentChanged()
+        }, android.content.IntentFilter(android.content.Intent.ACTION_TIMEZONE_CHANGED))
+    }
+
     override fun onResume() {
         super.onResume()
+        nativeEnvironmentChanged()
         TouchControls.attach(this)
         AppUpdateInstaller.onActivityResumed(this)
         CapturePermissions.refresh(this)
@@ -333,6 +373,7 @@ open class PortalActivity : GameActivity() {
     }
 
     override fun onPause() {
+        ComposeOverlay.interruptWorkspaceSwitch()
         SessionControls.reset()
         TouchControls.pause()
         GamepadBridge.releaseAll()
@@ -359,6 +400,20 @@ open class PortalActivity : GameActivity() {
         super.onDestroy()
     }
 
+    /** Called from clipboard workers. Never attach the workspace name to a clip. */
+    fun allowWorkspaceClip(owner: String, outgoing: Boolean, clip: android.content.ClipData?): Boolean {
+        if (!ClipboardWatch.enabled(this, owner, outgoing)) return false
+        val description = clip?.description ?: return true
+        val key = "app.polarbear.clipboard.WORKSPACE"
+        val digest = java.util.UUID.nameUUIDFromBytes(owner.toByteArray()).toString()
+        if (outgoing) {
+            description.extras = android.os.PersistableBundle().apply { putString(key, digest) }
+            return true
+        }
+        val from = description.extras?.getString(key)
+        return from == null || from == digest
+    }
+
     /** Native guest-worker ownership; surface suspension deliberately does not end the session. */
     fun setDesktopSessionActive(owner: Long, active: Boolean) {
         SessionService.setActive(this, owner, active)
@@ -376,6 +431,7 @@ open class PortalActivity : GameActivity() {
             if (DisplaySetup.blocksInput()) overlayInputChanged() else applyPointerCapture()
             SessionControls.focused()
         } else {
+            ComposeOverlay.interruptWorkspaceSwitch()
             TouchControls.cancelInput()
             GamepadBridge.releaseAll()
             FunctionKeyStrip.hide()
@@ -424,9 +480,17 @@ open class PortalActivity : GameActivity() {
 
     internal var pointerCaptureWanted = false
         private set
-    private val capturedPointer = CapturedDesktopPointer(::nativeCapturedMotion, ::nativeCapturedButton, ::nativeCapturedWheel)
+    // UI thread only. A synthetic release after capture loss must never
+    // inherit a previous sample's time.
+    private var capturedTimeNs = 0L
+    private val capturedPointer = CapturedDesktopPointer(
+        { dx, dy -> nativeCapturedMotion(dx, dy, capturedTimeNs) },
+        { code, down -> nativeCapturedButton(code, down, capturedTimeNs) },
+        { h, v -> nativeCapturedWheel(h, v, capturedTimeNs) },
+    )
 
-    internal fun moveLockedDesktopPointer(dx: Float, dy: Float) = nativeCapturedMotion(dx, dy)
+    internal fun moveLockedDesktopPointer(dx: Float, dy: Float, timeNs: Long) =
+        nativeCapturedMotion(dx, dy, timeNs)
 
     /** Where the function-key strip shows: on the monitor while the desktop is presented there. */
     internal fun keyStripHost(): ViewGroup = presentation?.window?.decorView as? ViewGroup ?: overlayHost()
@@ -618,6 +682,19 @@ open class PortalActivity : GameActivity() {
     /** Native (any thread): the display the desktop is shown on. */
     fun desktopDisplay(): Display? = presentation?.display ?: currentDisplay()
 
+    // Avoid transient display IDs and changing window bounds. Only a local
+    // digest reaches Linux. Some docks expose the same name for two monitors.
+    fun desktopProfileKey(): Long {
+        val display = desktopDisplay() ?: return 0
+        val mode = display.mode
+        val role = if (display.displayId == Display.DEFAULT_DISPLAY) "internal" else "external"
+        val short = minOf(mode.physicalWidth, mode.physicalHeight)
+        val long = maxOf(mode.physicalWidth, mode.physicalHeight)
+        val material = "$role/$short/$long/${display.name}"
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(material.toByteArray())
+        return java.nio.ByteBuffer.wrap(digest).long
+    }
+
     /** Native (any thread): density of the display the desktop is shown on. */
     fun desktopDensityDpi(): Int = presentation?.densityDpi ?: resources.displayMetrics.densityDpi
 
@@ -672,6 +749,39 @@ open class PortalActivity : GameActivity() {
         usePortalKeyboard = enabled
         getPreferences(MODE_PRIVATE).edit().putBoolean(PREF_USE_PORTAL_KEYBOARD, enabled).apply()
         SessionControls.replaceAndroidKeyboard = enabled
+    }
+
+    /** Read by ComposeOverlay at launch: no veil to swipe, the desktop appears once it is ready. */
+    internal var openStraightToDesktop by mutableStateOf(false)
+        private set
+
+    internal fun setOpenStraightToDesktop(enabled: Boolean) {
+        openStraightToDesktop = enabled
+        getPreferences(MODE_PRIVATE).edit().putBoolean(PREF_OPEN_STRAIGHT_TO_DESKTOP, enabled).apply()
+    }
+
+    internal val capsuleHidden: Boolean get() = TouchControls.capsuleHidden.value
+
+    internal fun setCapsuleHidden(hidden: Boolean) = TouchControls.setCapsuleHidden(this, hidden)
+
+    /**
+     * "Portal menu" on a long press of Portal's launcher icon: the capsule's
+     * menu, with every setting, whether or not the capsule shows and without
+     * Linux or a keyboard.
+     */
+    private fun publishMenuShortcut() {
+        try {
+            val manager = getSystemService(ShortcutManager::class.java) ?: return
+            val shortcut = ShortcutInfo.Builder(this, "portal-menu")
+                .setShortLabel("Portal menu")
+                .setLongLabel("Open the Portal menu")
+                .setIcon(Icon.createWithResource(this, applicationInfo.icon))
+                .setIntent(Intent(this, PortalMenuShortcut::class.java).setAction(Intent.ACTION_VIEW))
+                .build()
+            manager.dynamicShortcuts = listOf(shortcut)
+        } catch (e: Exception) {
+            Log.w(TAG, "launcher shortcut unavailable", e)
+        }
     }
 
     internal var functionKeyModifier by mutableStateOf(FunctionKeyModifier.Off)
@@ -761,10 +871,17 @@ open class PortalActivity : GameActivity() {
     }
 
     /** Captured mouse/touchpad input goes straight to the Anland session. */
-    private fun dispatchCaptured(event: MotionEvent): Boolean =
-        presentation == null &&
-            !DisplaySetup.isShowing() && window.decorView.hasPointerCapture() &&
+    private fun dispatchCaptured(event: MotionEvent): Boolean {
+        if (presentation != null || DisplaySetup.isShowing() || !window.decorView.hasPointerCapture()) return false
+        capturedTimeNs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            event.eventTimeNanos
+        } else event.eventTime * 1_000_000L
+        return try {
             capturedPointer.dispatch(event)
+        } finally {
+            capturedTimeNs = 0L
+        }
+    }
 
     /**
      * The GameActivity root FrameLayout (created in super.onCreate): first
@@ -773,6 +890,15 @@ open class PortalActivity : GameActivity() {
      * or recreate the SurfaceView.
      */
     fun overlayHost(): FrameLayout = findViewById(contentViewId)
+
+    private val recoveryShown = mutableSetOf<String>()
+
+    fun offerSessionRecovery() {
+        runOnUiThread {
+            if (isFinishing || isDestroyed || !recoveryShown.add(Workspaces.state.value.active)) return@runOnUiThread
+            ComposeOverlay.offerSessionRecovery()
+        }
+    }
 
     /**
      * Native (any thread): the user logged out of Plasma (or chose Restart /
@@ -1059,6 +1185,8 @@ open class PortalActivity : GameActivity() {
         private const val PREF_USE_ANDROID_SCREEN_TIMEOUT = "use_android_screen_timeout"
         private const val PREF_USE_PORTAL_KEYBOARD = "use_portal_keyboard"
         private const val PREF_FUNCTION_KEY_MODIFIER = "function_key_modifier"
+        private const val PREF_OPEN_STRAIGHT_TO_DESKTOP = "open_straight_to_desktop"
+        internal const val EXTRA_OPEN_MENU = "portal_open_menu"
         private const val EXTRA_DEBUG_DISPLAY = "portal_display"
         private const val EXTRA_DEBUG_DISPLAY_SLOW = "portal_display_slow"
         private const val EXTRA_DEBUG_DISPLAY_SETUP = "portal_display_setup"
@@ -1069,13 +1197,14 @@ open class PortalActivity : GameActivity() {
         private const val IDLE_REFRESH_HZ = 60f
         private val processHostsActivity = AtomicBoolean(false)
 
+        @JvmStatic private external fun nativeEnvironmentChanged()
         @JvmStatic private external fun nativeAudioOutputChanged()
         @JvmStatic private external fun nativeSetFunctionKeyModifier(code: Int)
-        @JvmStatic private external fun nativeCapturedMotion(dx: Float, dy: Float)
+        @JvmStatic private external fun nativeCapturedMotion(dx: Float, dy: Float, timeNs: Long)
         // Also carries mouse side buttons, captured or not.
-        @JvmStatic private external fun nativeCapturedButton(code: Int, pressed: Boolean)
+        @JvmStatic private external fun nativeCapturedButton(code: Int, pressed: Boolean, timeNs: Long)
         // Android axis values: vertical > 0 is wheel up, horizontal > 0 is right.
-        @JvmStatic private external fun nativeCapturedWheel(horizontal: Float, vertical: Float)
+        @JvmStatic private external fun nativeCapturedWheel(horizontal: Float, vertical: Float, timeNs: Long)
 
     }
 }

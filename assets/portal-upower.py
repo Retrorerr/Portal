@@ -157,6 +157,12 @@ def device_properties(values, time_to_empty=0):
         warning = WARNING_LOW
     else:
         warning = WARNING_NONE
+    if state == STATE_DISCHARGING and values.get("low") == "1":
+        warning = max(warning, WARNING_LOW)
+    try:
+        cycles = int(values.get("cycle_count", -1))
+    except ValueError:
+        cycles = -1
     now = int(time.time())
     common = {
         "NativePath": "", "Vendor": "", "Model": "", "Serial": "", "UpdateTime": now,
@@ -171,17 +177,18 @@ def device_properties(values, time_to_empty=0):
     if present:
         battery.update({
             "NativePath": "android-battery", "Model": "Android battery", "Voltage": number(values, "voltage"),
-            # Watts in or out, unsigned as upowerd reports it; 0 when Android gives no current.
+            "Energy": max(0.0, number(values, "energy_nwh")) / 1_000_000_000,
+            "ChargeCycles": cycles if 0 <= cycles <= 2**31 - 1 else -1,
+            # Unsigned as upowerd reports it. Zero means unavailable here.
             "EnergyRate": max(0.0, number(values, "power")),
             "TimeToFull": int(number(values, "time_to_full")), "Percentage": percentage, "TimeToEmpty": time_to_empty,
-            "Temperature": number(values, "temperature"), "IsPresent": True, "State": state,
-            # Android does not tell apps how worn the battery is. upowerd reports
-            # 100 when it cannot tell either; 0 would read as a dead battery.
-            "IsRechargeable": True, "Capacity": 100.0,
+            "Temperature": number(values, "temperature"), "IsPresent": True, "IsRechargeable": True, "State": state,
             "Technology": TECHNOLOGY.get(values.get("technology", "").lower(), 0),
             "WarningLevel": warning, "IconName": battery_icon(percentage, state),
         })
-    line_power = dict(common, NativePath="android-charger", Model="Android charger",
+    sources = {"usb": "USB", "ac": "AC", "wireless": "Wireless", "dock": "Dock"}
+    line_power = dict(common, NativePath="android-charger",
+                      Model=sources.get(values.get("source"), "Android charger"),
                       Type=TYPE_LINE_POWER, Online=online,
                       IconName="ac-adapter-symbolic")
     # Without a battery the display device is empty, as upowerd leaves it.

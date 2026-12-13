@@ -49,6 +49,19 @@ where
     res
 }
 
+pub fn offer_session_recovery(android_app: &AndroidApp) {
+    run_in_jvm(
+        |env, app| {
+            let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as *mut _jobject) };
+            if let Err(error) = env.call_method(activity, "offerSessionRecovery", "()V", &[]) {
+                let _ = env.exception_clear();
+                log::warn!("Could not offer desktop recovery: {error}");
+            }
+        },
+        android_app.clone(),
+    );
+}
+
 /// The user ended the Plasma session: PortalActivity leaves the task and ends the process.
 pub fn close_after_logout(android_app: &AndroidApp) {
     run_in_jvm(
@@ -128,6 +141,21 @@ fn desktop_display<'local>(
     )
     .and_then(|value| value.l())
     .ok()
+}
+
+pub fn desktop_profile_key(android_app: &AndroidApp) -> i64 {
+    run_in_jvm(
+        |env, app| {
+            let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as *mut _jobject) };
+            env.call_method(&activity, "desktopProfileKey", "()J", &[])
+                .and_then(|value| value.j())
+                .unwrap_or_else(|_| {
+                    let _ = env.exception_clear();
+                    0
+                })
+        },
+        android_app.clone(),
+    )
 }
 
 /// Whether the desktop's surface is on an Android secondary display.

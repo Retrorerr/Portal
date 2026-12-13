@@ -4,7 +4,7 @@
  * Versioned entry points keep Qt 5 and Qt 6 separate even when a host
  * loads one globally and another via a RTLD_LOCAL plugin (VLC's shape).
  * Unknown Qt releases keep their native timer; private APIs are used only
- * for the tested 5.15 and 6.8..6.12 series. Qt 4/7 and non-Qt processes are inert.
+ * for the tested 5.15 and 6.8 and 6.12 series. Qt 4/7 and non-Qt processes are inert.
  *
  * Reproduce with scripts/build_qt_animation.py. The symbol-version map is
  * required. Both versions are non-default and version index 2 is empty:
@@ -33,7 +33,7 @@ extern int atoi(const char *);
 struct runtime {
     const char *tag, *private_tag, *version;
     const char *libraries[3];
-    int major, min_minor, max_minor, tuned;
+    int major, first_minor, second_minor, tuned;
 };
 static struct runtime qt5 = {"Qt_5", "Qt_5_PRIVATE_API", "_Z8qVersionv",
     {"libQt5Core.so.5", "libQt5Gui.so.5", "libQt5Widgets.so.5"}, 5, 15, 15, 0};
@@ -120,7 +120,7 @@ static int tested_version(struct runtime *rt)
     if (*p != '.')
         return 0;
     int minor = atoi(p + 1);
-    return major == rt->major && minor >= rt->min_minor && minor <= rt->max_minor;
+    return major == rt->major && (minor == rt->first_minor || minor == rt->second_minor);
 }
 
 static void tune(struct runtime *rt)
@@ -139,7 +139,7 @@ static void tune(struct runtime *rt)
         if (screen && refresh) {
             double hz = refresh(screen);
             if (hz > 61.0 && hz < 1000.0)
-                interval = 6;
+                interval = (int)(1000.0 / hz);
         }
     }
     if (interval <= 0 || interval >= 16)

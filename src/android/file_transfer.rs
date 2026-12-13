@@ -56,6 +56,9 @@ pub extern "system" fn Java_app_polarbear_FileTransfers_nativeRun(
         {
             return Err("Missing file stream".into());
         }
+        if super::guest::system_updates::update_in_progress() {
+            return Err("Wait for the system update to finish.".into());
+        }
         if super::workspace_switch::in_progress() {
             return Err("Wait for the workspace to finish opening.".into());
         }

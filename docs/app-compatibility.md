@@ -106,7 +106,7 @@ sign-in window. That first-update limitation is not fixed by a scale override.
 Flatpak GL extensions are provided for freedesktop branches 24.08 and 25.08.
 Their presence alone does not verify an installed application's graphics or
 its portal services. Other runtime branches need a matching extension build.
-Application sandbox permissions still apply.
+Flatpak applies application permissions within the guest. All workspaces share Portal's Android permissions. See [isolation limits](user-guide.md#isolation-and-permissions).
 Portal adds missing KGSL defaults to the system installation's Flatpak graphics
 environment once, including when a launcher omits the desktop's GPU variables.
 Existing values, explicit unsets, per-app/user overrides and subsequent
@@ -292,3 +292,20 @@ Recording can affect performance, so confirm pacing regressions with a
 recording-free comparison. The mirror can miss brief glitches and artifacts
 specific to the physical panel or external output. The pixel check assumes
 display geometry stays fixed for the clip.
+
+## Guest command compatibility
+
+Without a systemd manager, Portal's `systemd-run` wrapper supports launching commands, a working directory, environment variables and foreground waiting. Unit names are labels. Unsupported options fail. A detached launch confirms that the executable started. Use `--wait` for the command's exit status. This wrapper provides no persistent service manager.
+
+## Measuring KDE file dialogs
+
+Run `scripts/kde_chooser_bench.py` inside a visible Plasma session alongside the dialog. Use a disposable test folder and verify the requested folder appears. Repeat with an empty folder, source files and photos. Change the preview setting in the dialog before each series. The preview and renderer arguments label the run.
+
+```sh
+python3 kde_chooser_bench.py native ~/test-files --renderer anland --previews off
+python3 kde_chooser_bench.py portal ~/test-files --renderer anland --previews off --save
+```
+
+The native route starts KDialog. The portal route uses the [FileChooser interface](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html) through PyGObject. The `flatpak` route requires `--app` with an installed Flatpak containing Python 3 and PyGObject. Use a folder already accessible to that sandbox. No permissions are changed.
+
+Press Enter in the terminal at first paint, when the list can be used, and when the dialog settles. Leave it open for ten more seconds. Timings include manual reaction time. CPU percentages use one logical core as 100% and include only matching processes visible at both snapshots. Compare matched runs with the same desktop conditions. The benchmark does not measure Portal's Android Files panel.

@@ -192,10 +192,10 @@ internal fun StageScope.WelcomeStage(
                 body = when {
                     workspace != null && workspace.distro == Workspaces.DISTRO_ARCH ->
                         "An experimental Arch Linux ARM workspace with KDE Plasma 6 and pacman. " +
-                            "Your other workspaces stay just as you left them."
+                            "Workspaces share Portal's Android identity and permissions."
                     workspace != null ->
                         "A separate Linux desktop with its own apps, files and settings. " +
-                            "Your other workspaces stay just as you left them."
+                            "Workspaces share Portal's Android identity and permissions."
                     else ->
                         "A full Linux desktop that runs right on this device, " +
                             "with KDE Plasma set up in a few steps."

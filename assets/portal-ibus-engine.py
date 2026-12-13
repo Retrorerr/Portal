@@ -45,22 +45,12 @@ import time
 
 ENGINE_FIFO = "/tmp/portal-ime-engine.fifo"
 EVENTS_FIFO = "/tmp/portal-ime-events.fifo"
-LOG_PATH = "/tmp/portal_ibus_engine.log"
 
-log_file = None
-try:
-    log_file = open(LOG_PATH, "w")
-except Exception:
-    pass
-
-
-def log(msg):
-    if log_file:
-        try:
-            log_file.write(f"[{time.time():.3f}] {msg}\n")
-            log_file.flush()
-        except Exception:
-            pass
+# Only static event categories may reach diagnostics. Never log commands,
+# key values, client data or exceptions (which may contain decoded input).
+def log(event):
+    if os.environ.get("PORTAL_IME_DEBUG") == "1":
+        print(f"[{time.monotonic():.3f}] {event}", file=sys.stderr)
 
 
 def write_events(val):
@@ -68,17 +58,18 @@ def write_events(val):
         fd = os.open(EVENTS_FIFO, os.O_RDWR | os.O_NONBLOCK)
         try:
             os.write(fd, val)
-            log(f"Notified Portal: {val.strip().decode()}")
+            log("Notified Portal")
         finally:
             os.close(fd)
         return True
     except Exception as e:
-        log(f"Could not write events FIFO: {e}")
+        log("Could not write events FIFO")
         return False
 
 
-def notify_portal(active):
-    write_events(b"ACTIVATE:ibus\n" if active else b"DEACTIVATE:ibus\n")
+def notify_portal(active, token=0, private=False):
+    kind = "ACTIVATE" if active else "DEACTIVATE"
+    write_events(f"{kind}:ibus:{token}:{int(private)}\n".encode())
 
 
 # Host key requests: evdev code -> the keysyms its press arrives as.
@@ -111,6 +102,8 @@ def main():
             super().__init__(connection=PortalEngine._bus_connection,
                              object_path=PortalEngine._next_path,
                              has_focus_id=True)
+            self.private = False
+            self.token = 0
             self.focused = False
             self.preedit = ""
 
@@ -127,15 +120,17 @@ def main():
                 # the editable on every click elsewhere). Keeping the old
                 # focus made every tap summon the keyboard.
                 if self.focused:
-                    log(f"FocusIn probe (client={client!r}) ends editable focus")
+                    log("FocusIn probe")
                     self.do_focus_out()
                 else:
-                    log(f"FocusIn probe ignored (client={client!r})")
+                    log("FocusIn probe ignored")
                 return
-            log(f"FocusIn (editable focused, client={client})")
+            log("FocusIn")
             self.focused = True
             self.focus_client = client
-            notify_portal(True)
+            self.preedit = ""
+            self.token = time.monotonic_ns()
+            notify_portal(True, self.token, self.private)
 
         def do_focus_out(self):
             log("FocusOut")
@@ -146,7 +141,8 @@ def main():
                 self.hide_preedit_text()
             except Exception:
                 pass
-            notify_portal(False)
+            notify_portal(False, self.token)
+            self.private = False
 
         def do_enable(self):
             log("Enable")
@@ -174,13 +170,15 @@ def main():
             return False
 
         def do_set_cursor_location(self, x, y, w, h):
-            log(f"SetCursorLocation({x},{y},{w},{h})")
+            log("command")
 
         def do_set_content_type(self, purpose, hints):
-            log(f"SetContentType(purpose={purpose},hints={hints})")
+            self.private = purpose in (IBus.InputPurpose.PASSWORD, IBus.InputPurpose.PIN) or bool(int(hints) & (1 << 11))
+            if self.focused:
+                write_events(f"PRIVATE:ibus:{self.token}:{int(self.private)}\n".encode())
 
         def do_set_capabilities(self, caps):
-            log(f"SetCapabilities({caps})")
+            log("SetCapabilities")
 
         # --- host-driven actions (called on the main loop) ---
         def clear_preedit(self):
@@ -192,7 +190,7 @@ def main():
                     IBus.Text.new_from_string(""), 0, False,
                     IBus.PreeditFocusMode.CLEAR)
             except Exception as e:
-                log(f"Preedit clear failed: {e}")
+                log("Preedit clear failed")
 
         def host_flush(self):
             if self.focused and self.preedit:
@@ -204,12 +202,12 @@ def main():
             if not self.focused:
                 log("commit ignored, no focus")
                 return
-            log(f"CommitText ({len(text)} chars)")
+            log("CommitText")
             self.clear_preedit()
             try:
                 self.commit_text(IBus.Text.new_from_string(text))
             except Exception as e:
-                log(f"CommitText failed: {e}")
+                log("CommitText failed")
 
         def host_preedit(self, text):
             if not self.focused:
@@ -224,9 +222,9 @@ def main():
                     IBus.Text.new_from_string(text), len(text), True,
                     IBus.PreeditFocusMode.COMMIT)
                 self.preedit = text
-                log(f"UpdatePreeditText ({len(text)} chars)")
+                log("UpdatePreeditText")
             except Exception as e:
-                log(f"Preedit failed: {e}")
+                log("Preedit failed")
 
     class PortalFactory(IBus.Factory):
         __gtype_name__ = 'PortalFactory'
@@ -242,7 +240,7 @@ def main():
             PortalEngine._bus_connection = self.bus.get_connection()
             PortalEngine._next_path = (
                 f"/org/freedesktop/IBus/Engine/Portal/{self.counter}")
-            log(f"CreateEngine {engine_name} -> {PortalEngine._next_path}")
+            log("CreateEngine")
             engine = PortalEngine()
             active.append(engine)
             return engine
@@ -259,7 +257,9 @@ def main():
     # session's engine.
     def on_disconnected(_bus):
         log("IBus daemon connection lost; exiting")
-        notify_portal(False)
+        for engine in active:
+            if engine.focused:
+                notify_portal(False, engine.token)
         os._exit(0)
 
     bus.connect("disconnected", on_disconnected)
@@ -271,7 +271,9 @@ def main():
     # bytecodes, and the main loop below blocks inside GLib.
     def on_term():
         log("Terminated; exiting")
-        notify_portal(False)
+        for engine in active:
+            if engine.focused:
+                notify_portal(False, engine.token)
         os._exit(0)
 
     GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGTERM, on_term)
@@ -309,7 +311,7 @@ def main():
         try:
             fd = os.open(ENGINE_FIFO, os.O_RDWR | os.O_NONBLOCK)
         except Exception as e:
-            log(f"FATAL: cannot open {ENGINE_FIFO}: {e}")
+            log("FATAL: cannot open")
             return
         buf = b""
         while True:
@@ -327,7 +329,10 @@ def main():
                 buf += chunk
                 while b"\n" in buf:
                     line, buf = buf.split(b"\n", 1)
-                    handle_command(line.decode("utf-8", errors="ignore").strip())
+                    if len(line) <= 4096:
+                        GLib.idle_add(handle_command, line.decode("utf-8", errors="ignore").strip())
+                if len(buf) > 4096:
+                    buf = b""
             else:
                 # O_RDWR keeps a writer open, so EOF should never happen;
                 # never let it turn into a busy loop.
@@ -348,11 +353,15 @@ def main():
             self.timer = 0
 
         def push(self, item):
+            engine = focused_engine()
+            if not engine:
+                return False
+            item.append(engine.token)
             # A run of the same key (a held-down delete) still queued becomes
             # one request.
             last = self.items[-1] if self.items else None
             if (item[0] == "key" and last and last[0] == "key"
-                    and last[1] == item[1]
+                    and last[-1] == item[-1] and last[1] == item[1]
                     and last[2] + item[2] <= MAX_KEYS_PER_REQUEST):
                 last[2] += item[2]
             else:
@@ -374,8 +383,7 @@ def main():
 
         def release(self):
             if self.waiting and self.waiting[1] > 0:
-                log(f"key {self.waiting[0]}: {self.waiting[1]} press(es) "
-                    "not seen; continuing")
+                log("key timeout")
             self.timer = 0
             self.waiting = None
             self.run()
@@ -385,16 +393,16 @@ def main():
             while self.items and not self.waiting:
                 item = self.items.pop(0)
                 eng = focused_engine()
-                if eng is None:
-                    log(f"{item[0]} ignored, no focus")
+                if eng is None or item[-1] != eng.token:
+                    log("command")
                     continue
                 kind = item[0]
                 if kind == "key":
                     code = item[1]
                     count = min(item[2], MAX_KEYS_PER_REQUEST)
                     eng.clear_preedit()
-                    log(f"KeyRequest({code} x{count})")
-                    if write_events(f"KEY:{code}:{count}\n".encode()):
+                    log("command")
+                    if write_events(f"REQUEST:ibus:{eng.token}:KEY:{code}:{count}\n".encode()):
                         self.waiting = [code, count]
                         self.rearm(KEY_TIMEOUT_MS)
                 elif kind == "commit":
@@ -408,7 +416,7 @@ def main():
 
     def enqueue(*items):
         for item in items:
-            GLib.idle_add(queue.push, list(item))
+            queue.push(list(item))
 
     def commit_items(text):
         # A line break is the Return key: CommitText of "\n" is dropped or
@@ -425,13 +433,16 @@ def main():
     def handle_command(line):
         if not line:
             return
-        log(f"cmd: {line[:40]}")
+        prefix, _, line = line.partition(":")
+        engine = focused_engine()
+        if not engine or prefix != f"@{engine.token}":
+            return
         if line.startswith("COMMIT:") or line.startswith("COMMITKEYS:"):
             try:
                 text = base64.b64decode(line.split(":", 1)[1]).decode(
                     "utf-8", errors="ignore")
             except Exception as e:
-                log(f"COMMIT decode failed: {e}")
+                log("COMMIT decode failed")
                 return
             enqueue(*commit_items(text))
         elif line.startswith("DELETE:"):
@@ -440,7 +451,8 @@ def main():
             except Exception:
                 count = 1
             if count > 0:
-                enqueue(("key", KEY_BACKSPACE, count))
+                for start in range(0, min(count, 65536), MAX_KEYS_PER_REQUEST):
+                    enqueue(("key", KEY_BACKSPACE, min(count - start, MAX_KEYS_PER_REQUEST)))
         elif line == "ENTER" or line.startswith("ENTER:"):
             enqueue(("key", KEY_ENTER, 1))
         elif line.startswith("PREEDIT:"):
@@ -452,7 +464,7 @@ def main():
         elif line == "FLUSH":
             enqueue(("flush",))
         else:
-            log(f"unknown command: {line[:30]}")
+            log("unknown command")
 
     for path in (ENGINE_FIFO,):
         try:

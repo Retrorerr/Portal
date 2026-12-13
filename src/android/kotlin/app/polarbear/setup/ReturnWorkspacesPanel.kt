@@ -412,7 +412,7 @@ private fun WorkspacesCard(state: Workspaces.State, palette: PortalPalette, onCl
         }
         // The switch starts at once; only the card's fold waits for the
         // chosen tile to answer the tap.
-        if (!Workspaces.switchTo(id, surface)) {
+        if (!Workspaces.switchTo(context, id, surface)) {
             chosen = null
             return@LaunchedEffect
         }

@@ -18,6 +18,7 @@
 //! The other types in this module are the instances of the associated types of these
 //! two traits for the winit backend.
 
+use crate::core::startup::{FrameTimestamp, FrameTimestamps, KwinPresentation};
 use khronos_egl::DynamicInstance;
 use smithay::{
     backend::{
@@ -32,9 +33,9 @@ use smithay::{
     },
     utils::{Physical, Rectangle, Size},
 };
-use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::Arc;
+use std::time::Instant;
 use winit::event_loop::ActiveEventLoop;
 use winit::raw_window_handle::{AndroidNdkWindowHandle, HasWindowHandle, RawWindowHandle};
 use winit::window::{Window as WinitWindow, WindowAttributes};
@@ -49,7 +50,6 @@ const EGL_DISPLAY_PRESENT_TIME_ANDROID: i32 = 0x343A;
 const EGL_TIMESTAMP_PENDING_ANDROID: i64 = -2;
 const EGL_TIMESTAMP_INVALID_ANDROID: i64 = -1;
 const FRAME_TIMESTAMP_EXTENSION: &str = "EGL_ANDROID_get_frame_timestamps";
-const MAX_PENDING_FRAME_TIMESTAMPS: usize = 8;
 
 type EglGetNextFrameId =
     unsafe extern "system" fn(RawEglDisplay, RawEglSurface, *mut u64) -> RawEglBoolean;
@@ -81,21 +81,6 @@ pub enum AndroidFrameTimestampSupport {
     Available,
 }
 
-/// A physical display-present sample correlated with one EGL swap frame id.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AndroidFrameTimestampSample {
-    pub frame_id: u64,
-    pub timestamp_ns: i64,
-    /// Display-present time minus the end of the corresponding EGL swap.
-    pub post_swap_queue_ns: u64,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct PendingFrameTimestamp {
-    frame_id: u64,
-    swap_complete_ns: i64,
-}
-
 #[derive(Debug)]
 struct AndroidFrameTimestampProbe {
     support: AndroidFrameTimestampSupport,
@@ -104,7 +89,7 @@ struct AndroidFrameTimestampProbe {
     get_frame_timestamp_supported: Option<EglGetFrameTimestampSupported>,
     enabled_surface: Option<RawEglSurface>,
     pending_surface: Option<RawEglSurface>,
-    pending_frame_ids: VecDeque<PendingFrameTimestamp>,
+    frames: FrameTimestamps,
 }
 
 impl Default for AndroidFrameTimestampProbe {
@@ -116,7 +101,7 @@ impl Default for AndroidFrameTimestampProbe {
             get_frame_timestamp_supported: None,
             enabled_surface: None,
             pending_surface: None,
-            pending_frame_ids: VecDeque::new(),
+            frames: FrameTimestamps::default(),
         }
     }
 }
@@ -185,7 +170,6 @@ impl AndroidFrameTimestampProbe {
         }
 
         self.enabled_surface = Some(raw_surface);
-        self.pending_surface = Some(raw_surface);
         self.support = AndroidFrameTimestampSupport::Available;
         log::info!(
             "EGL Android frame timestamps enabled for display={raw_display:?} surface={raw_surface:?}"
@@ -268,90 +252,86 @@ impl AndroidFrameTimestampProbe {
         frame_id: Option<u64>,
         surface_before: RawEglSurface,
         surface_after: RawEglSurface,
-    ) -> Option<u64> {
-        let frame_id = frame_id?;
+        kwin_generation: Option<u64>,
+    ) {
+        // EGL can replace a bad surface during swap. Its frame ids start
+        // over and neither its timestamps nor its fallback proof transfer.
+        if self.pending_surface != Some(surface_after) {
+            self.frames = FrameTimestamps::default();
+            self.pending_surface = Some(surface_after);
+        }
         if surface_before.is_null() || surface_before != surface_after {
-            // Smithay can recreate the EGLSurface after a bad-surface swap.
-            // The frame id belongs to the old surface and must not be queried
-            // against the replacement.
-            self.pending_frame_ids.clear();
-            self.pending_surface = None;
             self.enabled_surface = None;
-            log::warn!("EGL surface changed during swap; dropping frame timestamp id={frame_id}");
-            return None;
+            self.frames = FrameTimestamps::default();
+            log::warn!("EGL surface changed during swap; dropping presentation evidence");
+            return;
         }
-        self.pending_surface = Some(surface_after);
-        self.pending_frame_ids.push_back(PendingFrameTimestamp {
+        if let Some(generation) = kwin_generation {
+            if self.frames.next_poll().is_none() {
+                crate::android::diagnostics::host_event(
+                    "wayland-readiness",
+                    &format!(
+                        "stage=kwin-frame-awaiting-android-present generation={generation} egl_frame_id={frame_id:?} support={:?}",
+                        self.support
+                    ),
+                );
+            }
+        }
+        self.frames.submitted(
             frame_id,
-            swap_complete_ns: crate::android::utils::frame_pacing::monotonic_time_ns(),
-        });
-        while self.pending_frame_ids.len() > MAX_PENDING_FRAME_TIMESTAMPS {
-            self.pending_frame_ids.pop_front();
-        }
-        Some(frame_id)
+            crate::android::utils::frame_pacing::monotonic_time_ns(),
+            kwin_generation,
+            self.support == AndroidFrameTimestampSupport::Available,
+            Instant::now(),
+        );
     }
 
     fn poll(
         &mut self,
         display: &EGLDisplay,
         surface: &EGLSurface,
-    ) -> Vec<AndroidFrameTimestampSample> {
-        if !matches!(self.support, AndroidFrameTimestampSupport::Available) {
-            return Vec::new();
-        }
+        generation: Option<u64>,
+        note_latency: impl FnMut(u64),
+    ) -> Option<KwinPresentation> {
         let raw_surface = surface.get_surface_handle();
         if raw_surface.is_null() || self.pending_surface != Some(raw_surface) {
-            self.pending_frame_ids.clear();
+            self.frames = FrameTimestamps::default();
             self.pending_surface = None;
-            return Vec::new();
+            return None;
         }
-        let Some(get_frame_timestamps) = self.get_frame_timestamps else {
-            return Vec::new();
-        };
+        let query = self.get_frame_timestamps;
         let raw_display = Self::raw_display(display);
-        let timestamp_name = [EGL_DISPLAY_PRESENT_TIME_ANDROID];
-        let mut remaining = VecDeque::new();
-        let mut presented = Vec::new();
-        while let Some(pending) = self.pending_frame_ids.pop_front() {
-            let frame_id = pending.frame_id;
-            let mut value = 0_i64;
-            let success = unsafe {
-                get_frame_timestamps(
-                    raw_display,
-                    raw_surface,
-                    frame_id,
-                    1,
-                    timestamp_name.as_ptr(),
-                    &mut value,
-                )
-            } == EGL_TRUE;
-            if !success {
-                // The implementation is allowed to retire old history. Do
-                // not keep retrying an id that can no longer be queried.
-                log::debug!("eglGetFrameTimestampsANDROID failed for frame id={frame_id}");
-                continue;
-            }
-            match value {
-                EGL_TIMESTAMP_PENDING_ANDROID => remaining.push_back(pending),
-                EGL_TIMESTAMP_INVALID_ANDROID => {
-                    log::debug!("Android EGL frame id={frame_id} has no display-present timestamp")
-                }
-                timestamp_ns if timestamp_ns >= 0 => {
-                    presented.push(AndroidFrameTimestampSample {
+        self.frames.poll(
+            Instant::now(),
+            generation,
+            |frame_id| {
+                let Some(query) = query else {
+                    return FrameTimestamp::Unavailable;
+                };
+                let mut value = 0_i64;
+                let success = unsafe {
+                    query(
+                        raw_display,
+                        raw_surface,
                         frame_id,
-                        timestamp_ns,
-                        post_swap_queue_ns: timestamp_ns
-                            .saturating_sub(pending.swap_complete_ns)
-                            .max(0) as u64,
-                    });
+                        1,
+                        &EGL_DISPLAY_PRESENT_TIME_ANDROID,
+                        &mut value,
+                    )
+                } == EGL_TRUE;
+                if !success {
+                    log::debug!("eglGetFrameTimestampsANDROID failed for frame id={frame_id}");
+                    return FrameTimestamp::Unavailable;
                 }
-                _ => log::debug!(
-                    "Android EGL frame id={frame_id} returned unexpected display timestamp={value}"
-                ),
-            }
-        }
-        self.pending_frame_ids = remaining;
-        presented
+                match value {
+                    EGL_TIMESTAMP_PENDING_ANDROID => FrameTimestamp::Pending,
+                    EGL_TIMESTAMP_INVALID_ANDROID => FrameTimestamp::Unavailable,
+                    ns if ns > 0 => FrameTimestamp::Presented(ns),
+                    _ => FrameTimestamp::Unavailable,
+                }
+            },
+            note_latency,
+        )
     }
 }
 
@@ -666,18 +646,21 @@ where
         Ok((&mut self.renderer, fb, age.max(0) as usize))
     }
 
-    /// Return whether the Android physical display-present timestamp probe is
-    /// available for this window surface.
-    pub fn android_frame_timestamp_support(&self) -> AndroidFrameTimestampSupport {
-        self.frame_timestamps.support
+    pub fn clear_presentations(&mut self) {
+        self.frame_timestamps.frames = FrameTimestamps::default();
     }
 
-    /// Poll the Android timestamp associated with a previously submitted EGL
-    /// frame. The result is independent of Wayland presentation feedback and
-    /// is used to gate the host readiness marker.
-    pub fn poll_android_frame_timestamps(&mut self) -> Vec<AndroidFrameTimestampSample> {
+    pub fn next_presentation_poll(&self) -> Option<Instant> {
+        self.frame_timestamps.frames.next_poll()
+    }
+
+    pub fn poll_android_frame_timestamps(
+        &mut self,
+        generation: Option<u64>,
+        note_latency: impl FnMut(u64),
+    ) -> Option<KwinPresentation> {
         self.frame_timestamps
-            .poll(&self._display, &self.egl_surface)
+            .poll(&self._display, &self.egl_surface, generation, note_latency)
     }
 
     /// Submits the back buffer to the window by swapping, requires the window to be previously
@@ -686,7 +669,8 @@ where
         &mut self,
         damage: Option<&[Rectangle<i32, Physical>]>,
         expected_present_ns: Option<i64>,
-    ) -> Result<Option<u64>, SwapBuffersError> {
+        kwin_generation: Option<u64>,
+    ) -> Result<(), SwapBuffersError> {
         let mut damage = match damage {
             // No valid bind yet (window was 0x0): swap without damage.
             Some(damage)
@@ -741,8 +725,8 @@ where
         crate::android::utils::desktop_frames::presented();
         crate::android::utils::desktop_frames::rendered_on(self.native_window_ptr());
         let surface_after = self.egl_surface.get_surface_handle();
-        Ok(self
-            .frame_timestamps
-            .after_swap(frame_id, surface_before, surface_after))
+        self.frame_timestamps
+            .after_swap(frame_id, surface_before, surface_after, kwin_generation);
+        Ok(())
     }
 }

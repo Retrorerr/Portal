@@ -563,7 +563,14 @@ fn android_clipboard_path_applies_byte_limit_before_wayland_selection() {
         .expect("Android clipboard read path is present");
     assert!(read_path.contains("validate_clip_text(&text)"));
     assert!(read_path.contains("MAX_CLIPBOARD_BYTES"));
-    assert!(read_path.contains("coerceToText"));
+    assert!(!read_path.contains("coerceToText"));
+    for check in [
+        "getText",
+        "hasMimeType",
+        "android.content.extra.IS_SENSITIVE",
+    ] {
+        assert!(read_path.contains(check));
+    }
     assert!(read_path.contains("text.is_empty()"));
 
     let process_path = ANDROID_COMPOSITOR_SOURCE
@@ -637,14 +644,20 @@ fn input_method_bridge_and_fallback_policy() {
 
     // 5. Host IME dispatch prioritizes protocol when active, and only falls back to evdev when unready/inactive
     assert!(ANDROID_IME_SOURCE.contains("is_ime_context_active()"));
-    assert!(ANDROID_IME_SOURCE.contains("send_ime_command(&format!(\"DELETE:{count}\\n\"))"));
-    assert!(ANDROID_IME_SOURCE.contains("send_ime_command(\"ENTER\\n\")"));
-    assert!(ANDROID_IME_SOURCE.contains("send_ime_command(&format!(\"COMMIT:{b64}\\n\"))"));
-    // 5b. X11/GTK commits (Firefox) route through the Portal IBus engine on
-    // the same active flag: dual send, each bridge self-gates on real focus.
-    assert!(ANDROID_IME_SOURCE.contains("send_engine_delete(count)"));
-    assert!(ANDROID_IME_SOURCE.contains("send_engine_enter()"));
-    assert!(ANDROID_IME_SOURCE.contains("send_engine_text(&text)"));
+    for check in [
+        "Edit::Commit",
+        "Edit::Command",
+        "DELETE:",
+        "ENTER",
+        "commit_chunks",
+        "frame.len() <= 4096",
+        "focus() == target",
+        "try_send",
+        "writer_loop",
+    ] {
+        assert!(ANDROID_IME_SOURCE.contains(check), "{check}");
+    }
+    assert!(ANDROID_KEYBOARD_BRIDGE_SOURCE.contains("IME_FLAG_NO_PERSONALIZED_LEARNING"));
     assert!(PORTAL_IME_BRIDGE_SOURCE.contains("send_enter()"));
     assert!(PORTAL_IME_BRIDGE_SOURCE.contains("0xff0d"));
     assert!(ANDROID_IME_SOURCE.contains("Falling back to evdev key synthesis"));
@@ -660,8 +673,10 @@ fn input_method_bridge_and_fallback_policy() {
     assert!(ANDROID_KEYBOARD_BRIDGE_SOURCE.contains("sendBackspaces(removed)"));
     assert!(ANDROID_KEYBOARD_BRIDGE_SOURCE.contains("public static void resetContext"));
     // 8. The Wayland bridge and IBus engine report focus as separate sources.
-    assert!(PORTAL_IBUS_ENGINE_SOURCE.contains("b\"ACTIVATE:ibus\\n\""));
-    assert!(ANDROID_IME_SOURCE.contains("Some((command, \"ibus\")) => (command, SOURCE_IBUS)"));
+    assert!(PORTAL_IBUS_ENGINE_SOURCE.contains(":ibus:{token}"));
+    assert!(PORTAL_IME_BRIDGE_SOURCE.contains(":wayland:{token}"));
+    assert!(PORTAL_IBUS_ENGINE_SOURCE.contains("item[-1] != eng.token"));
+    assert!(ANDROID_IME_SOURCE.contains("target.token == token"));
 }
 
 #[test]

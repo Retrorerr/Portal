@@ -25,6 +25,9 @@ class FileTransferTest(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
+        runtime = patch.dict(os.environ, XDG_RUNTIME_DIR=self.temporary.name)
+        runtime.start()
+        self.addCleanup(runtime.stop)
         self.home = Path(self.temporary.name) / "home"
         self.home.mkdir()
         self.files = files.Files(str(self.home))
@@ -149,7 +152,7 @@ class FileTransferTest(unittest.TestCase):
         (self.home / ".secret").touch()
         (self.home / "downloads-link").symlink_to("Downloads", target_is_directory=True)
         first = self.files.listing({"directory": files.entry_id(".")})
-        second = self.files.listing({"directory": files.entry_id("."), "offset": 200})
+        second = self.files.listing({"directory": files.entry_id("."), "cursor": first["cursor"]})
         self.assertTrue(first["more"])
         self.assertFalse(second["more"])
         self.assertFalse({e["id"] for e in first["entries"]} & {e["id"] for e in second["entries"]})
@@ -158,6 +161,50 @@ class FileTransferTest(unittest.TestCase):
         request["directory"] = files.entry_id("downloads-link")
         self.files.import_file(request, io.BytesIO(b"ok"))
         self.assertEqual((self.home / "Downloads/through-link").read_bytes(), b"ok")
+
+    def test_index_survives_process_and_invalidates_on_directory_changes(self):
+        directory = self.home / "Downloads"
+        for i in range(401):
+            (directory / f"f{i:04}").touch()
+        first = self.files.listing(self.request())
+        with patch.object(files.os, "scandir", side_effect=AssertionError("rescanned")):
+            second = files.Files(str(self.home)).listing(self.request(cursor=first["cursor"]))
+        self.assertEqual(second["entries"][0]["name"], "f0200")
+        (directory / "f0000").unlink()
+        again = self.files.listing(self.request(cursor=second["cursor"]))
+        self.assertTrue(again["restart"])
+        self.assertEqual(again["entries"][-1]["name"], "f0200")
+
+    def test_large_listing_walks_once_and_returns_each_entry_once(self):
+        directory = self.home / "Downloads"
+        expected = [f"f{i:05}" for i in range(10_000)]
+        for name in expected:
+            (directory / name).touch()
+        names = []
+        cursor = ""
+        with patch.object(files.os, "scandir", wraps=os.scandir) as scan:
+            for _ in range(50):
+                result = files.Files(str(self.home)).listing(self.request(cursor=cursor))
+                self.assertFalse(result["restart"])
+                names.extend(entry["name"] for entry in result["entries"])
+                cursor = result["cursor"]
+            self.assertEqual(scan.call_count, 1)
+        self.assertFalse(cursor)
+        self.assertEqual(names, expected)
+
+    def test_export_checks_the_open_descriptor_before_sending_bytes(self):
+        directory = self.home / "Downloads"
+        selected = directory / "same"
+        selected.write_bytes(b"first")
+        entry = self.files.listing(self.request())["entries"][0]
+        other = directory / "new"
+        other.write_bytes(b"later")
+        os.utime(other, ns=(entry["modified"], entry["modified"]))
+        other.replace(selected)
+        output = io.BytesIO()
+        with self.assertRaisesRegex(ValueError, "changed since"):
+            self.files.export({**entry, "entry": entry["id"]}, output)
+        self.assertFalse(output.getvalue())
 
     def test_old_kernel_atomic_link_fallback(self):
         with patch.object(files.ctypes, "CDLL", return_value=object()):

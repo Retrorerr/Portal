@@ -295,6 +295,39 @@ internal class PortalCapsuleView(
         settle = scope.launch(start = CoroutineStart.UNDISPATCHED) { anchor.snapTo(point); ready = true }
     }
 
+    /**
+     * "Hide capsule": the tab is out of sight, as for the touchpad page, and
+     * waits where it would sit ([centerFraction], [topFraction] as in [place])
+     * so its pages still grow from there.
+     */
+    fun hideInPlace(centerFraction: Float, topFraction: Float) {
+        if (width <= 0 || height <= 0 || dragging) return
+        updateArea()
+        freeMotion = false
+        dockRight = !centerFraction.isFinite() || centerFraction >= 0.5f
+        val y = if (topFraction.isFinite() && topFraction >= 0f) topFraction * height else area.top + area.height * 0.24f
+        val target = UtilityMenuGeometry.dock(area, dockRight, y, density, resources.configuration.fontScale)
+        hideDockAt(target.x, target.y, null)
+        // Nothing has settled yet on a fresh capsule, which hideDockAt waits for.
+        if (TouchControls.padStandIn.value == null) snapToPadAnchor()
+    }
+
+    /** Whether a page can open now: placed, at rest and not being dragged. */
+    val canOpen: Boolean get() = ready && page == UtilityPage.Dock && !dragging && !freeMotion
+
+    /** Opens [next] from wherever the capsule is; a settings page closes straight back. */
+    fun openPage(next: UtilityPage) {
+        // Input stays owned while closing to Dock. Don't interrupt that handoff
+        // or restart a menu that's already open. Dock entry uses reveal().
+        if (next == UtilityPage.Menu) {
+            if (page != UtilityPage.Dock && page != UtilityPage.Menu) reveal()
+            return
+        }
+        if (next == UtilityPage.Keyboard) keyboardForText = false
+        changePage(next)
+        if (page == next && next.isSettings) closesToPad = true
+    }
+
     fun reveal() { changePage(UtilityPage.Menu) }
     fun showGameOptions() { changePage(UtilityPage.Gaming) }
     fun dismiss(): Boolean {

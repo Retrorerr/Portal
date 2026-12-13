@@ -43,10 +43,11 @@ void {INTERVAL}(void *p, int value) {{ *(int *)p = value; }}
 int {CORE}(void) {{ return {major}00 + interval; }}
 '''.replace('__builtin_getenv', 'getenv').replace('static int interval', '#include <stdlib.h>\nstatic int interval'),
                    f'{tag}_PRIVATE_API {{ global: {INSTANCE}; {INTERVAL}; }};\n{tag} {{ global: {VERSION}; {CORE}; local: *; }};')
-            shared(gui, f'''extern int {CORE}(void);
+            shared(gui, f'''#include <stdlib.h>
+extern int {CORE}(void);
 int {GUI}(void) {{ return {CORE}(); }}
 void *{PRIMARY}(void) {{ return (void *)1; }}
-double {REFRESH}(const void *screen) {{ return 144.0; }}
+double {REFRESH}(const void *screen) {{ const char *v = getenv("PORTAL_TEST_HZ"); return v ? atof(v) : 144.0; }}
 ''', f'{tag} {{ global: {GUI}; {PRIMARY}; {REFRESH}; local: *; }};', [core])
             shared(widgets, f'extern int {GUI}(void); int {WIDGETS}(void) {{ return {GUI}(); }}',
                    f'{tag} {{ global: {WIDGETS}; local: *; }};', [gui])
@@ -110,7 +111,14 @@ int main(void) {
         self.assertEqual(self.run_host(PORTAL_QT_ANIMATION_INTERVAL_MS='0'), '516 616')
 
     def test_unverified_qt_minor_never_calls_private_timer_api(self):
-        self.assertEqual(self.run_host(PORTAL_FAKE_QT_VERSION='6.10.0'), '506 616')
+        for minor in (7, 9, 10, 11, 13):
+            self.assertEqual(self.run_host(PORTAL_FAKE_QT_VERSION=f'6.{minor}.0'), '506 616')
+        for minor in (8, 12):
+            self.assertEqual(self.run_host(PORTAL_FAKE_QT_VERSION=f'6.{minor}.0'), '506 606')
+
+    def test_initial_display_cadence(self):
+        for hz, interval in [(60, 16), (90, 11), (120, 8), (144, 6)]:
+            self.assertEqual(self.run_host(PORTAL_TEST_HZ=str(hz)), f'{500+interval} {600+interval}')
 
     def test_unversioned_legacy_qt_exec_remains_native(self):
         env = dict(os.environ, LD_LIBRARY_PATH=str(self.directory), LD_PRELOAD=str(self.directory / 'preload.so'))

@@ -208,6 +208,8 @@ internal class TouchpadGestures(
     }
 
     fun up(time: Long) {
+        // ACTION_UP can beat the timer even after the second touch became a drag.
+        timeout(time)
         val quick = time - startTime in 0..TAP_TIME_MS
         val click = tapButton.takeIf { quick }
         when (tap) {

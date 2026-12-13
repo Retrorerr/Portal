@@ -10,6 +10,7 @@ import re
 import signal
 import stat
 import sys
+import tempfile
 import time
 import uuid
 from contextlib import contextmanager
@@ -19,6 +20,11 @@ CHUNK = 256 * 1024
 
 def entry_id(path):
     return base64.urlsafe_b64encode(os.fsencode(path)).decode("ascii")
+
+
+def version(info):
+    return {"size": info.st_size, "modified": info.st_mtime_ns,
+            "identity": f"{info.st_dev}:{info.st_ino}:{info.st_ctime_ns}"}
 
 
 class Files:
@@ -74,32 +80,104 @@ class Files:
                 continue
         raise OSError("Your Linux home is unavailable")
 
+    def snapshot(self, fd, relative, hidden):
+        rows = []
+        with os.scandir(fd) as scan:
+            for item in scan:
+                if item.name.startswith(".portal-transfer-") or (not hidden and item.name.startswith(".")):
+                    continue
+                try:
+                    if item.is_symlink():
+                        path = self.resolve(entry_id(os.path.join(relative, item.name)))
+                        mode = os.stat(path).st_mode
+                        if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+                            continue
+                        directory = stat.S_ISDIR(mode)
+                    else:
+                        directory = item.is_dir(follow_symlinks=False)
+                        if not directory and not item.is_file(follow_symlinks=False):
+                            continue
+                except (OSError, ValueError):
+                    continue
+                rows.append((not directory, item.name))
+                if len(rows) > 100_000:
+                    raise ValueError("This folder is too large to browse in Portal. Open it in Dolphin.")
+        rows.sort(key=lambda row: (row[0], row[1].casefold(), row[1]))
+        return rows
+
     def listing(self, request):
-        identifier = request.get("directory", entry_id("."))
-        fd, relative = self.directory(identifier)
+        # Every request runs in a fresh process. Keep one bounded, replaceable
+        # names-only index in the workspace's private session runtime directory.
+        hidden = bool(request.get("hidden"))
+        cursor = request.get("cursor", "")
+        runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+        if not os.path.isdir(runtime):
+            runtime = tempfile.gettempdir()
+        index = os.path.join(runtime, f".portal-files-{os.getuid()}.index")
+        fd, relative = self.directory(request.get("directory", entry_id(".")))
         try:
-            entries = []
-            with os.scandir(fd) as scan:
-                for item in scan:
-                    if item.name.startswith(".portal-transfer-"):
-                        continue
-                    if not request.get("hidden", False) and item.name.startswith("."):
-                        continue
-                    child_id = entry_id(os.path.join(relative, item.name))
+            def stamp():
+                return [entry_id(self.home), entry_id(relative), hidden, version(os.fstat(fd))]
+
+            key = stamp()
+            stream = None
+            if cursor:
+                try:
+                    token, offset = cursor.split(":")
+                    stream = os.fdopen(os.open(index, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb")
+                    if json.loads(stream.readline(65536)) != [token, key]:
+                        raise ValueError("stale listing")
+                    stream.seek(int(offset))
+                except (ValueError, OSError, OverflowError):
+                    if stream:
+                        stream.close()
+                    stream = None
+            restart = bool(cursor and not stream)
+            if not stream:
+                rows = self.snapshot(fd, relative, hidden)
+                token = uuid.uuid4().hex
+                with tempfile.NamedTemporaryFile(dir=runtime, delete=False) as tmp:
                     try:
-                        resolved = self.resolve(child_id)
-                        info = os.stat(resolved)
+                        tmp.write(json.dumps([token, key]).encode() + b"\n")
+                        start = tmp.tell()
+                        for _, name in rows:
+                            tmp.write(base64.b64encode(os.fsencode(name)) + b"\n")
+                        tmp.flush()
+                        os.replace(tmp.name, index)
+                        stream = os.fdopen(os.dup(tmp.fileno()), "rb")
+                        stream.seek(start)
+                    finally:
+                        try:
+                            os.unlink(tmp.name)
+                        except FileNotFoundError:
+                            pass
+            entries = []
+            with stream:
+                while len(entries) < 200:
+                    line = stream.readline(1024)
+                    if not line:
+                        break
+                    name = os.fsdecode(base64.b64decode(line.rstrip(), validate=True))
+                    if name in ("", ".", "..") or "/" in name or "\0" in name:
+                        raise ValueError("Refresh this folder")
+                    child_id = entry_id(os.path.join(relative, name))
+                    try:
+                        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                        if stat.S_ISLNK(info.st_mode):
+                            info = os.stat(self.resolve(child_id))
                         if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
                             continue
                     except (OSError, ValueError):
                         continue
-                    entries.append({"id": child_id, "name": os.fsencode(item.name).decode("utf-8", "replace"),
-                                    "directory": stat.S_ISDIR(info.st_mode), "size": info.st_size, "modified": info.st_mtime_ns})
-            entries.sort(key=lambda item: (not item["directory"], item["name"].casefold()))
-            offset = max(0, int(request.get("offset", 0)))
+                    entries.append({"id": child_id, "name": os.fsencode(name).decode("utf-8", "replace"),
+                                    "directory": stat.S_ISDIR(info.st_mode), **version(info)})
+                offset = stream.tell()
+                more = bool(stream.read(1))
+            if stamp() != key:
+                raise ValueError("The folder changed while reading. Refresh Files.")
             return {"ok": True, "directory": entry_id(relative), "name": os.fsencode(relative).decode("utf-8", "replace"),
-                    "parent": entry_id(os.path.dirname(relative) or "."),
-                    "entries": entries[offset:offset + 200], "more": offset + 200 < len(entries)}
+                    "parent": entry_id(os.path.dirname(relative) or "."), "restart": restart,
+                    "entries": entries, "more": more, "cursor": f"{token}:{offset}" if more else ""}
         finally:
             os.close(fd)
 
@@ -130,16 +208,15 @@ class Files:
 
     def file_info(self, request):
         with self.open_regular(request["entry"]) as (_, info):
-            return {"ok": True, "size": info.st_size}
+            return {"ok": True, **version(info)}
 
     def export(self, request, target):
         with self.open_regular(request["entry"]) as (source, info):
-            expected = request.get("size")
-            if expected is not None and info.st_size != expected:
+            if any(request.get(k, value) != value for k, value in version(info).items()):
                 raise ValueError("The Linux file changed since you selected it. Refresh Files and try again.")
             count = copy(source, target, info.st_size)
             after = os.fstat(source.fileno())
-            if count != info.st_size or (after.st_size, after.st_mtime_ns) != (info.st_size, info.st_mtime_ns):
+            if count != info.st_size or version(after) != version(info):
                 raise ValueError("The Linux file changed while copying. Refresh Files and try again.")
         return {"ok": True, "size": info.st_size, "modified": info.st_mtime_ns}
 

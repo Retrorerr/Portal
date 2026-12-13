@@ -1,0 +1,185 @@
+{
+  "av1": {
+    "status": 0,
+    "records": [
+      {
+        "media": "test.mkv",
+        "hardware_surface_download": true,
+        "frames": 60,
+        "software_reference_matches": true,
+        "exact_pixels": true,
+        "psnr_db": null,
+        "maximum_pixel_error": 0,
+        "expected_frames": 60,
+        "elapsed": 0.3217574480222538,
+        "cpu_seconds": 0.053
+      }
+    ]
+  },
+  "h264": {
+    "status": 0,
+    "records": [
+      {
+        "media": "test.mkv",
+        "hardware_surface_download": true,
+        "frames": 60,
+        "software_reference_matches": true,
+        "exact_pixels": true,
+        "psnr_db": null,
+        "maximum_pixel_error": 0,
+        "expected_frames": 60,
+        "elapsed": 0.3742295310366899,
+        "cpu_seconds": 0.07500000000000001
+      }
+    ]
+  },
+  "hevc": {
+    "status": 0,
+    "records": [
+      {
+        "media": "test.mkv",
+        "hardware_surface_download": true,
+        "frames": 60,
+        "software_reference_matches": true,
+        "exact_pixels": true,
+        "psnr_db": null,
+        "maximum_pixel_error": 0,
+        "expected_frames": 60,
+        "elapsed": 0.31125317700207233,
+        "cpu_seconds": 0.068
+      }
+    ]
+  },
+  "ipc": {
+    "status": 0,
+    "records": [
+      {
+        "kind": "SOCK_DGRAM",
+        "ns_per_pair": {
+          "write": [
+            2427,
+            1062,
+            1050,
+            1056,
+            1064,
+            1062,
+            1077,
+            1074,
+            1069,
+            1140
+          ],
+          "send": [
+            3293,
+            1788,
+            1715,
+            1693,
+            1678,
+            1743,
+            1741,
+            1735,
+            1759,
+            1893
+          ],
+          "sendmsg": [
+            2922,
+            2314,
+            2244,
+            2251,
+            2239,
+            2246,
+            2306,
+            2307,
+            2302,
+            2473
+          ]
+        }
+      },
+      {
+        "kind": "SOCK_STREAM",
+        "ns_per_pair": {
+          "write": [
+            1138,
+            1234,
+            1230,
+            1228,
+            1312,
+            1340,
+            1302,
+            1393,
+            1398,
+            1390
+          ],
+          "send": [
+            1870,
+            1859,
+            2023,
+            2026,
+            2026,
+            2174,
+            2164,
+            2301,
+            2300,
+            2382
+          ],
+          "sendmsg": [
+            2459,
+            2479,
+            2668,
+            2689,
+            2816,
+            2862,
+            2864,
+            3057,
+            3061,
+            3313
+          ]
+        }
+      }
+    ]
+  },
+  "vp9": {
+    "status": 0,
+    "records": [
+      {
+        "media": "test.mkv",
+        "hardware_surface_download": true,
+        "frames": 60,
+        "software_reference_matches": true,
+        "exact_pixels": true,
+        "psnr_db": null,
+        "maximum_pixel_error": 0,
+        "expected_frames": 60,
+        "elapsed": 0.33386328094638884,
+        "cpu_seconds": 0.08
+      }
+    ]
+  },
+  "wayland": {
+    "status": 0,
+    "records": [
+      {
+        "toolkit": "Vulkan Tools cube",
+        "backend": "wayland",
+        "selected_device": "Selected GPU 0: Adreno (TM) 830, type: IntegratedGpu, apiVersion: 4211056 (1.4.368), driverVersion: 113246208 (27.0.0)",
+        "requested_frames": 240,
+        "swapchain_completed": true,
+        "flow_start_ns": null,
+        "flow_end_ns": 759262380808062
+      }
+    ]
+  },
+  "xcb": {
+    "status": 0,
+    "records": [
+      {
+        "toolkit": "Vulkan Tools cube",
+        "backend": "xcb",
+        "selected_device": "Selected GPU 0: Adreno (TM) 830, type: IntegratedGpu, apiVersion: 4211056 (1.4.368), driverVersion: 113246208 (27.0.0)",
+        "requested_frames": 240,
+        "swapchain_completed": true,
+        "flow_start_ns": null,
+        "flow_end_ns": 759267842629778
+      }
+    ]
+  }
+}

@@ -819,7 +819,7 @@ internal object DesktopCursor {
     fun move(host: PortalActivity, surface: SurfaceView, dx: Float, dy: Float, timeNs: Long) {
         if (host.pointerCaptureWanted) {
             // A guest pointer lock (games) takes raw relative motion.
-            host.moveLockedDesktopPointer(dx, dy)
+            host.moveLockedDesktopPointer(dx, dy, timeNs)
             return
         }
         fit(surface.width, surface.height)

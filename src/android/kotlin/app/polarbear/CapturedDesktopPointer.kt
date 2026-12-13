@@ -12,18 +12,31 @@ internal class CapturedDesktopPointer(
 ) {
     private var padX = Float.NaN
     private var padY = Float.NaN
-    private val heldButtons = mutableSetOf<Int>()
+    // The guest sees one pointer even when several devices hold the same button.
+    private val heldButtons = mutableMapOf<Int, MutableSet<Int>>()
 
     fun reset() {
+        // The control window releases its own combined set when a grab ends.
+        heldButtons.clear()
+        resetMotion()
+    }
+
+    private fun resetMotion() {
         padX = Float.NaN
         padY = Float.NaN
         touchpad?.reset()
     }
 
-    fun releaseHeldButtons() {
-        if (heldButtons.isEmpty()) return
-        for (code in heldButtons.toList()) button(code, false)
-        heldButtons.clear()
+    private fun releaseButton(code: Int, deviceId: Int?) {
+        val owners = heldButtons[code] ?: return
+        if (deviceId != null && (!owners.remove(deviceId) || owners.isNotEmpty())) return
+        heldButtons.remove(code)
+        touchpad?.physicalButton(code, false)
+        button(code, false)
+    }
+
+    fun releaseHeldButtons(deviceId: Int? = null) {
+        for (code in heldButtons.keys.toList()) releaseButton(code, deviceId)
     }
 
     fun dispatch(event: MotionEvent): Boolean {
@@ -32,10 +45,20 @@ internal class CapturedDesktopPointer(
         when (event.actionMasked) {
             MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> {
                 val code = desktopButton(event.actionButton) ?: return true
-                val pressed = event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS
-                if (pressed) heldButtons.add(code) else heldButtons.remove(code)
-                if (!mouse) touchpad?.physicalButton(code, pressed)
-                button(code, pressed)
+                if (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS) {
+                    val owners = heldButtons.getOrPut(code) { mutableSetOf() }
+                    if (owners.add(event.deviceId) && owners.size == 1) {
+                        touchpad?.physicalButton(code, true)
+                        button(code, true)
+                    }
+                } else releaseButton(code, event.deviceId)
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                // A stream can end without BUTTON_RELEASE while capture stays active.
+                releaseHeldButtons(event.deviceId)
+                if (!mouse) {
+                    if (touchpad != null) touchpad.dispatch(event) else resetMotion()
+                }
             }
             MotionEvent.ACTION_SCROLL -> wheel(
                 event.getAxisValue(MotionEvent.AXIS_HSCROLL),
@@ -65,13 +88,13 @@ internal class CapturedDesktopPointer(
                     padX = event.x
                     padY = event.y
                 }
-                else -> reset()
+                else -> resetMotion()
             }
             MotionEvent.ACTION_DOWN -> {
                 padX = event.x
                 padY = event.y
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> reset()
+            MotionEvent.ACTION_UP -> resetMotion()
         }
     }
 }

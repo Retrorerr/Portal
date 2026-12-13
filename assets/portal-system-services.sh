@@ -270,11 +270,10 @@ divert_fwupd_backend() {
 	fi
 }
 
-# Whether the real bubblewrap works under this PRoot; the /usr/local/bin
-# shim runs it when it does and only strips the sandbox when it does not.
+# Record compatibility, not a guarantee of host-level isolation.
 probe_bwrap() {
 	rm -f /run/portal-bwrap-ok /run/portal-bwrap-failed
-	[ -x /usr/bin/bwrap ] || return 0
+	[ -x /usr/bin/bwrap ] || { : >/run/portal-bwrap-failed; return 0; }
 	# As the desktop user, who runs the sandboxes, and bounded: the
 	# session waits for this.
 	user=$(getent passwd 1000 | cut -d: -f1)
@@ -282,10 +281,12 @@ probe_bwrap() {
 		--unshare-all --share-net --die-with-parent \
 		--ro-bind / / --proc /proc --dev /dev --tmpfs /tmp \
 		/bin/true </dev/null 2>&1); then
-		: >/run/portal-bwrap-ok
+		date -u >/run/portal-bwrap-ok
+		echo "$(date '+%F %T') bwrap probe passed" >>"$log"
 	else
+		status=$?
 		: >/run/portal-bwrap-failed
-		echo "$(date '+%F %T') bwrap probe failed ($?): $output" >>"$log"
+		echo "$(date '+%F %T') bwrap probe failed ($status): $output" >>"$log"
 	fi
 }
 

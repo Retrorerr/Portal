@@ -32,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.CompositionLocalProvider
 import app.polarbear.setup.components.quietSemanticsHost
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -90,6 +91,9 @@ fun PortalLaunchTransition(
     isReturn: Boolean = false,
     sessionControls: Boolean = false,
     dismissSignal: Int = 0,
+    // Portal settings' "Hide the Portal screen": the splash's mark stays until
+    // the desktop is ready, then fades onto it; the veil lifts by itself.
+    straightToDesktop: Boolean = false,
 ) {
     val view = LocalView.current
     val context = LocalContext.current
@@ -101,6 +105,13 @@ fun PortalLaunchTransition(
     // Settings never yanks the screen away mid-read.
     val gateNeeded = remember { isReturn && !sessionControls && setupPrepareNeeded(context) }
     var gateCleared by rememberSaveable { mutableStateOf(false) }
+    // Anything the user must see first keeps the ordinary veil: the Android
+    // setting gate and the first-run checklist. Repairs and updates show it
+    // while they block (below).
+    val quietLaunch = remember {
+        straightToDesktop && !gateNeeded &&
+            !app.polarbear.setup.components.setupChecklistPending(context)
+    }
     var resolved by rememberSaveable { mutableStateOf(!playIntro || Build.VERSION.SDK_INT < 33) }
     var ready by remember { mutableStateOf(false) }
     var rootBounds by remember { mutableStateOf(Rect.Zero) }
@@ -216,12 +227,29 @@ fun PortalLaunchTransition(
             .then(if (active) Modifier.drawWithContent { } else Modifier)
     }
 
+    val eligible = resolved && setupReady && desktopReady && !returnRepairBlocked
+    val panelOpen = app.polarbear.ComposeOverlay.activePanel != null
+    val quietNow = quietLaunch && !returnRepairBlocked && !panelOpen
+    val currentCommitted by rememberUpdatedState(onRevealCommitted)
+    val currentFinished by rememberUpdatedState(onRevealFinished)
+    val quietCover = remember { Animatable(1f) }
+    LaunchedEffect(quietNow, eligible) {
+        if (quietNow && eligible) {
+            Log.i(TAG, "Portal screen hidden: fading onto the desktop without a swipe")
+            // The same commit and removal a swipe ends in; the cover fades between them.
+            currentCommitted()
+            quietCover.animateTo(0f, tween(QUIET_FADE_MS, easing = PortalEmphasizedAccelerate))
+            currentFinished()
+        }
+    }
+
     val semanticsQuiet = remember { app.polarbear.setup.components.SemanticsQuiet() }
     CompositionLocalProvider(app.polarbear.setup.components.LocalSemanticsQuiet provides semanticsQuiet) {
         PortalRevealVeil(
-            eligible = resolved && setupReady && desktopReady && !returnRepairBlocked,
+            eligible = eligible,
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer { alpha = if (quietNow) 0f else 1f }
                 .onGloballyPositioned { rootBounds = it.boundsInRoot() }
                 .then(guard)
                 .quietSemanticsHost(semanticsQuiet),
@@ -260,6 +288,7 @@ fun PortalLaunchTransition(
                     PortalReturnScreen(
                         launchMarkModifier = launchMarkModifier,
                         sessionControls = sessionControls,
+                        quick = quietLaunch,
                         onReturnReady = { setupReady = true },
                         onRepairBlockedChanged = { returnRepairBlocked = it },
                     )
@@ -274,6 +303,42 @@ fun PortalLaunchTransition(
             if (active) {
                 TravellingPortalMark({ rootBounds }, { destinationBounds }) { clock.value }
             }
+        }
+        if (quietNow) QuietLaunchCover { quietCover.value }
+    }
+}
+
+private const val QUIET_FADE_MS = 320
+
+/**
+ * The hidden Portal screen's launch: the splash's charcoal and mark, held in
+ * the splash's place until the desktop is ready, then faded and opened out
+ * onto it.
+ */
+@Composable
+private fun QuietLaunchCover(fraction: () -> Float) {
+    val painter = portalMarkPainter(PortalColors.Ivory, PortalColors.Orange)
+    val splashSize = with(LocalDensity.current) { 288.dp.toPx() }
+    Canvas(
+        Modifier.fillMaxSize().pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                }
+            }
+        },
+    ) {
+        val shown = fraction()
+        drawRect(PortalColors.Charcoal, alpha = shown)
+        val assetScale = splashSize / 1024f
+        // The mark grows a little as it fades, as if the desktop came through it.
+        val grow = 1f + (1f - shown) * 0.35f
+        val width = (681f - 336f) * assetScale * grow
+        val height = (759f - 245f) * assetScale * grow
+        val centerX = size.width / 2f + ((336f + 681f) / 2f - 512f) * assetScale
+        val centerY = size.height / 2f + ((245f + 759f) / 2f - 512f) * assetScale
+        translate(centerX - width / 2f, centerY - height / 2f) {
+            with(painter) { draw(Size(width, height), alpha = shown * shown) }
         }
     }
 }

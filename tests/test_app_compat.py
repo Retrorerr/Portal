@@ -5,7 +5,7 @@ import tempfile
 import json
 import hashlib
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from app_compat import frame_stats, desktop_visibility, presentation_for_flow, fixture_files, unavailable_launch, android_codec_components
+from app_compat import frame_stats, desktop_visibility, focused_hierarchy, presentation_for_flow, fixture_files, unavailable_launch, android_codec_components
 
 
 class FrameStatsTests(unittest.TestCase):
@@ -37,6 +37,20 @@ class FrameStatsTests(unittest.TestCase):
 
 
 class DesktopVisibilityTests(unittest.TestCase):
+    def test_background_surface_cannot_pass_multi_window_check(self):
+        portal = self.ui().split('?>')[1]
+        other = self.ui(package='other').split('?>')[1]
+        def visible(front, back):
+            raw = ('<displays><display id="0">'
+                   f'<window focused="false" active="false">{back}</window>'
+                   f'<window focused="true" active="true">{front}</window>'
+                   '</display></displays>')
+            return desktop_visibility(focused_hierarchy(raw))['visible']
+        self.assertTrue(visible(portal, other))
+        self.assertFalse(visible(other, portal))
+        with self.assertRaises(RuntimeError):
+            focused_hierarchy('<displays/>')
+
     def ui(self, text='', package='app.polarbear'):
         return ('<?xml version="1.0"?><hierarchy><node package="' + package + '" '
                 'class="android.view.SurfaceView" bounds="[0,0][3392,2400]"/>'

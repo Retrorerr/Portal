@@ -2,8 +2,7 @@ use crate::android::{
     accessibility,
     backend::wayland::{
         compositor::{send_frames_surface_tree, ClientState, State},
-        write_guest_output_state, AndroidFrameTimestampSample, AndroidFrameTimestampSupport,
-        CentralizedEvent, PendingKwinPresentation, TouchMode, WaylandBackend,
+        write_guest_output_state, CentralizedEvent, TouchMode, WaylandBackend,
     },
 };
 use crate::core::surface_geometry::ConvergenceAction;
@@ -350,11 +349,6 @@ pub fn handle(event: CentralizedEvent, backend: &mut WaylandBackend, event_loop:
                 backend.surface_control_cursor = None;
                 backend.output_damage_tracker = None;
                 backend.output_damage_signature = None;
-                // The pending presentation waited on an EGL frame id from the
-                // dropped surface. Frame ids restart on the next surface, so a
-                // stale pending entry would either spin or drop the first real
-                // frame after recovery. Clear it with the renderer.
-                backend.pending_kwin_presentation = None;
                 backend.frame_timeline = None;
                 accessibility::set_runtime_active(false);
                 event_loop.set_control_flow(ControlFlow::Wait);
@@ -887,7 +881,9 @@ pub fn handle(event: CentralizedEvent, backend: &mut WaylandBackend, event_loop:
         }
         CentralizedEvent::Focus(focused) => {
             if !focused {
-                backend.suspend_input_and_presentation();
+                // A focus change (e.g. a permission dialog) keeps the EGL
+                // surface alive. Its last frame may still be awaiting proof.
+                backend.release_guest_input();
             } else {
                 // Android may deny clipboard reads while backgrounded. Resync
                 // explicitly on focus regain (non-blocking, no Binder here);
@@ -901,104 +897,47 @@ pub fn handle(event: CentralizedEvent, backend: &mut WaylandBackend, event_loop:
     }
 }
 
-fn complete_kwin_android_presentation(
-    backend: &mut WaylandBackend,
-    sample: AndroidFrameTimestampSample,
-) {
-    let Some(pending) = backend.pending_kwin_presentation else {
-        log::debug!(
-            "Android display-present sample has no KWin readiness candidate: egl_frame_id={} timestamp_ns={}",
-            sample.frame_id,
-            sample.timestamp_ns
-        );
-        return;
-    };
-
-    if sample.frame_id < pending.egl_frame_id {
-        // A non-KWin frame can complete first; keep waiting for the exact
-        // frame id that contained the identified KWin surface.
-        return;
+/// Poll on a timer only while waiting for the first KWin presentation.
+/// An idle desktop has no further damage to trigger redraw, and a poll must
+/// not itself schedule a swap or generate new Wayland feedback.
+pub fn poll_startup_presentation(backend: &mut WaylandBackend) -> Option<std::time::Instant> {
+    let next = backend
+        .graphic_renderer
+        .as_ref()?
+        .next_presentation_poll()?;
+    if next <= std::time::Instant::now() {
+        poll_presentations(backend);
     }
-    if sample.frame_id > pending.egl_frame_id {
-        // The EGL implementation retired the pending id before it became
-        // queryable. Never let a later frame satisfy the old generation.
-        backend.pending_kwin_presentation = None;
-        crate::android::diagnostics::host_event(
-            "wayland-readiness",
-            &format!(
-                "stage=kwin-frame-timestamp-lost generation={} expected_egl_frame_id={} observed_egl_frame_id={}",
-                pending.generation, pending.egl_frame_id, sample.frame_id
-            ),
-        );
-        return;
-    }
-
-    backend.pending_kwin_presentation = None;
-    if backend.compositor.state.kwin_generation != Some(pending.generation) {
-        log::debug!(
-            "Ignoring Android display-present sample from stale KWin generation={} egl_frame_id={}",
-            pending.generation,
-            sample.frame_id
-        );
-        return;
-    }
-
-    if let Some(generation) = backend
-        .compositor
-        .state
-        .mark_kwin_frame_presented_with_evidence(
-            "egl-android-display-present",
-            Some(sample.timestamp_ns),
-        )
-    {
-        let surface_count = backend
-            .compositor
-            .state
-            .xdg_shell_state
-            .toplevel_surfaces()
-            .len();
-        let client_count = backend.compositor.clients.len();
-        crate::android::diagnostics::mark_plasma_frame_presented_for_generation_with_evidence(
-            surface_count,
-            client_count,
-            generation,
-            "egl-android-display-present",
-            Some(sample.timestamp_ns),
-        );
-        // The authoritative native-ready proof is latched for Compose; the
-        // still-visible setup veil is removed only after its final swipe.
-        crate::android::utils::compose_overlay::notify_desktop_ready(&backend.android_app);
-    }
+    backend.graphic_renderer.as_ref()?.next_presentation_poll()
 }
 
-fn complete_kwin_presentation_without_android_timestamp(backend: &mut WaylandBackend) {
-    if backend.pending_kwin_presentation.is_some() {
+fn poll_presentations(backend: &mut WaylandBackend) {
+    let Some(winit) = backend.graphic_renderer.as_mut() else {
         return;
-    }
-    if let Some(generation) = backend
-        .compositor
-        .state
-        .mark_kwin_frame_presented_with_evidence(
-            "egl-swap-and-wayland-feedback-no-frame-timestamp",
-            None,
-        )
+    };
+    let state = &mut backend.compositor.state;
+    let Some(proof) = winit.poll_android_frame_timestamps(state.kwin_frame_generation(), |ns| {
+        backend.pipeline_stats.note_present(ns);
+    }) else {
+        return;
+    };
+    let evidence = if proof.timestamp_ns.is_some() {
+        "egl-android-display-present"
+    } else {
+        "egl-swap-and-wayland-feedback-no-frame-timestamp"
+    };
+    if state.kwin_generation == Some(proof.generation)
+        && state
+            .mark_kwin_frame_presented_with_evidence(evidence, proof.timestamp_ns)
+            .is_some()
     {
-        let surface_count = backend
-            .compositor
-            .state
-            .xdg_shell_state
-            .toplevel_surfaces()
-            .len();
-        let client_count = backend.compositor.clients.len();
         crate::android::diagnostics::mark_plasma_frame_presented_for_generation_with_evidence(
-            surface_count,
-            client_count,
-            generation,
-            "egl-swap-and-wayland-feedback-no-frame-timestamp",
-            None,
+            state.xdg_shell_state.toplevel_surfaces().len(),
+            backend.compositor.clients.len(),
+            proof.generation,
+            evidence,
+            proof.timestamp_ns,
         );
-        // The authoritative native-ready proof is latched for Compose; the
-        // still-visible setup veil is removed only after its final swipe.
         crate::android::utils::compose_overlay::notify_desktop_ready(&backend.android_app);
     }
 }
@@ -1336,21 +1275,8 @@ pub fn dispatch_wayland(backend: &mut WaylandBackend) -> Result<bool, String> {
 }
 
 fn redraw(backend: &mut WaylandBackend) -> Result<(), String> {
-    // Android reports the physical display-present timestamp asynchronously.
-    // Poll every sample rather than just the first one: unrelated frames can
-    // be queued ahead of the KWin frame, and dropping a valid sample would
-    // make the exact EGL/KWin correlation nondeterministic.
-    let timestamp_samples = {
-        let Some(winit) = backend.graphic_renderer.as_mut() else {
-            return Ok(());
-        };
-        winit.poll_android_frame_timestamps()
-    };
-    for sample in timestamp_samples {
-        backend
-            .pipeline_stats
-            .note_present(sample.post_swap_queue_ns);
-        complete_kwin_android_presentation(backend, sample);
+    if backend.graphic_renderer.is_none() {
+        return Ok(());
     }
 
     // Android clipboard polling and transfer workers never touch the render thread; apply only
@@ -1359,6 +1285,8 @@ fn redraw(backend: &mut WaylandBackend) -> Result<(), String> {
 
     // Drain any pending Wayland messages and detect new commits before deciding whether to draw.
     let _ = dispatch_wayland(backend);
+    // Observe disconnects before accepting timestamp evidence.
+    poll_presentations(backend);
 
     // Event-driven rendering: skip EGL surface binding and swap if visual state hasn't changed.
     if !backend.output_dirty {
@@ -1695,19 +1623,28 @@ fn redraw(backend: &mut WaylandBackend) -> Result<(), String> {
     // It is important that all events on the display have been dispatched and flushed to clients
     // before swapping buffers because this operation may block.
     let timeline = backend.frame_timeline.take();
-    let (did_submit, submitted_frame_id) = if output_damage.is_empty() {
+    let did_submit = if output_damage.is_empty() {
         // Dirty input/protocol state need not mutate pixels. Frame callbacks
         // below still let clients advance, but no EGL buffer is queued.
         backend.frame_in_flight = false;
         backend.pipeline_stats.note_no_damage();
-        (false, None)
+        false
     } else {
+        let kwin_generation = if kwin_surface_rendered
+            && kwin_feedback_requested
+            && backend.compositor.output.is_some()
+        {
+            backend.compositor.state.kwin_frame_generation()
+        } else {
+            None
+        };
         let swap_started = std::time::Instant::now();
         match winit.submit(
             Some(&output_damage),
             timeline.map(|timeline| timeline.expected_present_ns),
+            kwin_generation,
         ) {
-            Ok(id) => {
+            Ok(()) => {
                 backend
                     .pipeline_stats
                     .note_submit(swap_started.elapsed().as_nanos().min(u64::MAX as u128) as u64);
@@ -1715,7 +1652,7 @@ fn redraw(backend: &mut WaylandBackend) -> Result<(), String> {
                     backend.frame_timeline_stats.note_submit(timeline);
                 }
                 backend.frame_in_flight = false;
-                (true, id)
+                true
             }
             Err(error) => {
                 backend.frame_in_flight = false;
@@ -1723,7 +1660,6 @@ fn redraw(backend: &mut WaylandBackend) -> Result<(), String> {
             }
         }
     };
-    let timestamp_support = winit.android_frame_timestamp_support();
     if did_submit {
         record_protocol_event(&mut frame_trace, FrameEvent::Submit);
     }
@@ -1736,7 +1672,7 @@ fn redraw(backend: &mut WaylandBackend) -> Result<(), String> {
         // `presentation_time` is the real EGL submit time; `refresh` is the
         // stable nominal output period (never transient VRR). Hardware
         // scanout proof arrives separately via Android frame timestamps
-        // (`pending_kwin_presentation`).
+        // correlated with this swap in the renderer.
         let presentation_time: std::time::Duration = backend.clock.now().into();
         let refresh = Refresh::fixed(std::time::Duration::from_nanos(
             crate::core::android_integration::refresh_period_nanos(backend.refresh_rate_millihz),
@@ -1754,45 +1690,6 @@ fn redraw(backend: &mut WaylandBackend) -> Result<(), String> {
                 // real Android frame-timestamp sample is available.
                 smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::empty(),
             );
-        }
-        if kwin_surface_rendered && kwin_feedback_requested {
-            let generation = backend.compositor.state.kwin_frame_generation();
-            match (submitted_frame_id, generation, timestamp_support) {
-                (Some(egl_frame_id), Some(generation), _) => {
-                    if backend.pending_kwin_presentation.is_none() {
-                        backend.pending_kwin_presentation = Some(PendingKwinPresentation {
-                            generation,
-                            egl_frame_id,
-                        });
-                        crate::android::diagnostics::host_event(
-                            "wayland-readiness",
-                            &format!(
-                                "stage=kwin-frame-awaiting-android-present generation={} egl_frame_id={egl_frame_id}",
-                                generation
-                            ),
-                        );
-                    } else {
-                        log::debug!(
-                            "wayland.readiness already awaiting Android presentation for a KWin frame"
-                        );
-                    }
-                }
-                // If the device does not expose the Android timestamp
-                // extension, retain the best protocol-level proof but make it
-                // explicit that this is not a hardware scanout measurement.
-                (None, Some(_), AndroidFrameTimestampSupport::Unsupported) => {
-                    complete_kwin_presentation_without_android_timestamp(backend);
-                }
-                (_, None, _) => {
-                    // A disconnected or superseded KWin surface cannot make
-                    // the current launch ready, even if EGL accepted a frame.
-                }
-                (None, _, support) => {
-                    log::debug!(
-                        "No Android EGL frame id for KWin readiness candidate; timestamp_support={support:?}"
-                    );
-                }
-            }
         }
         record_protocol_event(&mut frame_trace, FrameEvent::Presented);
     } else {

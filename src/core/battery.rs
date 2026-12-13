@@ -21,33 +21,42 @@ const PLUGGED_DOCK: i32 = 8;
 
 /// A battery current at or above this magnitude can only be in microamps:
 /// no device moves 30 A through its battery. Below it the unit is unknown,
-/// because some devices report milliamps despite the documented µA.
+/// because some devices (e.g. OnePlus/OPLUS) report milliamps despite the
+/// documented µA.
 pub const MICROAMPS_EVIDENCE: u32 = 30_000;
+/// Below half a centiwatt the normal guest display rounds to zero.
+/// Omit the estimate instead of implying a measured zero or guessing units.
+const MIN_REPORTABLE_WATTS: f64 = 0.005;
 /// Above this the reading is garbage rather than a real draw or charge.
 const MAX_PLAUSIBLE_WATTS: f64 = 250.0;
 
-/// Whether a raw `BATTERY_PROPERTY_CURRENT_NOW` value proves the device
-/// reports microamps.
+/// Whether a raw `BATTERY_PROPERTY_CURRENT_NOW` / `CURRENT_AVERAGE` value
+/// proves the device reports microamps.
 pub fn proves_microamps(raw: i32) -> bool {
     raw != i32::MIN && raw.unsigned_abs() >= MICROAMPS_EVIDENCE
 }
 
-/// The magnitude in amperes of a raw `BATTERY_PROPERTY_CURRENT_NOW` (or
-/// `CURRENT_AVERAGE`) value. Android documents microamps, positive while
-/// charging, but devices also report milliamps or the opposite sign, so the
-/// sign is dropped (the direction comes from the status) and small values
-/// count as milliamps until the device has shown it reports microamps.
-/// `None` when the property is unsupported (`i32::MIN`, or 0).
-pub fn current_amperes(raw: i32, reports_microamps: bool) -> Option<f64> {
+/// Normalize a raw Android `BATTERY_PROPERTY_CURRENT_*` reading into microamps.
+/// Devices that have not shown a microamp-scale value are treated as milliamps
+/// (multiplied by 1000).
+pub fn normalize_current_ua(raw: i32, reports_microamps: bool) -> Option<i32> {
     if raw == i32::MIN || raw == 0 {
         return None;
     }
-    let magnitude = f64::from(raw.unsigned_abs());
-    Some(if reports_microamps || proves_microamps(raw) {
-        magnitude / 1_000_000.0
+    if reports_microamps || proves_microamps(raw) {
+        Some(raw)
     } else {
-        magnitude / 1000.0
-    })
+        raw.checked_mul(1000)
+    }
+}
+
+/// Magnitude in amperes of a microamp current reading. Status supplies
+/// direction, so only the magnitude is used for UPower's unsigned EnergyRate.
+pub fn current_amperes(ua: i32) -> Option<f64> {
+    match ua {
+        i32::MIN | 0 => None,
+        _ => Some(f64::from(ua.unsigned_abs()) / 1_000_000.0),
+    }
 }
 
 /// UPower's `State` values.
@@ -74,6 +83,40 @@ pub struct BatteryReading {
     /// Power into or out of the battery, in watts, unsigned like UPower's
     /// `EnergyRate`.
     pub power_watts: Option<f64>,
+    pub counters: BatteryCounters,
+}
+
+/// Keep the two signed current properties distinct even when the average
+/// supplies the fallback for UPower. Never infer full capacity from percent.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BatteryCounters {
+    pub current_ua: Option<i32>,
+    pub average_ua: Option<i32>,
+    pub charge_uah: Option<i32>,
+    pub energy_nwh: Option<i64>,
+    pub cycles: Option<i32>,
+    pub health: Option<&'static str>,
+}
+
+impl BatteryCounters {
+    pub fn new(now: i32, avg: i32, charge: i32, energy: i64, cycles: i32, health: i32) -> Self {
+        Self {
+            current_ua: current_amperes(now).map(|_| now),
+            average_ua: current_amperes(avg).map(|_| avg),
+            charge_uah: (charge >= 0).then_some(charge),
+            energy_nwh: (energy >= 0).then_some(energy),
+            cycles: (cycles >= 0).then_some(cycles),
+            health: match health {
+                2 => Some("Good"),
+                3 => Some("Overheat"),
+                4 => Some("Dead"),
+                5 => Some("Over voltage"),
+                6 => Some("Unspecified failure"),
+                7 => Some("Cold"),
+                _ => None,
+            },
+        }
+    }
 }
 
 impl BatteryReading {
@@ -116,18 +159,18 @@ impl BatteryReading {
             STATUS_FULL => ChargeState::FullyCharged,
             _ => ChargeState::Unknown,
         };
-        // Android reports -1 or 0 when the sensor is missing.
+        // Zero and subzero temperatures are valid. Missing temperature uses i32::MIN.
         let voltage = (voltage_millivolts > 0).then(|| f64::from(voltage_millivolts) / 1000.0);
         let power_watts = current_amperes
             .zip(voltage)
             .map(|(amperes, volts)| amperes * volts)
-            .filter(|watts| watts.is_finite() && *watts > 0.0 && *watts <= MAX_PLAUSIBLE_WATTS);
+            .filter(|watts| (MIN_REPORTABLE_WATTS..=MAX_PLAUSIBLE_WATTS).contains(watts));
         Some(Self {
             present: true,
             percent,
             state,
             source,
-            temperature_celsius: (temperature_decicelsius > 0)
+            temperature_celsius: ((-1000..=1500).contains(&temperature_decicelsius))
                 .then(|| f64::from(temperature_decicelsius) / 10.0),
             voltage,
             technology: technology
@@ -136,6 +179,7 @@ impl BatteryReading {
             time_to_full_secs: (state == ChargeState::Charging && time_to_full_millis > 0)
                 .then_some(time_to_full_millis / 1000),
             power_watts,
+            counters: BatteryCounters::default(),
         })
     }
 
@@ -150,6 +194,7 @@ impl BatteryReading {
             technology: None,
             time_to_full_secs: None,
             power_watts: None,
+            counters: BatteryCounters::default(),
         }
     }
 
@@ -182,17 +227,166 @@ impl BatteryReading {
             text.push_str(&format!("time_to_full={value}\n"));
         }
         if let Some(value) = self.power_watts {
-            // Centiwatts: fine enough for an idle phone, coarse enough that
-            // sensor noise does not rewrite the file on every poll.
-            text.push_str(&format!("power={value:.2}\n"));
+            // Keep two significant digits for small loads such as 0.032 W.
+            let precision = if value < 0.1 { 3 } else { 2 };
+            text.push_str(&format!("power={value:.precision$}\n"));
+        }
+        let c = &self.counters;
+        for (name, value) in [
+            ("current_now_ua", c.current_ua),
+            ("current_avg_ua", c.average_ua),
+            ("charge_uah", c.charge_uah),
+            ("cycle_count", c.cycles),
+        ] {
+            if let Some(value) = value {
+                text.push_str(&format!("{name}={value}\n"));
+            }
+        }
+        if let Some(value) = c.energy_nwh {
+            text.push_str(&format!("energy_nwh={value}\n"));
+        }
+        if let Some(value) = c.health {
+            text.push_str(&format!("health={value}\n"));
         }
         text
+    }
+
+    /// Linux power_supply attributes. None removes a now-unavailable sensor
+    /// from Portal's generated tree. Units here follow the kernel ABI.
+    pub fn supply_files(&self) -> Vec<(&'static str, Option<String>)> {
+        let c = &self.counters;
+        let status = match self.state {
+            ChargeState::Charging => "Charging",
+            ChargeState::Discharging => "Discharging",
+            ChargeState::FullyCharged => "Full",
+            ChargeState::PendingCharge => "Not charging",
+            ChargeState::Unknown => "Unknown",
+        };
+        let mut files = vec![
+            ("type", Some("Battery".into())),
+            ("present", Some(u8::from(self.present).to_string())),
+            ("status", Some(status.into())),
+            (
+                "capacity",
+                self.present.then(|| format!("{:.0}", self.percent)),
+            ),
+            (
+                "technology",
+                self.technology.as_ref().map(|v| {
+                    v.chars()
+                        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+                        .collect()
+                }),
+            ),
+            (
+                "voltage_now",
+                self.voltage.map(|v| format!("{:.0}", v * 1e6)),
+            ),
+            (
+                "temp",
+                self.temperature_celsius.map(|v| format!("{:.0}", v * 10.0)),
+            ),
+            (
+                "time_to_full_now",
+                self.time_to_full_secs.map(|v| v.to_string()),
+            ),
+            ("current_now", c.current_ua.map(|v| v.to_string())),
+            ("current_avg", c.average_ua.map(|v| v.to_string())),
+            ("charge_now", c.charge_uah.map(|v| v.to_string())),
+            ("energy_now", c.energy_nwh.map(|v| (v / 1000).to_string())),
+            ("cycle_count", c.cycles.map(|v| v.to_string())),
+            ("health", c.health.map(str::to_owned)),
+            (
+                "power_now",
+                self.power_watts
+                    .filter(|_| c.current_ua.is_some())
+                    .map(|v| format!("{:.0}", v * 1e6)),
+            ),
+        ];
+        let mut event = String::from("POWER_SUPPLY_NAME=BAT0\n");
+        for (key, value) in &files {
+            if let Some(v) = value {
+                event.push_str(&format!("POWER_SUPPLY_{}={v}\n", key.to_ascii_uppercase()));
+            }
+        }
+        files.push(("uevent", Some(event)));
+        files
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linux_supply_preserves_units_and_independent_counters() {
+        let mut reading = BatteryReading::from_android(
+            true,
+            42,
+            100,
+            STATUS_DISCHARGING,
+            0,
+            -15,
+            4000,
+            Some("Li-ion".into()),
+            -1,
+            current_amperes(-8000),
+        )
+        .unwrap();
+        reading.counters = BatteryCounters::new(-8000, -7000, 450000, 1_800_000_000, 123, 2);
+        let files: std::collections::HashMap<_, _> = reading.supply_files().into_iter().collect();
+        for (key, value) in [
+            ("capacity", "42"),
+            ("current_now", "-8000"),
+            ("current_avg", "-7000"),
+            ("charge_now", "450000"),
+            ("energy_now", "1800000"),
+            ("cycle_count", "123"),
+            ("voltage_now", "4000000"),
+            ("power_now", "32000"),
+            ("temp", "-15"),
+            ("health", "Good"),
+        ] {
+            assert_eq!(files[key].as_deref(), Some(value));
+        }
+        assert!(files["uevent"]
+            .as_ref()
+            .unwrap()
+            .contains("POWER_SUPPLY_CURRENT_NOW=-8000\n"));
+        assert!(reading.render().contains("energy_nwh=1800000000\n"));
+    }
+
+    #[test]
+    fn unavailable_counters_leave_no_stale_attributes() {
+        let mut reading = BatteryReading::from_android(
+            true,
+            23,
+            100,
+            STATUS_CHARGING,
+            PLUGGED_USB,
+            i32::MIN,
+            4000,
+            None,
+            -1,
+            current_amperes(200000),
+        )
+        .unwrap();
+        reading.counters = BatteryCounters::new(i32::MIN, 200000, i32::MIN, i64::MIN, -1, 1);
+        let files: std::collections::HashMap<_, _> = reading.supply_files().into_iter().collect();
+        for key in [
+            "temp",
+            "charge_now",
+            "energy_now",
+            "current_now",
+            "power_now",
+            "cycle_count",
+            "health",
+        ] {
+            assert_eq!(files[key], None, "{key}");
+        }
+        assert_eq!(files["current_avg"].as_deref(), Some("200000"));
+        assert!(reading.render().contains("power=0.80\n"));
+    }
 
     #[test]
     fn maps_a_discharging_tablet() {
@@ -206,7 +400,7 @@ mod tests {
             4123,
             Some("Li-poly".into()),
             -1,
-            current_amperes(-500_000, false),
+            current_amperes(-500_000),
         )
         .unwrap();
         assert_eq!(
@@ -216,20 +410,23 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_current_in_either_unit_and_sign() {
-        // Documented: microamps, negative while discharging.
-        assert_eq!(current_amperes(-1_250_000, false), Some(1.25));
-        // OnePlus (OPLUS) reports milliamps, negative while charging.
-        assert_eq!(current_amperes(-161, false), Some(0.161));
-        assert_eq!(current_amperes(2400, false), Some(2.4));
-        // Once a device has shown microamps, small values stay microamps.
+    fn normalizes_milliamps_and_microamps_by_device_evidence() {
+        // Documented microamps.
+        assert_eq!(normalize_current_ua(-1_250_000, false), Some(-1_250_000));
+        assert_eq!(current_amperes(-1_250_000), Some(1.25));
+        // OnePlus (OPLUS) reports milliamps, e.g. -5324 mA while fast-charging.
+        assert_eq!(normalize_current_ua(-5324, false), Some(-5_324_000));
+        assert_eq!(normalize_current_ua(-161, false), Some(-161_000));
+        assert_eq!(current_amperes(-5_324_000), Some(5.324));
+        // Once a device has proven microamps, small values stay microamps.
         assert!(proves_microamps(-450_000));
-        assert!(!proves_microamps(-2400));
+        assert!(!proves_microamps(-5324));
         assert!(!proves_microamps(i32::MIN));
-        assert_eq!(current_amperes(8000, true), Some(0.008));
+        assert_eq!(normalize_current_ua(8000, true), Some(8000));
+        assert_eq!(current_amperes(8000), Some(0.008));
         // Unsupported.
-        assert_eq!(current_amperes(i32::MIN, false), None);
-        assert_eq!(current_amperes(0, true), None);
+        assert_eq!(normalize_current_ua(i32::MIN, false), None);
+        assert_eq!(normalize_current_ua(0, true), None);
     }
 
     #[test]
@@ -253,6 +450,16 @@ mod tests {
             reading(3577, Some(0.161)).render().lines().last(),
             Some("power=0.58")
         );
+        assert_eq!(
+            reading(4000, current_amperes(8000)).power_watts,
+            Some(0.032)
+        );
+        assert!(reading(4000, current_amperes(8000))
+            .render()
+            .contains("power=0.032\n"));
+        assert!(!reading(3532, current_amperes(-61))
+            .render()
+            .contains("power="));
         assert_eq!(reading(0, Some(0.161)).power_watts, None);
         assert_eq!(reading(3577, None).power_watts, None);
         assert_eq!(reading(4000, Some(2000.0)).power_watts, None);

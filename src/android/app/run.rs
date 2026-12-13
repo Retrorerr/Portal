@@ -561,17 +561,15 @@ fn forward_anland_input(
                     "stylus flags={flags:#x} pressure={pressure:.2} tilt=({tilt_x:.0},{tilt_y:.0}) distance={distance:.2}"
                 ),
             );
-            session.send_input(&AnlandInput::tablet_axes(
-                tilt_x,
-                tilt_y,
-                stylus::unit(*distance),
-            ));
-            session.send_input(&AnlandInput::tablet_tool(
-                position.x as f32,
-                position.y as f32,
-                stylus::unit(*pressure),
-                flags,
-            ));
+            session.send_pen(
+                AnlandInput::tablet_axes(tilt_x, tilt_y, stylus::unit(*distance)),
+                AnlandInput::tablet_tool(
+                    position.x as f32,
+                    position.y as f32,
+                    stylus::unit(*pressure),
+                    flags,
+                ),
+            );
         }
         WindowEvent::AndroidTouchpadPinch { phase, scale, .. } => {
             use crate::android::anland::protocol as wire;
@@ -882,6 +880,10 @@ impl PolarBearApp {
         };
         if let crate::android::guest::system_updates::UpdateResult::Failed(reason) = &result {
             log::error!("System update did not complete: {reason}");
+            if crate::android::guest::launch::is_running() {
+                // The user cancelled logout. Keep the current surface and process.
+                return true;
+            }
         }
         self.relaunch_committed_plasma(
             event_loop,
@@ -910,6 +912,10 @@ impl PolarBearApp {
             }
             crate::android::workspace_switch::SwitchResult::Failed(reason) => {
                 log::error!("Workspace switch did not complete: {reason}");
+                if crate::android::guest::launch::is_running() {
+                    crate::android::workspace_switch::publish();
+                    return true;
+                }
                 crate::core::workspaces::Registry::load(std::path::Path::new(
                     crate::core::config::APP_FILES_ROOT,
                 ))
@@ -1381,7 +1387,11 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
             }
         }
 
-        for text in ime::drain_commits() {
+        let (generation, commits) = ime::drain_commits();
+        for text in commits {
+            if !ime::fallback_current(generation) {
+                break;
+            }
             if backend.anland.is_some() {
                 inject_committed_text_anland(&text, backend);
             } else if !backend.compositor.state.commit_android_text(&text) {
@@ -1686,6 +1696,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
                 }
             }
 
+            let mut wake_at = crate::android::backend::wayland::poll_startup_presentation(backend);
             if backend.touch_mode == crate::android::backend::wayland::TouchMode::Undecided
                 && backend.touch_points.len() == 1
             {
@@ -1696,15 +1707,14 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
                         handle(CentralizedEvent::Redraw, backend, event_loop);
                     } else {
                         let remaining = backend.long_press_timeout_ms - elapsed;
-                        event_loop.set_control_flow(ControlFlow::WaitUntil(
-                            std::time::Instant::now() + std::time::Duration::from_millis(remaining),
-                        ));
-                        return;
+                        let press = std::time::Instant::now()
+                            + std::time::Duration::from_millis(remaining);
+                        wake_at = Some(wake_at.map_or(press, |next| next.min(press)));
                     }
                 }
             }
 
-            event_loop.set_control_flow(ControlFlow::Wait);
+            event_loop.set_control_flow(wake_at.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
         }
     }
 }
@@ -1722,19 +1732,8 @@ fn anland_key(session: &crate::android::anland::AnlandSession, scancode: u32, pr
     ));
 }
 
-/// Anland-mode routing for Android IME commits (QPainter path untouched).
-///
-/// Delivery follows the focused-client kind, because X11 clients never
-/// activate KWin's input method (no XIM bridge) while Wayland text clients
-/// do (bridge ACTIVATE, tracked by `is_ime_context_active`):
-/// - backspace runs / enter: layout-independent evdev keys (14 / 28);
-/// - Wayland text client focused: full-Unicode TEXT_INPUT to KWin's input
-///   method (`commitText`), same destination as the bridge's commit_string;
-/// - otherwise (X11/unknown): the IBus engine channel, with ASCII evdev
-///   keys as the degraded fallback. The Android clipboard is never used.
-///
-/// Preedit has no backend channel (KWin exposes only commitText) and stays
-/// dropped; commits are never duplicated (exactly one branch runs).
+/// Fallback for clients without a guest input context. A focused bridge
+/// already receives ordered, field-scoped edits through the IME writer.
 fn inject_committed_text_anland(
     text: &str,
     backend: &mut crate::android::backend::wayland::WaylandBackend,
@@ -1757,28 +1756,10 @@ fn inject_committed_text_anland(
         anland_key(session, 28, false);
         return;
     }
-    if crate::android::ime::is_ime_context_active() {
-        if session.send_text(text) {
-            return;
-        }
-        log::warn!("anland.ime send_text failed; falling back");
-    }
-    if text.is_empty() {
+    if text.is_empty() || session.send_text(text) {
         return;
     }
-    // Deliver to both input-method channels; each self-gates on real focus
-    // (KWin IM context for Wayland text clients, IBus editable focus for
-    // X11/GTK), so exactly one lands — and no focus-kind detection race can
-    // lose text while ACTIVATE is still in flight. Both drops are silent
-    // no-ops, so sending to both is safe. (Do NOT early-return on send
-    // success: sent only means framed; delivery is decided focus-side.)
-    let mut framed = session.send_text(text);
-    framed |= crate::android::ime::send_engine_text(text);
-    if framed {
-        return;
-    }
-    // Neither channel could take it (no session, engine down): degraded
-    // ASCII keys so plain Latin text still types somewhere sane.
+    // Anland could not frame the commit. Only synthesize supported keys.
     let events = committed_ascii_to_key_events(text);
     if events.is_empty() {
         log::warn!("anland.ime commit dropped (no channel, non-ascii)");

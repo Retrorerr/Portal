@@ -1624,6 +1624,7 @@ fn run_arch_shell_switch(target: ArchDesktopShell) {
                 log_tail(&output.stderr)
             );
         }
+        drop(_apt);
         update_arch_shell_progress(92, format!("Restarting into {}…", target.display_name()));
         crate::android::workspace_switch::restart_active_workspace_for_shell(target.display_name())
             .map_err(|reason| anyhow::anyhow!("{reason}"))?;

@@ -16,10 +16,6 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// How long the old session may take to stop before the switch gives up and
-/// that workspace starts again.
-const STOP_BUDGET: Duration = Duration::from_secs(15);
-
 pub enum SwitchResult {
     Switched(workspaces::Workspace),
     /// The old workspace is still the active one.
@@ -59,6 +55,8 @@ pub fn in_progress() -> bool {
 fn blocker() -> Option<&'static str> {
     if crate::android::guest::system_updates::update_in_progress() {
         Some("Wait for the update to finish first.")
+    } else if crate::android::guest::system_updates::package_work_busy() {
+        Some("Waiting for package installation. Try again after it finishes.")
     } else if crate::android::guest::desktop_account::rename_busy() {
         Some("Wait for the username change to finish first.")
     } else if crate::android::guest::optional_apps::shell_switch_busy() {
@@ -135,20 +133,11 @@ pub fn request(id: &str) -> bool {
     true
 }
 
-/// Stops the session for a switch: how long it took, or `None` when it was
-/// still running at the end of [`STOP_BUDGET`].
 fn stop_session() -> Option<Duration> {
     let started = Instant::now();
-    let app = crate::android::utils::application_context::get_application_context().android_app;
-    compose_overlay::notify_desktop_suspended(&app);
-    crate::android::guest::launch::stop();
-    // `stop` bounds its own wait; the session must be gone before the
-    // process points at another system.
-    while crate::android::guest::launch::is_running() {
-        if started.elapsed() > STOP_BUDGET {
-            return None;
-        }
-        thread::sleep(Duration::from_millis(20));
+    if let Err(error) = crate::android::guest::launch::logout() {
+        log::warn!("Workspace logout declined: {error}");
+        return None;
     }
     Some(started.elapsed())
 }
@@ -209,9 +198,7 @@ pub fn begin_in_place_reconfigure(
     );
     publish();
     let Some(stopped) = stop_session() else {
-        // `stop` already ran: hand the session back to the event loop the
-        // way a failed switch does, so it starts again behind the veil.
-        let reason = "Plasma didn't stop in time, so Portal restarted it instead.".to_owned();
+        let reason = "Logout cancelled. Portal kept this workspace.".to_owned();
         if let Ok(mut state) = STATE.lock() {
             state.result = Some(SwitchResult::Failed(reason.clone()));
         }
@@ -544,25 +531,7 @@ fn abandon_setup() -> Option<String> {
 /// its apps save their settings. Blocking, bounded like a switch's stop.
 /// False when it was still running at the end of that bound.
 fn stop_for_restart() -> bool {
-    if !crate::android::guest::launch::is_running() {
-        return true;
-    }
-    let started = Instant::now();
-    let app = crate::android::utils::application_context::get_application_context().android_app;
-    compose_overlay::notify_desktop_suspended(&app);
-    crate::android::guest::launch::stop();
-    while crate::android::guest::launch::is_running() {
-        if started.elapsed() > STOP_BUDGET {
-            log::warn!("Plasma didn't stop before the restart; it ends with the process");
-            return false;
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-    crate::android::diagnostics::host_event(
-        "workspace",
-        &format!("restart-stop stop_ms={}", started.elapsed().as_millis()),
-    );
-    true
+    stop_session().is_some()
 }
 
 /// Delete a workspace, files and all. Deleting the open one moves Portal to
@@ -802,8 +771,20 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeDeleteWorkspace(
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeStopForWorkspaceRestart(
     _env: JNIEnv,
     _class: JObject,
-) {
-    stop_for_restart();
+) -> jboolean {
+    if stop_for_restart() {
+        return 1;
+    }
+    // Creation/resume only scheduled a next launch. Cancel that intention
+    // without deleting a newly created or partially installed workspace.
+    if let Err(error) = workspaces::edit(app_files(), |registry| {
+        registry.open_next = None;
+        Ok(())
+    }) {
+        log::warn!("Could not clear the pending launch: {error}");
+    }
+    release_restart("Logout cancelled. Portal kept this workspace.".into());
+    0
 }
 
 /// JNI: change the active workspace's distribution while it is still being

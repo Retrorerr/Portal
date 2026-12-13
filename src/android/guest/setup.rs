@@ -1204,7 +1204,7 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
         }
         provision_ibus_packages(&rootfs());
         // Before the first desktop, so its tray shows the battery at once.
-        ensure_battery_widget(&rootfs());
+        ensure_battery_widget(&rootfs(), &|| true);
         Ok(())
     }))
 }
@@ -1215,7 +1215,7 @@ fn provision_ibus_stage() -> StageOutput {
     let root = rootfs();
     Some(thread::spawn(move || {
         provision_ibus_packages(&root);
-        ensure_battery_widget(&root);
+        ensure_battery_widget(&root, &|| true);
         Ok(())
     }))
 }
@@ -1576,6 +1576,10 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
         &launcher,
     );
     write_executable(
+        &fs_root.join("usr/local/bin/portal-logout"),
+        include_str!("../../../assets/portal-logout.sh"),
+    );
+    write_executable(
         &fs_root.join("usr/local/bin/localdesktop-plasmashell-supervisor"),
         PLASMASHELL_SUPERVISOR,
     );
@@ -1606,6 +1610,7 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
     }
     write_executable(&fs_root.join("usr/local/bin/kwin_wayland"), KWIN_WRAPPER);
     sync_screen_inhibition(fs_root);
+    sync_portal_menu_app(fs_root);
     sync_bwrap_shim(fs_root);
     write_executable(
         &fs_root.join("usr/local/lib/portal/portal-flatpak-bwrap"),
@@ -1713,6 +1718,10 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
         include_bytes!("../../../assets/guest-arm64/ping-keepcaps.so"),
     );
     write_executable(&fs_root.join("usr/local/bin/ping"), PORTAL_PING);
+    // Older bridges logged private input, even if the engine is now disabled.
+    for name in ["portal_ime.log", "portal_ibus_engine.log"] {
+        let _ = fs::remove_file(fs_root.join("tmp").join(name));
+    }
     write_executable(
         &fs_root.join("usr/local/bin/portal-ime-bridge"),
         PORTAL_IME_BRIDGE,
@@ -2302,54 +2311,8 @@ fn setup_fake_bwrap(_: &SetupOptions) -> StageOutput {
 fn sync_bwrap_shim(fs_root: &Path) {
     let wrapper_path = fs_root.join("usr/local/bin/bwrap");
 
-    // bwrap (Bubblewrap) requires Linux user namespaces (CLONE_NEWUSER) which are
-    // blocked by Android SELinux. We replace it with a shim that strips all
-    // namespace/sandbox flags and directly exec's the target binary.
-    // This unblocks glycin-svg (used by Onboard) which sandbox-loads SVG files via bwrap.
-    //
-    // PRoot now emulates the mount, user and pid namespaces bubblewrap uses
-    // (Flatpak calls /usr/bin/bwrap directly). The session's system
-    // services probe it each start (assets/portal-system-services.sh); the
-    // shim runs the real one whenever that probe passed.
-    let wrapper = r#"#!/bin/sh
-# bwrap shim for proot/Android. The real bubblewrap runs whenever it works
-# under this PRoot (probed at session start, or here when that left no
-# verdict); otherwise this strips all sandbox/namespace/bind flags and
-# exec's the target binary directly.
-if [ -x /usr/bin/bwrap ]; then
-    if [ -e /run/portal-bwrap-ok ] || { [ ! -e /run/portal-bwrap-failed ] &&
-        /usr/bin/bwrap --unshare-all --share-net --die-with-parent \
-            --ro-bind / / --proc /proc --dev /dev --tmpfs /tmp \
-            /bin/true </dev/null >/dev/null 2>&1; }; then
-        exec /usr/bin/bwrap "$@"
-    fi
-fi
-while [ $# -gt 0 ]; do
-    case "$1" in
-        # Three-argument flags (flag + src/key + dest/value)
-        --ro-bind|--bind|--dev-bind|--bind-try|--ro-bind-try|--dev-bind-try|\
-        --file|--bind-data|--ro-bind-data|--symlink|\
-        --setenv|--chmod) shift 3 ;;
-        # Two-argument flags (flag + single arg)
-        --tmpfs|--proc|--dir|\
-        --unsetenv|--perms|--cap-add|--cap-drop|\
-        --seccomp|--add-seccomp-fd|--info-fd|--json-status-fd|\
-        --block-fd|--userns-block-fd|--userns|--userns2|\
-        --pidns|--chdir|--dev|--mqueue) shift 2 ;;
-        # Zero-argument flags
-        --unshare-all|--unshare-user|--unshare-user-try|--unshare-pid|\
-        --unshare-ipc|--unshare-net|--unshare-uts|--unshare-cgroup|\
-        --unshare-cgroup-try|--share-net|--remount-ro|\
-        --as-pid-1|--die-with-parent|--new-session|--clearenv) shift ;;
-        # Callers probe for bwrap this way before using it.
-        --version) echo "bubblewrap 0.11.0"; exit 0 ;;
-        --) shift; break ;;
-        *) break ;;
-    esac
-done
-exec "$@"
-"#;
-
+    // Replace old pass-through shims on upgrade. Never strip requested isolation.
+    let wrapper = include_str!("../../../assets/portal-bwrap.sh");
     write_executable(&wrapper_path, wrapper);
 }
 
@@ -3835,7 +3798,7 @@ fn finish_interrupted_package_work(root: &Path) {
         "{MAN_DB_NO_AUTO_UPDATE}; {}",
         crate::core::optional_apps::FINISH_INTERRUPTED_DPKG
     );
-    let output = GuestRuntime::active().execute(
+    let output = GuestRuntime::new(root).execute(
         ProcessSpec::new(command).with_env("DEBIAN_FRONTEND", "noninteractive"),
         None,
         None,
@@ -3855,7 +3818,7 @@ fn finish_interrupted_package_work(root: &Path) {
 /// xdg-desktop-portal; with those packages in the image, a setup without
 /// optional apps runs no apt at all, and the extras, Mozilla's Firefox and
 /// the user's own `sudo apt install` all failed. Runs once, before them.
-fn repair_package_dependencies(root: &Path) {
+fn repair_package_dependencies(root: &Path, current: &dyn Fn() -> bool) {
     let marker = root.join("var/lib/localdesktop/package-dependencies-v1");
     if marker.is_file() {
         return;
@@ -3871,7 +3834,7 @@ fn repair_package_dependencies(root: &Path) {
          (dpkg --configure -a && apt-get update && \
           apt-get install -y --no-remove --no-install-recommends --fix-broken)"
     );
-    let output = GuestRuntime::active().execute(
+    let output = GuestRuntime::new(root).execute(
         ProcessSpec::new(command).with_env("DEBIAN_FRONTEND", "noninteractive"),
         None,
         None,
@@ -3881,6 +3844,9 @@ fn repair_package_dependencies(root: &Path) {
             "package dependencies could not be repaired; a later launch retries: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+        return;
+    }
+    if !current() {
         return;
     }
     if let Err(error) = fs::write(&marker, b"repaired\n") {
@@ -3896,7 +3862,7 @@ fn repair_package_dependencies(root: &Path) {
 /// config). Installed once; a later removal is respected. Not fatal:
 /// offline, a later launch retries. Blocks its caller, like
 /// `provision_ibus_packages`, so it never races another apt job.
-fn ensure_battery_widget(root: &Path) {
+fn ensure_battery_widget(root: &Path, current: &dyn Fn() -> bool) {
     if !crate::core::config::active_distro().supports_apt_updates() {
         return;
     }
@@ -3927,12 +3893,15 @@ fn ensure_battery_widget(root: &Path) {
         }
         log::info!("battery widget installed; Plasma shows it from its next start");
     }
+    if !current() {
+        return;
+    }
     if let Err(error) = fs::write(&marker, b"installed\n") {
         log::warn!("battery widget marker could not be written: {error}");
     }
 }
 
-fn ensure_desktop_extras(root: &Path) {
+fn ensure_desktop_extras(root: &Path, current: &dyn Fn() -> bool) {
     let marker = root.join("var/lib/localdesktop/desktop-extras-v1");
     if marker.is_file() {
         return;
@@ -3953,7 +3922,7 @@ fn ensure_desktop_extras(root: &Path) {
             "{MAN_DB_NO_AUTO_UPDATE}; apt-get update && apt-get install -y --no-remove --no-install-recommends {}",
             missing.join(" ")
         );
-        let output = GuestRuntime::active().execute(
+        let output = GuestRuntime::new(root).execute(
             ProcessSpec::new(command).with_env("DEBIAN_FRONTEND", "noninteractive"),
             None,
             None,
@@ -3968,6 +3937,9 @@ fn ensure_desktop_extras(root: &Path) {
         }
     }
     // A later removal by the user is respected: the marker stops retries.
+    if !current() {
+        return;
+    }
     if let Err(error) = fs::write(&marker, b"installed\n") {
         log::warn!("desktop extras marker could not be written: {error}");
     }
@@ -3976,7 +3948,7 @@ fn ensure_desktop_extras(root: &Path) {
 /// A versioned, retryable upgrade for common toolkit plugins. It runs with
 /// the existing package jobs after Plasma starts, so an offline upgrade
 /// retains the working Xwayland path. Respect later deliberate removals.
-fn ensure_app_compatibility(root: &Path) {
+fn ensure_app_compatibility(root: &Path, current: &dyn Fn() -> bool) {
     use crate::core::guest_compat::{install_command, MARKER, PACKAGES};
     let marker = root.join(MARKER);
     if marker.is_file() {
@@ -3995,7 +3967,7 @@ fn ensure_app_compatibility(root: &Path) {
             None,
             None,
         );
-        keep_account_databases_readable();
+        repair_accounts(root);
         if !result.status.success() {
             log::warn!(
                 "Desktop toolkit upgrade deferred; retrying next launch: {}",
@@ -4007,6 +3979,9 @@ fn ensure_app_compatibility(root: &Path) {
     if !installed_dpkg_packages(root)
         .is_ok_and(|packages| PACKAGES.iter().all(|package| packages.contains(*package)))
     {
+        return;
+    }
+    if !current() {
         return;
     }
     let temporary = marker.with_extension("tmp");
@@ -4029,7 +4004,7 @@ fn sync_firefox_esr_diversion(root: &Path) -> bool {
         installed_dpkg_packages(root).is_ok_and(|installed| installed.contains("firefox-esr"));
     if (esr_installed && !esr_diverted) || diversions.contains("/usr/bin/firefox.debian-esr") {
         let output =
-            GuestRuntime::active().execute(ProcessSpec::new(FIREFOX_ESR_DIVERSION), None, None);
+            GuestRuntime::new(root).execute(ProcessSpec::new(FIREFOX_ESR_DIVERSION), None, None);
         if !output.status.success() {
             log::warn!(
                 "/usr/bin/firefox diversion could not be set up: {}",
@@ -4054,8 +4029,6 @@ fn ensure_apt_lock_wait(root: &Path) {
     }
 }
 
-static BACKGROUND_INSTALLS_RUNNING: AtomicBool = AtomicBool::new(false);
-
 /// Downloads the desktop can start without (everyday tools, Mozilla's
 /// Firefox, optional apps first setup deferred) run here, behind the running
 /// desktop instead of in front of it. Each keeps its own marker, so an
@@ -4067,7 +4040,11 @@ static BACKGROUND_INSTALLS_RUNNING: AtomicBool = AtomicBool::new(false);
 /// client because it cannot look up UID 1000. The mode PRoot reports lives in
 /// its own metadata, so the chmod runs in the guest.
 pub(crate) fn keep_account_databases_readable() {
-    let output = GuestRuntime::active().execute(
+    repair_accounts(&rootfs());
+}
+
+fn repair_accounts(root: &Path) {
+    let output = GuestRuntime::new(root).execute(
         ProcessSpec::new("chmod 0644 /etc/passwd /etc/group"),
         None,
         None,
@@ -4080,34 +4057,78 @@ pub(crate) fn keep_account_databases_readable() {
     }
 }
 
-pub fn spawn_background_installs() {
-    if BACKGROUND_INSTALLS_RUNNING.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    let supports_apt = crate::core::config::active_distro().supports_apt_updates();
+/// The launch guard joins this worker before releasing the active workspace.
+/// Never cancel inside a package transaction. The switch and update gates
+/// reject new shutdowns while the package mutex is held.
+pub fn spawn_background_installs(cancel: Arc<AtomicBool>) -> JoinHandle<()> {
+    use crate::core::workspaces::{MaintenanceOwner, Registry};
+    let files = Path::new(APP_FILES_ROOT);
+    let owner = MaintenanceOwner::capture(files, Registry::load(files).active());
     thread::spawn(move || {
-        // Let Plasma have the CPU while it starts.
-        thread::sleep(Duration::from_secs(20));
-        let root = &rootfs();
-        if supports_apt {
-            finish_interrupted_package_work(root);
-            repair_package_dependencies(root);
-            // Existing installs also need the IBus repair after an APK upgrade.
-            provision_ibus_packages(root);
-            keep_account_databases_readable();
-            ensure_app_compatibility(root);
-            ensure_desktop_extras(root);
-            ensure_battery_widget(root);
-            keep_account_databases_readable();
-            if sync_firefox_esr_diversion(root) {
-                install_mozilla_firefox(root);
-                keep_account_databases_readable();
+        let root = owner.root.clone();
+        let started = std::time::Instant::now();
+        let current = || {
+            !crate::android::workspace_switch::in_progress()
+                && !super::system_updates::update_in_progress()
+                && Registry::read(files).is_ok_and(|registry| {
+                    owner.ready(
+                        registry.active(),
+                        &rootfs(),
+                        started.elapsed(),
+                        cancel.load(Ordering::Acquire),
+                    )
+                })
+        };
+        let delay = MaintenanceOwner::DELAY;
+        while started.elapsed() < delay {
+            if cancel.load(Ordering::Acquire) {
+                return;
+            }
+            thread::park_timeout(delay.saturating_sub(started.elapsed()));
+        }
+        if !current() {
+            return;
+        }
+        if owner.workspace.distro.supports_apt_updates() {
+            let _apt = loop {
+                if !current() {
+                    return;
+                }
+                if let Some(lock) = super::system_updates::try_package_lock() {
+                    break lock;
+                }
+                thread::park_timeout(Duration::from_millis(250));
+            };
+            let steps: &[fn(&Path, &dyn Fn() -> bool)] = &[
+                |root, _| finish_interrupted_package_work(root),
+                repair_package_dependencies,
+                |root, _| provision_ibus_packages(root),
+                |root, _| repair_accounts(root),
+                ensure_app_compatibility,
+                ensure_desktop_extras,
+                ensure_battery_widget,
+                |root, _| repair_accounts(root),
+            ];
+            for step in steps {
+                if !current() {
+                    return;
+                }
+                step(&root, &current);
+            }
+            if current() && sync_firefox_esr_diversion(&root) && current() {
+                install_mozilla_firefox(&root, &current);
+                if current() {
+                    repair_accounts(&root);
+                }
             }
         }
-        refresh_chromium_entries(root);
-        queue_deferred_optional_apps();
-        BACKGROUND_INSTALLS_RUNNING.store(false, Ordering::Release);
-    });
+        if current() {
+            refresh_chromium_entries(&root);
+        }
+        if current() {
+            queue_deferred_optional_apps();
+        }
+    })
 }
 
 /// Mozilla's Firefox before the first desktop, so the first Firefox the
@@ -4122,9 +4143,9 @@ fn setup_mozilla_firefox(_: &SetupOptions) -> StageOutput {
         // A resumed setup may follow one stopped inside dpkg.
         finish_interrupted_package_work(root);
         // The image's apt state has unmet dependencies until this repair.
-        repair_package_dependencies(root);
+        repair_package_dependencies(root, &|| true);
         if sync_firefox_esr_diversion(root) {
-            install_mozilla_firefox(root);
+            install_mozilla_firefox(root, &|| true);
         }
         Ok(())
     }))
@@ -4178,12 +4199,14 @@ fn sync_firefox_esr_menu_entry(root: &Path) {
     }
 }
 
-fn install_mozilla_firefox(root: &Path) {
-    install_mozilla_firefox_package(root);
-    sync_firefox_esr_menu_entry(root);
+fn install_mozilla_firefox(root: &Path, current: &dyn Fn() -> bool) {
+    install_mozilla_firefox_package(root, current);
+    if current() {
+        sync_firefox_esr_menu_entry(root);
+    }
 }
 
-fn install_mozilla_firefox_package(root: &Path) {
+fn install_mozilla_firefox_package(root: &Path, current: &dyn Fn() -> bool) {
     let marker = root.join("var/lib/localdesktop/mozilla-firefox-v1");
     if marker.is_file() {
         return;
@@ -4196,7 +4219,7 @@ fn install_mozilla_firefox_package(root: &Path) {
         }
     };
     if !installed {
-        let output = GuestRuntime::active().execute(
+        let output = GuestRuntime::new(root).execute(
             ProcessSpec::new(MOZILLA_FIREFOX_INSTALL).with_env("DEBIAN_FRONTEND", "noninteractive"),
             None,
             None,
@@ -4209,6 +4232,9 @@ fn install_mozilla_firefox_package(root: &Path) {
             return;
         }
         browser::sync_firefox_config(root);
+    }
+    if !current() {
+        return;
     }
     if let Err(error) = fs::write(&marker, b"installed\n") {
         log::warn!("Mozilla Firefox marker could not be written: {error}");
@@ -4797,10 +4823,16 @@ fn seed_plasma_locale(fs_root: &Path) {
 /// Follow Android's timezone on every launch (the APK is authoritative for it). A zone the
 /// guest cannot represent, or an unexpected /etc/localtime, keeps the current guest timezone
 /// rather than failing the launch.
-fn sync_android_timezone(fs_root: &Path) {
+pub(super) fn sync_android_timezone(fs_root: &Path) {
     use crate::core::guest_timezone::{sync_guest_timezone, TimezoneSync};
 
-    let Some(zone_id) = get_application_context().get_timezone_id() else {
+    let override_path = fs_root.join("var/lib/localdesktop/timezone");
+    let Some(zone_id) = fs::read_to_string(override_path)
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .or_else(|| get_application_context().get_timezone_id())
+    else {
         log::warn!("Android timezone was unavailable; retaining the guest timezone");
         return;
     };
@@ -4816,7 +4848,7 @@ fn sync_android_timezone(fs_root: &Path) {
 /// Keep guest network routes and configuration synchronized with Android.
 pub fn sync_guest_network_config(fs_root: &Path) {
     let context = get_application_context();
-    let (mut dns_servers, routes) = context.get_active_network();
+    let (dns_servers, routes) = context.get_active_network();
     crate::android::guest_procfs::sync_network_routes(&routes);
 
     let etc_dir = fs_root.join("etc");
@@ -4824,17 +4856,8 @@ pub fn sync_guest_network_config(fs_root: &Path) {
 
     let resolv_conf = etc_dir.join("resolv.conf");
     let current_content = fs::read_to_string(&resolv_conf).unwrap_or_default();
-    if dns_servers.is_empty() {
-        // No active network: Portal is in the background (Android blocks its
-        // network then) or Wi-Fi is switching. Keep the last network's
-        // servers; networks that block public DNS (campus and work Wi-Fi)
-        // would otherwise fail every lookup until the next good sync.
-        if current_content.contains("\nnameserver ") {
-            return;
-        }
-        dns_servers = vec!["8.8.8.8".to_string(), "1.1.1.1".to_string()];
-    }
-
+    // No active resolver means offline or a network transition. Never
+    // send a private lookup to a public fallback or a previous network.
     let mut resolv_content =
         String::from("# Generated by Portal from Android ConnectivityManager\n");
     for srv in &dns_servers {
@@ -4842,7 +4865,9 @@ pub fn sync_guest_network_config(fs_root: &Path) {
     }
     // Follow Android network changes only while this file is still Portal-owned.
     // A manually replaced resolver configuration survives the next launch.
+    // Upgrade the exact unmarked seed used by older unpackaged images.
     if (current_content.is_empty()
+        || current_content == "nameserver 8.8.8.8\nnameserver 1.1.1.1\n"
         || current_content.starts_with("# Generated by Portal from Android ConnectivityManager\n"))
         && current_content != resolv_content
     {
@@ -5031,7 +5056,7 @@ fn setup_va_layer(_: &SetupOptions) -> StageOutput {
     }))
 }
 
-fn setup_plasma_wayland(options: &SetupOptions) -> StageOutput {
+fn setup_plasma_wayland(_options: &SetupOptions) -> StageOutput {
     let fs_root = &rootfs();
     let username = get_application_context().local_config.user.username;
     let home_dir = chroot_home_dir(fs_root, &username);
@@ -5108,48 +5133,57 @@ fn setup_plasma_wayland(options: &SetupOptions) -> StageOutput {
     );
     upsert_kconfig_value(&kwinrc, "Wayland", "VirtualKeyboardMode", "1");
 
-    let desktop_dir = home_dir.join("Desktop");
-    let _ = fs::create_dir_all(&desktop_dir);
-    // First setup only (this stage never runs on an installed runtime): a
-    // deleted folder stays deleted.
-    let stuff = desktop_dir.join("Stuff");
-    if !stuff.exists() {
-        if let Err(error) = seed_desktop_stuff(&options.android_app, &stuff) {
-            log::error!("Could not create the Stuff Desktop folder: {error:#}");
-            let _ = fs::remove_dir_all(&stuff);
-        }
-    }
+    // The Portal app (sync_portal_menu_app) takes the Desktop's place of the
+    // old Stuff folder; the session start puts it there.
+    let _ = fs::create_dir_all(home_dir.join("Desktop"));
 
     None
 }
 
-/// Files of the `Stuff` Desktop folder: the Portal GitHub link and the
-/// optional Cloud Dark rice. Plasma itself starts with its stock look.
-const DESKTOP_STUFF_FILES: &[&str] = include!(concat!(env!("OUT_DIR"), "/desktop_stuff_files.rs"));
-
-fn seed_desktop_stuff(android_app: &AndroidApp, stuff: &Path) -> anyhow::Result<()> {
-    let assets = android_app.asset_manager();
-    for relative in DESKTOP_STUFF_FILES {
-        let name = std::ffi::CString::new(format!("desktop-stuff/{relative}"))?;
-        let mut asset = assets
-            .open(&name)
-            .with_context(|| format!("missing Android asset desktop-stuff/{relative}"))?;
-        let mut bytes = Vec::with_capacity(asset.length());
-        asset.read_to_end(&mut bytes)?;
-        let path = stuff.join(relative);
-        fs::create_dir_all(path.parent().context("Stuff file has no parent")?)?;
-        fs::write(&path, bytes).with_context(|| format!("write {}", path.display()))?;
-        // Plasma only runs a .desktop launcher that is executable.
-        let executable = relative.ends_with(".sh")
-            || relative.ends_with(".desktop")
-            || relative.contains("/bin/")
-            || relative.ends_with("/rice-powermenu")
-            || relative.ends_with("/rice-tray-fix");
-        let mode = if executable { 0o755 } else { 0o644 };
-        fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
+/// The Portal app in the Linux menu and on the Desktop: it opens Portal's
+/// menu, settings, keyboard and screens over the desktop through the
+/// PortalControl socket, so Portal stays reachable with its capsule hidden.
+/// It replaces the Stuff folder of earlier releases.
+fn sync_portal_menu_app(fs_root: &Path) {
+    write_executable(
+        &fs_root.join("usr/local/bin/portal-menu"),
+        include_str!("../../../assets/portal-menu.py"),
+    );
+    write_executable(
+        &fs_root.join("usr/local/bin/portal-app"),
+        include_str!("../../../assets/portal-app.py"),
+    );
+    let entry = normalize_guest_text(include_str!("../../../assets/portal-menu.desktop"));
+    let assets: [(&str, &[u8]); 2] = [
+        (PORTAL_MENU_ENTRY, entry.as_bytes()),
+        (
+            "usr/local/share/portal/portal.svg",
+            include_bytes!("../../../assets/portal-icon.svg"),
+        ),
+    ];
+    for (relative, contents) in assets {
+        if let Err(error) = sync_guest_asset(&fs_root.join(relative), contents, 0o644) {
+            log::warn!("Portal app in Linux not installed ({relative}): {error:#}");
+            return;
+        }
     }
-    Ok(())
+    let user = crate::core::desktop_account::active_desktop_user(fs_root);
+    let home = fs_root
+        .join(crate::core::desktop_account::desktop_home_guest(&user).trim_start_matches('/'));
+    if let Err(error) = place_portal_on_desktop(fs_root, &home) {
+        log::warn!("Portal app not placed on the Desktop: {error:#}");
+    }
 }
+
+const PORTAL_MENU_ENTRY: &str = "usr/local/share/applications/portal-menu.desktop";
+
+fn place_portal_on_desktop(fs_root: &Path, home: &Path) -> anyhow::Result<()> {
+    crate::core::desktop_icon::place_once(fs_root, home, |icon| {
+        symlink(format!("/{PORTAL_MENU_ENTRY}"), icon)
+    })
+    .context("place Portal.desktop")
+}
+
 fn fix_xkb_symlink(_options: &SetupOptions) -> StageOutput {
     let fs_root = &rootfs();
     let xkb_path = fs_root.join("usr/share/X11/xkb");
@@ -6754,7 +6788,6 @@ fn build_wayland_backend(android_app: AndroidApp) -> anyhow::Result<PolarBearBac
         finger_scroll_axes: Default::default(),
         continuous_scroll_axes: Default::default(),
         presentation_sequence: 0,
-        pending_kwin_presentation: None,
         // Nominal output mode is the stable preferred target resolved from
         // `Display.getSupportedModes()` (144 Hz on the OnePlus Pad 3,
         // otherwise the device maximum): never the transient cold-start VRR
@@ -6867,8 +6900,8 @@ fn is_truly_fresh_runtime(root: &Path) -> bool {
 }
 
 /// A committed desktop retains its own Plasma and application settings.
-/// Refresh only Portal-owned runtime support and perform the one-time login
-/// migration; the first-run provisioning stages must never be replayed here.
+/// Check the renderer and crash support here. Login migration and session
+/// assets belong to the tracked launch worker.
 fn prepare_committed_runtime(registration: &SetupRegistration) -> Result<(), SetupFailure> {
     let root = &rootfs();
     let renderer = crate::android::anland::ensure_renderer_mode()
@@ -6890,13 +6923,11 @@ fn prepare_committed_runtime(registration: &SetupRegistration) -> Result<(), Set
         })
         .map_err(|error| SetupFailure::from_detail(9, "mesa-kgsl-layer", format!("{error:#}")))?;
     }
-    try_sync_session_runtime_files(root, 1)
-        .map_err(|error| SetupFailure::from_detail(10, "portal-runtime", format!("{error:#}")))?;
+    // The launch worker syncs and validates session assets and prepares
+    // login immediately before Plasma. A retry always starts from scratch.
     sync_crash_handler(root)
         .map_err(|error| SetupFailure::from_detail(10, "crash-handler", format!("{error:#}")))?;
-    prepare_desktop_login(true)
-        .map_err(|error| SetupFailure::from_detail(11, "desktop-login", format!("{error:#}")))?;
-    queue_deferred_optional_apps();
+
     Ok(())
 }
 

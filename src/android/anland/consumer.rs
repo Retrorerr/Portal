@@ -11,7 +11,7 @@
 //! (see `third_party/anland/ATTRIBUTION.md`).
 
 use std::ffi::c_void;
-use std::os::unix::io::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
+use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     mpsc, Arc, Mutex,
@@ -49,6 +49,9 @@ const ACQUIRE_WAIT_MS: i32 = 1000;
 // Demand-driven presentation budgets (see render_loop).
 /// Full-rate window after any forwarded input event (touch/pointer/key).
 const INPUT_BURST_MS: u64 = 1500;
+/// Once the accelerated producer signals damage, keep three 50 Hz
+/// opportunities for the last input. Later animation runs on its hints.
+const HINTED_INPUT_MS: u64 = 60;
 /// Full-rate tail after client-CPU activity (video/animation without touch).
 const SELF_SUSTAIN_MS: u64 = 2000;
 /// Full-rate window after producer connect and session start (window mapping,
@@ -265,12 +268,24 @@ fn window_buffer_count(min_undequeued: i32, external_display: bool) -> usize {
 /// `<files>/anland-tuning` (`key=value` lines) when a surface is configured.
 /// Absent file or key: the built-in policy applies.
 pub(crate) fn tuning_value(key: &str) -> Option<i64> {
+    parse_tuning(&read_tuning(), key)
+}
+
+fn read_tuning() -> String {
     let path = std::path::Path::new(crate::core::config::APP_FILES_ROOT).join("anland-tuning");
-    let text = std::fs::read_to_string(path).ok()?;
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
+fn parse_tuning(text: &str, key: &str) -> Option<i64> {
     text.lines().find_map(|line| {
         let (k, v) = line.split_once('=')?;
         (k.trim() == key).then(|| v.trim().parse().ok()).flatten()
     })
+}
+
+struct Spare {
+    anb: *mut ANativeWindowBuffer,
+    fence: Option<OwnedFd>,
 }
 
 /// One collected window slot handed to the producer.
@@ -316,7 +331,7 @@ struct Inner {
     io_lock: Mutex<()>,
     next_gen: Mutex<u64>,
     buffers: Mutex<Vec<SlotInfo>>,
-    spare: Mutex<Option<*mut ANativeWindowBuffer>>,
+    spare: Mutex<Option<Spare>>,
     screen: Mutex<(u32, u32)>,
     /// Advertised output refresh (millihertz). Re-resolved on every surface
     /// attachment so a changed Android peak-refresh setting reaches KWin's
@@ -405,6 +420,7 @@ struct Inner {
     /// bursts): every vsync selects. Past it, damage-only demand selects one
     /// frame per hint.
     full_rate_until_ns: AtomicU64,
+    hinted_input_ms: AtomicU64,
     /// A KWin damage hint arrived since the last select.
     damage_pending: AtomicBool,
     /// Latest forwarded user input (monotonic ns), see `interactive`.
@@ -413,6 +429,7 @@ struct Inner {
     touch_frame_pending: AtomicBool,
     /// Stamped Android input went out since the last flush.
     input_unflushed: AtomicBool,
+    input_batch_id: AtomicU64,
     /// When the latest batch of Android input was flushed to KWin (ns).
     input_flush_ns: AtomicU64,
     /// Written on every flush; the render thread waits on it for a batch.
@@ -468,6 +485,17 @@ fn note_rendered_frame(inner: &Inner, streak: &mut (u64, u64), now: u64) {
     }
 }
 
+fn kick_input(inner: &Arc<Inner>) {
+    // Startup, reconnection, software rendering and the legacy CPU monitor
+    // retain their longer deadlines. kick() never shortens another deadline.
+    let ms = if !inner.software_gl && DAMAGE_LIVE.load(Ordering::Acquire) {
+        inner.hinted_input_ms.load(Ordering::Relaxed)
+    } else {
+        INPUT_BURST_MS
+    };
+    kick(inner, ms);
+}
+
 /// Extend full-rate presentation, waking immediately only from idle.
 /// Continuous input must stay on the display's vsync grid: waking on every
 /// sample fills the BufferQueue with extra frames and increases drag latency.
@@ -516,20 +544,6 @@ fn dup_owned(fd: &OwnedFd) -> std::io::Result<OwnedFd> {
         return Err(std::io::Error::last_os_error());
     }
     unsafe { Ok(OwnedFd::from_raw_fd(dup)) }
-}
-
-fn dup_raw_fd(fd: i32) -> Option<OwnedFd> {
-    if fd < 0 {
-        return None;
-    }
-    let dup = unsafe { libc::dup(fd) };
-    (dup >= 0).then(|| unsafe { OwnedFd::from_raw_fd(dup) })
-}
-
-fn close_silently(fd: i32) {
-    if fd >= 0 {
-        unsafe { libc::close(fd) };
-    }
 }
 
 fn current_window(inner: &Arc<Inner>) -> Option<*mut c_void> {
@@ -821,10 +835,12 @@ impl AnlandSession {
             high_refresh_until_ns: AtomicU64::new(0),
             content_refresh_until_ns: AtomicU64::new(0),
             full_rate_until_ns: AtomicU64::new(0),
+            hinted_input_ms: AtomicU64::new(HINTED_INPUT_MS),
             damage_pending: AtomicBool::new(false),
             user_input_ns: AtomicU64::new(0),
             touch_frame_pending: AtomicBool::new(false),
             input_unflushed: AtomicBool::new(false),
+            input_batch_id: AtomicU64::new(0),
             input_flush_ns: AtomicU64::new(0),
             input_flush,
             frames_skipped: AtomicU64::new(0),
@@ -1069,8 +1085,8 @@ impl AnlandSession {
         // possible.
         if let Some(window) = current_window(&self.inner) {
             if let Ok(mut spare) = self.inner.spare.lock() {
-                if let Some(anb) = spare.take() {
-                    unsafe { self.inner.anw.cancel(window, anb, -1) };
+                if let Some(Spare { anb, fence }) = spare.take() {
+                    unsafe { self.inner.anw.cancel(window, anb, fence) };
                 }
             }
         }
@@ -1111,6 +1127,11 @@ impl AnlandSession {
         send_input_inner(&self.inner, ev);
     }
 
+    /// Keep the axes, timestamp and tool in one generation and socket write.
+    pub fn send_pen(&self, axes: InputEvent, tool: InputEvent) {
+        send_sample(&self.inner, Some(&axes), &tool, None);
+    }
+
     /// Stamp the input this thread forwards, until the guard drops, with the
     /// time Android sampled it (`CLOCK_MONOTONIC` ns; 0 for none).
     pub fn stamp_input(&self, time_ns: i64) -> InputStamp {
@@ -1139,16 +1160,13 @@ impl AnlandSession {
             self.send_input(&InputEvent::touch_frame());
         }
         if self.inner.input_unflushed.swap(false, Ordering::AcqRel) {
-            self.inner
-                .input_flush_ns
-                .store(sys::now_ns(), Ordering::Release);
-            let _ = sys::eventfd_write(&self.inner.input_flush, 1);
+            notify_input_flush(&self.inner);
         }
     }
 
     /// Mouse wheel motion in clicks, positive down or right.
     pub fn send_wheel(&self, axis: u32, value: f32) {
-        send_wheel_inner(&self.inner, axis, value);
+        send_wheel_inner(&self.inner, axis, value, None);
     }
 
     /// A thread-safe handle for key edges, so the accessibility service can
@@ -1172,18 +1190,28 @@ pub struct AnlandPointerSink(Arc<Inner>);
 impl AnlandPointerSink {
     /// Raw relative motion. KWin keeps a locked pointer where it is, so the
     /// position stays at the last host cursor position and only dx/dy move.
-    pub fn send_relative(&self, dx: f32, dy: f32) {
+    pub fn send_relative(&self, dx: f32, dy: f32, time_ns: i64) {
         let anchor = *self.0.last_pointer.lock().unwrap();
         let (x, y) = anchor.map_or((0.0, 0.0), |a| (a.x, a.y));
-        send_input_inner(&self.0, &InputEvent::pointer_motion(x, y, dx, dy));
+        send_sample(
+            &self.0,
+            None,
+            &InputEvent::pointer_motion(x, y, dx, dy),
+            Some(time_ns),
+        );
     }
 
-    pub fn send_button(&self, code: u32, pressed: bool) {
-        send_input_inner(&self.0, &InputEvent::pointer_button(code, pressed));
+    pub fn send_button(&self, code: u32, pressed: bool, time_ns: i64) {
+        send_sample(
+            &self.0,
+            None,
+            &InputEvent::pointer_button(code, pressed),
+            Some(time_ns),
+        );
     }
 
-    pub fn send_wheel(&self, axis: u32, value: f32) {
-        send_wheel_inner(&self.0, axis, value);
+    pub fn send_wheel(&self, axis: u32, value: f32, time_ns: i64) {
+        send_wheel_inner(&self.0, axis, value, Some(time_ns));
     }
 }
 
@@ -1207,7 +1235,7 @@ impl AnlandKeySink {
 /// Wheel motion in clicks (axis 0 = vertical, 1 = horizontal).
 /// KWin takes whole clicks, so fractions add up until they make
 /// one; a direction change drops the leftover.
-fn send_wheel_inner(inner: &Arc<Inner>, axis: u32, value: f32) {
+fn send_wheel_inner(inner: &Arc<Inner>, axis: u32, value: f32, direct_ns: Option<i64>) {
     if !value.is_finite() {
         return;
     }
@@ -1224,9 +1252,11 @@ fn send_wheel_inner(inner: &Arc<Inner>, axis: u32, value: f32) {
         return;
     };
     if clicks != 0.0 {
-        send_input_inner(
+        send_sample(
             inner,
+            None,
             &InputEvent::pointer_axis(axis, clicks, clicks as i32),
+            direct_ns,
         );
     }
 }
@@ -1250,6 +1280,24 @@ fn send_input_event(data: &OwnedFd, ev: &InputEvent) -> std::io::Result<()> {
 }
 
 fn send_input_inner(inner: &Arc<Inner>, ev: &InputEvent) {
+    send_sample(inner, None, ev, None);
+}
+
+fn notify_input_flush(inner: &Inner) {
+    let batch = inner.input_batch_id.fetch_add(1, Ordering::AcqRel) + 1;
+    sys::trace::counter(c"anland.flushedBatch", batch as i64);
+    inner
+        .input_flush_ns
+        .fetch_max(sys::now_ns(), Ordering::Release);
+    let _ = sys::eventfd_write(&inner.input_flush, 1);
+}
+
+fn send_sample(
+    inner: &Arc<Inner>,
+    axes: Option<&InputEvent>,
+    ev: &InputEvent,
+    direct_ns: Option<i64>,
+) {
     if !inner.running.load(Ordering::Acquire) || !inner.window_live.load(Ordering::Acquire) {
         return;
     }
@@ -1259,6 +1307,7 @@ fn send_input_inner(inner: &Arc<Inner>, ev: &InputEvent) {
         log::debug!("anland.input dropped during surface rebind");
         return;
     }
+    let started = sys::now_ns();
     let _guard = inner.io_lock.lock().unwrap();
     let gen_guard = inner.gen.lock().unwrap();
     let Some(gen) = gen_guard.as_ref() else {
@@ -1268,19 +1317,30 @@ fn send_input_inner(inner: &Arc<Inner>, ev: &InputEvent) {
         return;
     }
     let stamp = if ev.is_timed() {
-        INPUT_TIME_NS.with(|time| time.get())
+        direct_ns.map_or_else(
+            || INPUT_TIME_NS.with(|time| time.get()),
+            |ns| ns.max(0) as u64,
+        )
     } else {
         0
     };
-    let mut wire = [0u8; 2 * INPUT_WIRE_LEN];
+    let mut wire = [0u8; 3 * INPUT_WIRE_LEN];
     let mut len = 0;
+    if let Some(axes) = axes {
+        encode_input(&mut wire[..INPUT_WIRE_LEN], axes);
+        len += INPUT_WIRE_LEN;
+    }
     if stamp != 0 {
-        encode_input(&mut wire[..INPUT_WIRE_LEN], &InputEvent::event_time(stamp));
-        len = INPUT_WIRE_LEN;
+        encode_input(
+            &mut wire[len..len + INPUT_WIRE_LEN],
+            &InputEvent::event_time(stamp),
+        );
+        len += INPUT_WIRE_LEN;
     }
     encode_input(&mut wire[len..len + INPUT_WIRE_LEN], ev);
     len += INPUT_WIRE_LEN;
     // One write, so KWin reads the stamp together with its event.
+    let writing = sys::now_ns();
     if sys::send_all(&gen.data, &wire[..len]).is_err() {
         let failed_gen = gen.id;
         drop(gen_guard);
@@ -1288,6 +1348,7 @@ fn send_input_inner(inner: &Arc<Inner>, ev: &InputEvent) {
         enter_fallback(inner, failed_gen, "input send failed");
         return;
     }
+    let sent = sys::now_ns();
     if let Some((code, pressed)) = ev.press_edge() {
         let mut held = inner.held_inputs.lock().unwrap();
         if pressed {
@@ -1297,14 +1358,41 @@ fn send_input_inner(inner: &Arc<Inner>, ev: &InputEvent) {
         }
     }
     if stamp != 0 {
-        inner.input_unflushed.store(true, Ordering::Release);
+        if direct_ns.is_some() {
+            // JNI bypasses winit. Publish this complete packet without
+            // clearing a simultaneous touch batch on the app thread.
+            notify_input_flush(inner);
+        } else {
+            inner.input_unflushed.store(true, Ordering::Release);
+        }
     }
     // Deliver input before waking the renderer. Otherwise the select can
     // overtake the input write and render the previous pointer position.
     inner.user_input_ns.store(sys::now_ns(), Ordering::Release);
     drop(gen_guard);
     drop(_guard);
-    kick(inner, INPUT_BURST_MS);
+    kick_input(inner);
+    // Log only slow samples and never their values. Age starts at Android
+    // sampling, so it includes time before entry into this function.
+    static LAST_REPORT: AtomicU64 = AtomicU64::new(0);
+    if sent.saturating_sub(started) >= 4_000_000
+        && sent.saturating_sub(LAST_REPORT.load(Ordering::Relaxed)) >= 1_000_000
+    {
+        LAST_REPORT.store(sent, Ordering::Relaxed);
+        crate::android::diagnostics::host_event(
+            "anland-input",
+            &format!(
+                "lock_us={} write_us={} age_us={}",
+                (writing - started) / 1000,
+                (sent - writing) / 1000,
+                if stamp == 0 {
+                    0
+                } else {
+                    sent.saturating_sub(stamp) / 1000
+                }
+            ),
+        );
+    }
 }
 
 impl AnlandSession {
@@ -1388,7 +1476,7 @@ impl AnlandSession {
         inner.user_input_ns.store(sys::now_ns(), Ordering::Release);
         drop(gen_guard);
         drop(_guard);
-        kick(inner, INPUT_BURST_MS);
+        kick_input(inner);
         log::info!("anland.input text committed ({} bytes)", text.len());
         true
     }
@@ -1578,8 +1666,8 @@ impl AnlandSession {
         teardown_generation(inner);
         // Only the held spare is dequeued and may be cancelled.
         if let Ok(mut spare) = inner.spare.lock() {
-            if let Some(anb) = spare.take() {
-                unsafe { inner.anw.cancel(window, anb, -1) };
+            if let Some(Spare { anb, fence }) = spare.take() {
+                unsafe { inner.anw.cancel(window, anb, fence) };
             }
         }
         // Collected slots are QUEUED, not owned/dequeued: cancelling them
@@ -1680,8 +1768,8 @@ fn cleanup_failed_session(inner: &Arc<Inner>) {
     }
     if let Some(window) = current_window(inner) {
         if let Ok(mut spare) = inner.spare.lock() {
-            if let Some(anb) = spare.take() {
-                unsafe { inner.anw.cancel(window, anb, -1) };
+            if let Some(Spare { anb, fence }) = spare.take() {
+                unsafe { inner.anw.cancel(window, anb, fence) };
             }
         }
     }
@@ -1725,21 +1813,23 @@ fn collect_window_slots(
         }
         let (anb, fence) = unsafe { inner.anw.dequeue(window) }
             .map_err(|r| format!("collect dequeueBuffer failed on attempt {attempt}: {r}"))?;
-        close_silently(fence); // enumeration only; no wait needed
         let Some((dma_fd, stride_px, bw, bh, usage)) = (unsafe { AnwApi::buffer_dma_info(anb) })
         else {
-            unsafe { inner.anw.cancel(window, anb, -1) };
+            unsafe { inner.anw.cancel(window, anb, fence) };
             continue;
         };
         if bw != width as i32 || bh != height as i32 {
-            unsafe { inner.anw.cancel(window, anb, -1) };
+            unsafe { inner.anw.cancel(window, anb, fence) };
             return Err(format!(
                 "buffer geometry {bw}x{bh} differs from requested {width}x{height}"
             ));
         }
         // Dedup by slot pointer (stable per queue slot).
         if found.iter().any(|s: &SlotInfo| s.anb == anb) {
-            unsafe { inner.anw.queue(window, anb, -1) };
+            let r = unsafe { inner.anw.queue(window, anb, fence) };
+            if r != 0 {
+                return Err(format!("collect duplicate queueBuffer failed: {r}"));
+            }
             continue;
         }
         let fd_size = sys::dmabuf_size(dma_fd);
@@ -1751,8 +1841,15 @@ fn collect_window_slots(
             usage,
             requested_ubwc,
         );
-        // Post back so the next dequeue rotates to another slot.
-        unsafe { inner.anw.queue(window, anb, -1) };
+        // Duplicate while the handle is still ours. Forward any pending
+        // acquire fence with this unchanged buffer, without blocking.
+        // SAFETY: buffer_dma_info checked the native handle and fd. The
+        // window keeps the handle live until we return this dequeued buffer.
+        let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(dma_fd) }.try_clone_to_owned();
+        let r = unsafe { inner.anw.queue(window, anb, fence) };
+        if r != 0 {
+            return Err(format!("collect queueBuffer failed: {r}"));
+        }
         if requested_ubwc && modifier != DRM_FORMAT_MOD_QCOM_COMPRESSED {
             log::warn!(
                 "anland.ubwc slot verification failed ({bw}x{bh} stride_px={stride_px} fd_size={fd_size:?} expected={:?} usage=0x{usage:x}); falling back to linear",
@@ -1760,12 +1857,7 @@ fn collect_window_slots(
             );
             return Ok((Vec::new(), false));
         }
-        let dup = unsafe { libc::dup(dma_fd) };
-        if dup < 0 {
-            continue;
-        }
-        // SAFETY: dup is a fresh fd.
-        let fd = unsafe { OwnedFd::from_raw_fd(dup) };
+        let fd = fd.map_err(|e| format!("collect dup dma-buf: {e}"))?;
         let info = BufInfo {
             stride: (stride_px as u32).wrapping_mul(4),
             width: bw as u32,
@@ -1846,9 +1938,8 @@ fn collect_buffers(
     // the render loop dequeues it at runtime it is handed straight back.
     let spare = match unsafe { inner.anw.dequeue(window) } {
         Ok((anb, fence)) => {
-            close_silently(fence);
             log::info!("anland.collect spare held dequeued (stop-time unblock)");
-            Some(anb)
+            Some(Spare { anb, fence })
         }
         Err(r) => {
             log::warn!("anland.collect no spare slot available ({r}); stop may block briefly");
@@ -2253,16 +2344,22 @@ fn spawn_damage_listener(
 /// fell back to the 1 Hz heartbeat.
 fn damage_listener(inner: Arc<Inner>, socket: std::os::unix::net::UnixDatagram) {
     log::info!("anland.damage listener started");
-    let mut buf = [0u8; 64];
+    let mut batch = tuning_value("batch_damage") != Some(0);
     let mut hints: u64 = 0;
     let mut wakes: u64 = 0;
     let mut log_ns: u64 = 0;
     let mut recv_failures: u64 = 0;
     while inner.running.load(Ordering::Acquire) {
-        match socket.recv(&mut buf) {
-            Ok(_) => {
+        let received = if batch {
+            sys::recv_damage(&socket)
+        } else {
+            socket.recv(&mut [0u8; 1]).map(|_| 1)
+        };
+        let count = match received {
+            Ok(count) => {
                 recv_failures = 0;
                 DAMAGE_LIVE.store(true, Ordering::Release);
+                count
             }
             Err(error)
                 if matches!(
@@ -2274,6 +2371,11 @@ fn damage_listener(inner: Arc<Inner>, socket: std::os::unix::net::UnixDatagram) 
                         | std::io::ErrorKind::Interrupted
                 ) =>
             {
+                continue;
+            }
+            Err(error) if batch => {
+                log::warn!("anland.damage batch receive unavailable: {error}, using recv");
+                batch = false;
                 continue;
             }
             Err(error) => {
@@ -2289,15 +2391,21 @@ fn damage_listener(inner: Arc<Inner>, socket: std::os::unix::net::UnixDatagram) 
                 thread::sleep(Duration::from_millis(100));
                 continue;
             }
-        }
-        let now = sys::now_ns();
+        };
         if hints == 0 {
             log::info!("anland.damage first KWin damage hint received");
         }
-        hints += 1;
+        hints += count;
         sys::trace::counter(c"anland.damageHints", hints as i64);
-        inner.damage_hints.fetch_add(1, Ordering::Relaxed);
-        inner.damage_pending.store(true, Ordering::Release);
+        inner.damage_hints.fetch_add(count, Ordering::Relaxed);
+        // A pending hint already guarantees a select. Only the first
+        // notification needs to arm the gate. A hint racing a select either
+        // precedes its clear (covered) or observes false and arms anew.
+        if inner.damage_pending.swap(true, Ordering::AcqRel) {
+            continue;
+        }
+        sys::trace::counter(c"anland.damageBatches", hints as i64);
+        let now = sys::now_ns();
         let until = now.wrapping_add(DAMAGE_BURST_NS);
         // A fresh clock: the loop may have seen the burst lapse since `now`.
         if sys::extend_demand_until(&inner.demand_until_ns, until) {
@@ -2344,19 +2452,30 @@ fn render_loop(inner: Arc<Inner>) {
             return;
         }
     };
-    let input_wait_ns =
-        tuning_value("input_wait_us").map_or(INPUT_BATCH_WAIT_NS, |us| us.max(0) as u64 * 1000);
+    let input_wait = |config: &str| {
+        parse_tuning(config, "input_wait_us")
+            .map_or(INPUT_BATCH_WAIT_NS, |us| us.clamp(0, 5000) as u64 * 1000)
+    };
+    let config = read_tuning();
+    let mut input_wait_ns = input_wait(&config);
     // `idle_select_us` in anland-tuning overrides the panel-rate grid of
     // `sys::idle_select_interval_ns`; re-read once a second so an A/B needs no
     // restart.
-    let idle_select_override = || tuning_value("idle_select_us").map(|us| us.max(0) as u64 * 1000);
-    let mut idle_select_override_ns = idle_select_override();
+    let idle_select_override = |config: &str| {
+        parse_tuning(config, "idle_select_us").map(|us| (us.max(0) as u64).saturating_mul(1000))
+    };
+    let mut idle_select_override_ns = idle_select_override(&config);
     let mut tuning_read_ns = sys::now_ns();
     // `trace=1` in anland-tuning logs each frame's timeline.
     let trace_frames = tuning_value("trace").is_some_and(|v| v != 0);
     // One frame per SurfaceFlinger latch (`latch_pacing=0` turns it off).
-    let pace_latches = tuning_value("latch_pacing").is_none_or(|v| v != 0);
+    let mut pace_latches = parse_tuning(&config, "latch_pacing") != Some(0);
+    // Isolate a predicted latch collision from an observed slot backlog.
+    // Both controls leave acquire and completion fence waits intact.
+    let mut predict_defer = parse_tuning(&config, "predict_defer") != Some(0);
+    let mut use_release_estimate = parse_tuning(&config, "release_estimate") != Some(0);
     let mut pacer = sys::LatchPacer::default();
+    let mut select_id = 0_i64;
     let mut frame_seq: u64 = 0;
     // Bounded ring of dup'd GPU render fences so LatchPacer observes exact GPU
     // completion timestamps via SYNC_IOC_FILE_INFO without blocking.
@@ -2364,8 +2483,8 @@ fn render_loop(inner: Arc<Inner>) {
         std::collections::VecDeque::with_capacity(8);
     let mut last_gpu_done_ns: u64 = 0;
     // Maps ANativeWindowBuffer* address -> frame_seq last queued into that slot,
-    // so when SurfaceFlinger releases the slot we learn the actual presentation
-    // timestamp of the superseding frame (prev_seq + 1).
+    // for a pacing estimate only. Release proves reuse safety. SF can
+    // discard frames, so prev_seq + 1 need not be the displayed successor.
     let mut slot_last_seq: std::collections::HashMap<usize, u64> = std::collections::HashMap::new();
     // Slots cancelled back to BufferQueue with an explicit GPU write fence
     // (skipped frame with accumulated damage); their next dequeue carries that
@@ -2556,7 +2675,17 @@ fn render_loop(inner: Arc<Inner>) {
         }
         if now.wrapping_sub(tuning_read_ns) >= 1_000_000_000 {
             tuning_read_ns = now;
-            idle_select_override_ns = idle_select_override();
+            let config = read_tuning();
+            idle_select_override_ns = idle_select_override(&config);
+            input_wait_ns = input_wait(&config);
+            inner.hinted_input_ms.store(
+                parse_tuning(&config, "hinted_input_ms")
+                    .map_or(HINTED_INPUT_MS, |ms| ms.clamp(50, 1500) as u64),
+                Ordering::Relaxed,
+            );
+            pace_latches = parse_tuning(&config, "latch_pacing") != Some(0);
+            predict_defer = parse_tuning(&config, "predict_defer") != Some(0);
+            use_release_estimate = parse_tuning(&config, "release_estimate") != Some(0);
             super::flight::poll_triggers();
         }
         let since_last = now.wrapping_sub(last_select_ns);
@@ -2652,12 +2781,14 @@ fn render_loop(inner: Arc<Inner>) {
         // every frame after: start it at the next tick instead (`LatchPacer`).
         // Never twice in a row, so a wrong estimate costs one tick.
         if pace_latches
+            && predict_defer
             && cur_gen != 0
             && !deferred
             && pacer.should_defer_for_timeline(now, deadline_ns, expected_present_ns, period_ns)
         {
             deferred = true;
             defers += 1;
+            sys::trace::counter(c"anland.deferred", defers as i64);
             super::flight::record(super::flight::Kind::Deferred, -1, 0, 0, 0);
             if trace_frames {
                 log::info!(
@@ -2690,8 +2821,6 @@ fn render_loop(inner: Arc<Inner>) {
         // a buffer produced for the old dimensions.
         let frame_sgen = *inner.surface_gen.lock().unwrap();
         let t_acquire_ns = sys::now_ns();
-        // SAFETY: dequeue transfers ownership of any nonnegative fence fd.
-        let acquire = (acquire >= 0).then(|| unsafe { OwnedFd::from_raw_fd(acquire) });
         let acquire_ready = acquire
             .as_ref()
             .is_none_or(|fence| matches!(sys::poll_readable(fence, 0), Ok(true)));
@@ -2702,14 +2831,13 @@ fn render_loop(inner: Arc<Inner>) {
         } else {
             None
         };
-        // A signalled release fence on a previously queued slot reports the
-        // hardware presentation time of the frame that replaced it on screen
-        // (`prev_seq + 1`). Reconcile LatchPacer against that timestamp.
+        // Feed the legacy successor heuristic only to the predictor. Never
+        // count it as a present or use it as client presentation feedback.
         if let (Some(release_ns), Some(&prev_seq)) =
             (acquire_signal_ns, slot_last_seq.get(&(anb as usize)))
         {
-            if prev_seq > 0 {
-                pacer.frame_presented(
+            if use_release_estimate && prev_seq > 0 {
+                pacer.estimate_from_release(
                     prev_seq + 1,
                     release_ns,
                     deadline_ns,
@@ -2748,11 +2876,12 @@ fn render_loop(inner: Arc<Inner>) {
             && on_time
             && sys::backlogged(release_age_ns, period_ns)
         {
-            let fence = acquire.map_or(-1, IntoRawFd::into_raw_fd);
+            let fence = acquire;
             slot_last_seq.remove(&(anb as usize));
             unsafe { inner.anw.cancel(window, anb, fence) };
             deferred = true;
             drains += 1;
+            sys::trace::counter(c"anland.drained", drains as i64);
             frames_since_drain = 0;
             super::flight::record(super::flight::Kind::Drained, -1, 0, 0, 0);
             if trace_frames {
@@ -2781,15 +2910,15 @@ fn render_loop(inner: Arc<Inner>) {
                     // SurfaceFlinger must still wait on the fence when it reuses
                     // the cancelled slot.
                     slot_last_seq.remove(&(anb as usize));
-                    unsafe { inner.anw.cancel(window, anb, fence.into_raw_fd()) };
+                    unsafe { inner.anw.cancel(window, anb, Some(fence)) };
                     continue;
                 }
                 acquire_signal_ns = sys::fence_signal_ns(fence.as_raw_fd());
                 if let (Some(release_ns), Some(&prev_seq)) =
                     (acquire_signal_ns, slot_last_seq.get(&(anb as usize)))
                 {
-                    if prev_seq > 0 {
-                        pacer.frame_presented(
+                    if use_release_estimate && prev_seq > 0 {
+                        pacer.estimate_from_release(
                             prev_seq + 1,
                             release_ns,
                             deadline_ns,
@@ -2803,7 +2932,7 @@ fn render_loop(inner: Arc<Inner>) {
         let t_acq_done_ns = sys::now_ns();
         let acq_us = t_acq_done_ns.wrapping_sub(t_acquire_ns) / 1000;
         if !inner.window_live.load(Ordering::Acquire) {
-            unsafe { inner.anw.cancel(window, anb, -1) };
+            unsafe { inner.anw.cancel(window, anb, None) };
             break;
         }
         // Match slot -> producer index.
@@ -2823,12 +2952,12 @@ fn render_loop(inner: Arc<Inner>) {
                 log_unknown_ns = now;
             }
             super::flight::record(super::flight::Kind::Cancelled, -1, 5, 0, 0);
-            unsafe { inner.anw.cancel(window, anb, -1) };
+            unsafe { inner.anw.cancel(window, anb, None) };
             continue;
         };
         let Some(fence) = cur_fence.as_deref() else {
             // Fallback: keep the window alive with unrendered frames.
-            unsafe { inner.anw.queue(window, anb, -1) };
+            unsafe { inner.anw.queue(window, anb, None) };
             if !idle_logged {
                 log::info!(
                     "anland.render fallback: presenting unrendered frames until producer connects"
@@ -2871,6 +3000,16 @@ fn render_loop(inner: Arc<Inner>) {
             let gen = inner.gen.lock().unwrap();
             match gen.as_ref() {
                 Some(g) if g.id == cur_gen => {
+                    select_id += 1;
+                    sys::trace::counter(c"anland.selection", select_id);
+                    sys::trace::counter(c"anland.generation", cur_gen as i64);
+                    sys::trace::counter(c"anland.slot", idx as i64);
+                    // Latest host flush is a lower bound on available input.
+                    // It cannot prove which event the guest actually applied.
+                    sys::trace::counter(
+                        c"anland.selectedBatch",
+                        inner.input_batch_id.load(Ordering::Acquire) as i64,
+                    );
                     unsafe { *(g.shm_ptr as *mut u32) = idx as u32 };
                     super::flight::record(super::flight::Kind::Select, idx as i64, 0, 0, 0);
                     // KWin renders all damage scheduled so far into this
@@ -2880,7 +3019,7 @@ fn render_loop(inner: Arc<Inner>) {
                         drop(gen);
                         drop(_guard);
                         enter_fallback(&inner, cur_gen, "eventfd signal failed");
-                        unsafe { inner.anw.cancel(window, anb, -1) };
+                        unsafe { inner.anw.cancel(window, anb, None) };
                         continue;
                     }
                 }
@@ -2891,7 +3030,7 @@ fn render_loop(inner: Arc<Inner>) {
                         log_mismatch_ns = now;
                     }
                     super::flight::record(super::flight::Kind::Cancelled, idx as i64, 2, 0, 0);
-                    unsafe { inner.anw.cancel(window, anb, -1) };
+                    unsafe { inner.anw.cancel(window, anb, None) };
                     continue;
                 }
             }
@@ -2908,11 +3047,12 @@ fn render_loop(inner: Arc<Inner>) {
                 // cancelBuffer so BufferQueue keeps the slot fenced until those
                 // writes finish.
                 slot_last_seq.remove(&(anb as usize));
-                if skip_fence >= 0 {
+                if skip_fence.is_some() {
                     slot_cancelled.insert(anb as usize);
                 }
                 // cancelBuffer owns the fence fd even when it fails.
                 unsafe { inner.anw.cancel(window, anb, skip_fence) };
+                sys::trace::counter(c"anland.skippedSelection", select_id);
                 inner.frames_skipped.fetch_add(1, Ordering::Relaxed);
                 last_select_ns = t_select_ns;
                 // KWin leaves the connection open with m_bufCount == 0 when
@@ -2959,7 +3099,7 @@ fn render_loop(inner: Arc<Inner>) {
                 }
                 super::flight::record(super::flight::Kind::Cancelled, idx as i64, 3, 0, 0);
                 slot_last_seq.remove(&(anb as usize));
-                unsafe { inner.anw.cancel(window, anb, -1) };
+                unsafe { inner.anw.cancel(window, anb, None) };
                 continue;
             }
             RefreshDone::Rendered(fd) => fd,
@@ -2992,7 +3132,8 @@ fn render_loop(inner: Arc<Inner>) {
         let t_done_ns = sys::now_ns();
         // Retain a dup of the GPU render fence before queueBuffer consumes it,
         // so LatchPacer observes the actual GPU completion timestamp.
-        let gpu_fence_dup = dup_raw_fd(rfence);
+        let gpu_fence_dup = rfence.as_ref().and_then(|fd| fd.try_clone().ok());
+        let fenced = rfence.is_some();
         let q = unsafe { inner.anw.queue(window, anb, rfence) };
         if q == 0 {
             let t_q_ns = sys::now_ns();
@@ -3027,8 +3168,8 @@ fn render_loop(inner: Arc<Inner>) {
         if q != 0 {
             log::warn!("anland.render queueBuffer failed: {q}");
             drop(gpu_fence_dup);
-            close_silently(rfence);
         } else {
+            sys::trace::counter(c"anland.queuedSelection", select_id);
             inner.frames_queued.fetch_add(1, Ordering::Relaxed);
             crate::android::utils::desktop_frames::rendered_on(window);
             let queued_ns = sys::now_ns();
@@ -3061,7 +3202,7 @@ fn render_loop(inner: Arc<Inner>) {
             // a bare frame (llvmpipe is CPU-synchronous, so pixels are final
             // when signaled and no fence exists — without this, software
             // sessions could never mark ready).
-            let (evidence, ready_log) = if rfence >= 0 {
+            let (evidence, ready_log) = if fenced {
                 inner.frames_fenced.fetch_add(1, Ordering::Relaxed);
                 (
                     "anland-queue-fenced",
@@ -3081,7 +3222,7 @@ fn render_loop(inner: Arc<Inner>) {
             // explicit software fallback accepts a bare frame.
             let should_mark = {
                 let mut ready_gen = inner.ready_surface_gen.lock().unwrap();
-                let eligible = rfence >= 0 || (inner.software_gl && ready_gen.is_none());
+                let eligible = fenced || (inner.software_gl && ready_gen.is_none());
                 if eligible && ready_gen.is_none() {
                     *ready_gen = Some(cur_sgen);
                     true
@@ -3107,7 +3248,7 @@ fn render_loop(inner: Arc<Inner>) {
                 let (csw, csh) = *inner.screen.lock().unwrap();
                 log::info!(
                     "anland.rotate sgen={cur_sgen} converged first_frame={} screen={csw}x{csh}",
-                    if rfence >= 0 { "fenced" } else { "bare" },
+                    if fenced { "fenced" } else { "bare" },
                 );
                 // Latch native readiness for Compose. The live Anland surface
                 // keeps running beneath the setup veil until the final swipe.
@@ -3326,12 +3467,12 @@ fn log_fps_window(
 }
 
 enum RefreshDone {
-    /// KWin rendered a new frame into the selected slot (optional GPU fence fd, `-1` = none).
-    Rendered(i32),
+    /// KWin rendered a new frame into the selected slot (optional GPU fence fd).
+    Rendered(Option<OwnedFd>),
     /// KWin had no new scene damage and skipped presenting the slot. Carries an
-    /// optional GPU fence fd (`-1` = none) when accumulated damage still emitted
+    /// optional GPU fence fd when accumulated damage still emitted
     /// GPU writes into the slot.
-    Skipped(i32),
+    Skipped(Option<OwnedFd>),
     /// Producer connection died or timed out.
     Lost,
 }
@@ -3394,7 +3535,8 @@ fn refresh_done(inner: &Arc<Inner>, fence: &OwnedFd, generation: u64) -> Refresh
             // may still carry a GPU fence when accumulated damage emitted GPU
             // writes into the selected slot.
             Ok(got) => {
-                let fd = if got.fds > 0 { fds[0] } else { -1 };
+                // SAFETY: recv_fds transfers any received SCM_RIGHTS fd.
+                let fd = (got.fds > 0).then(|| unsafe { OwnedFd::from_raw_fd(fds[0]) });
                 if byte[0] == REFRESH_DONE_SKIPPED {
                     RefreshDone::Skipped(fd)
                 } else {

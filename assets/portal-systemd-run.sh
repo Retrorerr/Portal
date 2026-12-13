@@ -1,12 +1,11 @@
 #!/bin/sh
 # Portal systemd-run compatibility wrapper for systemd-free guest sessions.
 # Delegates to /usr/bin/systemd-run whenever a live systemd manager is
-# reachable; otherwise strips unit/scope options and runs the command directly.
+# reachable; otherwise support a limited set of user launches.
 
 user_mode=0
 scope_mode=0
 wait_mode=0
-workdir=""
 
 # First pass: determine whether the caller targeted --user or --system,
 # whether it requested foreground execution (--scope/--wait), and handle
@@ -44,77 +43,57 @@ elif [ -d /run/systemd/system ] && [ -x /usr/bin/systemd-run ]; then
     exec /usr/bin/systemd-run "$@"
 fi
 
-# Strip systemd-run options while applying --setenv and --working-directory.
+# No manager. Do not pretend to enforce properties, credentials or isolation.
+# Unit names here are labels only, as used by desktop launchers.
+option=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --)
-            shift
-            break
-            ;;
-        --user|--system|--scope|--quiet|-q|--collect|--remain-after-exit|-r|--wait|-G|--pty|-t|--pipe|-P|--no-block|--no-ask-password|--send-sighup|--same-dir|-d|--shell|-S)
-            shift
-            ;;
-        --setenv=*)
-            kv="${1#--setenv=}"
-            export "$kv" 2>/dev/null || true
-            shift
-            ;;
-        -E|--setenv)
-            if [ "$#" -ge 2 ]; then
-                export "$2" 2>/dev/null || true
-                shift 2
-            else
-                shift
-            fi
-            ;;
-        --working-directory=*)
-            workdir="${1#--working-directory=}"
-            shift
-            ;;
-        --working-directory)
-            if [ "$#" -ge 2 ]; then
-                workdir="$2"
-                shift 2
-            else
-                shift
-            fi
-            ;;
-        -p|--property|--unit|-u|--description|--slice|--uid|--gid|--nice|--service-type|--machine|-M|--host|-H)
-            if [ "$#" -ge 2 ]; then
-                shift 2
-            else
-                shift
-            fi
-            ;;
-        --*=*)
-            shift
-            ;;
-        -*)
-            shift
-            ;;
-        *)
-            break
-            ;;
+        --) shift; break ;;
+        --user|--scope|--quiet|-q|--collect|--wait|-G|--pipe|-P|--no-block|--no-ask-password|--same-dir|-d) shift ;;
+        --unit=*|--description=*) shift ;;
+        --unit|-u|--description)
+            [ "$#" -ge 2 ] || exit 2
+            shift 2 ;;
+        --working-directory=*|--setenv=*)
+            option="${1%%=*}"
+            value="${1#*=}"
+            shift ;;
+        --working-directory|--setenv|-E)
+            [ "$#" -ge 2 ] || exit 2
+            option="$1"
+            value="$2"
+            shift 2 ;;
+        -*) echo "Portal: option requires a systemd manager: $1" >&2; exit 2 ;;
+        *) break ;;
     esac
+    case "$option" in
+        --working-directory) [ -n "$value" ] && CDPATH='' cd -- "$value" || exit 1 ;;
+        --setenv|-E)
+            case "${value%%=*}" in ''|[0-9]*|*[!a-zA-Z0-9_]*) exit 2 ;; esac
+            export "$value" || exit 2 ;;
+    esac
+    option=""
 done
 
-[ "$#" -gt 0 ] || exit 0
-if [ -n "$workdir" ] && [ -d "$workdir" ]; then
-    cd "$workdir" || true
-fi
-
+[ "$#" -gt 0 ] || exit 2
 if [ "$scope_mode" -eq 1 ] || [ "$wait_mode" -eq 1 ]; then
     exec "$@"
 fi
 
-# Transient service mode (e.g. systemd-run --user --unit=... -- cmd):
-# detach cleanly while keeping a writable log file (not /dev/null) so
-# Electron/Vesktop children do not stall on closed or null stdio.
-log_dir="${XDG_RUNTIME_DIR:-/tmp}"
-mkdir -p "$log_dir" 2>/dev/null || true
-log_file="$log_dir/portal-systemd-run.log"
-if [ -f "$log_file" ] && [ "$(wc -c < "$log_file" 2>/dev/null || echo 0)" -gt 1048576 ]; then
-    : > "$log_file" 2>/dev/null || true
-fi
-setsid "$@" </dev/null >>"$log_file" 2>&1 &
-exit 0
+# Popen waits for the child exec error pipe to close. A successful return
+# means the executable started, not that a long-running job has completed.
+exec /usr/bin/python3 -I -c '
+import os, subprocess, sys
+try:
+    directory = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    log = os.path.join(directory, "portal-systemd-run.log")
+    fd = os.open(log, os.O_APPEND | os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "ab") as output:
+        if os.fstat(fd).st_size > 1048576:
+            output.truncate(0)
+        subprocess.Popen(sys.argv[1:], start_new_session=True, stdin=subprocess.DEVNULL,
+                         stdout=output, stderr=subprocess.STDOUT)
+except OSError as error:
+    print("Portal: launch failed:", error, file=sys.stderr)
+    sys.exit(127 if isinstance(error, FileNotFoundError) else 126)
+' "$@"

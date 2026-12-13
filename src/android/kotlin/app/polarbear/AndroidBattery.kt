@@ -1,5 +1,6 @@
 package app.polarbear
 
+import android.app.ActivityManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -7,7 +8,8 @@ import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
-import android.os.Looper
+import android.os.HandlerThread
+import android.os.PowerManager
 import android.util.Log
 
 /**
@@ -36,11 +38,21 @@ internal object AndroidBattery {
         technology: String?,
         timeToFullMs: Long,
         current: Int,
+        average: Int,
+        charge: Int,
+        energy: Long,
+        cycles: Int,
+        health: Int,
+        extras: String,
+        system: String,
     )
 
     private var receiver: BroadcastReceiver? = null
     private var lastBroadcast: Intent? = null
-    private val handler = Handler(Looper.getMainLooper())
+    // Keep binder calls and guest file writes off the UI thread.
+    private val handler by lazy {
+        Handler(HandlerThread("portal-battery").apply { start() }.looper)
+    }
 
     fun read(context: Context): Reading? {
         val battery = try {
@@ -67,13 +79,17 @@ internal object AndroidBattery {
         }
         try {
             // A protected system broadcast: no export flag is needed.
-            app.registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let { publish(app, it) }
+            val sticky = app.registerReceiver(
+                battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED), null, handler,
+            )
+            // Android delivers the sticky intent to the registered receiver.
+            if (sticky == null) Log.d(TAG, "Waiting for the first battery broadcast")
             receiver = battery
         } catch (error: RuntimeException) {
             Log.w(TAG, "Battery broadcasts unavailable", error)
             return
         }
-        // Main-looper uptime: the poll pauses while the device sleeps, without a wakelock.
+        // Handler uptime: the poll pauses while the device sleeps, without a wakelock.
         handler.postDelayed(object : Runnable {
             override fun run() {
                 lastBroadcast?.let { publish(app, it) }
@@ -82,22 +98,39 @@ internal object AndroidBattery {
         }, CURRENT_POLL_MS)
     }
 
-    /**
-     * The battery current as BatteryManager reports it, or Int.MIN_VALUE
-     * when it does not. Devices differ in units (µA or mA) and sign; native
-     * code sorts that out (src/core/battery.rs).
-     */
-    private fun current(manager: BatteryManager?): Int {
-        manager ?: return Int.MIN_VALUE
-        for (property in intArrayOf(
-            BatteryManager.BATTERY_PROPERTY_CURRENT_NOW,
-            BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE,
-        )) {
-            val value = runCatching { manager.getIntProperty(property) }.getOrDefault(Int.MIN_VALUE)
-            // Unsupported properties read as Int.MIN_VALUE, or 0 on some devices.
-            if (value != Int.MIN_VALUE && value != 0) return value
+    private fun BatteryManager?.property(id: Int): Int =
+        runCatching { this?.getIntProperty(id) }.getOrNull() ?: Int.MIN_VALUE
+
+    private var nextHeadroom = 0L
+    private var headroom: Float? = null
+
+    private fun systemReadings(context: Context) = buildString {
+        val power = context.getSystemService(PowerManager::class.java)
+        if (power != null) {
+            appendLine("power_save=${if (power.isPowerSaveMode) 1 else 0}")
+            appendLine("idle=${if (power.isDeviceIdleMode) 1 else 0}")
+            appendLine("interactive=${if (power.isInteractive) 1 else 0}")
+            if (Build.VERSION.SDK_INT >= 29) {
+                runCatching { power.currentThermalStatus }.getOrNull()?.let { appendLine("thermal_status=$it") }
+            }
+            if (Build.VERSION.SDK_INT >= 30) {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now >= nextHeadroom) {
+                    nextHeadroom = now + 10_000L
+                    headroom = runCatching { power.getThermalHeadroom(0) }.getOrNull()?.takeIf { it.isFinite() }
+                }
+                headroom?.let { appendLine("thermal_headroom=$it") }
+            }
         }
-        return Int.MIN_VALUE
+        context.getSystemService(ActivityManager::class.java)?.let { activity ->
+            val info = ActivityManager.MemoryInfo()
+            if (runCatching { activity.getMemoryInfo(info) }.isSuccess) {
+                appendLine("memory_total_bytes=${info.totalMem}")
+                appendLine("memory_available_bytes=${info.availMem}")
+                appendLine("low_memory_threshold_bytes=${info.threshold}")
+                appendLine("low_memory=${if (info.lowMemory) 1 else 0}")
+            }
+        }
     }
 
     private fun publish(context: Context, intent: Intent) {
@@ -116,11 +149,35 @@ internal object AndroidBattery {
                 scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1),
                 status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN),
                 plugged = plugged,
-                temperature = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1),
+                temperature = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE),
                 voltage = intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1),
                 technology = intent.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY),
                 timeToFullMs = timeToFull,
-                current = current(manager),
+                current = manager.property(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW),
+                average = manager.property(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE),
+                charge = manager.property(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER),
+                energy = runCatching {
+                    manager?.getLongProperty(BatteryManager.BATTERY_PROPERTY_ENERGY_COUNTER)
+                }.getOrNull() ?: Long.MIN_VALUE,
+                cycles = intent.getIntExtra(BatteryManager.EXTRA_CYCLE_COUNT, -1),
+                health = intent.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN),
+                extras = buildString {
+                    if (intent.hasExtra(BatteryManager.EXTRA_BATTERY_LOW)) {
+                        val low = intent.getBooleanExtra(BatteryManager.EXTRA_BATTERY_LOW, false)
+                        appendLine("low=${if (low) 1 else 0}")
+                    }
+                    // API 36 constant, also readable when compiling against SDK 35.
+                    val capacity = intent.getIntExtra("android.os.extra.CAPACITY_LEVEL", -1)
+                    if (capacity in 1..5) appendLine("capacity_level=$capacity")
+                    val charging = intent.getIntExtra(BatteryManager.EXTRA_CHARGING_STATUS, -1)
+                    if (charging >= 0) appendLine("charging_status=$charging")
+                    appendLine("plugged_mask=$plugged")
+                    manager.property(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 }
+                        ?.let { appendLine("capacity_percent=$it") }
+                    manager.property(BatteryManager.BATTERY_PROPERTY_STATUS).takeIf { it in 1..5 }
+                        ?.let { appendLine("status=$it") }
+                },
+                system = runCatching { systemReadings(context) }.getOrDefault(""),
             )
         } catch (_: UnsatisfiedLinkError) {
             // The native library is not loaded yet; the next broadcast retries.

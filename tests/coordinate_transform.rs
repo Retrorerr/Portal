@@ -401,6 +401,10 @@ fn parse_kwin_scale_from_json_test() {
     ]"#;
     assert_eq!(parse_kwin_scale_from_json(sample_json), Some(2.25));
 
+    let disabled =
+        r#"[{"name":"outputs","data":[{"enabled":false,"scale":3},{"enabled":true,"scale":1.5}]}]"#;
+    assert_eq!(parse_kwin_scale_from_json(disabled), Some(1.5));
+
     let sample_2x = r#"[{"name":"outputs","data":[{"scale":2}]}]"#;
     assert_eq!(parse_kwin_scale_from_json(sample_2x), Some(2.0));
 
