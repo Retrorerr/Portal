@@ -370,8 +370,12 @@ runtime=$(( $(date +%s) - started ))
 printf 'stage=exit status=%s runtime=%s timestamp=%s\n' "$status" "$runtime" "$(date +%s)" >> "$session_log"
 trim_log "$session_log"
 
-# The user ended the session: a clean exit tells Portal to close.
-if [ -s "$logout_marker" ] || { [ "$status" -eq 0 ] && [ -e "$XDG_RUNTIME_DIR/portal-logout-requested" ]; }; then
+# The user ended the session, or Portal requested a graceful logout for a
+# workspace switch. KWin's Anland backend can segfault during
+# WaylandServer::~WaylandServer() after ksmserver has already ended the
+# session, so treat a completed requested logout as clean.
+if [ -s "$logout_marker" ] || { [ -e "$XDG_RUNTIME_DIR/portal-logout-requested" ] && [ ! -e "$XDG_RUNTIME_DIR/portal-logout-declined" ]; }; then
+    rm -f "$crash_marker" "$failure_marker"
     [ -z "$clipboard_bridge_pid" ] || signal_tree "$clipboard_bridge_pid" TERM
     exit 0
 fi

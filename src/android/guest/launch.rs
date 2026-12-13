@@ -184,10 +184,12 @@ fn spawn_failure_monitor(cancel: Arc<AtomicBool>) -> JoinHandle<()> {
         let mut last_cpu = Instant::now();
         let mut sample_threads = crate::android::guest_procfs::thread_sampling();
         while !cancel.load(Ordering::Acquire) {
-            for name in ["plasma-failed", "kwin-crash"] {
-                let path = state_dir.join(name);
-                if path.is_file() {
-                    report_failure(marker_reason(&path, name));
+            if !LOGOUT_REQUESTED.load(Ordering::Acquire) {
+                for name in ["plasma-failed", "kwin-crash"] {
+                    let path = state_dir.join(name);
+                    if path.is_file() {
+                        report_failure(marker_reason(&path, name));
+                    }
                 }
             }
             let hidden = DISPLAY_PAUSED.load(Ordering::Acquire);
@@ -508,12 +510,13 @@ pub fn launch() {
         .run_session(thread_cancel.clone(), broker_environment, extra_binds);
         crate::android::anland::consumer::note_desktop_session_ended();
         let status = output.status.code();
-        diagnostics::desktop_exit(
-            status,
-            started.elapsed().as_millis(),
-            thread_cancel.load(Ordering::Acquire),
-        );
-        let planned = output.status.success() || thread_cancel.load(Ordering::Acquire);
+        let logout_exit = LOGOUT_REQUESTED.load(Ordering::Acquire)
+            && !crate::core::config::rootfs()
+                .join("run/user/1000/portal-logout-declined")
+                .exists();
+        let stopped_on_purpose = thread_cancel.load(Ordering::Acquire) || logout_exit;
+        diagnostics::desktop_exit(status, started.elapsed().as_millis(), stopped_on_purpose);
+        let planned = output.status.success() || stopped_on_purpose;
         if let Some(session) = session.filter(|_| planned) {
             if let Err(error) = session.finish(files) {
                 log::warn!("Could not record desktop shutdown: {error}");
@@ -529,15 +532,16 @@ pub fn launch() {
             started.elapsed(),
             status
         );
+        if logout_exit && !thread_cancel.load(Ordering::Acquire) {
+            clear_failure_markers();
+            LOGOUT_CONFIRMED.store(true, Ordering::Release);
+            return;
+        }
         // A session ended by `stop()` was ended on purpose (Retry Plasma, a
         // graphics repair, a system update); its signal exit is no failure.
         if !output.status.success() && !thread_cancel.load(Ordering::Acquire) {
             report_failure(format!("Desktop session exited with status {status:?}"));
         } else if output.status.success() && !thread_cancel.load(Ordering::Acquire) {
-            if LOGOUT_REQUESTED.load(Ordering::Acquire) {
-                LOGOUT_CONFIRMED.store(true, Ordering::Release);
-                return;
-            }
             // The launcher exits 0 only when the user ended the session
             // (Log out / Restart / Shut down): close Portal.
             SESSION_ENDED.store(true, Ordering::Release);
