@@ -33,6 +33,7 @@ listen() {
 }
 
 fifo="$XDG_RUNTIME_DIR/portal-logout.fifo"
+rm -f "$fifo" "$XDG_RUNTIME_DIR/portal-logout-declined"
 if (umask 077; mkfifo "$fifo"); then
     listen &
     listener=$!
