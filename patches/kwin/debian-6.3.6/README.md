@@ -1,7 +1,9 @@
 # Debian 13 KWin 6.3.6
 
-Apply `0001` (input provenance/lifecycle), `0002` (QPainter buffer damage) and
-`0003` (X11 popup grab dismissal, identical to Anland `0007`) to KWin v6.3.6
+Apply `0001` (input provenance/lifecycle), `0002` (QPainter buffer damage),
+`0003` (X11 popup grab dismissal, identical to Anland `0007`) and `0004`
+(touch-driven X11 moves start at the touch point, identical to Anland `0018`)
+to KWin v6.3.6
 (`b8de4329447824b1b1e7a36b3a57acfd069f1423`), in order. Keep Debian's
 `relax-interplasma-versioned-deps.patch` from the 6.3.6-1 source package when
 building against Debian 13's build dependencies.

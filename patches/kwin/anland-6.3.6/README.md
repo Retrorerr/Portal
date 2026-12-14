@@ -11,7 +11,7 @@ directory inside Debian 13 (trixie) on a native ARM64 runner.
 | --- | --- |
 | Debian KWin 6.3.6 | `kwin_6.3.6.orig.tar.xz`, SHA-256 `27f2205f06d58f1d1f480d2a94ae24022c2f95b9c1fdc5a549f8e143713fce12` |
 | lfdevs Debian packaging with the Anland backend | [lfdevs/kwin](https://github.com/lfdevs/kwin) tag `anland-5.13-debian-4_6.3.6-95`, commit `beea4c3d22f08100b1b3acda1bd502e87bb1a347` |
-| Portal patches | `0001-*.patch` to `0017-*.patch` here, appended to the lfdevs quilt series |
+| Portal patches | `0001-*.patch` to `0018-*.patch` here, appended to the lfdevs quilt series |
 
 The lfdevs tag is the source of the `kwin` 4:6.3.6-95 packages installed in
 Portal's guest (lfdevs/anland-termux release 5.13.3, pinned in
@@ -115,6 +115,12 @@ Portal's guest (lfdevs/anland-termux release 5.13.3, pinned in
   or screencast), and the later release on the last unref is then skipped
   until the client commits the buffer again; 1×1 buffers are never released
   early.
+* `0018` starts an X11 `_NET_WM_MOVERESIZE` that a touch drives (no pointer
+  button held) at the touch point KWin tracks, as `xdg_toplevel.move` does,
+  instead of at the client's `x_root`/`y_root`. Chromium, and so every
+  Electron app, sends a touch's position as the window origin in pixels plus
+  the touch offset in its own scaled units: on the Pad 3 at scale 2.75 a
+  220 px title-bar drag made the window jump about 950 px when it began.
 
 The library is linked without `-Bsymbolic`, as Debian builds it, which
 `assets/guest-arm64/anland-damage.c` relies on to interpose KWin's repaint
