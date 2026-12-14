@@ -45,7 +45,6 @@ use crate::{
     },
     core::{
         config::{rootfs, APP_FILES_ROOT, VERSION},
-        install_plan::OptionalApp,
         pacman_updates::{
             self, check_plan_command, check_refresh_command, held_summary, is_file_conflict,
             parse_plan, pending_from_plan, plan_failure, plan_updates_keyring, PacmanProgress,
@@ -61,10 +60,9 @@ use crate::{
             LOG_GUEST_PATH,
         },
         update_sources::{
-            compare_mesa_versions, deb_refresh_needed, mesa_update, parse_http_date, parse_semver,
-            release_summary, AppRelease, CachedUpdateSources, DebStamp, GithubRelease, MesaRelease,
-            UpdatePolicy, CHATGPT_DEB_URL, CHATGPT_STAMP_REL, MESA_RELEASES_API, POLICY_URL,
-            SOURCE_CHECK_INTERVAL_SECS,
+            compare_mesa_versions, mesa_update, parse_semver, release_summary, AppRelease,
+            CachedUpdateSources, GithubRelease, MesaRelease, UpdatePolicy, MESA_RELEASES_API,
+            POLICY_URL, SOURCE_CHECK_INTERVAL_SECS,
         },
     },
 };
@@ -175,18 +173,13 @@ pub struct UpdateSnapshot {
     pub interrupted: bool,
     pub app: Option<AppRelease>,
     pub driver: Option<MesaRelease>,
-    pub chatgpt: bool,
     /// The parts of the current or last run, in order.
     pub steps: Vec<RunStep>,
 }
 
 impl UpdateSnapshot {
     fn has_work(&self) -> bool {
-        self.interrupted
-            || !self.updates.is_empty()
-            || self.app.is_some()
-            || self.driver.is_some()
-            || self.chatgpt
+        self.interrupted || !self.updates.is_empty() || self.app.is_some() || self.driver.is_some()
     }
 
     /// `kind\ttitle\tdetail` per pending non-Debian update, for the UI.
@@ -206,9 +199,6 @@ impl UpdateSnapshot {
                 "driver\tGraphics driver\tMesa {}",
                 clean(&driver.version)
             ));
-        }
-        if self.chatgpt {
-            lines.push("chatgpt\tChatGPT\tA newer build from OpenAI".to_owned());
         }
         lines.join("\n")
     }
@@ -237,7 +227,6 @@ impl UpdateSnapshot {
 struct Plan {
     driver: Option<MesaRelease>,
     debian: bool,
-    chatgpt: bool,
     app: Option<AppRelease>,
 }
 
@@ -246,7 +235,6 @@ struct RunReport {
     errors: Vec<String>,
     driver_done: bool,
     debian_done: bool,
-    chatgpt_done: bool,
     app_done: bool,
 }
 
@@ -472,11 +460,8 @@ fn write_host_cache(fs_root: &Path, cache: &CachedUpdateSources) -> anyhow::Resu
 
 /// Drop cached findings that no longer apply: an app release this build
 /// already is (or no longer updates from), a driver Portal already has (or
-/// must not take), ChatGPT removed since.
-fn still_relevant(
-    mut cache: CachedUpdateSources,
-    installed: Option<&HashMap<String, String>>,
-) -> CachedUpdateSources {
+/// must not take).
+fn still_relevant(mut cache: CachedUpdateSources) -> CachedUpdateSources {
     let distro = crate::core::config::active_distro();
     let policy = current_policy();
     if cache.app.as_ref().is_some_and(|app| {
@@ -499,11 +484,6 @@ fn still_relevant(
         {
             cache.driver = None;
         }
-    }
-    if !distro.supports_apt_updates()
-        || installed.is_some_and(|installed| !installed.contains_key("chatgpt"))
-    {
-        cache.chatgpt = false;
     }
     cache
 }
@@ -532,7 +512,7 @@ fn ensure_loaded(coordinator: &mut Coordinator, fs_root: &Path) {
         _ => Vec::new(),
     };
     sort_for_display(&mut updates);
-    let host = still_relevant(read_host_cache(fs_root), installed.as_ref());
+    let host = still_relevant(read_host_cache(fs_root));
     let mut snapshot = UpdateSnapshot {
         interrupted: has_system_packages()
             && (fs_root.join(INTERRUPTED_REL).is_file()
@@ -541,7 +521,6 @@ fn ensure_loaded(coordinator: &mut Coordinator, fs_root: &Path) {
         updates,
         app: host.app,
         driver: host.driver,
-        chatgpt: host.chatgpt,
         ..UpdateSnapshot::default()
     };
     snapshot.status = idle_status(&snapshot);
@@ -752,35 +731,6 @@ fn check_arch(fs_root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn mtime_secs(path: &Path) -> Option<u64> {
-    fs::metadata(path)
-        .ok()?
-        .modified()
-        .ok()?
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .map(|elapsed| elapsed.as_secs())
-}
-
-/// Whether OpenAI's server has a different ChatGPT build than the one
-/// installed. False when ChatGPT is not installed.
-fn check_chatgpt(fs_root: &Path, installed: &HashMap<String, String>) -> anyhow::Result<bool> {
-    if !installed.contains_key("chatgpt") {
-        return Ok(false);
-    }
-    let stamp = fs::read_to_string(fs_root.join(CHATGPT_STAMP_REL))
-        .ok()
-        .map(|text| DebStamp::parse(&text));
-    let installed_at = mtime_secs(&fs_root.join("var/lib/dpkg/info/chatgpt.list"));
-    let (etag, last_modified) = update_net::head(CHATGPT_DEB_URL)?;
-    Ok(deb_refresh_needed(
-        stamp.as_ref(),
-        installed_at,
-        etag.as_deref(),
-        last_modified.as_deref().and_then(parse_http_date),
-    ))
-}
-
 /// Check every source once. Each source is independent: one that fails is
 /// reported and the others still count. Returns an error listing the
 /// failed sources, so the caller retries sooner.
@@ -790,8 +740,7 @@ fn apply_findings(
     fs_root: &Path,
     runs: u64,
 ) -> anyhow::Result<CachedUpdateSources> {
-    let installed = read_installed(fs_root).ok();
-    let cache = still_relevant(cache, installed.as_ref());
+    let cache = still_relevant(cache);
     if let Ok(mut coordinator) = coordinator().lock() {
         if root() == fs_root
             && coordinator.runs == runs
@@ -802,7 +751,6 @@ fn apply_findings(
             let snapshot = &mut coordinator.snapshot;
             snapshot.app = cache.app.clone();
             snapshot.driver = cache.driver.clone();
-            snapshot.chatgpt = cache.chatgpt;
             // A finished run's result gives way to whatever is still due.
             if matches!(
                 snapshot.status,
@@ -870,18 +818,6 @@ fn run_check(
         cache.driver = None;
     }
 
-    if distro.supports_apt_updates() {
-        match read_installed(fs_root) {
-            Ok(installed) => match check_chatgpt(fs_root, &installed) {
-                Ok(needed) => cache.chatgpt = needed,
-                Err(error) => errors.push(format!("ChatGPT: {error:#}")),
-            },
-            Err(error) => errors.push(format!("{error:#}")),
-        }
-    } else {
-        cache.chatgpt = false;
-    }
-
     // Show these now: apt's lists wait for startup to settle and can take
     // minutes. Only a complete check below counts as checked.
     if still_current() {
@@ -938,13 +874,12 @@ fn run_check(
     diagnostics::host_event(
         "updates-check",
         &format!(
-            "app={} driver={} chatgpt={} errors={}",
+            "app={} driver={} errors={}",
             cache.app.as_ref().map_or("-", |app| app.version.as_str()),
             cache
                 .driver
                 .as_ref()
                 .map_or("-", |driver| driver.version.as_str()),
-            cache.chatgpt,
             errors.len()
         ),
     );
@@ -1089,10 +1024,9 @@ pub fn begin_update(include_app: bool) -> bool {
         let plan = Plan {
             driver: snapshot.driver.clone(),
             debian: snapshot.interrupted || !snapshot.updates.is_empty(),
-            chatgpt: snapshot.chatgpt,
             app: snapshot.app.clone().filter(|_| include_app),
         };
-        if plan.driver.is_none() && !plan.debian && !plan.chatgpt && plan.app.is_none() {
+        if plan.driver.is_none() && !plan.debian && plan.app.is_none() {
             return false;
         }
         coordinator.runs += 1;
@@ -1133,9 +1067,6 @@ fn plan_items(plan: &Plan) -> Vec<RunStep> {
         // The kind stays `debian` for the UI; the title names the system.
         let distro = crate::core::config::active_distro();
         steps.push(step("debian", format!("{} packages", distro.short_name())));
-    }
-    if plan.chatgpt {
-        steps.push(step("chatgpt", "ChatGPT".to_owned()));
     }
     if let Some(app) = &plan.app {
         steps.push(step("app", format!("Portal {}", app.version)));
@@ -1205,7 +1136,6 @@ fn plan_steps(plan: &Plan) -> Vec<Arc<Step>> {
     let weights: Vec<u16> = [
         plan.driver.is_some().then_some(15),
         plan.debian.then_some(60),
-        plan.chatgpt.then_some(15),
         plan.app.is_some().then_some(10),
     ]
     .into_iter()
@@ -1267,12 +1197,6 @@ fn run_update(plan: &Plan, fs_root: &Path) -> RunReport {
             result.map(|()| true),
             &mut report,
         );
-    }
-    if plan.chatgpt {
-        let step = steps.next().expect("a step per planned update");
-        set_step("chatgpt", StepState::Active, String::new());
-        let result = run_chatgpt(&step, fs_root);
-        report.chatgpt_done = finish_step("chatgpt", "ChatGPT", result.map(|()| true), &mut report);
     }
     if let Some(app) = &plan.app {
         let step = steps.next().expect("a step per planned update");
@@ -1614,6 +1538,20 @@ fn run_arch(step: &Arc<Step>, fs_root: &Path) -> anyhow::Result<()> {
         "Portal refused this upgrade because it {}; nothing was installed",
         violations.join(", ")
     );
+
+    // Publish the checked databases even when packages are already current.
+    // An installer may have used a temporary repository for its first
+    // transaction, leaving its configured online repository without a cache.
+    guest(
+        fs_root,
+        &format!(
+            "for db in {CHECK_DB_GUEST}/sync/*.db {CHECK_DB_GUEST}/sync/*.db.sig; do \
+                 [ -f \"$db\" ] || continue; \
+                 cp -p \"$db\" /var/lib/pacman/sync/ || exit 1; \
+             done"
+        ),
+    )
+    .context("could not update pacman's package lists")?;
     if plan.is_empty() && resume.is_empty() {
         let _ = fs::remove_file(fs_root.join(INTERRUPTED_REL));
         write_cache(fs_root, &[])?;
@@ -1635,17 +1573,6 @@ fn run_arch(step: &Arc<Step>, fs_root: &Path) -> anyhow::Result<()> {
         (targets.join("\n") + "\n").as_bytes(),
     )?;
 
-    // The live databases take the checked copies, so the transaction is
-    // exactly the plan checked above (and nothing is downloaded twice).
-    guest(
-        fs_root,
-        &format!(
-            "for db in {CHECK_DB_GUEST}/sync/*.db {CHECK_DB_GUEST}/sync/*.db.sig; do \
-                 [ -e \"$db\" ] && cp -p \"$db\" /var/lib/pacman/sync/ ; \
-             done; true"
-        ),
-    )
-    .context("could not update pacman's package lists")?;
     if let Some(keyring) = plan_updates_keyring(&plan) {
         step.report(8, "Updating the signing keys…".to_owned());
         pacman_transaction(fs_root, step, 1, &format!("-S --needed {keyring}"))
@@ -1712,40 +1639,6 @@ fn run_arch(step: &Arc<Step>, fs_root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Install OpenAI's current ChatGPT build over the installed one.
-fn run_chatgpt(step: &Arc<Step>, fs_root: &Path) -> anyhow::Result<()> {
-    let _apt = apt_lock();
-    sync_apt_policy(fs_root)?;
-    step.report(0, "Downloading ChatGPT…".to_owned());
-    let command = format!(
-        "exec 3>&1 >>{LOG_GUEST_PATH} 2>&1; echo \"== Portal ChatGPT refresh $(date -Is) ==\"; {}",
-        crate::core::optional_apps::install_command(OptionalApp::Chatgpt)
-    );
-    let output = GuestRuntime::new(fs_root).execute(
-        ProcessSpec::new(command)
-            .with_env("DEBIAN_FRONTEND", "noninteractive")
-            .with_env("APT_LISTCHANGES_FRONTEND", "none"),
-        Some(Arc::new({
-            let step = step.clone();
-            move |line: String| match parse_apt_status(&line) {
-                Some(AptStatus::Download(_)) => step.report(30, "Downloading ChatGPT…".to_owned()),
-                Some(AptStatus::Install(percent, message)) => {
-                    step.report(50 + (percent * 0.5) as u16, friendly_status(&message))
-                }
-                _ => {}
-            }
-        })),
-        None,
-    );
-    anyhow::ensure!(
-        output.status.success(),
-        "the new build did not install (status {:?}); see {LOG_GUEST_PATH}",
-        output.status.code()
-    );
-    step.report(100, "ChatGPT updated".to_owned());
-    Ok(())
-}
-
 /// Download and install a Portal release. Ok(false) when the user declined
 /// Android's confirmation.
 fn run_app(app: &AppRelease, step: &Step) -> anyhow::Result<bool> {
@@ -1789,9 +1682,6 @@ fn finish_update(report: RunReport, fs_root: &Path) {
         } else {
             snapshot.interrupted = fs_root.join(INTERRUPTED_REL).is_file();
         }
-        if report.chatgpt_done {
-            snapshot.chatgpt = false;
-        }
         if report.app_done {
             snapshot.app = None;
         }
@@ -1799,7 +1689,6 @@ fn finish_update(report: RunReport, fs_root: &Path) {
             checked_at: read_host_cache(fs_root).checked_at,
             app: snapshot.app.clone(),
             driver: snapshot.driver.clone(),
-            chatgpt: snapshot.chatgpt,
         };
         if let Err(error) = write_host_cache(fs_root, &cache) {
             log::warn!("updates: could not record what is still pending: {error:#}");

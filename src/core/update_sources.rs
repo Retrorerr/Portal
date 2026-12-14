@@ -5,11 +5,10 @@
 //! * The Mesa KGSL layer: the newest `mesa-*` release of Retrorerr/Portal,
 //!   lfdevs' mesa-for-android-container rebuilt with Portal's patches
 //!   (`patches/mesa/`; the GL driver KWin and every app render with).
-//! * The ChatGPT desktop app: OpenAI publishes one unversioned `latest` .deb
-//!   and no apt repository, so apt never sees its updates.
 //!
-//! Everything else in the guest (Debian, Firefox from Mozilla's repository,
-//! Claude from Anthropic's) is ordinary apt; see `system_updates`.
+//! Everything in the guest (Debian, Firefox from Mozilla's repository, the
+//! ChatGPT and Claude apps from their vendors' repositories) is ordinary apt
+//! or pacman; see `system_updates`.
 //!
 //! This module only parses and decides. Every download it accepts must be
 //! HTTPS from the expected release host and carry a SHA-256 digest, which the
@@ -19,14 +18,13 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
 /// The host release offers follow the APK and driver across workspaces.
-/// Check freshness and the ChatGPT offer follow the guest.
+/// Check freshness follows the guest.
 #[cfg(any(target_os = "android", test))]
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub(crate) struct CachedUpdateSources {
     pub checked_at: u64,
     pub app: Option<AppRelease>,
     pub driver: Option<MesaRelease>,
-    pub chatgpt: bool,
 }
 
 #[cfg(any(target_os = "android", test))]
@@ -43,7 +41,6 @@ impl CachedUpdateSources {
         if workspace != shared {
             let guest = Self::read(workspace);
             cache.checked_at = guest.checked_at;
-            cache.chatgpt = guest.chatgpt;
         }
         cache
     }
@@ -64,7 +61,6 @@ impl CachedUpdateSources {
         write_atomic(shared, &serde_json::to_vec_pretty(&shared_cache)?)?;
         let guest = Self {
             checked_at: self.checked_at,
-            chatgpt: self.chatgpt,
             ..Self::default()
         };
         write_atomic(workspace, &serde_json::to_vec_pretty(&guest)?)
@@ -89,12 +85,16 @@ const MESA_TAG_PREFIX: &str = "mesa-";
 const MESA_ASSET_PREFIX: &str = "mesa-for-android-container_";
 const MESA_ASSET_SUFFIX: &str = "_debian_trixie_arm64.tar.gz";
 
-/// OpenAI's unversioned ChatGPT build (see `optional_apps::install_command`).
+/// OpenAI's ChatGPT package for Debian. Installing it registers OpenAI's
+/// signed apt repository, which delivers later builds as ordinary updates.
 pub const CHATGPT_DEB_URL: &str =
     "https://persistent.oaistatic.com/codex-app-prod/linux/deb/latest/chatgpt_arm64.deb";
-/// Guest-relative record of the build Portal last installed: the server's
-/// ETag on the first line, its Last-Modified on the second.
-pub const CHATGPT_STAMP_REL: &str = "var/lib/localdesktop/chatgpt-deb.stamp";
+/// OpenAI's ChatGPT installer for Arch Linux. It adds OpenAI's signed pacman
+/// repository, which delivers later builds with `pacman -Syu`.
+pub const CHATGPT_ARCH_INSTALLER_URL: &str =
+    "https://persistent.oaistatic.com/codex-app-prod/linux/install-arch.sh";
+/// Stamp Portal's own ChatGPT update check wrote; removed on session start.
+pub const LEGACY_CHATGPT_STAMP_REL: &str = "var/lib/localdesktop/chatgpt-deb.stamp";
 
 /// Minimum time between refreshes of apt's package lists, which are tens of
 /// megabytes.
@@ -328,7 +328,10 @@ pub fn release_summary(notes: &str) -> Option<String> {
     }
     let cut: String = line.chars().take(LIMIT).collect();
     let cut = cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head);
-    Some(format!("{}…", cut.trim_end_matches([',', ';', ':', '.', ' '])))
+    Some(format!(
+        "{}…",
+        cut.trim_end_matches([',', ';', ':', '.', ' '])
+    ))
 }
 
 /// The release to update to, when `release` is newer than `installed`.
@@ -440,91 +443,6 @@ pub fn mesa_update(
     best
 }
 
-/// Unix seconds from an HTTP date (`Fri, 09 Oct 2026 00:56:33 GMT`).
-pub fn parse_http_date(text: &str) -> Option<u64> {
-    let mut fields = text.split_whitespace();
-    fields.next()?; // weekday
-    let day: u64 = fields.next()?.parse().ok()?;
-    let month = match fields.next()? {
-        "Jan" => 1,
-        "Feb" => 2,
-        "Mar" => 3,
-        "Apr" => 4,
-        "May" => 5,
-        "Jun" => 6,
-        "Jul" => 7,
-        "Aug" => 8,
-        "Sep" => 9,
-        "Oct" => 10,
-        "Nov" => 11,
-        "Dec" => 12,
-        _ => return None,
-    };
-    let year: i64 = fields.next()?.parse().ok()?;
-    let mut clock = fields.next()?.split(':');
-    let hour: u64 = clock.next()?.parse().ok()?;
-    let minute: u64 = clock.next()?.parse().ok()?;
-    let second: u64 = clock.next()?.parse().ok()?;
-    if fields.next()? != "GMT" || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60
-    {
-        return None;
-    }
-    // Days from the civil date (Howard Hinnant's algorithm).
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let m = month as i64;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day as i64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146097 + doe - 719468;
-    u64::try_from(days).ok().map(|days| days * 86400 + hour * 3600 + minute * 60 + second)
-}
-
-/// What Portal knows about the installed ChatGPT build.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct DebStamp {
-    pub etag: Option<String>,
-    pub last_modified: Option<u64>,
-}
-
-impl DebStamp {
-    pub fn parse(text: &str) -> Self {
-        let mut lines = text.lines().map(str::trim);
-        let etag = lines.next().filter(|line| !line.is_empty()).map(str::to_owned);
-        let last_modified = lines.next().and_then(parse_http_date);
-        Self {
-            etag,
-            last_modified,
-        }
-    }
-}
-
-/// Whether the server's build differs from the installed one. With a
-/// stamp, the ETag decides; installs from before stamps existed compare the
-/// server's Last-Modified with when dpkg installed the package. No answer
-/// from the server is never a reason to download 450 MB.
-pub fn deb_refresh_needed(
-    stamp: Option<&DebStamp>,
-    installed_at: Option<u64>,
-    remote_etag: Option<&str>,
-    remote_last_modified: Option<u64>,
-) -> bool {
-    if let (Some(stamp), Some(remote)) = (stamp, remote_etag) {
-        if let Some(local) = &stamp.etag {
-            return local != remote;
-        }
-    }
-    if let (Some(stamp), Some(remote)) = (stamp, remote_last_modified) {
-        if let Some(local) = stamp.last_modified {
-            return remote > local;
-        }
-    }
-    match (installed_at, remote_last_modified) {
-        (Some(installed), Some(remote)) => remote > installed,
-        _ => false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -546,7 +464,6 @@ mod tests {
             checked_at: 100,
             app: Some(app.clone()),
             driver: Some(driver.clone()),
-            chatgpt: true,
         }
         .save(&main, &main)
         .unwrap();
@@ -554,7 +471,6 @@ mod tests {
         assert_eq!(next.app.as_ref(), Some(&app));
         assert_eq!(next.driver.as_ref(), Some(&driver));
         assert_eq!(next.checked_at, 0);
-        assert!(!next.chatgpt);
         next.checked_at = 200;
         next.driver = None;
         next.save(&main, &other).unwrap();
@@ -562,7 +478,6 @@ mod tests {
         assert_eq!(original.app, Some(app));
         assert_eq!(original.driver, None);
         assert_eq!(original.checked_at, 100);
-        assert!(original.chatgpt);
         assert_eq!(CachedUpdateSources::load(&main, &other).checked_at, 200);
     }
 
@@ -579,7 +494,10 @@ mod tests {
         assert_eq!(release_summary("\n# Title\n\n"), None);
         let long = "word ".repeat(40);
         let summary = release_summary(&long).unwrap();
-        assert!(summary.ends_with('…') && summary.chars().count() <= 111, "{summary}");
+        assert!(
+            summary.ends_with('…') && summary.chars().count() <= 111,
+            "{summary}"
+        );
     }
 
     fn asset(name: &str, prefix: &str, digest: Option<&str>) -> GithubAsset {
@@ -646,23 +564,54 @@ mod tests {
 
     #[test]
     fn app_update_only_offers_newer_stable_releases() {
-        let update = app_update(&app_release("v2.5.0"), "2.4.1", APP_DOWNLOAD_PREFIX, &open())
-            .unwrap()
-            .unwrap();
+        let update = app_update(
+            &app_release("v2.5.0"),
+            "2.4.1",
+            APP_DOWNLOAD_PREFIX,
+            &open(),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(update.version, "2.5.0");
         assert_eq!(update.notes, "Fixes the thing.\nAnd another.");
         assert!(update.download.url.ends_with("/Portal.apk"));
         assert_eq!(update.download.sha256.len(), 64);
 
-        assert_eq!(app_update(&app_release("v2.4.1"), "2.4.1", APP_DOWNLOAD_PREFIX, &open()).unwrap(), None);
-        assert_eq!(app_update(&app_release("v2.4.0"), "2.4.1", APP_DOWNLOAD_PREFIX, &open()).unwrap(), None);
+        assert_eq!(
+            app_update(
+                &app_release("v2.4.1"),
+                "2.4.1",
+                APP_DOWNLOAD_PREFIX,
+                &open()
+            )
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            app_update(
+                &app_release("v2.4.0"),
+                "2.4.1",
+                APP_DOWNLOAD_PREFIX,
+                &open()
+            )
+            .unwrap(),
+            None
+        );
         let mut pre = app_release("v9.0.0");
         pre.prerelease = true;
-        assert_eq!(app_update(&pre, "2.4.1", APP_DOWNLOAD_PREFIX, &open()).unwrap(), None);
+        assert_eq!(
+            app_update(&pre, "2.4.1", APP_DOWNLOAD_PREFIX, &open()).unwrap(),
+            None
+        );
         // 2.10 is newer than 2.9, not older.
-        assert!(app_update(&app_release("v2.10.0"), "2.9.9", APP_DOWNLOAD_PREFIX, &open())
-            .unwrap()
-            .is_some());
+        assert!(app_update(
+            &app_release("v2.10.0"),
+            "2.9.9",
+            APP_DOWNLOAD_PREFIX,
+            &open()
+        )
+        .unwrap()
+        .is_some());
     }
 
     #[test]
@@ -707,7 +656,10 @@ mod tests {
             mesa_version_from_tag("mesa-26.3.0-devel-portal-20260824").as_deref(),
             Some("26.3.0-20260824")
         );
-        assert_eq!(mesa_version_from_tag("mesa-26.4.1-20261101").as_deref(), Some("26.4.1-20261101"));
+        assert_eq!(
+            mesa_version_from_tag("mesa-26.4.1-20261101").as_deref(),
+            Some("26.4.1-20261101")
+        );
         assert_eq!(mesa_version_from_tag("v2.4.0"), None);
         assert_eq!(mesa_version_from_tag("turnip-26.3.0-devel-20260824"), None);
         assert_eq!(mesa_version_from_tag("mesa-26.3.0-devel"), None);
@@ -747,10 +699,19 @@ mod tests {
         assert_eq!(update.tag, "mesa-26.4.0-devel-20261010");
 
         // A build that failed here before is skipped, not retried forever.
-        let update = mesa_update(&releases, "26.3.0-20260824", &["26.4.0-20261010".to_owned()], &latest()).unwrap();
+        let update = mesa_update(
+            &releases,
+            "26.3.0-20260824",
+            &["26.4.0-20261010".to_owned()],
+            &latest(),
+        )
+        .unwrap();
         assert_eq!(update.version, "26.4.0-20260920");
 
-        assert_eq!(mesa_update(&releases, "26.4.0-20261010", &[], &latest()), None);
+        assert_eq!(
+            mesa_update(&releases, "26.4.0-20261010", &[], &latest()),
+            None
+        );
     }
 
     #[test]
@@ -759,11 +720,18 @@ mod tests {
             "mesa-26.4.0-devel-20261010",
             "mesa-for-android-container_26.4.0-devel-20261010_debian_bookworm_arm64.tar.gz",
         );
-        assert_eq!(mesa_update(&[bookworm.clone()], "26.3.0-20260824", &[], &latest()), None);
+        assert_eq!(
+            mesa_update(&[bookworm.clone()], "26.3.0-20260824", &[], &latest()),
+            None
+        );
         bookworm.assets[0].name =
-            "mesa-for-android-container_26.4.0-devel-20261010_debian_trixie_arm64.tar.gz".to_owned();
+            "mesa-for-android-container_26.4.0-devel-20261010_debian_trixie_arm64.tar.gz"
+                .to_owned();
         bookworm.assets[0].digest = None;
-        assert_eq!(mesa_update(&[bookworm], "26.3.0-20260824", &[], &latest()), None);
+        assert_eq!(
+            mesa_update(&[bookworm], "26.3.0-20260824", &[], &latest()),
+            None
+        );
     }
 
     #[test]
@@ -781,7 +749,10 @@ mod tests {
         // Vetted mode: nothing until the maintainer lists a build...
         let mut vetted = UpdatePolicy::builtin();
         assert_eq!(vetted.mesa_layer.mode, MesaMode::Vetted);
-        assert_eq!(mesa_update(&releases, "26.3.0-20260824", &[], &vetted), None);
+        assert_eq!(
+            mesa_update(&releases, "26.3.0-20260824", &[], &vetted),
+            None
+        );
         // ...then exactly that build, even when a newer one exists.
         vetted.mesa_layer.vetted.push("26.4.0-20260920".to_owned());
         assert_eq!(
@@ -792,7 +763,10 @@ mod tests {
         );
         // Blocked wins over latest.
         let mut blocked = latest();
-        blocked.mesa_layer.blocked.push("26.4.0-20261010".to_owned());
+        blocked
+            .mesa_layer
+            .blocked
+            .push("26.4.0-20261010".to_owned());
         assert_eq!(
             mesa_update(&releases, "26.3.0-20260824", &[], &blocked)
                 .unwrap()
@@ -803,7 +777,13 @@ mod tests {
         let mut no_app = open();
         no_app.app_blocked.push("2.5.0".to_owned());
         assert_eq!(
-            app_update(&app_release("v2.5.0"), "2.4.1", APP_DOWNLOAD_PREFIX, &no_app).unwrap(),
+            app_update(
+                &app_release("v2.5.0"),
+                "2.4.1",
+                APP_DOWNLOAD_PREFIX,
+                &no_app
+            )
+            .unwrap(),
             None
         );
     }
@@ -825,34 +805,5 @@ mod tests {
         assert_eq!(policy.debian_hold, ["libqt6core6t64", "g++-14"]);
         assert_eq!(policy.mesa_layer.mode, MesaMode::Vetted);
         assert!(!policy.allows_mesa("26.4.0-20261010"));
-    }
-
-    #[test]
-    fn http_dates_parse() {
-        assert_eq!(parse_http_date("Fri, 09 Oct 2026 00:56:33 GMT"), Some(1_791_507_393));
-        assert_eq!(parse_http_date("Thu, 01 Jan 1970 00:00:00 GMT"), Some(0));
-        assert_eq!(parse_http_date("Fri, 09 Oct 2026 00:56:33 PST"), None);
-        assert_eq!(parse_http_date("yesterday"), None);
-    }
-
-    #[test]
-    fn chatgpt_refresh_prefers_the_etag() {
-        let stamp = DebStamp::parse("\"0x8DF25A0297FED4D\"\nFri, 09 Oct 2026 00:56:33 GMT\n");
-        assert_eq!(stamp.etag.as_deref(), Some("\"0x8DF25A0297FED4D\""));
-        assert!(!deb_refresh_needed(Some(&stamp), None, Some("\"0x8DF25A0297FED4D\""), Some(9)));
-        assert!(deb_refresh_needed(Some(&stamp), None, Some("\"0xNEW\""), None));
-        // No ETag from the server: Last-Modified decides.
-        assert!(deb_refresh_needed(Some(&stamp), None, None, Some(1_791_507_394)));
-        assert!(!deb_refresh_needed(Some(&stamp), None, None, Some(1_791_507_393)));
-        // A server that sent no ETag leaves the first line empty.
-        let dated = DebStamp::parse("\nFri, 09 Oct 2026 00:56:33 GMT\n");
-        assert_eq!(dated.etag, None);
-        assert_eq!(dated.last_modified, stamp.last_modified);
-        // Pre-stamp installs compare with dpkg's install time.
-        assert!(deb_refresh_needed(None, Some(100), Some("\"x\""), Some(200)));
-        assert!(!deb_refresh_needed(None, Some(300), Some("\"x\""), Some(200)));
-        // Nothing to compare: never download blind.
-        assert!(!deb_refresh_needed(None, None, Some("\"x\""), None));
-        assert!(!deb_refresh_needed(None, Some(100), None, None));
     }
 }

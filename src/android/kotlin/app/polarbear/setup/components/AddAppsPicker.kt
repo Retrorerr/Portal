@@ -175,4 +175,4 @@ internal fun AppSelectionRow(
 }
 
 internal fun formatInstalledSize(mb: Int): String =
-    if (mb >= 1000) "%.1f GB".format(mb / 1000f) else "$mb MB"
+    if (mb >= 1000) "%.1f\u00a0GB".format(mb / 1000f) else "$mb\u00a0MB"

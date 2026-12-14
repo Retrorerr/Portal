@@ -7,7 +7,7 @@
 use crate::core::{
     distro::GuestDistro,
     install_plan::{AppRequirement, OptionalApp},
-    update_sources::{CHATGPT_DEB_URL, CHATGPT_STAMP_REL},
+    update_sources::{CHATGPT_ARCH_INSTALLER_URL, CHATGPT_DEB_URL},
 };
 use std::{collections::HashSet, fs, path::Path};
 
@@ -19,8 +19,9 @@ pub const STEAM_MARKER_REL: &str = "var/lib/localdesktop/steam-installed-v1";
 /// Steam's data root for the desktop user, relative to their home.
 pub const STEAM_ROOT_HOME_REL: &str = ".local/share/Steam";
 
-/// apt with machine-readable progress on fd 3.
-const APT_INSTALL: &str = "apt-get install -y --no-install-recommends -o APT::Status-Fd=3";
+/// apt with machine-readable progress on fd 3. Recommends are installed, as
+/// apt does by default: they are part of how a package is meant to install.
+const APT_INSTALL: &str = "apt-get install -y -o APT::Status-Fd=3";
 const APT_PURGE: &str = "apt-get purge -y -o APT::Status-Fd=3";
 
 /// What the device offers, read once per catalog request.
@@ -42,8 +43,11 @@ pub fn unavailable_reason(app: OptionalApp, caps: DeviceCapabilities) -> Option<
 pub fn unavailable_reason_for(
     app: OptionalApp,
     caps: DeviceCapabilities,
-    _distro: GuestDistro,
+    distro: GuestDistro,
 ) -> Option<&'static str> {
+    if install_command_for(app, distro).is_none() && app != OptionalApp::Steam {
+        return Some("Not published for this Linux");
+    }
     match app.requirement() {
         AppRequirement::None => None,
         // Proton, DXVK and VKD3D need hardware Vulkan, which Portal has only
@@ -91,16 +95,8 @@ pub fn install_command_for(app: OptionalApp, distro: GuestDistro) -> Option<Stri
     match distro {
         GuestDistro::Debian13 => Some(install_command(app)),
         GuestDistro::ArchArm => match app {
-            OptionalApp::Chatgpt => Some(
-                "pacman -S --noconfirm --needed git ripgrep python curl && \
-                 python3 /usr/local/lib/portal/portal-arch-deb-install.py chatgpt"
-                    .to_owned(),
-            ),
-            OptionalApp::Claude => Some(
-                "pacman -S --noconfirm --needed git ripgrep python curl gnupg && \
-                 python3 /usr/local/lib/portal/portal-arch-deb-install.py claude"
-                    .to_owned(),
-            ),
+            OptionalApp::Chatgpt => Some(chatgpt_arch_install_command()),
+            OptionalApp::Claude => Some(claude_arch_install_command()),
             _ => {
                 let packages = app.required_packages_for(distro);
                 if packages.is_empty() {
@@ -115,32 +111,73 @@ pub fn install_command_for(app: OptionalApp, distro: GuestDistro) -> Option<Stri
     }
 }
 
+/// Use the community maintainer's signed aarch64 repository so the package
+/// can be installed and updated by pacman on a workspace without an AUR helper.
+fn claude_arch_install_command() -> String {
+    r#"(key=$(mktemp) || exit 1
+        trap 'rm -f "$key"' EXIT
+        curl --fail --location --retry 3 --proto '=https' --proto-redir '=https' --tlsv1.2 \
+            --output "$key" https://patrickjaja.github.io/claude-desktop-extra/gpg-key.asc || exit 1
+        fingerprint=825A7D15D78BABE45646D5DF382409F597908867
+        test "$(gpg --batch --with-colons --show-keys "$key" |
+            awk -F: '$1 == "pub" { keys++ } $1 == "fpr" && primary == "" { primary = $10 }
+                END { if (keys == 1) print primary }')" = "$fingerprint" || exit 1
+        pacman-key --init &&
+        pacman-key --add "$key" &&
+        pacman-key --lsign-key "$fingerprint" || exit 1
+        repo=claude-desktop-extra-aarch64
+        if ! pacman-conf --repo-list | grep -Fxq "$repo"; then
+            printf '\n[%s]\n%s\n%s\n' "$repo" \
+                'SigLevel = Required DatabaseRequired TrustedOnly' \
+                'Server = https://github.com/patrickjaja/claude-desktop-extra/releases/latest/download' \
+                >>/etc/pacman.conf || exit 1
+        fi
+        pacman -Syu --noconfirm --needed "$repo/claude-desktop-extra")"#
+        .to_owned()
+}
+
+/// OpenAI's documented Arch install: its `install-arch.sh`, which verifies
+/// OpenAI's signing key and release signatures, adds OpenAI's signed pacman
+/// repository and installs `chatgpt-bin` with a full system upgrade, so
+/// later builds arrive with `pacman -Syu`. The script keeps pacman's
+/// confirmation prompts; every one gets an empty answer, which takes
+/// pacman's default, as pressing Enter would.
+///
+/// Portal itself once built an unsigned `chatgpt` package from OpenAI's
+/// .deb. That package conflicts with `chatgpt-bin` (whose default answer is
+/// to keep it), so it is removed first; a `chatgpt` anyone else packaged is
+/// left for pacman to refuse.
+pub fn chatgpt_arch_install_command() -> String {
+    format!(
+        r#"(curl --fail --location --retry 3 --proto '=https' --proto-redir '=https' --tlsv1.2 \
+            --output /tmp/portal-chatgpt-install-arch.sh.part \
+            {CHATGPT_ARCH_INSTALLER_URL} &&
+        mv -f /tmp/portal-chatgpt-install-arch.sh.part /tmp/portal-chatgpt-install-arch.sh &&
+        {{ ! LC_ALL=C pacman -Qi chatgpt 2>/dev/null | grep -q '^Packager *: Portal Local Packager$' ||
+            pacman -Rdd --noconfirm chatgpt ; }} &&
+        yes '' | bash /tmp/portal-chatgpt-install-arch.sh ;
+        portal_status=$? ; rm -f /tmp/portal-chatgpt-install-arch.sh /tmp/portal-chatgpt-install-arch.sh.part ;
+        exit $portal_status)"#
+    )
+}
+
 /// Guest shell that installs `app`'s Debian side. apt status goes to fd 3,
 /// which the caller must have opened.
 pub fn install_command(app: OptionalApp) -> String {
     match app {
-        // OpenAI publishes no apt repository, only this unversioned build.
-        // The server's ETag and Last-Modified are kept as a stamp so the
-        // updater can tell when a newer build appears
-        // (`update_sources::deb_refresh_needed`).
+        // OpenAI's documented install: `apt install ./chatgpt_arm64.deb`.
+        // The package registers OpenAI's signed apt repository, which
+        // delivers later builds with ordinary Debian updates.
         OptionalApp::Chatgpt => format!(
             r#"({APT_INSTALL} curl &&
             echo 'dlstatus:0:0:Downloading chatgpt_arm64.deb' >&3 &&
             curl --fail --location --retry 3 --proto '=https' --proto-redir '=https' --tlsv1.2 \
-                --dump-header /tmp/portal-chatgpt.headers \
                 --output /tmp/portal-chatgpt_arm64.deb.part \
                 {CHATGPT_DEB_URL} &&
-            test "$(dpkg-deb --field /tmp/portal-chatgpt_arm64.deb.part Package)" = chatgpt &&
-            test "$(dpkg-deb --field /tmp/portal-chatgpt_arm64.deb.part Architecture)" = arm64 &&
             mv -f /tmp/portal-chatgpt_arm64.deb.part /tmp/portal-chatgpt_arm64.deb &&
-            {APT_INSTALL} /tmp/portal-chatgpt_arm64.deb git ripgrep python3-venv &&
-            rm -f /tmp/portal-chatgpt_arm64.deb &&
-            {{ {{ mkdir -p "$(dirname /{CHATGPT_STAMP_REL})" &&
-                etag=$(tr -d '\r' </tmp/portal-chatgpt.headers | sed -n 's/^[Ee][Tt][Aa][Gg]: *//p' | tail -n 1) &&
-                modified=$(tr -d '\r' </tmp/portal-chatgpt.headers | sed -n 's/^[Ll]ast-[Mm]odified: *//p' | tail -n 1) &&
-                printf '%s\n%s\n' "$etag" "$modified" >/{CHATGPT_STAMP_REL}.part &&
-                mv -f /{CHATGPT_STAMP_REL}.part /{CHATGPT_STAMP_REL} ; }} || true ; }} ;
-            portal_status=$? ; rm -f /tmp/portal-chatgpt.headers ; exit $portal_status)"#
+            {APT_INSTALL} /tmp/portal-chatgpt_arm64.deb ;
+            portal_status=$? ; rm -f /tmp/portal-chatgpt_arm64.deb /tmp/portal-chatgpt_arm64.deb.part ;
+            exit $portal_status)"#
         ),
         // Anthropic's signed apt repository, as its Linux install guide
         // describes, so apt resolves the newest release now and delivers
@@ -159,10 +196,10 @@ pub fn install_command(app: OptionalApp) -> String {
             install -m 0644 /tmp/portal-claude-desktop-key.asc.part \
                 /usr/share/keyrings/claude-desktop-archive-keyring.asc &&
             rm -f /tmp/portal-claude-desktop-key.asc.part &&
-            printf '%s\n' 'deb [arch=arm64 signed-by=/usr/share/keyrings/claude-desktop-archive-keyring.asc] https://downloads.claude.ai/claude-desktop/apt/stable stable main' \
+            printf '%s\n' 'deb [arch=amd64,arm64 signed-by=/usr/share/keyrings/claude-desktop-archive-keyring.asc] https://downloads.claude.ai/claude-desktop/apt/stable stable main' \
                 >/etc/apt/sources.list.d/claude-desktop.list &&
             apt-get update &&
-            {APT_INSTALL} claude-desktop git ripgrep python3-venv)"#
+            {APT_INSTALL} claude-desktop)"#
         ),
         _ => format!("{APT_INSTALL} {}", app.required_packages().join(" ")),
     }
@@ -203,8 +240,12 @@ pub fn remove_command_for(app: OptionalApp, distro: GuestDistro) -> Option<Strin
         GuestDistro::Debian13 => remove_command(app),
         GuestDistro::ArchArm => match app {
             OptionalApp::Steam => None,
+            OptionalApp::Claude => Some(
+                "pkg=claude-desktop-extra; pacman -Qq \"$pkg\" >/dev/null 2>&1 || pkg=claude-desktop; pacman -Rs --noconfirm \"$pkg\""
+                    .to_owned(),
+            ),
             OptionalApp::Vlc => Some(
-                "pkgs=$(pacman -Qq vlc vlc-plugin-ffmpeg vlc-plugin-freetype vlc-plugin-ass vlc-plugin-aom vlc-plugin-x264 vlc-plugin-x265 2>/dev/null); [ -z \"$pkgs\" ] || pacman -Rs --noconfirm $pkgs"
+                "pkgs=$(pacman -Qq vlc vlc-plugins-all 2>/dev/null); [ -z \"$pkgs\" ] || pacman -Rs --noconfirm $pkgs"
                     .to_owned(),
             ),
             _ => {
@@ -234,6 +275,11 @@ pub fn is_installed_for(
 ) -> bool {
     if app == OptionalApp::Steam {
         return steam_marker;
+    }
+    if (app, distro) == (OptionalApp::Claude, GuestDistro::ArchArm)
+        && installed.contains("claude-desktop")
+    {
+        return true;
     }
     app.package_name_for(distro)
         .is_some_and(|package| installed.contains(package))
@@ -378,8 +424,34 @@ mod tests {
         }
         assert_eq!(
             install_command(OptionalApp::Vlc),
-            "apt-get install -y --no-install-recommends -o APT::Status-Fd=3 vlc"
+            "apt-get install -y -o APT::Status-Fd=3 vlc"
         );
+        // Installs never add packages of Portal's choosing to an app.
+        for app in [
+            OptionalApp::Chatgpt,
+            OptionalApp::Claude,
+            OptionalApp::Gimp,
+            OptionalApp::Inkscape,
+            OptionalApp::Krita,
+        ] {
+            for extra in [
+                "ripgrep",
+                "python3-venv",
+                "ghostscript",
+                "python3-lxml",
+                "python3-pyqt5",
+            ] {
+                assert!(
+                    !install_command(app).contains(extra),
+                    "{app:?} adds {extra}"
+                );
+            }
+        }
+        // OpenAI's documented Debian install is apt on its downloaded .deb.
+        let chatgpt = install_command(OptionalApp::Chatgpt);
+        assert!(chatgpt.contains(CHATGPT_DEB_URL));
+        assert!(chatgpt.contains("APT::Status-Fd=3 /tmp/portal-chatgpt_arm64.deb ;"));
+        assert!(!chatgpt.contains("stamp"));
         assert!(
             install_command(OptionalApp::Steam).contains("libnm0 libgtk2.0-0t64 lsof lsb-release")
         );
@@ -427,53 +499,52 @@ mod tests {
     }
 
     #[test]
-    fn arch_optional_apps_use_pacman_for_every_app() {
+    fn arch_optional_apps_install_from_their_developers_or_arch() {
         for app in OptionalApp::ALL {
+            let command = install_command_for(app, GuestDistro::ArchArm);
             assert_eq!(
-                unavailable_reason_for(app, GOOD, GuestDistro::ArchArm),
-                None,
-                "{app:?} should be available on Arch"
-            );
-            assert!(
-                install_command_for(app, GuestDistro::ArchArm).is_some(),
-                "{app:?} should have an Arch install command"
+                unavailable_reason_for(app, GOOD, GuestDistro::ArchArm).is_some(),
+                command.is_none(),
+                "{app:?}"
             );
         }
-        assert!(install_command_for(OptionalApp::Vlc, GuestDistro::ArchArm)
-            .unwrap()
-            .contains("vlc-plugin-ffmpeg"));
+        let claude = install_command_for(OptionalApp::Claude, GuestDistro::ArchArm).unwrap();
+        assert!(claude.contains("claude-desktop-extra-aarch64"));
+        assert!(claude.contains("SigLevel = Required DatabaseRequired TrustedOnly"));
+        assert!(claude.contains("pacman -Syu --noconfirm --needed"));
+        assert_eq!(
+            install_command_for(OptionalApp::Vlc, GuestDistro::ArchArm).as_deref(),
+            Some("pacman -S --noconfirm --needed vlc vlc-plugins-all")
+        );
+        assert_eq!(
+            install_command_for(OptionalApp::Krita, GuestDistro::ArchArm).as_deref(),
+            Some("pacman -S --noconfirm --needed krita")
+        );
         assert!(
             install_command_for(OptionalApp::Steam, GuestDistro::ArchArm)
                 .unwrap()
                 .contains("gtk2 openal")
         );
-        assert!(
-            install_command_for(OptionalApp::Krita, GuestDistro::ArchArm)
-                .unwrap()
-                .contains("python-pyqt6")
-        );
-        assert!(
-            install_command_for(OptionalApp::Chatgpt, GuestDistro::ArchArm)
-                .unwrap()
-                .contains("portal-arch-deb-install.py chatgpt")
-        );
-        assert!(
-            install_command_for(OptionalApp::Claude, GuestDistro::ArchArm)
-                .unwrap()
-                .contains("portal-arch-deb-install.py claude")
-        );
+        // OpenAI's own installer, answering every prompt with its default,
+        // after Portal's old self-built package is removed.
+        let chatgpt = install_command_for(OptionalApp::Chatgpt, GuestDistro::ArchArm).unwrap();
+        assert!(chatgpt.contains(CHATGPT_ARCH_INSTALLER_URL));
+        assert!(chatgpt.contains("yes '' | bash /tmp/portal-chatgpt-install-arch.sh"));
+        let removal = chatgpt.find("pacman -Rdd --noconfirm chatgpt").unwrap();
+        assert!(chatgpt.find("Portal Local Packager").unwrap() < removal);
+        assert!(removal < chatgpt.find("yes ''").unwrap());
+        assert!(!chatgpt.contains("portal-arch-deb-install"));
         assert_eq!(
             remove_command_for(OptionalApp::Libreoffice, GuestDistro::ArchArm).as_deref(),
             Some("pacman -Rs --noconfirm libreoffice-fresh")
         );
         assert_eq!(
             remove_command_for(OptionalApp::Chatgpt, GuestDistro::ArchArm).as_deref(),
-            Some("pacman -Rs --noconfirm chatgpt")
+            Some("pacman -Rs --noconfirm chatgpt-bin")
         );
-        assert_eq!(
-            remove_command_for(OptionalApp::Claude, GuestDistro::ArchArm).as_deref(),
-            Some("pacman -Rs --noconfirm claude-desktop")
-        );
+        let remove_claude = remove_command_for(OptionalApp::Claude, GuestDistro::ArchArm).unwrap();
+        assert!(remove_claude.contains("pkg=claude-desktop-extra"));
+        assert!(remove_claude.contains("|| pkg=claude-desktop"));
         assert_eq!(
             remove_command_for(OptionalApp::Steam, GuestDistro::ArchArm),
             None
@@ -511,6 +582,19 @@ mod tests {
             OptionalApp::Chatgpt,
             GuestDistro::ArchArm,
             &installed,
+            true
+        ));
+        let chatgpt_dir = dir.path().join("chatgpt-bin-26.1209.41427-1");
+        fs::create_dir_all(&chatgpt_dir).unwrap();
+        fs::write(
+            chatgpt_dir.join("desc"),
+            "%NAME%\nchatgpt-bin\n\n%VERSION%\n26.1209.41427-1\n",
+        )
+        .unwrap();
+        assert!(is_installed_for(
+            OptionalApp::Chatgpt,
+            GuestDistro::ArchArm,
+            &installed_pacman_packages(dir.path()),
             true
         ));
         assert!(is_installed_for(

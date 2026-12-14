@@ -192,7 +192,9 @@ pub fn device_capabilities() -> DeviceCapabilities {
 pub fn catalog() -> String {
     let caps = device_capabilities();
     let distro = crate::core::config::active_distro();
-    optional_app_catalog(|app| unavailable_reason_for(app, caps, distro).map(str::to_owned))
+    optional_app_catalog(distro, |app| {
+        unavailable_reason_for(app, caps, distro).map(str::to_owned)
+    })
 }
 
 fn installed_now(fs_root: &Path) -> HashSet<OptionalApp> {
@@ -618,7 +620,6 @@ fn install(app: OptionalApp, progress: Progress) -> anyhow::Result<()> {
             app.name()
         );
     } else {
-        crate::android::guest::setup::sync_arch_deb_installer(fs_root);
         run_pacman(
             &format!("{prepare_cmd} && {install_cmd}"),
             3,
@@ -634,42 +635,33 @@ fn install(app: OptionalApp, progress: Progress) -> anyhow::Result<()> {
             app.name()
         );
     }
-    if app.is_electron() {
-        prepare_electron_launcher(app)?;
-    }
+    refresh_app_launchers();
     if steam {
         install_steam(progress)?;
     }
     Ok(())
 }
 
-/// Official Electron apps ship their own launchers, which need Portal's copy
-/// (input-method and shortcut integration) in the user's applications directory.
-fn prepare_electron_launcher(app: OptionalApp) -> anyhow::Result<()> {
-    let desktop_file = app.desktop_file_id();
-    anyhow::ensure!(
-        root()
-            .join("usr/share/applications")
-            .join(desktop_file)
-            .is_file(),
-        "The official {} desktop entry is missing",
-        app.name()
-    );
-    let command = format!(
-        "/usr/local/bin/localdesktop-no-sandbox-entries && grep -q '^X-LocalDesktop-NoSandbox=true$' \"$HOME/.local/share/applications/{desktop_file}\""
-    );
+/// Gives newly installed Chromium and Electron apps Portal's launcher copy
+/// (input method, sandbox and shortcut integration). The helper recognises
+/// them by how they are built, not by name, as at every session start; a
+/// failure only delays the copy to the next session start.
+pub fn refresh_app_launchers() {
+    update_app_launchers("/usr/local/bin/localdesktop-no-sandbox-entries");
+}
+
+fn update_app_launchers(command: &str) {
     let output = GuestRuntime::active().execute(
         ProcessSpec::new(command).with_user(desktop_user()),
         None,
         None,
     );
-    anyhow::ensure!(
-        output.status.success(),
-        "The official {} launcher could not be prepared for Portal's guest session: {}",
-        app.name(),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok(())
+    if !output.status.success() {
+        log::warn!(
+            "optional-apps: launcher integration failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 /// Mark Steam installed, sync Portal's files, then seed Valve's ARM64 client
@@ -733,13 +725,7 @@ fn remove(app: OptionalApp) -> anyhow::Result<()> {
         } else {
             run_pacman(&command, 5, 96, entry_progress(app))?;
         }
-        if app.is_electron() {
-            let _ = fs::remove_file(
-                user_home(fs_root)
-                    .join(".local/share/applications")
-                    .join(app.desktop_file_id()),
-            );
-        }
+        update_app_launchers("/usr/local/bin/localdesktop-no-sandbox-entries --refresh");
         return Ok(());
     }
     // Steam: stop the client, then remove everything but the games.
@@ -1065,7 +1051,6 @@ pub fn install_for_setup(apps: &[OptionalApp], report: SetupAppsProgress) -> any
         );
     } else {
         rank_arch_mirrors_if_default(&root());
-        crate::android::guest::setup::sync_arch_deb_installer(&root());
         let commands = apps
             .iter()
             .enumerate()
@@ -1103,13 +1088,11 @@ pub fn install_for_setup(apps: &[OptionalApp], report: SetupAppsProgress) -> any
                     }
                     let (within, installing) = if trimmed.starts_with("downloading ")
                         || trimmed.starts_with(":: Retrieving packages")
-                        || trimmed.starts_with("portal-arch-deb: Downloading")
+                        || trimmed.ends_with("downloading...")
                     {
                         (0.25, false)
                     } else if trimmed.starts_with("installing ")
                         || trimmed.starts_with("upgrading ")
-                        || trimmed.starts_with("portal-arch-deb: Packaging")
-                        || trimmed.starts_with("portal-arch-deb: Installing")
                     {
                         (0.75, true)
                     } else {
@@ -1163,14 +1146,6 @@ pub fn install_for_setup(apps: &[OptionalApp], report: SetupAppsProgress) -> any
             report(((units - 1.0 + within.min(1.0)) / units).min(1.0), message);
         });
         install_steam(steam_report)?;
-    }
-    Ok(())
-}
-
-/// Electron launcher follow-up for first-run setup.
-pub fn prepare_electron_launchers_for_setup(apps: &[OptionalApp]) -> anyhow::Result<()> {
-    for &app in apps.iter().filter(|app| app.is_electron()) {
-        prepare_electron_launcher(app)?;
     }
     Ok(())
 }

@@ -21,7 +21,7 @@ When setup completes, Portal starts KDE Plasma 6 on its native Wayland composito
 
 Portal's return screen, and the veil you can recall over the running desktop, show what is waiting:
 
-- **Updates** covers Portal itself, its graphics driver layer, ChatGPT and the workspace's Debian or Arch packages. Tap the capsule to see the list, then **Update**. The first time Portal updates itself, Android asks you to let Portal install apps; after that, Android asks to install the new version and closes Portal to finish. Nothing appears when everything is current.
+- **Updates** covers Portal itself, its graphics driver layer, and the workspace's Debian or Arch packages. ChatGPT and Claude updates arrive with the workspace's package updates. Tap the capsule to see the list, then **Update**. The first time Portal updates itself, Android asks you to let Portal install apps; after that, Android asks to install the new version and closes Portal to finish. Nothing appears when everything is current.
 - The round gear button next to **Workspaces** opens **Workspace settings** for the open workspace. **Apps** there lists the optional apps from setup, such as Steam. Add or remove any of them at any time; installs carry on beside the running desktop. **General** renames the Linux user (see [Diagnostics and recovery](#diagnostics-and-recovery)) and, on Arch, sets up the AUR. On Arch, **Shell** switches the desktop shell.
 
 Portal 2.4.x predates the updater, so install the current version once by hand from the [latest release](https://github.com/Retrorerr/Portal/releases/latest). Later versions arrive in the app.

@@ -193,7 +193,7 @@ object ComposeOverlay {
 
     data class PendingPackage(val name: String, val security: Boolean)
 
-    /** A pending update outside Debian: `app`, `driver` or `chatgpt`. */
+    /** A pending update outside the system's packages: `app` or `driver`. */
     data class UpdateComponent(val kind: String, val title: String, val detail: String)
 
     const val STEP_PENDING = 0
@@ -202,7 +202,7 @@ object ComposeOverlay {
     const val STEP_FAILED = 3
     const val STEP_SKIPPED = 4
 
-    /** One part of an update run: `driver`, `debian`, `chatgpt` or `app`. */
+    /** One part of an update run: `driver`, `debian` or `app`. */
     data class RunStep(val kind: String, val state: Int, val title: String, val note: String)
 
     data class SystemUpdateUiState(

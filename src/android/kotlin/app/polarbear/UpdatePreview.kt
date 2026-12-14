@@ -38,7 +38,6 @@ object UpdatePreview {
     )
     private const val APP = "app\tPortal 2.5.0\tSmoother on-screen controller and faster Proton starts"
     private const val DRIVER = "driver\tGraphics driver\tMesa 26.3.0-20261010"
-    private const val CHATGPT = "chatgpt\tChatGPT\tA newer build from OpenAI"
 
     private data class Scenario(val packages: List<Pair<String, Boolean>>, val components: List<String>)
 
@@ -56,7 +55,7 @@ object UpdatePreview {
         failing = name == "fail"
         steps = emptyList()
         scenario = when (name) {
-            "full", "fail" -> Scenario(packages, listOf(APP, DRIVER, CHATGPT))
+            "full", "fail" -> Scenario(packages, listOf(APP, DRIVER))
             "app" -> Scenario(emptyList(), listOf(APP))
             "debian" -> Scenario(packages, emptyList())
             else -> {
@@ -93,7 +92,6 @@ object UpdatePreview {
         steps = buildList {
             if (has("driver")) add(Step("driver", "Graphics driver"))
             if (scenario.packages.isNotEmpty()) add(Step("debian", "Debian packages"))
-            if (has("chatgpt")) add(Step("chatgpt", "ChatGPT"))
             if (withApp) add(Step("app", "Portal 2.5.0"))
         }
         // (progress, message, step changes to apply first)
@@ -128,16 +126,9 @@ object UpdatePreview {
                 at(78, "Checking Portal's desktop…")
             }
         }
-        if (has("chatgpt")) {
-            at(82, "Downloading ChatGPT…") {
-                if (!failing) steps.firstOrNull { it.kind == "debian" }?.state = ComposeOverlay.STEP_DONE
-                step("chatgpt").state = ComposeOverlay.STEP_ACTIVE
-            }
-            at(86, "Setting up chatgpt…")
-        }
         if (withApp) {
             at(88, "Downloading Portal 2.5.0…") {
-                if (has("chatgpt")) step("chatgpt").state = ComposeOverlay.STEP_DONE
+                if (!failing) steps.firstOrNull { it.kind == "debian" }?.state = ComposeOverlay.STEP_DONE
                 step("app").state = ComposeOverlay.STEP_ACTIVE
             }
             for (percent in 90..94 step 2) at(percent, "Downloading Portal 2.5.0…")

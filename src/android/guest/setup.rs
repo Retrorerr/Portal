@@ -96,6 +96,19 @@ target_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 record_dir="${XDG_DATA_HOME:-$HOME/.local/share}/portal/chromium-entries"
 mkdir -p "$target_dir" || exit 1
 mkdir -p "$record_dir"
+# Drop only unedited copies whose vendor entry is gone. The recorded bytes
+# still prove ownership after a package is removed or changes its desktop ID.
+for record in "$record_dir"/*.desktop; do
+    [ -f "$record" ] || continue
+    name=${record##*/}
+    [ ! -e "/usr/share/applications/$name" ] &&
+        [ ! -e "/usr/local/share/applications/$name" ] || continue
+    dst="$target_dir/$name"
+    if [ ! -L "$dst" ] && cmp -s "$dst" "$record"; then
+        rm -f "$dst" || continue
+    fi
+    rm -f "$record" "$record.source"
+done
 no_sandbox=0
 [ -L /proc/self/ns/user ] || no_sandbox=1
 refresh=0
@@ -224,7 +237,6 @@ const PORTAL_SYSTEM_SERVICES: &str = include_str!("../../../assets/portal-system
 /// drops binds of device nodes SELinux hides from stat and gives
 /// `--device=dri` sandboxes the kgsl GPU and DMA heaps.
 const PORTAL_FLATPAK_BWRAP: &str = include_str!("../../../assets/portal-flatpak-bwrap.py");
-const PORTAL_ARCH_DEB_INSTALLER: &str = include_str!("../../../assets/portal-arch-deb-install.py");
 /// One-time first-run Plasma color scheme and KScreen scale applicator. The
 /// autostart entry is inert when native setup has no pending plan or has
 /// already accepted the matching attempt-bound proof.
@@ -1143,19 +1155,11 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
                             .is_file()))
         })
         .collect::<Vec<_>>();
-    // Official Electron apps ship their own launchers, which need Portal's
-    // copy (input-method and shortcut integration) in the user's applications
-    // directory.
-    let electron_apps = selected_apps
-        .iter()
-        .copied()
-        .filter(|app| app.is_electron())
-        .collect::<Vec<_>>();
     if missing.is_empty() {
         // An app an earlier attempt deferred has been installed since.
         clear_deferred_optional_apps();
     }
-    if missing.is_empty() && electron_apps.is_empty() {
+    if missing.is_empty() {
         return if distro.supports_apt_updates() {
             provision_ibus_stage()
         } else {
@@ -1188,11 +1192,9 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
             installed = super::optional_apps::install_for_setup(&missing, apps_report);
         }
         match installed {
-            // This is a one-time first-run application to the selected
-            // user's desktop entry. A later cold start must not regenerate it.
             Ok(()) => {
                 clear_deferred_optional_apps();
-                super::optional_apps::prepare_electron_launchers_for_setup(&electron_apps)?
+                super::optional_apps::refresh_app_launchers();
             }
             // An extra app must never stand between the user and the
             // desktop: the app manager installs it once Plasma is up.
@@ -1621,7 +1623,7 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
         PORTAL_FLATPAK_BWRAP,
     );
     sync_arch_shell_setup_scripts(fs_root);
-    sync_arch_deb_installer(fs_root);
+    remove_retired_app_installers(fs_root);
     sync_system_services(fs_root);
     let kwin_script = fs_root.join("usr/share/kwin/scripts/portal-borderless-fullscreen");
     for (name, contents) in KWIN_SCRIPT_BORDERLESS_FULLSCREEN {
@@ -2100,8 +2102,7 @@ fn refresh_chromium_entries(fs_root: &Path) {
         let vendor = ["usr/share/applications", "usr/local/share/applications"]
             .into_iter()
             .find_map(|directory| fs::read(fs_root.join(directory).join(name)).ok());
-        vendor.is_some()
-            && vendor != fs::read(record.path()).ok()
+        vendor != fs::read(record.path()).ok()
             && fs::read(data.join("applications").join(name))
                 .is_ok_and(|copy| fs::read(records.join(name)).is_ok_and(|kept| kept == copy))
     });
@@ -2375,14 +2376,14 @@ pub(crate) fn sync_arch_shell_setup_scripts(fs_root: &Path) {
     );
 }
 
-/// Stage Portal's allowlisted `.deb`->pacman packager for Arch workspaces
-/// (used by optional ChatGPT and Claude installs).
-pub(crate) fn sync_arch_deb_installer(fs_root: &Path) {
-    if !crate::core::config::active_distro().supports_apt_updates() {
-        write_executable(
-            &fs_root.join("usr/local/lib/portal/portal-arch-deb-install.py"),
-            PORTAL_ARCH_DEB_INSTALLER,
-        );
+/// Apps now install with their developers' own installers: drop Portal's
+/// old .deb-to-pacman packager and its ChatGPT update stamp.
+fn remove_retired_app_installers(fs_root: &Path) {
+    for path in [
+        "usr/local/lib/portal/portal-arch-deb-install.py",
+        crate::core::update_sources::LEGACY_CHATGPT_STAMP_REL,
+    ] {
+        let _ = fs::remove_file(fs_root.join(path));
     }
 }
 

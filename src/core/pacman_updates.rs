@@ -46,8 +46,8 @@ pub const KEYRING_PACKAGES: &[&str] = &["archlinuxarm-keyring", "archlinux-keyri
 pub const PLAN_FORMAT: &str = "%r %n %v";
 
 /// Shell commands that refresh the private sync databases. The live sync
-/// databases are copied in once (with their times, so pacman only fetches
-/// what changed since), and a lock left by a check that was killed is
+/// databases and their signatures seed missing copies, including repositories
+/// installed after the first check. A lock left by a check that was killed is
 /// cleared: nothing but Portal's serialised checks uses this directory.
 pub fn check_refresh_command() -> String {
     format!(
@@ -55,8 +55,11 @@ pub fn check_refresh_command() -> String {
          chmod 0755 {CHECK_DB_GUEST} {CHECK_DB_GUEST}/sync && \
          ln -sfn /var/lib/pacman/local {CHECK_DB_GUEST}/local && \
          rm -f {CHECK_DB_GUEST}/db.lck && \
-         {{ ls {CHECK_DB_GUEST}/sync/*.db >/dev/null 2>&1 || \
-            cp -p /var/lib/pacman/sync/*.db {CHECK_DB_GUEST}/sync/ 2>/dev/null || true ; }} && \
+         for db in /var/lib/pacman/sync/*.db; do \
+             [ -f \"$db\" ] && [ ! -e \"{CHECK_DB_GUEST}/sync/${{db##*/}}\" ] || continue; \
+             cp -p \"$db\" {CHECK_DB_GUEST}/sync/ || exit 1; \
+             if [ -f \"$db.sig\" ]; then cp -p \"$db.sig\" {CHECK_DB_GUEST}/sync/ || exit 1; fi; \
+         done && \
          pacman -Sy --dbpath {CHECK_DB_GUEST} --logfile /dev/null --noprogressbar"
     )
 }

@@ -149,17 +149,18 @@ impl OptionalApp {
         }
     }
 
-    pub const fn blurb(self) -> &'static str {
-        match self {
-            Self::Chatgpt => "Official OpenAI desktop app",
-            Self::Claude => "Official Anthropic desktop app",
-            Self::Gimp => "Image editor",
-            Self::Inkscape => "Vector graphics",
-            Self::Krita => "Digital painting",
-            Self::Libreoffice => "Office suite",
-            Self::Steam => "PC games via Proton and FEX",
-            Self::Thunderbird => "Email client",
-            Self::Vlc => "Media player",
+    pub const fn blurb(self, distro: crate::core::distro::GuestDistro) -> &'static str {
+        match (self, distro) {
+            (Self::Chatgpt, _) => "Official OpenAI desktop app",
+            (Self::Claude, crate::core::distro::GuestDistro::ArchArm) => "Community Arch build",
+            (Self::Claude, _) => "Official Anthropic desktop app",
+            (Self::Gimp, _) => "Image editor",
+            (Self::Inkscape, _) => "Vector graphics",
+            (Self::Krita, _) => "Digital painting",
+            (Self::Libreoffice, _) => "Office suite",
+            (Self::Steam, _) => "PC games via Proton and FEX",
+            (Self::Thunderbird, _) => "Email client",
+            (Self::Vlc, _) => "Media player",
         }
     }
 
@@ -195,11 +196,6 @@ impl OptionalApp {
             Self::Steam => AppRequirement::GpuGaming,
             _ => AppRequirement::None,
         }
-    }
-
-    /// Electron apps whose launchers Portal copies with its own flags.
-    pub const fn is_electron(self) -> bool {
-        matches!(self, Self::Chatgpt | Self::Claude)
     }
 
     pub const fn id(self) -> &'static str {
@@ -240,8 +236,9 @@ impl OptionalApp {
         match distro {
             crate::core::distro::GuestDistro::Debian13 => self.package_name(),
             crate::core::distro::GuestDistro::ArchArm => match self {
-                Self::Chatgpt => Some("chatgpt"),
-                Self::Claude => Some("claude-desktop"),
+                // OpenAI's own Arch package, from its signed repository.
+                Self::Chatgpt => Some("chatgpt-bin"),
+                Self::Claude => Some("claude-desktop-extra"),
                 Self::Gimp => Some("gimp"),
                 Self::Inkscape => Some("inkscape"),
                 Self::Krita => Some("krita"),
@@ -253,36 +250,21 @@ impl OptionalApp {
         }
     }
 
-    /// Packages required for the selected app to run in Portal's Plasma
-    /// Wayland session, not merely for Debian to mark its metapackage installed.
-    ///
-    /// Installs skip Recommends to stay small, so this names the recommended
-    /// packages that whole features depend on: PDF/PostScript import (GIMP),
-    /// the Extensions menu and optimized SVG (Inkscape), Python plugins
-    /// (Krita), Office-metric fonts and KDE icons (LibreOffice), and for the
-    /// ChatGPT and Claude apps' coding agents: git, ripgrep, and venv so
-    /// agents can install Python packages (Debian refuses a global pip).
+    /// The packages that install the app the way its developers document:
+    /// the app's own package through the distribution's package manager with
+    /// its defaults (apt installs Recommends), and nothing Portal picks on top.
+    /// Steam is the exception: Valve publishes no ARM64 Linux installer.
     pub const fn required_packages(self) -> &'static [&'static str] {
         match self {
-            Self::Chatgpt => &["chatgpt", "git", "ripgrep", "python3-venv"],
-            Self::Claude => &["claude-desktop", "git", "ripgrep", "python3-venv"],
-            Self::Gimp => &["gimp", "ghostscript"],
-            Self::Inkscape => &[
-                "inkscape",
-                "python3-lxml",
-                "python3-numpy",
-                "python3-scour",
-                "python3-cssselect",
-            ],
-            Self::Krita => &["krita", "python3-pyqt5"],
-            Self::Libreoffice => &[
-                "libreoffice",
-                "libreoffice-kf6",
-                "libreoffice-style-breeze",
-                "fonts-crosextra-carlito",
-                "fonts-crosextra-caladea",
-                "fonts-liberation",
-            ],
+            Self::Chatgpt => &["chatgpt"],
+            Self::Claude => &["claude-desktop"],
+            Self::Gimp => &["gimp"],
+            Self::Inkscape => &["inkscape"],
+            Self::Krita => &["krita"],
+            // Debian's LibreOffice for the Plasma desktop, as Debian's own KDE
+            // desktop task installs it: the KDE backend gives it native
+            // Wayland windows and Plasma's file dialogs.
+            Self::Libreoffice => &["libreoffice", "libreoffice-plasma"],
             // Libraries Valve's ARM64 client links that Portal's image
             // lacks (libnm, GTK 2), the tools it shells out to (lsof,
             // lsb_release, lspci, zenity), the CEF/Vulkan runtime it expects,
@@ -319,23 +301,12 @@ impl OptionalApp {
         match distro {
             crate::core::distro::GuestDistro::Debian13 => self.required_packages(),
             crate::core::distro::GuestDistro::ArchArm => match self {
-                Self::Chatgpt => &["chatgpt", "git", "ripgrep", "python"],
-                Self::Claude => &["claude-desktop", "git", "ripgrep", "python"],
-                Self::Gimp => &["gimp", "ghostscript"],
-                Self::Inkscape => &[
-                    "inkscape",
-                    "python-lxml",
-                    "python-numpy",
-                    "python-cssselect",
-                    "scour",
-                ],
-                Self::Krita => &["krita", "python-pyqt6"],
-                Self::Libreoffice => &[
-                    "libreoffice-fresh",
-                    "ttf-carlito",
-                    "ttf-caladea",
-                    "ttf-liberation",
-                ],
+                Self::Chatgpt => &["chatgpt-bin"],
+                Self::Claude => &["claude-desktop-extra"],
+                Self::Gimp => &["gimp"],
+                Self::Inkscape => &["inkscape"],
+                Self::Krita => &["krita"],
+                Self::Libreoffice => &["libreoffice-fresh"],
                 Self::Steam => &[
                     "gtk2",
                     "openal",
@@ -354,15 +325,9 @@ impl OptionalApp {
                     "pipewire-alsa",
                 ],
                 Self::Thunderbird => &["thunderbird"],
-                Self::Vlc => &[
-                    "vlc",
-                    "vlc-plugin-ffmpeg",
-                    "vlc-plugin-freetype",
-                    "vlc-plugin-ass",
-                    "vlc-plugin-aom",
-                    "vlc-plugin-x264",
-                    "vlc-plugin-x265",
-                ],
+                // Arch splits VLC's codecs into plugins; vlc-plugins-all is
+                // Arch's package for the complete player.
+                Self::Vlc => &["vlc", "vlc-plugins-all"],
             },
         }
     }
@@ -412,7 +377,10 @@ impl OptionalApp {
 /// `id name blurb category-id category-label installed-mb unavailable-reason`.
 /// `unavailable` maps an app to why this device cannot run it, if anything.
 /// Kotlin parses this format; the fields are fixed native text with no tabs.
-pub fn optional_app_catalog(unavailable: impl Fn(OptionalApp) -> Option<String>) -> String {
+pub fn optional_app_catalog(
+    distro: crate::core::distro::GuestDistro,
+    unavailable: impl Fn(OptionalApp) -> Option<String>,
+) -> String {
     OptionalApp::ALL
         .iter()
         .map(|&app| {
@@ -423,10 +391,13 @@ pub fn optional_app_catalog(unavailable: impl Fn(OptionalApp) -> Option<String>)
                 "{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 app.id(),
                 app.name(),
-                app.blurb(),
+                app.blurb(distro),
                 app.category().id(),
                 app.category().label(),
-                app.installed_mb(),
+                match (app, distro) {
+                    (OptionalApp::Claude, crate::core::distro::GuestDistro::ArchArm) => 760,
+                    _ => app.installed_mb(),
+                },
                 reason
             )
         })
@@ -1229,10 +1200,6 @@ mod tests {
                 format!("applications:{desktop_file}")
             );
         }
-        assert_eq!(
-            &OptionalApp::Libreoffice.required_packages()[..2],
-            &["libreoffice", "libreoffice-kf6"]
-        );
         for app in [
             OptionalApp::Chatgpt,
             OptionalApp::Claude,
@@ -1243,7 +1210,11 @@ mod tests {
             OptionalApp::Thunderbird,
             OptionalApp::Vlc,
         ] {
-            assert_eq!(Some(app.required_packages()[0]), app.package_name());
+            // The app's own package and nothing Portal chooses on top.
+            assert_eq!(app.required_packages()[0], app.package_name().unwrap());
+            if app != OptionalApp::Libreoffice {
+                assert_eq!(app.required_packages().len(), 1, "{app:?}");
+            }
         }
         assert_eq!(OptionalApp::Steam.package_name(), None);
         assert_eq!(OptionalApp::Steam.requirement(), AppRequirement::GpuGaming);
@@ -1270,13 +1241,14 @@ mod tests {
         // copies of the app list cannot drift apart.
         let fixture = include_str!("../../tests/fixtures/optional-app-catalog.tsv");
         assert_eq!(
-            optional_app_catalog(|_| None),
+            optional_app_catalog(crate::core::distro::GuestDistro::Debian13, |_| None),
             fixture.strip_suffix('\n').unwrap_or(fixture)
         );
-        let catalog = optional_app_catalog(|app| {
+        let catalog = optional_app_catalog(crate::core::distro::GuestDistro::ArchArm, |app| {
             (app == OptionalApp::Steam).then(|| "Needs\tGPU".to_owned())
         });
         assert!(catalog.lines().last().unwrap().ends_with("\tNeeds GPU"));
+        assert!(catalog.starts_with("claude\tClaude\tCommunity Arch build\t"));
         assert!(catalog.lines().all(|line| line.split('\t').count() == 7));
     }
 
@@ -1318,10 +1290,7 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(plan.selected_apps()[0], OptionalApp::Chatgpt);
-        assert_eq!(
-            OptionalApp::Chatgpt.required_packages(),
-            &["chatgpt", "git", "ripgrep", "python3-venv"]
-        );
+        assert_eq!(OptionalApp::Chatgpt.required_packages(), &["chatgpt"]);
         assert_eq!(
             plan.selected_packages().collect::<Vec<_>>(),
             vec!["chatgpt", "gimp", "libreoffice", "vlc"]

@@ -1,7 +1,7 @@
 package app.polarbear.setup
 
 // Updates on the Return-to-Plasma screen: Portal itself, the graphics
-// driver, ChatGPT and Debian packages. One surface carries the whole flow: a
+// driver and the system's packages. One surface carries the whole flow: a
 // quiet capsule under "Restoring your desktop" says updates are waiting;
 // tapping it grows the same surface into a card with the list; Update keeps
 // that card and turns it into live progress; the result folds back into a
@@ -76,7 +76,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -105,7 +104,6 @@ import app.polarbear.setup.components.PortalEmphasized
 import app.polarbear.setup.components.PortalEmphasizedAccelerate
 import app.polarbear.setup.components.PortalEmphasizedDecelerate
 import app.polarbear.setup.components.dissolveBlur
-import app.polarbear.setup.components.rememberAppIcons
 import app.polarbear.setup.components.rememberIsResumed
 import kotlinx.coroutines.delay
 
@@ -143,7 +141,6 @@ internal fun ReturnUpdatePanel(
 ) {
     val state by ComposeOverlay.systemUpdateState()
     val context = LocalContext.current
-    val icons by rememberAppIcons(listOf("chatgpt"))
     var expanded by rememberSaveable { mutableStateOf(false) }
     var dismissed by rememberSaveable { mutableStateOf(false) }
     // Portal needs Android's "Install unknown apps" before it can update
@@ -317,7 +314,6 @@ internal fun ReturnUpdatePanel(
                     UpdatePanelPhase.Details -> UpdateDetails(
                         state = state,
                         palette = palette,
-                        icons = icons,
                         lowBattery = lowBattery,
                         onLater = { expanded = false },
                         onUpdate = begin,
@@ -346,7 +342,6 @@ internal fun ReturnUpdatePanel(
                     UpdatePanelPhase.Running -> UpdateRunning(
                         state = state,
                         palette = palette,
-                        icons = icons,
                         includedApp = includedApp,
                     )
                     UpdatePanelPhase.Complete -> UpdateComplete(
@@ -356,7 +351,6 @@ internal fun ReturnUpdatePanel(
                     UpdatePanelPhase.Failed -> UpdateFailed(
                         state = state,
                         palette = palette,
-                        icons = icons,
                         lowBattery = lowBattery,
                         onDismiss = { dismissed = true },
                         onRetry = begin,
@@ -511,7 +505,6 @@ private fun UpdateArrow(palette: PortalPalette, lifting: Boolean) {
 private fun UpdateDetails(
     state: ComposeOverlay.SystemUpdateUiState,
     palette: PortalPalette,
-    icons: Map<String, ImageBitmap>,
     lowBattery: Boolean,
     onLater: () -> Unit,
     onUpdate: () -> Unit,
@@ -549,12 +542,12 @@ private fun UpdateDetails(
             Spacer(Modifier.height(12.dp))
             state.components.forEach { component ->
                 StaggeredRow(row++) {
-                    SourceRow(component.kind, component.title, component.detail, palette, icons)
+                    SourceRow(component.kind, component.title, component.detail, palette)
                 }
             }
             if (state.debian) {
                 StaggeredRow(row++) {
-                    SourceRow("debian", "${systemName()} packages", debianSummary(state), palette, icons)
+                    SourceRow("debian", "${systemName()} packages", debianSummary(state), palette)
                 }
                 Column(Modifier.padding(start = IconTile + IconGap)) {
                     PackagePreview(state, palette, rows = PREVIEW_ROWS_WITH_COMPONENTS, firstIndex = row)
@@ -643,7 +636,6 @@ private fun SourceRow(
     title: String,
     detail: String,
     palette: PortalPalette,
-    icons: Map<String, ImageBitmap>,
 ) {
     Row(
         modifier = Modifier
@@ -651,7 +643,7 @@ private fun SourceRow(
             .padding(vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        UpdateIcon(kind, palette, icons, IconTile)
+        UpdateIcon(kind, palette, IconTile)
         Spacer(Modifier.width(IconGap))
         Column(Modifier.weight(1f)) {
             Text(
@@ -676,12 +668,11 @@ private fun SourceRow(
     }
 }
 
-/** A small tile per source: Portal's mark, ChatGPT's icon, drawn glyphs otherwise. */
+/** A small tile per source: Portal's mark, drawn glyphs otherwise. */
 @Composable
 private fun UpdateIcon(
     kind: String,
     palette: PortalPalette,
-    icons: Map<String, ImageBitmap>,
     tile: Dp,
 ) {
     val shape = RoundedCornerShape(tile * 0.3f)
@@ -693,17 +684,11 @@ private fun UpdateIcon(
             .border(1.dp, palette.surfaceBorder, shape),
         contentAlignment = Alignment.Center,
     ) {
-        val chatgpt = icons["chatgpt"]
         when {
             kind == "app" -> Image(
                 painter = portalMarkPainter(main = palette.logoMain, threshold = palette.logoThreshold),
                 contentDescription = null,
                 modifier = Modifier.size(width = tile * 0.4f, height = tile * 0.6f),
-            )
-            kind == "chatgpt" && chatgpt != null -> Image(
-                bitmap = chatgpt,
-                contentDescription = null,
-                modifier = Modifier.size(tile * 0.66f),
             )
             kind == "driver" -> ChipGlyph(palette, tile * 0.6f)
             else -> PackageGlyph(palette, tile * 0.6f)
@@ -949,7 +934,6 @@ internal fun PanelButton(
 private fun UpdateRunning(
     state: ComposeOverlay.SystemUpdateUiState,
     palette: PortalPalette,
-    icons: Map<String, ImageBitmap>,
     includedApp: Boolean,
 ) {
     Column(
@@ -984,7 +968,6 @@ private fun UpdateRunning(
                 StepRow(
                     step = step,
                     palette = palette,
-                    icons = icons,
                     detail = when (step.state) {
                         ComposeOverlay.STEP_ACTIVE -> message
                         ComposeOverlay.STEP_FAILED, ComposeOverlay.STEP_SKIPPED -> step.note
@@ -1032,7 +1015,6 @@ private fun RunningMessage(message: String, palette: PortalPalette) {
 private fun StepRow(
     step: ComposeOverlay.RunStep,
     palette: PortalPalette,
-    icons: Map<String, ImageBitmap>,
     detail: String,
 ) {
     val active = step.state == ComposeOverlay.STEP_ACTIVE
@@ -1057,7 +1039,7 @@ private fun StepRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.graphicsLayer { alpha = tileAlpha }) {
-            UpdateIcon(step.kind, palette, icons, StepIconTile)
+            UpdateIcon(step.kind, palette, StepIconTile)
         }
         Spacer(Modifier.width(IconGap))
         Column(Modifier.weight(1f)) {
@@ -1251,7 +1233,6 @@ private fun UpdateComplete(desktopReady: Boolean, palette: PortalPalette) {
 private fun UpdateFailed(
     state: ComposeOverlay.SystemUpdateUiState,
     palette: PortalPalette,
-    icons: Map<String, ImageBitmap>,
     lowBattery: Boolean,
     onDismiss: () -> Unit,
     onRetry: () -> Unit,
@@ -1288,7 +1269,6 @@ private fun UpdateFailed(
                 StepRow(
                     step = step,
                     palette = palette,
-                    icons = icons,
                     detail = when (step.state) {
                         ComposeOverlay.STEP_PENDING -> "Not started"
                         ComposeOverlay.STEP_DONE -> "Installed"
