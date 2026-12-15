@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="keyboard_service_label">Portal</string>
-    <string name="accessibility_description_text">Enable this only if Android intercepts your physical keyboard shortcuts before they reach the Linux desktop session. Portal uses it to forward hardware key events and does not inspect window content.</string>
+    <string name="accessibility_description_text">Portal uses this to send your hardware keyboard\'s shortcuts to the Linux desktop instead of Android, and to let a mouse or touchpad on the tablet control a Portal desktop on an external display. When no Portal desktop is in use, key presses pass straight back to Android. Portal does not read screen content or what other apps show, and it does not record, store or send anything you type.</string>
 </resources>

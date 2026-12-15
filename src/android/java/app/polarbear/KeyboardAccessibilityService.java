@@ -26,10 +26,11 @@ public class KeyboardAccessibilityService extends AccessibilityService {
         instance = this;
         nativeSetServiceConnected(true);
 
+        // Keys and (API 34+) mouse motion only: no accessibility events, so
+        // the service never learns which app is in front or what it shows.
         AccessibilityServiceInfo info = new AccessibilityServiceInfo();
         info.packageNames = new String[] {getPackageName()};
-        info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
-        info.notificationTimeout = 50;
+        info.eventTypes = 0;
         info.flags = AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS;
         info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC;
         setServiceInfo(info);
