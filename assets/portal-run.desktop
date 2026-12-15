@@ -1,6 +1,6 @@
 [Desktop Entry]
-Type=Application
 Name=Open with Portal
+Type=Application
 Comment=Run a portable Linux, AppImage, Java or Windows application
 Exec=/usr/local/bin/portal-run --gui -- %f
 Icon=application-x-executable

@@ -249,8 +249,8 @@ const INITIAL_APPEARANCE_AUTOSTART: &str =
 const OUTPUT_SCALE_HELPER: &str = include_str!("../../../assets/localdesktop-output-scale.py");
 const OUTPUT_SCALE_AUTOSTART: &str = concat!(
     "[Desktop Entry]\n",
-    "Type=Application\n",
     "Name=Portal Output Scale\n",
+    "Type=Application\n",
     "Exec=/usr/local/bin/localdesktop-output-scale\n",
     "OnlyShowIn=KDE;\n",
     "X-KDE-autostart-after=panel\n",
@@ -261,8 +261,8 @@ const OUTPUT_SCALE_AUTOSTART: &str = concat!(
 const KWALLET_UNLOCK_HELPER: &str = include_str!("../../../assets/portal-kwallet-unlock.py");
 const KWALLET_UNLOCK_AUTOSTART: &str = concat!(
     "[Desktop Entry]\n",
-    "Type=Application\n",
     "Name=Portal Wallet Unlock\n",
+    "Type=Application\n",
     "Exec=/usr/local/bin/portal-kwallet-unlock\n",
     "OnlyShowIn=KDE;\n",
     "X-KDE-autostart-phase=1\n",
@@ -5119,12 +5119,12 @@ fn setup_plasma_wayland(_options: &SetupOptions) -> StageOutput {
     .expect("Failed to write Plasma session defaults");
     fs::write(
         autostart_dir.join("portal-ibus-daemon.desktop"),
-        "[Desktop Entry]\nType=Application\nName=Portal IBus Daemon\nExec=/usr/local/bin/portal-ibus-lazy\nX-GNOME-Autostart-enabled=true\nX-KDE-autostart-after=panel\nNoDisplay=true\n",
+        "[Desktop Entry]\nName=Portal IBus Daemon\nType=Application\nExec=/usr/local/bin/portal-ibus-lazy\nX-GNOME-Autostart-enabled=true\nX-KDE-autostart-after=panel\nNoDisplay=true\n",
     )
     .expect("Failed to write first-run IBus autostart entry");
     fs::write(
         autostart_dir.join("powerdevil.desktop"),
-        "[Desktop Entry]\nType=Application\nName=Power Management\nHidden=true\nOnlyShowIn=KDE;\n",
+        "[Desktop Entry]\nName=Power Management\nType=Application\nHidden=true\nOnlyShowIn=KDE;\n",
     )
     .expect("Failed to disable guest power management autostart");
 

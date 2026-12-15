@@ -121,8 +121,8 @@ echo "PORTAL_NEXTKDE_STAGE=configuring"
 # on every login and competes with Android keyboard input.
 cat > "$DESKTOP_HOME/.config/autostart/org.fcitx.Fcitx5.desktop" <<'EOF'
 [Desktop Entry]
-Type=Application
 Name=Fcitx 5
+Type=Application
 Hidden=true
 EOF
 chmod 0644 "$DESKTOP_HOME/.config/autostart/org.fcitx.Fcitx5.desktop"
