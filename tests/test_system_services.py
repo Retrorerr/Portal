@@ -1,6 +1,7 @@
 from pathlib import Path
 import os
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -22,10 +23,11 @@ class StaleBusPidTests(unittest.TestCase):
         return subprocess.run(['/bin/sh', '-c', script], env=env, capture_output=True, text=True)
 
     def spawn(self, directory, name):
-        # comm is the executable's basename.
+        # comm is the basename of the path that was executed. Python, not
+        # sleep: a multi-call coreutils (uutils) picks its applet by that name.
         executable = Path(directory) / name
-        executable.symlink_to('/bin/sleep')
-        process = subprocess.Popen([str(executable), '30'])
+        executable.symlink_to(sys.executable)
+        process = subprocess.Popen([str(executable), '-c', 'import time; time.sleep(30)'])
         self.addCleanup(process.wait)
         self.addCleanup(process.kill)
         deadline = time.monotonic() + 5
