@@ -5717,6 +5717,7 @@ fn stages() -> Vec<NamedSetupStage> {
             .position(|(name, _)| *name == "desktop-login")
             .map_or(list.len(), |index| index + 1);
         list.insert(login, ("omarchy-gpu", Box::new(setup_omarchy_gpu)));
+        list.insert(login, ("omarchy-keyring", Box::new(setup_omarchy_keyring)));
     }
     list
 }
@@ -5727,6 +5728,31 @@ fn setup_omarchy_session(_: &SetupOptions) -> StageOutput {
         return Some(thread::spawn(move || Err(error)));
     }
     None
+}
+
+/// The image ships no pacman keyring, as Omarchy's own image doesn't: a
+/// master key built into it would be the same on every device. Make this
+/// device's own and trust the keyrings the image installed (Arch Linux ARM's
+/// and Omarchy's), as Omarchy's installer does on a laptop.
+fn setup_omarchy_keyring(_: &SetupOptions) -> StageOutput {
+    if rootfs().join("etc/pacman.d/gnupg/trustdb.gpg").is_file() {
+        return None;
+    }
+    Some(thread::spawn(|| {
+        let output = GuestRuntime::active().execute(
+            ProcessSpec::new(
+                "pacman-key --init && pacman-key --populate; status=$?; gpgconf --homedir /etc/pacman.d/gnupg --kill all 2>/dev/null; exit $status",
+            ),
+            None,
+            None,
+        );
+        anyhow::ensure!(
+            output.status.success(),
+            "Omarchy's package keyring could not be set up: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    }))
 }
 
 /// Portal's KGSL Mesa and Xwayland for Omarchy's Hyprland, unpacked beside
