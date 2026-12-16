@@ -543,7 +543,7 @@ internal fun StageScope.AppsStage(
             )
         },
         actions = {
-            PrimaryAction(label = "Begin Install", onClick = onInstall)
+            PrimaryAction(label = "Begin install", onClick = onInstall)
             ErrorLine(error)
         },
     )
@@ -991,6 +991,8 @@ private fun WorkspaceChip(palette: PortalPalette, workspace: WorkspaceSetup) {
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             color = palette.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -1444,19 +1446,23 @@ private fun StageScope.QuietNote(text: String) {
 /** Why the install button didn't take, under it. */
 @Composable
 private fun StageScope.ErrorLine(error: String?) {
+    // The last error stays as the line folds away, rather than blanking first.
+    val last = remember { arrayOfNulls<String>(1) }
+    if (error != null) last[0] = error
     AnimatedVisibility(
         visible = error != null,
         enter = fadeIn(tween(160)) + expandVertically(tween(220)),
         exit = fadeOut(tween(120)) + shrinkVertically(tween(220)),
     ) {
         Text(
-            text = error.orEmpty(),
+            text = error ?: last[0].orEmpty(),
             modifier = Modifier.padding(top = 10.dp, start = 8.dp, end = 8.dp),
             fontSize = 12.sp,
             lineHeight = 16.sp,
             color = palette.accentText,
             textAlign = TextAlign.Center,
             maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

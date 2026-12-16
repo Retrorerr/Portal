@@ -102,7 +102,7 @@ internal fun StorageCapacityBar(
     val totalGb = (capacity?.totalBytes ?: 1L) / 1_000_000_000.0
     val freeGb = (totalGb - usedGb - portalGb).coerceAtLeast(0.0)
     fun format(value: Double) = String.format(Locale.getDefault(), "%.1f", value)
-    val line = "${format(usedGb)} GB used · ${format(portalGb.toDouble())} GB Portal · ${format(freeGb)} GB free after"
+    val line = "${format(usedGb)}\u00a0GB used · ${format(portalGb.toDouble())}\u00a0GB Portal · ${format(freeGb)}\u00a0GB free after"
     val showInstall = phase != SetupPhase.Configure
     val morph by animateFloatAsState(
         targetValue = if (showInstall) 1f else 0f,

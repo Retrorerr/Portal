@@ -140,7 +140,14 @@ internal fun AppSelectionRow(
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(app.name, color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(
+                app.name,
+                color = palette.textPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             Text(
                 app.unavailableReason ?: "${app.blurb} · ${formatInstalledSize(app.installedMb)}",
                 color = palette.textSecondary,
