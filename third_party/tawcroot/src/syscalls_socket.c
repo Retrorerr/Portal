@@ -38,8 +38,8 @@
  * -ENAMETOOLONG only remains for a leaf too long for tier 3 — a path
  * the kernel could not bind natively either, give or take a few bytes.
  *
- * Abstract sockets (`sun_path[0] == '\0'`) and non-AF_UNIX families
- * pass through unchanged.
+ * Abstract stream names under @/tmp/ are scoped to the Android app uid.
+ * Other abstract sockets and non-AF_UNIX families pass through unchanged.
  *
  * The recvmsg msg_name / recvfrom src_addr datagram source address is
  * deliberately NOT reverse-translated. msg_name lives inside the guest
@@ -62,6 +62,7 @@
 #include "dispatch.h"
 #include "errno_neg.h"
 #include "fdtab.h"
+#include "fakeown.h"
 #include "io.h"
 #include "id_beacon.h"
 #include "identity.h"
@@ -82,6 +83,8 @@
 #define NETLINK_AUDIT_PROTO 9
 #define NETLINK_KOBJECT_UEVENT_PROTO 15
 #define SOL_SOCKET_LEVEL 1
+#define SO_TYPE_OPT 3
+#define SOCK_STREAM_TYPE 1
 #define SO_PEERCRED_OPT 17
 #define SO_PEERGROUPS_OPT 59
 #define SOCK_TYPE_MASK  0xf
@@ -110,6 +113,31 @@ struct tawc_sockaddr_un {
 	uint16_t sun_family;
 	char     sun_path[108];
 };
+
+/* The kernel's abstract namespace is shared with unrelated Android apps,
+ * even though each app has its own /tmp. A client probing an abstract name
+ * first can get EACCES from another app's listener and never try its own
+ * filesystem socket. Give stream endpoints a consistent name across guest
+ * launches, exec and virtual uid changes. Replace exactly five bytes so
+ * embedded NULs and full-length names round-trip. This is name separation,
+ * not access control. Leave datagrams alone (recvfrom returns raw names). */
+static int scope_tmp_stream(int fd, char *path, long bytes, int reverse)
+{
+	if (bytes < 6 || path[0] != 0) return 0;
+	if (reverse ? (unsigned char)path[1] != 0xff : path[1] != '/') return 0;
+	char scoped[5] = { (char)0xff };
+	uint32_t uid = tawcroot_owner_host_uid();
+	memcpy(scoped + 1, &uid, sizeof uid);
+	const char *prefix = "/tmp/";
+	if (memcmp(path + 1, reverse ? scoped : prefix, sizeof scoped)) return 0;
+	int type = 0;
+	uint32_t len = sizeof type;
+	if (TAWC_RAW(TAWC_SYS_getsockopt, fd, SOL_SOCKET_LEVEL, SO_TYPE_OPT,
+		     (long)&type, (long)&len, 0) || type != SOCK_STREAM_TYPE)
+		return 0;
+	memcpy(path + 1, reverse ? prefix : scoped, sizeof scoped);
+	return 1;
+}
 
 /* Uevent-monitor stub sockets (issue: sdl-haptic-udev-netlink-kills-
  * video-init).
@@ -397,7 +425,7 @@ static long render_parent_fd_path(char *dst, size_t cap, int base_fd,
  * (tier-3 parent fds are kept for reverse translation); *close_fd is
  * set to a transient fd the caller must close after issuing the
  * syscall, or -1. */
-static long translate_unix_sockaddr(const void *guest_addr, long addrlen,
+static long translate_unix_sockaddr(int fd, const void *guest_addr, long addrlen,
 				    struct tawc_sockaddr_un *un_out,
 				    long *out_len, int persist, int *close_fd)
 {
@@ -414,7 +442,12 @@ static long translate_unix_sockaddr(const void *guest_addr, long addrlen,
 
 	long path_bytes = addrlen - (long)sizeof(uint16_t);
 	if (path_bytes <= 0) return 0;            /* nameless / autobind */
-	if (un_in.sun_path[0] == '\0') return 0;  /* abstract socket */
+	if (un_in.sun_path[0] == '\0') {
+		if (!scope_tmp_stream(fd, un_in.sun_path, path_bytes, 0)) return 0;
+		memcpy(un_out, &un_in, (size_t)addrlen);
+		*out_len = addrlen;
+		return 1;
+	}
 
 	if (path_bytes > (long)sizeof un_in.sun_path)
 		path_bytes = sizeof un_in.sun_path;
@@ -474,7 +507,7 @@ static long do_translate_unix_addr(int nr, const tawcroot_syscall_args *args)
 	long new_addrlen;
 	int close_fd;
 	long t = translate_unix_sockaddr(
-		(const void *)(uintptr_t)args->b, (long)args->c,
+		(int)args->a, (const void *)(uintptr_t)args->b, (long)args->c,
 		&un_out, &new_addrlen, nr == TAWC_SYS_bind, &close_fd);
 	if (t < 0) return t;
 	if (t == 0)
@@ -655,7 +688,7 @@ static long sendto_native(const tawcroot_syscall_args *args)
 	struct tawc_sockaddr_un un_out;
 	long new_addrlen;
 	int close_fd;
-	long t = translate_unix_sockaddr(dest, addrlen, &un_out, &new_addrlen,
+	long t = translate_unix_sockaddr((int)args->a, dest, addrlen, &un_out, &new_addrlen,
 					 0, &close_fd);
 	if (t < 0) return t;
 	if (t == 0) {
@@ -810,7 +843,7 @@ static long sendmsg_native(const tawcroot_syscall_args *args)
 	long new_addrlen;
 	int close_fd;
 	long t = translate_unix_sockaddr(
-		(const void *)(uintptr_t)mh.msg_name, (long)mh.msg_namelen,
+		(int)args->a, (const void *)(uintptr_t)mh.msg_name, (long)mh.msg_namelen,
 		&un_out, &new_addrlen, 0, &close_fd);
 	if (t < 0) return t;
 	if (t == 0) {
@@ -899,6 +932,8 @@ static long getname_with_reverse(int nr, long a, long guest_addr_l,
 		nl.nl_pid = tawcroot_rtnl_port_id();  /* the guest-visible pid */
 		memcpy(&kbuf, &nl, sizeof nl);
 		kern_len = (long)sizeof nl;
+	} else if (kern_len > (long)sizeof(uint16_t) && kbuf.un.sun_family == AF_UNIX_FAMILY && !kbuf.un.sun_path[0]) {
+		scope_tmp_stream((int)a, kbuf.un.sun_path, kern_len - (long)sizeof(uint16_t), 1);
 	} else {
 		reverse_translate_unix_sockaddr(&kbuf.un, &kern_len);
 	}
