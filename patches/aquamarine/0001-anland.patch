@@ -1,0 +1,55 @@
+--- a/src/allocator/Swapchain.cpp
++++ b/src/allocator/Swapchain.cpp
+@@ -7,6 +7,7 @@
+ using namespace Hyprutils::Memory;
+ using namespace Hyprutils::Math;
+ #define SP CSharedPointer
++bool anlandChain(IBackendImplementation*, CSwapchain*, SP<IBuffer>*, int*);
+ 
+ SP<CSwapchain> Aquamarine::CSwapchain::create(SP<IAllocator> allocator_, SP<IBackendImplementation> backendImpl_) {
+     auto p  = SP<CSwapchain>(new CSwapchain(allocator_, backendImpl_));
+@@ -20,6 +21,11 @@
+ }
+ 
+ bool Aquamarine::CSwapchain::reconfigure(const SSwapchainOptions& options_) {
++    if (anlandChain(backendImpl.lock().get(), this, nullptr, nullptr)) {
++        options = options_;
++        options.format = DRM_FORMAT_XBGR8888;
++        return true;
++    }
+     if (!allocator)
+         return false;
+ 
+@@ -60,6 +66,9 @@
+ }
+ 
+ SP<IBuffer> Aquamarine::CSwapchain::next(int* age) {
++    SP<IBuffer> selected;
++    if (anlandChain(backendImpl.lock().get(), this, &selected, age))
++        return selected;
+     if (!allocator || options.length <= 0)
+         return nullptr;
+ 
+--- a/src/backend/Backend.cpp
++++ b/src/backend/Backend.cpp
+@@ -19,6 +19,7 @@
+ using namespace Hyprutils::OS;
+ using namespace Aquamarine;
+ #define SP CSharedPointer
++SP<IBackendImplementation> makeAnland(SP<CBackend> parent);
+ 
+ #define TIMESPEC_NSEC_PER_SEC 1000000000LL
+ 
+@@ -75,7 +76,11 @@
+     backend->log(AQ_LOG_DEBUG, "Creating an Aquamarine backend!");
+ 
+     for (auto const& b : backends) {
+-        if (b.backendType == AQ_BACKEND_WAYLAND) {
++        if (getenv("AQ_ANLAND") && b.backendType == AQ_BACKEND_DRM)
++            continue;
++        if (getenv("AQ_ANLAND") && b.backendType == AQ_BACKEND_WAYLAND) {
++            backend->implementations.emplace_back(makeAnland(backend));
++        } else if (b.backendType == AQ_BACKEND_WAYLAND) {
+             auto ref = SP<CWaylandBackend>(new CWaylandBackend(backend));
+             backend->implementations.emplace_back(ref);
+             ref->self = ref;

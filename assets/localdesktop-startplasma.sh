@@ -133,15 +133,27 @@ printf 'stage=launch timestamp=%s attempt=%s mode=classic-dbus-run-session\n' \
     "$started" "$attempt_id" > "$session_log"
 printf 'stage=environment timestamp=%s wayland_debug=%s gdb_backtrace=%s\n' \
     "$(date +%s)" "$WAYLAND_DEBUG" "$LOCALDESKTOP_GDB_BACKTRACE" >> "$session_log"
-printf 'stage=backend compositor=kwin_wayland session=plasma-wayland launcher=%s\n' \
-    "/usr/local/bin/startplasma-localdesktop" >> "$session_log"
+launcher=/usr/bin/startplasma-wayland
+if [ "$(cat /var/lib/localdesktop/desktop-shell 2>/dev/null)" = omarchy ]; then
+    if [ -x /usr/local/lib/portal/portal-omarchy-session ] &&
+        /usr/local/lib/portal/portal-omarchy-session --check >> "$session_log" 2>&1; then
+        launcher=/usr/local/lib/portal/portal-omarchy-session
+        unset WAYLAND_DISPLAY XDG_MENU_PREFIX KDE_FULL_SESSION KDE_SESSION_VERSION KDE_USE_SYSTEMD PLASMA_USE_SYSTEMD
+        export XDG_SESSION_DESKTOP=Hyprland XDG_CURRENT_DESKTOP=Hyprland DESKTOP_SESSION=hyprland
+        printf 'stage=backend compositor=Hyprland session=omarchy launcher=%s\n' "$launcher" >> "$session_log"
+    else
+        printf 'stage=backend compositor=kwin_wayland session=plasma-wayland reason=omarchy-fallback launcher=%s\n' "$launcher" >> "$session_log"
+    fi
+else
+    printf 'stage=backend compositor=kwin_wayland session=plasma-wayland launcher=%s\n' "$launcher" >> "$session_log"
+fi
 
 # Package versions make a crash archive actionable without dumping the full
 # guest package database. Keep this allowlist limited to the components that
 # own the startup path and record a clear unavailable value on partial images.
 if grep -qsE '^ID="?(arch|archarm)"?$' /usr/lib/os-release /etc/os-release \
     && command -v pacman >/dev/null 2>&1; then
-    for package in kwin plasma-workspace plasma-desktop qt6-base mesa xorg-xwayland; do
+    for package in kwin plasma-workspace plasma-desktop qt6-base mesa xorg-xwayland hyprland aquamarine hyprutils; do
         version=$(pacman -Q "$package" 2>/dev/null || true)
         printf 'package %s=%q\n' "$package" "${version:-unavailable}" >> "$session_log"
     done
@@ -226,27 +238,13 @@ start_clipboard_bridge() {
     # KWin's wrapper takes the first free wayland-N in the per-user runtime
     # directory (Anland's host socket lives in /tmp), so discover the name.
     (
-        nested=0
-        if [ "$(cat /var/lib/localdesktop/desktop-shell 2>/dev/null)" = omarchy ]; then
-            nested=1
-        fi
         while kill -0 "$session_pid" 2>/dev/null; do
             for inner_socket in "$XDG_RUNTIME_DIR"/wayland-[0-9]*; do
                 [ -S "$inner_socket" ] || continue
-                # The clipboard belongs to the compositor serving the apps.
-                # Wait for its actual socket, even when KWin starts first.
-                if [ "$nested" = 1 ]; then
-                    [ -r "$XDG_RUNTIME_DIR/portal-nested-display" ] || continue
-                    read -r display < "$XDG_RUNTIME_DIR/portal-nested-display" || continue
-                    [ "${inner_socket##*/}" = "$display" ] || continue
-                fi
                 printf 'stage=clipboard-bridge status=connecting socket=%s\n' "$inner_socket"
                 WAYLAND_DISPLAY="${inner_socket##*/}" \
                     XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
                     /usr/local/bin/localdesktop-clipboard-sync
-                # A nested compositor can exit while the parent stays up.
-                # Reconnect once the supervisor publishes its fallback socket.
-                [ "$nested" = 1 ] && break
                 break 2
             done
             sleep 1
@@ -285,8 +283,7 @@ printf 'stage=audio-wait ready=%s waited_ms=%s\n' "$audio_ready" \
 
 # A normal dbus-run-session owns the bus for the complete Plasma process tree;
 # no user systemd daemon is started in PRoot.
-rm -f "$XDG_RUNTIME_DIR/portal-nested-display"
-dbus-run-session -- /usr/local/bin/portal-logout /usr/bin/startplasma-wayland >> "$session_log" 2>&1 &
+dbus-run-session -- /usr/local/bin/portal-logout "$launcher" >> "$session_log" 2>&1 &
 session_pid=$!
 printf 'stage=session-start pid=%s timestamp=%s\n' "$session_pid" "$(date +%s)" >> "$session_log"
 clipboard_bridge_pid=''
@@ -360,6 +357,7 @@ fi
 # execs a second under PRoot, so wait on ksmserver's PID with tail instead,
 # which only wakes in-process, and look again once it is gone.
 (
+    [ "$XDG_CURRENT_DESKTOP" = Hyprland ] && exit 0
     seen=0
     while kill -0 "$session_pid" 2>/dev/null; do
         ksmserver_pid=$(pgrep -o -x ksmserver 2>/dev/null)
@@ -384,6 +382,10 @@ kill "$log_monitor_pid" "$logout_watch_pid" 2>/dev/null || true
 runtime=$(( $(date +%s) - started ))
 printf 'stage=exit status=%s runtime=%s timestamp=%s\n' "$status" "$runtime" "$(date +%s)" >> "$session_log"
 trim_log "$session_log"
+
+if [ "$XDG_CURRENT_DESKTOP" = Hyprland ] && [ "$status" -eq 0 ]; then
+    printf '%s\n' "$attempt_id" > "$logout_marker"
+fi
 
 # Plasma's shutdown hook runs before Anland can fault in WaylandServer
 # teardown. Neither the request nor ksmserver disappearing proves approval.

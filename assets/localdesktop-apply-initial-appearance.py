@@ -733,6 +733,15 @@ def apply():
             desktop_path = Path("/usr/share/applications") / APP_DESKTOP_FILES[app_id]
             if not desktop_path.is_file():
                 raise ApplyError(f"selected app desktop entry is missing: {app_id}")
+        if using_omarchy_shell() and os.environ.get("XDG_CURRENT_DESKTOP") == "Hyprland":
+            wait_for_process("Hyprland", "Omarchy compositor")
+            wait_for_process("quickshell", "Omarchy shell")
+            outputs = json.loads(run_checked(["hyprctl", "-j", "monitors"]))
+            output = next((m for m in outputs if m["name"] == "ANLAND-1"), None)
+            if not output or not scale_matches(output["scale"], quantized_scale(requested_scale)):
+                raise ApplyError("Omarchy did not apply the requested display scale")
+            write_proof(proof_path, plan, int(output["id"]) + 1, output["scale"], "")
+            return
         if not (Path("/usr/share/applications") / "org.kde.konsole.desktop").is_file():
             raise ApplyError("Konsole desktop entry is missing")
         caelestia_shell = using_caelestia_shell()
@@ -743,10 +752,6 @@ def apply():
             widget_ids = ""
         elif noctalia_shell:
             wait_for_noctalia()
-            widget_ids = ""
-        elif using_omarchy_shell():
-            wait_for_process("Hyprland", "Omarchy compositor")
-            wait_for_process("quickshell", "Omarchy shell")
             widget_ids = ""
         elif nextkde_shell:
             wait_for_nextkde()

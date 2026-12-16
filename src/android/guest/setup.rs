@@ -2374,17 +2374,17 @@ pub(crate) fn sync_arch_shell_setup_scripts(fs_root: &Path) {
             write_executable(&base.join(name), script);
         }
         sync_guest_asset(
-            &base.join("nested/libaquamarine.so.15"),
+            &base.join("anland/libaquamarine.so.15"),
             include_bytes!("../../../assets/guest-arm64/portal-aquamarine.so"),
             0o755,
         )
-        .expect("Failed to install the nested Wayland backend");
+        .expect("Failed to install the Anland backend");
         sync_guest_asset(
-            &base.join("nested/LICENSE"),
+            &base.join("anland/LICENSE"),
             include_bytes!("../../../patches/aquamarine/LICENSE"),
             0o644,
         )
-        .expect("Failed to install the nested Wayland backend license");
+        .expect("Failed to install the Anland backend license");
     }
     write_executable(
         &fs_root.join("usr/local/lib/portal/portal-setup-plasma"),

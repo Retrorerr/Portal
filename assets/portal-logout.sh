@@ -29,6 +29,12 @@ cancel_logout() {
     call --dest=org.kde.ksmserver /KSMServer org.kde.KSMServerInterface.resetLogout >/dev/null 2>&1 || true
 }
 request_logout() (
+    if [ "$XDG_CURRENT_DESKTOP" = Hyprland ]; then
+        read -r HYPRLAND_INSTANCE_SIGNATURE < "$XDG_RUNTIME_DIR/portal-hyprland" || exit 2
+        export HYPRLAND_INSTANCE_SIGNATURE
+        hyprctl dispatch 'hl.dsp.exit()' | grep -qx ok || exit 2
+        exit 0
+    fi
     owns org.kde.ksmserver || exit 2
     rm -f "$XDG_RUNTIME_DIR/portal-logout-cancel"
     call --dest=org.kde.Shutdown /Shutdown org.kde.Shutdown.logout >/dev/null || exit 2
