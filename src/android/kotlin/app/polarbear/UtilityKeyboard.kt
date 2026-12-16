@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import app.polarbear.setup.PortalPalette
 import app.polarbear.setup.components.PortalEmphasized
@@ -202,6 +203,7 @@ private fun KeyboardHeader(
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
         KeyboardAction(if (page == KeyboardPage.Symbols) "ABC" else "#+=", "Symbols", palette, active, page == KeyboardPage.Symbols) {
             onSelect(KeyboardPage.Symbols)
@@ -213,7 +215,9 @@ private fun KeyboardHeader(
         KeyboardAction("", "Minimise keyboard", palette, active, onClick = onMinimize, glyph = {
             PortalIcon(PortalGlyph.Minimize, palette.textPrimary, size = 16.dp)
         })
-        KeyboardAction("×", "Close keyboard", palette, active, onClick = onClose)
+        KeyboardAction("", "Close keyboard", palette, active, onClick = onClose, glyph = {
+            PortalIcon(PortalGlyph.Close, palette.textPrimary, size = 16.dp)
+        })
     }
 }
 
@@ -343,7 +347,10 @@ private fun DesktopKeyboardKey(
     val uppercase = if (key.label.length == 1 && key.label[0] in 'a'..'z') shift.xor(caps) else shift
     val label = if (uppercase) key.shifted else key.label
     val description = prefix + when (key.code) {
-        14 -> "Backspace"; 58 -> "Caps lock"; 105 -> "Left arrow"; 103 -> "Up arrow"; 108 -> "Down arrow"; 106 -> "Right arrow"; else -> label
+        14 -> "Backspace"; 58 -> "Caps lock"; 105 -> "Left arrow"; 103 -> "Up arrow"; 108 -> "Down arrow"; 106 -> "Right arrow"
+        // Spell out the cap abbreviations so TalkBack doesn't read them letter by letter.
+        1 -> "Escape"; 29 -> "Control"; 69 -> "Num lock"; 70 -> "Scroll lock"; 99 -> "Print screen"
+        104 -> "Page up"; 109 -> "Page down"; 110 -> "Insert"; 111 -> "Delete"; else -> label
     }
     val fittingSize = minOf(
         textSize.value,

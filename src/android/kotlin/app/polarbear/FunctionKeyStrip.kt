@@ -20,7 +20,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -42,7 +42,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -264,7 +266,7 @@ internal object FunctionKeyStrip {
             tween(100, easing = PortalEmphasized), label = "F key edge",
         )
         Box(
-            Modifier.width(width).height(46.dp)
+            Modifier.width(width).heightIn(min = 46.dp)
                 .graphicsLayer {
                     val t = travel.value
                     scaleX = 1f - 0.045f * t
@@ -274,9 +276,15 @@ internal object FunctionKeyStrip {
                 .clip(StripKeyShape)
                 .drawBehind {
                     drawRect(fill.value)
+                    // Inset by half the stroke, as Modifier.border does, so the clip
+                    // keeps the whole 1dp edge the keyboard's keys show.
                     val stroke = 1.dp.toPx()
-                    val r = 10.dp.toPx()
-                    drawRoundRect(edge.value, cornerRadius = CornerRadius(r, r), style = Stroke(stroke))
+                    val half = stroke / 2f
+                    val r = 10.dp.toPx() - half
+                    drawRoundRect(
+                        edge.value, topLeft = Offset(half, half), size = Size(size.width - stroke, size.height - stroke),
+                        cornerRadius = CornerRadius(r, r), style = Stroke(stroke),
+                    )
                 },
             contentAlignment = Alignment.Center,
         ) {
