@@ -492,7 +492,11 @@ pub fn launch() {
         let output = ArchProcess {
             // Graphical login is a fixed, validated unprivileged boundary;
             // legacy config commands must not restore a root Plasma session.
-            command: "/usr/local/bin/startplasma-localdesktop".into(),
+            command: if crate::core::config::active_distro().supports_pacman_updates() {
+                "/usr/local/bin/portal-session".into()
+            } else {
+                "/usr/local/bin/startplasma-localdesktop".into()
+            },
             user: Some(username),
             log: Some(Arc::new(|it| log::info!("guest-session: {}", it))),
         }

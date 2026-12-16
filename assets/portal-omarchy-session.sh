@@ -72,9 +72,11 @@ if [[ ! -s $scale_file ]]; then
 fi
 export PORTAL_DESKTOP_SCALE=$(cat "$scale_file" 2>/dev/null || true)
 export OMARCHY_PATH="$prefix/share/omarchy"
+export OMARCHY_PACKAGED_THEMES_PATH="$OMARCHY_PATH/themes"
+export QT_QPA_PLATFORMTHEME=qtengine
+export XDG_DATA_DIRS="$prefix/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 export PATH="$prefix/bin:$PATH"
 export QML_IMPORT_PATH="$prefix/lib/qt6/qml${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"
-export XDG_DATA_DIRS="$prefix/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 export XDG_CURRENT_DESKTOP=Hyprland XDG_SESSION_DESKTOP=Hyprland
 export HYPRLAND_NO_SD_VARS=1 HYPRLAND_NO_SD_NOTIFY=1 HYPRLAND_NO_SD_TARGET=1
 unset SESSION_MANAGER WAYLAND_SOCKET

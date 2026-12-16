@@ -148,6 +148,47 @@ class LauncherPlanTests(unittest.TestCase):
                     choice.write_text("plasma\n", encoding="ascii")
                     self.assertFalse(helper.using_omarchy_shell())
 
+    def test_omarchy_proof_requires_the_direct_output_at_the_requested_scale(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            plan = dict(version="2", fingerprint="c" * 64, attempt_id="77-88",
+                        app_ids="", scale="2.1", appearance="dark")
+            path = home / "plan"
+            path.write_text("".join(f"{k}={v}\n" for k, v in plan.items()), encoding="ascii")
+            proof = home / helper.PROOF_RELATIVE_PATH
+            with (
+                mock.patch.object(Path, "home", return_value=home),
+                mock.patch.object(helper, "PLAN_PATH", path),
+                mock.patch.object(helper, "runtime_is_committed", return_value=False),
+                mock.patch.object(helper, "using_omarchy_shell", return_value=True),
+                mock.patch.dict(helper.os.environ, {"XDG_CURRENT_DESKTOP": "Hyprland"}),
+                mock.patch.object(helper, "wait_for_process") as wait,
+                mock.patch.object(helper, "run_checked") as run,
+                mock.patch.object(helper, "write_proof") as write,
+            ):
+                for name, scale in [("WAYLAND-1", 2.1), ("ANLAND-1", 1)]:
+                    run.return_value = json.dumps([dict(id=0, name=name, scale=scale)])
+                    with self.assertRaises(helper.ApplyError):
+                        helper.apply()
+                    write.assert_not_called()
+                run.return_value = json.dumps([dict(id=0, name="ANLAND-1", scale=2.1)])
+                helper.apply()
+                wait.assert_any_call("Hyprland", "Omarchy compositor")
+                wait.assert_any_call("quickshell", "Omarchy shell")
+                write.assert_called_once_with(proof, plan, 1, 2.1, "")
+                self.assertTrue(all(c.args == (["hyprctl", "-j", "monitors"],) for c in run.call_args_list))
+
+    def test_omarchy_pins_unique_arm_packages_and_theme_assets(self):
+        manifest = ROOT / "assets" / "portal-omarchy-packages.sha256"
+        files = set()
+        for entry in manifest.read_text(encoding="ascii").splitlines():
+            self.assertRegex(entry, r"^[a-f0-9]{64}  (?:@[a-z0-9]+@-)?[\w.+:-]+-(aarch64|any)\.pkg\.tar\.zst$")
+            name = entry.split()[1]
+            self.assertNotIn(name, files)
+            files.add(name)
+        for group in ("backgrounds", "intros", "loops"):
+            self.assertTrue(any(f.startswith(f"omarchy-themes-{group}-") for f in files))
+
     def test_panel_readback_rejects_stale_attempt_result(self):
         plan = {
             "version": "2",

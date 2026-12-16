@@ -13,8 +13,11 @@ fn desktop_portal_is_provisioned_before_plasma_and_not_globally_disabled() {
         assert!(SETUP.contains(package));
     }
     assert!(SETUP.contains("ensure_desktop_services(&rootfs())?"));
-    assert!(PLASMA_LAUNCHER
-        .contains("dbus-run-session -- /usr/local/bin/portal-logout /usr/bin/startplasma-wayland"));
+    assert!(PLASMA_LAUNCHER.contains("launcher=/usr/bin/startplasma-wayland"));
+    assert!(PLASMA_LAUNCHER.contains("launcher=/usr/local/lib/portal/portal-omarchy-session"));
+    assert!(
+        PLASMA_LAUNCHER.contains("dbus-run-session -- /usr/local/bin/portal-logout \"$launcher\"")
+    );
     for disabled in [
         "QT_NO_XDG_DESKTOP_PORTAL=1",
         "KDE_NO_PORTAL=1",

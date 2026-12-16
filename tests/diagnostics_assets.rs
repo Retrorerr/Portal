@@ -151,8 +151,11 @@ fn crash_handler_intercepts_fstat_and_fstat64_for_proot_sockets() {
 #[test]
 fn plasma_launcher_waits_for_host_presented_marker() {
     assert!(PLASMA_LAUNCHER.contains("plasma-ready"));
-    assert!(PLASMA_LAUNCHER
-        .contains("dbus-run-session -- /usr/local/bin/portal-logout /usr/bin/startplasma-wayland"));
+    assert!(PLASMA_LAUNCHER.contains("launcher=/usr/bin/startplasma-wayland"));
+    assert!(PLASMA_LAUNCHER.contains("launcher=/usr/local/lib/portal/portal-omarchy-session"));
+    assert!(
+        PLASMA_LAUNCHER.contains("dbus-run-session -- /usr/local/bin/portal-logout \"$launcher\"")
+    );
     assert!(PLASMA_LAUNCHER.contains("KDE_USE_SYSTEMD=0"));
     assert!(!PLASMA_LAUNCHER.contains("systemdBoot false"));
     assert!(!PLASMA_LAUNCHER.contains("loginMode emptySession"));
@@ -425,7 +428,15 @@ fn logout_ends_the_session_and_is_not_a_kwin_crash() {
     assert!(PLASMA_LAUNCHER.contains("tail -s 2 --pid=\"$ksmserver_pid\" -f /dev/null"));
     assert!(SETUP.contains("etc/xdg/plasma-workspace/shutdown/portal-logout.sh"));
     assert!(SETUP.contains("assets/portal-logout-approved.sh"));
-    assert!(!PLASMA_LAUNCHER.contains("> \"$logout_marker\""));
+    // Only a successful direct Hyprland exit can write the launcher's marker.
+    let (before, after) = PLASMA_LAUNCHER.split_once("> \"$logout_marker\"").unwrap();
+    assert!(before
+        .lines()
+        .rev()
+        .nth(1)
+        .unwrap()
+        .contains(r#"if [ "$XDG_CURRENT_DESKTOP" = Hyprland ] && [ "$status" -eq 0 ]; then"#));
+    assert!(!after.contains("> \"$logout_marker\""));
     let skip = KWIN_WRAPPER.find("plasma-logout").unwrap();
     assert!(skip < KWIN_WRAPPER.find("> \"$crash_file\"").unwrap());
 }

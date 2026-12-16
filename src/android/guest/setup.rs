@@ -1570,6 +1570,9 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
         &fs_root.join("usr/local/bin/startplasma-localdesktop"),
         &launcher,
     );
+    if crate::core::config::active_distro().supports_pacman_updates() {
+        write_executable(&fs_root.join("usr/local/bin/portal-session"), &launcher);
+    }
     write_executable(
         &fs_root.join("usr/local/bin/portal-logout"),
         include_str!("../../../assets/portal-logout.sh"),
@@ -2373,6 +2376,14 @@ pub(crate) fn sync_arch_shell_setup_scripts(fs_root: &Path) {
         ] {
             write_executable(&base.join(name), script);
         }
+        sync_guest_asset(
+            &base.join("omarchy-packages.sha256"),
+            include_str!("../../../assets/portal-omarchy-packages.sha256")
+                .replace("\r\n", "\n")
+                .as_bytes(),
+            0o644,
+        )
+        .expect("Failed to install the Omarchy package manifest");
         sync_guest_asset(
             &base.join("anland/libaquamarine.so.15"),
             include_bytes!("../../../assets/guest-arm64/portal-aquamarine.so"),
