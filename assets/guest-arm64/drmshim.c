@@ -16,6 +16,7 @@
  *   - intercept ioctl on remembered fds:
  *     DRM_IOCTL_VERSION -> report driver "kgsl" v1.1.0 (length query + fill);
  *     non-DRM ioctls -> pass through to the real backing device;
+ *     DRM_IOCTL_AUTH_MAGIC -> fail EACCES (render nodes cannot be master);
  *     other DRM ioctls -> log the number, fail ENOTTY.
  * Every other call passes through untouched. NOTE: close() is deliberately
  * NOT interposed. A raw-SVC close replacement breaks processes under PRoot
@@ -183,6 +184,8 @@ struct kstat {
 #define EBADF 9
 #define EINVAL 22
 #define ENOTTY 25
+#define EACCES 13
+#define DRM_IOCTL_AUTH_MAGIC 0x40046411UL
 #define STDERR_FD 2
 
 #define DRM_IOCTL_NR(req) ((unsigned)((req) & 0xFFu))
@@ -455,8 +458,7 @@ static int is_dri_node(const char *path) {
  * KGSL_PROP_DEVICE_INFO. A /dev/null backing fails that probe (ENOTTY) so
  * GPU init can never succeed; a real /dev/kgsl-3d0 backing answers it from
  * the kernel, and all subsequent KGSL ioctls pass through to real hardware.
- * DRM ioctls on the tracked fd keep failing ENOTTY, which callers treat as
- * "unsupported" (graceful), never as fatal. Falls back to /dev/null when
+ * Unsupported DRM ioctls fail ENOTTY. Falls back to /dev/null when
  * KGSL is absent (old behavior: version probe only). */
 static int fake_open_node(const char *label, const char *path) {
     long fd = svc4(SYS_openat, AT_FDCWD, (long)"/dev/kgsl-3d0", 2 /* O_RDWR */, 0);
@@ -807,6 +809,13 @@ int ioctl(int fd, unsigned long request, ...) {
     if (DRM_IOCTL_NR(request) == DRM_IOCTL_VERSION_NR) {
         return handle_version_ioctl((struct drm_version *)arg);
     }
+    /* drmIsMaster probes with AUTH_MAGIC(0). Only EACCES identifies a
+     * non-master, so ENOTTY would send render clients down the KMS lease
+     * path instead of letting them reopen the render node. */
+    if (request == DRM_IOCTL_AUTH_MAGIC) {
+        *__errno_location() = EACCES;
+        return -1;
+    }
     if (verbose()) {
         shim_log("drmshim: UNHANDLED ioctl ");
         shim_log_ulong_hex(request);
@@ -827,6 +836,33 @@ int ioctl(int fd, unsigned long request, ...) {
 #define DRM_NODE_RENDER 2
 #define RTLD_NEXT ((void *)-1l)
 extern void *dlsym(void *handle, const char *symbol);
+extern char *strdup(const char *s);
+
+/* The same minor-number mismatch prevents the reverse lookup from
+ * returning a usable path. libdrm callers own and free this string. */
+char *drmGetDeviceNameFromFd2(int fd) {
+    if (is_kgsl_device(fd))
+        return strdup("/dev/dri/renderD128");
+    char *(*real)(int) = dlsym(RTLD_NEXT, "drmGetDeviceNameFromFd2");
+    return real ? real(fd) : (char *)0;
+}
+
+/* Mesa's KGSL winsys exports GBM buffers as dma-bufs without a DRM
+ * kernel driver. Report this at the libdrm capability boundary, leaving
+ * raw GEM ioctls, KMS, sync objects and the /dev/null fallback alone. */
+#define DRM_CAP_PRIME 5
+#define DRM_PRIME_CAP_EXPORT 2
+int drmGetCap(int fd, unsigned long capability, unsigned long *value) {
+    if (capability == DRM_CAP_PRIME && value && is_kgsl_device(fd)) {
+        *value = DRM_PRIME_CAP_EXPORT;
+        return 0;
+    }
+    int (*real)(int, unsigned long, unsigned long *) = dlsym(RTLD_NEXT, "drmGetCap");
+    if (real)
+        return real(fd, capability, value);
+    *__errno_location() = EINVAL;
+    return -1;
+}
 
 int drmGetNodeTypeFromFd(int fd) {
     static int (*real)(int);

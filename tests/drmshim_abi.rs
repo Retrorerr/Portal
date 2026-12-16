@@ -44,6 +44,18 @@ fn proven_gpu_behavior_is_preserved() {
 }
 
 #[test]
+fn kgsl_render_node_can_be_reopened_without_a_display_lease() {
+    assert_contains("#define DRM_IOCTL_AUTH_MAGIC 0x40046411UL");
+    assert_contains(
+        "if (request == DRM_IOCTL_AUTH_MAGIC) {\n        *__errno_location() = EACCES;",
+    );
+    assert_contains("capability == DRM_CAP_PRIME && value && is_kgsl_device(fd)");
+    assert_contains("*value = DRM_PRIME_CAP_EXPORT;");
+    assert_contains("char *drmGetDeviceNameFromFd2(int fd)");
+    assert_contains("return strdup(\"/dev/dri/renderD128\")");
+}
+
+#[test]
 fn dup2_same_fd_semantics_are_correct() {
     // POSIX dup2(fd,fd): probe validity, return same fd, no duplication.
     // Linux dup3(fd,fd,0) would fail EINVAL, so the shim handles it first.
@@ -175,12 +187,7 @@ impl FakeTable {
     /// Returns true when the tracked fd still refers to the same object.
     /// `live` is the current (dev,ino) or None when the fd is closed.
     /// `fstat_err` simulates an unexpected fstat failure (monotonic fallback).
-    fn is_fake_validated(
-        &mut self,
-        fd: i32,
-        live: Option<(u64, u64)>,
-        fstat_err: bool,
-    ) -> bool {
+    fn is_fake_validated(&mut self, fd: i32, live: Option<(u64, u64)>, fstat_err: bool) -> bool {
         let i = match self.find(fd) {
             None => return false,
             Some(i) => i,
@@ -241,7 +248,7 @@ fn model_overwrite_by_ordinary_fd_forgets_tracking() {
     let mut t = FakeTable::default();
     t.remember(10, 7, 77);
     t.remember(20, 1, 2); // stale-tracked ordinary number
-    // dup2(fake 10 -> 20): 20 stays fake.
+                          // dup2(fake 10 -> 20): 20 stays fake.
     assert!(t.is_fake_validated(10, Some((7, 77)), false));
     t.remember(20, 7, 79);
     assert!(t.find(20).is_some());
