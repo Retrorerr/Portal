@@ -1,0 +1,38 @@
+--- a/src/managers/input/InputManager.cpp
++++ b/src/managers/input/InputManager.cpp
+@@ -411,6 +411,10 @@
+                     const auto PWINDOW = Desktop::View::CWindow::fromView(HLSurface->view());
+                     const auto LS      = Desktop::View::CLayerSurface::fromView(HLSurface->view());
+                     surfacePos         = BOX->pos();
++                    // Re-evaluate the surface under the cursor on the final
++                    // release, just as for input-method popups.
++                    m_focusHeldByButtons   = true;
++                    m_refocusHeldByButtons = refocus;
+
+                     if (PWINDOW && PWINDOW->acceptsInput())
+                         pFoundWindow = PWINDOW;
+@@ -600,7 +600,12 @@
+         surfaceLocal = pFoundWindow->backend().surfaceLocalToBuffer(surfaceLocal);
+
+     if (pointerOnly) {
++        const bool sameLayer = pFoundLayerSurface && g_pSeatManager->m_state.pointerFocus == foundSurface;
+         g_pSeatManager->setPointerFocus(foundSurface, surfaceLocal);
++        // No enter is sent if the layer moved under a stationary cursor
++        // and kept focus. Its surface-local coordinates can still change.
++        if (sameLayer)
++            g_pSeatManager->sendPointerMotion(time, surfaceLocal);
+         return;
+     }
+
+@@ -743,6 +748,11 @@
+     m_lastCursorMovement.reset();
+
+     if (e.state == WL_POINTER_BUTTON_STATE_PRESSED) {
++        // A surface can move or change its input region between motion
++        // and press. Resolve the implicit grab against the current scene
++        // without changing keyboard focus or redirecting an existing grab.
++        if (m_currentlyHeldButtons.empty() && !isConstrained() && !PROTO::data->dndActive() && !g_pSeatManager->m_seatGrab)
++            refocusPointer();
+         m_currentlyHeldButtons.emplace_back(e.button, mouse);
+     } else {
+         if (std::ranges::find_if(m_currentlyHeldButtons, [&](const auto& held) { return held.button == e.button && held.pointer.lock() == mouse; }) ==

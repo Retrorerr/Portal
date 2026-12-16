@@ -5,6 +5,9 @@ surface being mapped. When a workspace has no windows, a non-interactive
 layer can receive the press and then lose the pointer as soon as it moves
 outside the layer. Check the mapped state of the pointer target instead.
 This keeps the normal drag-and-drop, hard-input and unmap paths intact.
+Refresh the target on final release and hit-test again before the next
+implicit grab. Send updated local coordinates even when the same layer
+stays under a stationary pointer as its geometry changes.
 
 Portal selects the private build via `start-hyprland --path` only for
 the matching Arch Linux ARM 0.57.2-4 executable. The launcher checks its
@@ -40,6 +43,7 @@ mkdir -p glaze subprojects/udis86
 tar xf ../udis.tgz --strip-components=1 -C subprojects/udis86
 tar xf ../glaze.tgz --strip-components=1 -C glaze
 git apply "$patchdir/0001-pointer-grab.patch"
+git apply "$patchdir/0002-refresh-pointer-focus.patch"
 CC=clang CXX=clang++ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_CXX_SCAN_FOR_MODULES=OFF -DCMAKE_INSTALL_PREFIX=/usr \
     -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld -Wl,-z,max-page-size=16384" \
@@ -57,6 +61,7 @@ assets with `python scripts/check_elf_page_size.py assets`.
 On an empty workspace, confirm `hyprctl activewindow` reports no window.
 Move the bar to the right with `omarchy bar position right`. Press empty
 bar space and drag to the top middle. Verify `omarchy bar position`
-returns `top` and `hyprctl layers` shows a horizontal bar. Repeat with
-a focused window. Also test a selection dragged outside a window and
-confirm subsequent pointer motion follows the cursor after release.
+returns `top` and `hyprctl layers` shows a horizontal bar. Drag to each
+side and back, starting the next drag exactly where the last one ended.
+Repeat with a focused window. Also test a selection dragged outside a
+window and confirm subsequent motion reaches the new target after release.
