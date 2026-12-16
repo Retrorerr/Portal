@@ -1232,7 +1232,6 @@ internal class Gamepad(
         private val DECELERATE = PathInterpolator(0.05f, 0.7f, 0.1f, 1f)
         private val ACCELERATE = PathInterpolator(0.3f, 0f, 0.8f, 0.15f)
 
-        /** The system bars as they are now: hidden, the controls may use their room. */
         /** Physical px per millimetre: thumbs are the same size on every screen. */
         fun mmOf(metrics: DisplayMetrics): Float {
             val physical = (metrics.xdpi + metrics.ydpi) / 2f
@@ -1241,6 +1240,7 @@ internal class Gamepad(
             return (if (physical > nominal * 0.6f && physical < nominal * 1.6f) physical else nominal) / MM_PER_INCH
         }
 
+        /** The system bars as they are now: hidden, the controls may use their room. */
         fun barInsets(windowInsets: WindowInsets?): Rect {
             windowInsets ?: return Rect()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

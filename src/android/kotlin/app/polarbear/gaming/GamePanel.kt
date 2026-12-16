@@ -84,6 +84,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -304,7 +305,11 @@ internal fun GameSettingsContent(palette: PortalPalette, width: Dp, maxHeight: D
         SettingsSectionHeading("Game settings", palette)
         SettingsGroup(palette) {
             val id = appId
-            AnimatedVisibility(id != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            AnimatedVisibility(
+                id != null,
+                enter = fadeIn(tween(200, delayMillis = 60)) + expandVertically(spring(dampingRatio = 1f, stiffness = 380f)),
+                exit = fadeOut(tween(120)) + shrinkVertically(spring(dampingRatio = 1f, stiffness = 380f)),
+            ) {
                 Column {
                     SettingsToggle(
                         title = "Only for this game",
@@ -324,7 +329,7 @@ internal fun GameSettingsContent(palette: PortalPalette, width: Dp, maxHeight: D
                 subtitle = "What Windows games are told the GPU has",
                 options = vramOptions,
                 selected = config.vramMb,
-                label = { "${it / 1024f}".removeSuffix(".0") + " GB" },
+                label = { "${(it / 102.4f).roundToInt() / 10f}".removeSuffix(".0") + " GB" },
                 palette = palette,
             ) { update(config.copy(vramMb = it)) }
             SettingsDivider(palette)
@@ -381,7 +386,7 @@ internal fun GameSettingsContent(palette: PortalPalette, width: Dp, maxHeight: D
             modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 10.dp),
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
-            color = palette.textMuted.copy(alpha = 0.7f),
+            color = palette.textMuted,
             lineHeight = 15.sp,
         )
     }
@@ -490,7 +495,11 @@ fun EditBar() {
                     FloatingSizeRow("Overall size", layout, palette)
                 }
             }
-            AnimatedVisibility(appId != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            AnimatedVisibility(
+                appId != null,
+                enter = fadeIn(tween(200, delayMillis = 60)) + expandVertically(spring(dampingRatio = 1f, stiffness = 380f)),
+                exit = fadeOut(tween(120)) + shrinkVertically(spring(dampingRatio = 1f, stiffness = 380f)),
+            ) {
                 SettingsToggle(
                     title = "Layout only for ${gameName ?: "this game"}",
                     subtitle = if (appLayout) "Other games keep the shared layout" else "Off: every game shares this layout",
@@ -537,7 +546,7 @@ private fun NavRow(title: String, subtitle: String?, palette: PortalPalette, onC
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = LocalUtilityContentActive.current, role = Role.Button, onClick = onClick)
-            .padding(vertical = 12.dp),
+            .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         SettingsRowText(title, subtitle, palette, Modifier.weight(1f).padding(end = 12.dp))
@@ -560,12 +569,12 @@ private fun SliderRow(
     onChange: (Float) -> Unit,
     onFinished: () -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp)) {
+    Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, modifier = Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
             Text(valueText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.textMuted)
         }
-        PortalSlider(title, value, range, palette, onChange, onFinished)
+        PortalSlider(title, valueText, value, range, palette, onChange, onFinished)
     }
 }
 
@@ -573,6 +582,7 @@ private fun SliderRow(
 @Composable
 private fun PortalSlider(
     title: String,
+    valueText: String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,
     palette: PortalPalette,
@@ -588,9 +598,10 @@ private fun PortalSlider(
     Canvas(
         Modifier
             .fillMaxWidth()
-            .height(44.dp)
+            .height(48.dp)
             .semantics {
                 contentDescription = title
+                stateDescription = valueText
                 progressBarRangeInfo = ProgressBarRangeInfo(value.coerceIn(range), range)
                 if (!enabled) disabled()
                 setProgress { next ->
