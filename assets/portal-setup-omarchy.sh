@@ -163,6 +163,21 @@ if [[ ! -e $profile ]]; then
     omarchy-theme-set-qt
     touch "$profile"
 fi
+# The preview profile removed bar plugins, including panels used by the
+# dock. Restore only sections still identical to those preview defaults.
+bar_profile=.local/state/omarchy/portal-bar-v2
+settings=.config/omarchy/shell.json
+if [[ ! -e $bar_profile && -f $settings && ! -L $settings ]]; then
+    jq --slurpfile stock "$OMARCHY_PATH/config/omarchy/shell.json" '
+        .bar.layout |= (
+            if .right == [{"id":"omarchy.tray"},{"id":"omarchy.audio"},{"id":"omarchy.monitor"},{"id":"omarchy.power"}]
+            then .right = $stock[0].bar.layout.right
+                | if .centerEnd == [] then .centerEnd = $stock[0].bar.layout.centerEnd else . end
+            else . end
+        )' "$settings" > "$settings.tmp"
+    mv "$settings.tmp" "$settings"
+    touch "$bar_profile"
+fi
 USER
 printf 'omarchy\n' > "$state/desktop-shell.tmp"
 mv "$state/desktop-shell.tmp" "$state/desktop-shell"

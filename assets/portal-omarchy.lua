@@ -56,6 +56,8 @@ hl.on("hyprland.start", function()
   hl.exec_cmd([[
     echo "$HYPRLAND_INSTANCE_SIGNATURE" > "$XDG_RUNTIME_DIR/portal-hyprland"
     dbus-update-activation-environment --all
+    # Start the graphical session's wallpaper service without a systemd user manager.
+    owed --prepare-intro "$(omarchy-theme-bg-boot-intro --resolve-startup)" &
     /usr/local/bin/portal-ime-bridge &
     /usr/local/bin/portal-ibus-lazy &
     if [ -x /usr/local/bin/localdesktop-apply-initial-appearance ]; then
