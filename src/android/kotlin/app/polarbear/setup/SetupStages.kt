@@ -466,13 +466,14 @@ internal fun StageScope.AppsStage(
                 palette = palette,
                 metrics = metrics,
             )
-            if (metrics.split) {
+            // Omarchy brings its own apps; Portal's icons are Plasma's.
+            if (metrics.split && !isOmarchy) {
                 Spacer(Modifier.height(if (metrics.short) 14.dp else metrics.sectionGap))
                 IncludedApps(palette, icons, arch = isArch)
             }
         },
         choices = {
-            if (!metrics.split) {
+            if (!metrics.split && !isOmarchy) {
                 IncludedApps(palette, icons, arch = isArch)
                 Spacer(Modifier.height(18.dp))
             }
@@ -558,6 +559,7 @@ internal fun StageScope.AppsStage(
                 capacity = capacity,
                 selectedIds = if (isArch || isOmarchy) emptySet() else selectedIds,
                 palette = palette,
+                installBytes = if (isOmarchy) OMARCHY_INSTALLED_MB * 1_000_000L else null,
             )
         },
         actions = {

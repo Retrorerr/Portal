@@ -225,6 +225,9 @@ fun selectedApps(ids: Set<String>) = OPTIONAL_APPS.filter { it.id in ids }
 fun projectedInstallBytes(ids: Set<String>): Long =
     (MINIMAL_INSTALLED_MB + selectedApps(ids).sumOf { it.installedMb }) * 1_000_000L
 
+/** Omarchy's whole ARM64 system as its image installs it (no optional apps). */
+const val OMARCHY_INSTALLED_MB = 8_400L
+
 fun selectedAppsSummary(ids: Set<String>): String {
     val names = selectedApps(ids).map { it.name }
     return if (names.isEmpty()) "Optional desktop applications"

@@ -15,6 +15,7 @@
 set -euo pipefail
 
 base=/usr/local/lib/portal/gpu
+work=
 repo=https://github.com/Retrorerr/ArchPortal/releases/download/repo-aarch64
 packages=(mesa vulkan-freedreno xorg-xwayland)
 
@@ -36,10 +37,12 @@ loads() {
 }
 
 install_overlay() {
-    local work dest conf version file
+    local dest conf version file
     mkdir -p "$base"
+    rm -rf -- "$base"/.fetch.*
     work=$(mktemp -d "$base/.fetch.XXXXXXXX")
-    trap 'rm -rf -- "$work"' RETURN
+    # EXIT, not RETURN: set -e leaves the script without returning.
+    trap 'rm -rf -- "${work:-}"' EXIT
     conf=$work/pacman.conf
     # A private database for the [portal] repository alone. It never touches
     # /etc/pacman.conf or /var/lib/pacman.
@@ -53,7 +56,7 @@ Server = $repo
 EOF
     mkdir -p "$work/db" "$work/cache"
     pacman --config "$conf" --dbpath "$work/db" --cachedir "$work/cache" \
-        --logfile /dev/null --noconfirm --noprogressbar -Swdd "${packages[@]}" >&2
+        --logfile /dev/null --noconfirm --noprogressbar -Sywdd "${packages[@]}" >&2
     version=$(cd "$work/cache" && ls ./*.pkg.tar.* | sed 's|^\./||; s|-aarch64\.pkg\.tar\..*||' | sort | tr '\n' '+' | sed 's/+$//')
     dest=$base/$version
     if [[ -f $dest/.complete ]] && loads "$dest"; then
@@ -84,10 +87,17 @@ EOF
     # Keep the active overlay and the one it replaced.
     for file in "$base"/*/; do
         file=${file%/}
-        case ${file##*/} in "$version" | "$previous") continue ;; esac
+        case ${file##*/} in current | "$version" | "$previous") continue ;; esac
         rm -rf -- "$file"
     done
 }
+
+# Only root may change the overlay; the session runs as the desktop user,
+# whose sudo needs no password.
+if [[ ${1:-} == --install || ${1:-} == --ensure ]] && (( EUID != 0 )); then
+    [[ ${1:-} == --ensure ]] && loads "$base/current" 2>/dev/null && exit 0
+    exec sudo -n "$0" "$@"
+fi
 
 case ${1:-} in
     --check) loads "$base/current" ;;

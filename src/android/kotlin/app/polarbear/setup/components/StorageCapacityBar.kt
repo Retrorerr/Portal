@@ -83,6 +83,7 @@ internal fun StorageCapacityBar(
     installProgress: State<Float>? = null,
     installMessage: String? = null,
     hasSelectedApps: Boolean? = null,
+    installBytes: Long? = null,
 ) {
     if (capacity == null && phase == SetupPhase.Configure) {
         Text("Storage capacity unavailable", modifier = modifier, color = palette.textSecondary, fontSize = 13.sp)
@@ -92,7 +93,7 @@ internal fun StorageCapacityBar(
     // A restarted Compose tree intentionally has no plan copy. Do not render
     // a projection from its visual defaults; native alone owns the persisted
     // plan until it exposes a real progress snapshot.
-    val projected = selectedIds?.let { ids -> capacity?.projection(projectedInstallBytes(ids)) }
+    val projected = selectedIds?.let { ids -> capacity?.projection(installBytes ?: projectedInstallBytes(ids)) }
     // The bar and numbers consume the SAME animated value. Free-after is always
     // derived as the remainder; it cannot drift independently of the orange bar.
     val animatedPortalGb by animateFloatAsState((projected?.portalBytes ?: 0L) / 1_000_000_000f,
