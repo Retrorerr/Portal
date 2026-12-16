@@ -1218,7 +1218,7 @@ private fun UpdateComplete(desktopReady: Boolean, palette: PortalPalette) {
             label = "update complete text",
         ) { ready ->
             Text(
-                text = if (ready) "Updates installed" else "Updates installed · Restarting Plasma…",
+                text = if (ready) "Updates installed" else "Updates installed · restarting Plasma…",
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 color = palette.textPrimary,

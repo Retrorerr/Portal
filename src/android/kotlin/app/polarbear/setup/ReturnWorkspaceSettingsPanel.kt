@@ -290,6 +290,8 @@ internal fun ReturnWorkspaceSettingsPanel(
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = subtitle,
@@ -704,8 +706,8 @@ private fun WorkspaceShellTab(
             val statusHint = when {
                 isCurrent -> "Currently running on this workspace."
                 isInstalled -> "Installed · restarts the desktop session (~5 s)."
-                selected == ArchDesktopShell.NextKde -> "Downloads & builds from source (~3 min), then restarts desktop."
-                else -> "Downloads & installs automatically, then restarts desktop."
+                selected == ArchDesktopShell.NextKde -> "Downloads & builds from source (~3 min), then restarts the desktop."
+                else -> "Downloads & installs automatically, then restarts the desktop."
             }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),

@@ -67,6 +67,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
@@ -120,7 +121,7 @@ internal fun NewWorkspaceSheet(
     val name = value.text.split(WHITESPACE).filter { it.isNotEmpty() }.joinToString(" ")
     val problem = when {
         name.length > MAX_NAME_CHARS -> "Keep the name to $MAX_NAME_CHARS characters."
-        names.any { it.equals(name, ignoreCase = true) } -> "There’s already a workspace called $name."
+        names.any { it.equals(name, ignoreCase = true) } -> "There’s already a workspace called “$name”."
         else -> null
     }
     val ready = name.isNotEmpty() && problem == null && created == null
@@ -456,6 +457,7 @@ private fun SheetBack(palette: PortalPalette, enabled: Boolean, onClick: () -> U
                 val p = press.value
                 if (p > 0.001f) drawRect(palette.pressedFill.copy(alpha = palette.pressedFill.alpha * p))
             }
+            .semantics { contentDescription = "Back" }
             .clickable(
                 interactionSource = tap,
                 indication = null,

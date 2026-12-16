@@ -407,7 +407,7 @@ private fun WorkspacesCard(state: Workspaces.State, palette: PortalPalette, onCl
                     names = state.workspaces.map { it.name },
                     created = created,
                     palette = palette,
-                    onBack = { naming = false },
+                    onBack = { if (created == null) naming = false },
                     onCreate = { name ->
                         val refusal = Workspaces.create(context, name, Workspaces.DISTRO_DEBIAN, host?.desktopSurface())
                         if (refusal == null) created = name.trim()
@@ -734,15 +734,7 @@ private fun WorkspaceTile(
     Column(
         modifier
             .width(width)
-            .graphicsLayer { alpha = emphasis }
-            .semantics {
-                contentDescription = when {
-                    selected -> "${workspace.name}, selected to delete"
-                    running -> "${workspace.name}, open now"
-                    else -> "Open ${workspace.name}"
-                }
-                this.selected = running || selected
-            },
+            .graphicsLayer { alpha = emphasis },
     ) {
         Box(
             Modifier
@@ -765,6 +757,15 @@ private fun WorkspaceTile(
                         cornerRadius = CornerRadius(corner, corner),
                         style = Stroke(stroke),
                     )
+                }
+                // On the tap target itself, so the tile is one labelled stop.
+                .semantics {
+                    contentDescription = when {
+                        selected -> "${workspace.name}, selected to delete"
+                        running -> "${workspace.name}, open now"
+                        else -> "Open ${workspace.name}"
+                    }
+                    this.selected = running || selected
                 }
                 .combinedClickable(
                     interactionSource = tap,
