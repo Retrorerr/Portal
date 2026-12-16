@@ -51,6 +51,11 @@ while [ "$#" -gt 0 ]; do
         --) shift; break ;;
         --user|--scope|--quiet|-q|--collect|--wait|-G|--pipe|-P|--no-block|--no-ask-password|--same-dir|-d) shift ;;
         --unit=*|--description=*) shift ;;
+        # A user scope already runs as a child of the caller. Slice names
+        # are labels here and no group is torn down when one child exits.
+        --slice=*|--property=OOMPolicy=continue|--property=Type=exec|--property=ExitType=cgroup)
+            [ "$user_mode" -eq 1 ] || exit 2
+            shift ;;
         --unit|-u|--description)
             [ "$#" -ge 2 ] || exit 2
             shift 2 ;;

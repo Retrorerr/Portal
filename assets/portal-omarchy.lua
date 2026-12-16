@@ -56,14 +56,17 @@ hl.config({
 
 -- What uwsm does once the compositor is up: hand the session environment to
 -- the user service manager and start graphical-session.target, which starts
--- the user units Omarchy enabled (wallpaper, crash watch, notifications).
+-- the user units Omarchy enabled (wallpaper, crash watch, notifications), and
+-- xdg-desktop-autostart.target, which runs the XDG autostart entries.
 -- Portal's input method bridge connects Android's keyboards.
 hl.on("hyprland.start", function()
   hl.exec_cmd([[
     echo "$HYPRLAND_INSTANCE_SIGNATURE" > "$XDG_RUNTIME_DIR/portal-hyprland"
     dbus-update-activation-environment --all
     systemctl --user import-environment
-    systemctl --user start graphical-session.target
+    systemctl --user start graphical-session.target xdg-desktop-autostart.target
+    # Portal's first-run check that the chosen display scale took effect.
+    /usr/local/bin/localdesktop-apply-initial-appearance &
     exec /usr/local/bin/portal-ime-bridge
   ]])
 end)

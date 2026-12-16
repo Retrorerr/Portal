@@ -14,11 +14,13 @@ enable, disable (with --now), is-active, is-enabled, is-failed, status, show,
 reset-failed, daemon-reload, cancel, import-environment, set-environment,
 unset-environment, show-environment, list-units, list-unit-files,
 list-timers. Targets start the services they want; timers and sockets are
-reported inactive.
+reported inactive. Starting xdg-desktop-autostart.target runs the session's
+XDG autostart entries, as systemd's xdg-autostart-generator units would.
 """
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -224,6 +226,9 @@ def service_env(unit, name, env):
             if "=" in pair:
                 k, v = pair.split("=", 1)
                 env[k] = v
+    # This process is the manager that directly spawns the unit's commands.
+    # Services can verify their parent against MANAGERPID.
+    env["MANAGERPID"] = str(os.getpid())
     return env
 
 
@@ -322,11 +327,96 @@ def target_members(target):
     return seen
 
 
+AUTOSTART_TARGET = "xdg-desktop-autostart.target"
+FIELD_CODE = re.compile(r"^%[fFuUdDnNickvm]$")
+
+
+def desktop_entry(path):
+    entry = {}
+    section = None
+    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.strip()
+        if line.startswith("["):
+            section = line
+        elif section == "[Desktop Entry]" and "=" in line and not line.startswith("#"):
+            key, value = line.split("=", 1)
+            entry.setdefault(key.strip(), value.strip())
+    return entry
+
+
+def autostart_argv(entry, env):
+    """argv for an autostart entry, or None when systemd would skip it."""
+    truthy = ("true", "1", "yes")
+    if entry.get("Type", "Application") != "Application" or entry.get("Hidden", "").lower() in truthy:
+        return None
+    if entry.get("X-systemd-skip", "").lower() in truthy:
+        return None
+    if entry.get("X-GNOME-Autostart-enabled", "true").lower() in ("false", "0", "no"):
+        return None
+    desktops = [d for d in env.get("XDG_CURRENT_DESKTOP", "").split(":") if d]
+    only = [d for d in entry.get("OnlyShowIn", "").split(";") if d]
+    if only and not set(only) & set(desktops):
+        return None
+    if set(d for d in entry.get("NotShowIn", "").split(";") if d) & set(desktops):
+        return None
+    search_path = env.get("PATH") or "/usr/bin"
+    if entry.get("TryExec") and not shutil.which(entry["TryExec"], path=search_path):
+        return None
+    try:
+        argv = shlex.split(entry.get("Exec", ""))
+    except ValueError:
+        return None
+    argv = [a.replace("%%", "%") for a in argv if not FIELD_CODE.match(a)]
+    return argv if argv and shutil.which(argv[0], path=search_path) else None
+
+
+def run_autostart():
+    """XDG autostart, with the user's entries hiding system ones of the same name."""
+    marker = state_path(AUTOSTART_TARGET, "started")
+    STATE.mkdir(parents=True, exist_ok=True)
+    try:
+        marker.touch(exist_ok=False)
+    except FileExistsError:
+        return
+    env = manager_env()
+    config_home = Path(env.get("XDG_CONFIG_HOME") or HOME / ".config")
+    dirs = [config_home / "autostart"] + [Path(d) / "autostart" for d in
+                                          (env.get("XDG_CONFIG_DIRS") or "/etc/xdg").split(":") if d]
+    with open(STATE / "xdg-autostart.log", "ab", buffering=0) as log:
+        launch_entries(dirs, env, log)
+
+
+def launch_entries(dirs, env, log):
+    seen = set()
+    for directory in dirs:
+        if not directory.is_dir():
+            continue
+        for path in sorted(directory.glob("*.desktop")):
+            if path.name in seen:
+                continue
+            seen.add(path.name)
+            try:
+                argv = autostart_argv(desktop_entry(path), env)
+            except OSError as error:
+                log.write(f"failed {path}: {error}\n".encode())
+                continue
+            if argv is None:
+                continue
+            log.write(f"start {path}\n".encode())
+            try:
+                subprocess.Popen(argv, env=env, cwd=str(HOME), stdin=subprocess.DEVNULL,
+                                 stdout=log, stderr=log, start_new_session=True)
+            except OSError as error:
+                log.write(f"failed {path}: {error}\n".encode())
+
+
 def start(name, started=None):
     started = started if started is not None else set()
     if name in started:
         return 0
     started.add(name)
+    if name == AUTOSTART_TARGET:
+        run_autostart()
     if name.endswith(".target"):
         set_status(name, "active")
         code = 0

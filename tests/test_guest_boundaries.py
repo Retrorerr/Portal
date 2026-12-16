@@ -39,6 +39,10 @@ class GuestBoundaries(unittest.TestCase):
             self.assertNotEqual(run("--wait", "--working-directory=/missing/directory", "--", "pwd").returncode, 0)
             self.assertNotEqual(run("--", "/does/not/exist").returncode, 0)
             self.assertNotEqual(run("--uid=0", "--", "true").returncode, 0)
+            self.assertNotEqual(run("--scope", "--property=User=root", "--", "true").returncode, 0)
+            result = run("--scope", "--property=OOMPolicy=continue", "--slice=app-graphical.slice",
+                         "--quiet", "--collect", "--same-dir", "--", "printf", "%s", "two words")
+            self.assertEqual((result.returncode, result.stdout), (0, "two words"))
             result = run("--wait", "--working-directory", work, "--setenv=VALUE=hello", "--",
                          "sh", "-c", 'echo "$PWD $VALUE"; exit 7')
             self.assertEqual(result.returncode, 7)
