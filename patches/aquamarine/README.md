@@ -11,17 +11,33 @@ pointer locks request Android pointer capture, and stylus input maps to
 Aquamarine tablet tools. The broker replaces buffers and input descriptors
 together when the surface changes.
 
-Rebuild inside an Arch Linux ARM workspace with the matching Hyprland,
+Build against Omarchy's Aquamarine recipe. Its splash adoption patch adds
+a virtual method to IOutput without changing the SONAME. A plain upstream
+build crashes when Hyprland checks the startup hold. The session preflight
+checks exported Aquamarine symbols and vtable sizes. Changes to layout or
+method order still need a manual review when updating the package.
+
+Rebuild inside an Omarchy ARM64 workspace with the matching Hyprland,
 hyprutils, libinput, libdisplay-info, seatd, Mesa, wayland-protocols,
-hyprwayland-scanner, git, GCC, Clang, CMake, pkgconf and Ninja installed.
+hyprwayland-scanner, git, patch, GCC, Clang, CMake, pkgconf and Ninja installed.
 Run from this directory, in a fresh build directory outside the checkout.
 
 ```sh
 patchdir=$PWD
+set -eu
 cd "$(mktemp -d)"
+git clone https://github.com/omacom/omarchy-pkgs.git
+git -C omarchy-pkgs checkout --detach 33365975f06b99c2ed9bb00b70700d0aae179e12
 git clone --depth 1 --branch v0.16.0 https://github.com/hyprwm/aquamarine.git
 cd aquamarine
 test "$(git rev-parse HEAD)" = b77d67648336223a6c8fb88844ae316e7b72b574
+for p in 0001-drm-re-read-possible-CRTCs-when-rescanning-connectors.patch \
+    0004-drm-reconnect-an-output-whose-connector-gained-modes.patch \
+    aq-ctm-none-is-identity.patch aq-splash-adopt.patch aq-hdr-none-stays-none.patch \
+    drm-skip-modifiers-already-in-the-plane-format-list.patch \
+    aquamarine-0001-gbm-egl-fallback.patch; do
+    patch -Np1 --fuzz=0 -i "../omarchy-pkgs/pkgbuilds/aquamarine/$p"
+done
 git apply "$patchdir/0001-anland.patch"
 cp "$patchdir/Anland.cpp" src/backend/
 CC=clang CXX=clang++ cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release \

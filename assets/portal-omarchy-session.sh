@@ -16,8 +16,23 @@ anland_lib=$anland_dir/libaquamarine.so.15
 gpu=$portal/gpu/current
 compositor=/usr/bin/Hyprland
 
+# ldd cannot catch a virtual call through a missing slot. Omarchy extends
+# IOutput without changing the SONAME. Check the exported API and sizes of
+# the exported vtables before letting Hyprland call into our backend.
+aquamarine_api() (
+    set -o pipefail
+    nm -D -S -C --defined-only "$1" | awk '
+        $4 ~ /^Aquamarine::/ { sub(/^[^ ]+ +[^ ]+ +[^ ]+ +/, ""); print }
+        $4 == "vtable" && $5 == "for" && $6 ~ /^Aquamarine::/ {
+            print $2, $4, $5, $6
+            if ($6 == "Aquamarine::IOutput") output = 1
+        }
+        END { if (!output) exit 1 }
+    ' | LC_ALL=C sort -u
+)
+
 omarchy_can_run() {
-    local ldd_out
+    local ldd_out required provided missing
     if [ -z "${ANLAND_SOCKET:-}" ]; then
         echo 'omarchy-check: ANLAND_SOCKET is unset (GPU mode required)' >&2
         return 1
@@ -41,6 +56,15 @@ omarchy_can_run() {
     if ! ldd_out=$(LD_LIBRARY_PATH="$anland_dir" ldd -r "$anland_lib" 2>&1) ||
         grep -Eq 'not found|undefined symbol' <<< "$ldd_out"; then
         echo 'omarchy-check: Portal Aquamarine no longer loads against this Omarchy' >&2
+        return 1
+    fi
+    if ! required=$(aquamarine_api /usr/lib/libaquamarine.so.15) ||
+        ! provided=$(aquamarine_api "$anland_lib"); then
+        echo 'omarchy-check: cannot inspect Aquamarine ABI (check aquamarine and binutils)' >&2
+        return 1
+    fi
+    if ! missing=$(LC_ALL=C comm -23 <(echo "$required") <(echo "$provided")) || [[ -n $missing ]]; then
+        echo "omarchy-check: Portal needs an updated Aquamarine backend for this Omarchy: ${missing%%$'\n'*}" >&2
         return 1
     fi
     if ! "$portal/portal-omarchy-gpu" --ensure >&2; then
@@ -88,10 +112,14 @@ export __EGL_VENDOR_LIBRARY_FILENAMES="$gpu/usr/share/glvnd/egl_vendor.d/50_mesa
 export VK_DRIVER_FILES=$(ls "$gpu"/usr/share/vulkan/icd.d/freedreno_icd.*.json 2>/dev/null | head -1)
 export PATH="$portal/omarchy-bin:$gpu/usr/bin:$PATH"
 
-# Portal's display scale (from Android's density) until the user picks one.
+# The provisional session must apply the actual setup choice. The native
+# installer removes the plan on success. Keep its scale for later launches.
 scale_file=$HOME/.local/state/portal/omarchy-scale
+plan=/var/lib/localdesktop/initial-setup-plan-v2
 mkdir -p "${scale_file%/*}"
-if [ ! -s "$scale_file" ]; then
+if [[ -r $plan && ! -e /.portal-runtime-complete ]]; then
+    awk -F= '$1=="scale" && $2 ~ /^[0-9]+([.][0-9]+)?$/ {print int($2*120+0.5)/120; exit}' "$plan" > "$scale_file"
+elif [[ ! -s $scale_file && -r /tmp/localdesktop-output ]]; then
     awk -F= '$1=="LOCALDESKTOP_OUTPUT_DENSITY" {print int($2*0.6+0.5)/120}' /tmp/localdesktop-output > "$scale_file" 2>/dev/null || true
 fi
 export PORTAL_DESKTOP_SCALE=$(cat "$scale_file" 2>/dev/null || true)
