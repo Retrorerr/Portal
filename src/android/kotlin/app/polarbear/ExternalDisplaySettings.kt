@@ -126,7 +126,7 @@ internal fun ExternalDisplaySettings(
                             onSelect = displays::setTabletPosition,
                             label = { if (it == TabletEdge.Right) "Left" else "Right" },
                             palette = palette,
-                            height = 38.dp,
+                            height = 42.dp,
                             enabled = LocalUtilityContentActive.current,
                         )
                     }
@@ -141,7 +141,7 @@ internal fun ExternalDisplaySettings(
                             label = { if (it == TabletEdge.Right) "Left" else "Right" },
                             palette = palette,
                             modifier = Modifier.width(128.dp),
-                            height = 38.dp,
+                            height = 42.dp,
                             enabled = LocalUtilityContentActive.current,
                         )
                     }

@@ -238,7 +238,7 @@ internal class PresentedController(
                 TouchControls.setScreenController(false)
             }
             Box(Modifier.padding(horizontal = 2.dp).width(1.dp).height(18.dp).background(palette.surfaceBorder))
-            ChipAction(PortalGlyph.Options, null, "Controller settings", palette, open, onPlaced = { settingsAt = it }) {
+            ChipAction(PortalGlyph.Options, null, "Game settings", palette, open, onPlaced = { settingsAt = it }) {
                 openSettings()
             }
         }

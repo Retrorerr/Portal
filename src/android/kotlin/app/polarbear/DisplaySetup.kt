@@ -115,6 +115,7 @@ import app.polarbear.setup.components.PortalEmphasizedAccelerate
 import app.polarbear.setup.components.PortalEmphasizedDecelerate
 import app.polarbear.setup.components.PortalGlyph
 import app.polarbear.setup.components.PortalIcon
+import app.polarbear.setup.components.PortalProgressRest
 import app.polarbear.setup.components.PortalUiDensity
 import app.polarbear.setup.components.openAccessibilitySettings
 import app.polarbear.setup.components.openAppInfo
@@ -527,7 +528,8 @@ internal class DisplaySetupView(
             play.animateTo(1f, tween(scaled(2000), easing = LinearEasing))
         }
         val badge = animateFloatAsState(
-            if (granted) 1f else 0f, spring(dampingRatio = 0.6f, stiffness = 500f), label = "display setup granted",
+            if (granted) 1f else 0f, spring(dampingRatio = 0.6f, stiffness = 500f, visibilityThreshold = PortalProgressRest),
+            label = "display setup granted",
         )
         val cursor = remember { Path() }
         val tablet = device == "tablet"
