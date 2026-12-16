@@ -20,7 +20,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// Files Portal generates, relative to its fake-proc directory, with the
 /// guest path each is bound over.
-pub const FILES: [(&str, &str); 14] = [
+pub const FILES: [(&str, &str); 15] = [
+    ("cmdline", "/proc/cmdline"),
     ("stat", "/proc/stat"),
     ("filesystems", "/proc/filesystems"),
     ("uptime", "/proc/uptime"),
@@ -1170,6 +1171,7 @@ mod tests {
 
     #[test]
     fn kernel_osrelease_and_hostname_are_rendered_with_newline() {
+        assert!(FILES.contains(&("cmdline", "/proc/cmdline")));
         assert!(FILES.contains(&("osrelease", "/proc/sys/kernel/osrelease")));
         assert!(FILES.contains(&("hostname", "/proc/sys/kernel/hostname")));
         assert_eq!(

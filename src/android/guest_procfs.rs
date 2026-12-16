@@ -89,6 +89,9 @@ pub fn session_binds() -> Vec<BindMount> {
         *host = None;
     }
     write(&dir, "cap_last_cap", procfs::CAP_LAST_CAP);
+    // The guest has no kernel boot arguments. A readable empty command
+    // line lets boot and mount probes distinguish that from an I/O error.
+    write(&dir, "cmdline", "\n");
     write(&dir, "vmstat", procfs::VMSTAT);
     write(&dir, "filesystems", procfs::FILESYSTEMS);
     for (name, contents) in procfs::SYSCTLS {
