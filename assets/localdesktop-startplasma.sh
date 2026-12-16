@@ -134,16 +134,19 @@ printf 'stage=launch timestamp=%s attempt=%s mode=classic-dbus-run-session\n' \
 printf 'stage=environment timestamp=%s wayland_debug=%s gdb_backtrace=%s\n' \
     "$(date +%s)" "$WAYLAND_DEBUG" "$LOCALDESKTOP_GDB_BACKTRACE" >> "$session_log"
 launcher=/usr/bin/startplasma-wayland
-if [ "$(cat /var/lib/localdesktop/desktop-shell 2>/dev/null)" = omarchy ]; then
-    if [ -x /usr/local/lib/portal/portal-omarchy-session ] &&
-        /usr/local/lib/portal/portal-omarchy-session --check >> "$session_log" 2>&1; then
-        launcher=/usr/local/lib/portal/portal-omarchy-session
-        unset WAYLAND_DISPLAY XDG_MENU_PREFIX KDE_FULL_SESSION KDE_SESSION_VERSION KDE_USE_SYSTEMD PLASMA_USE_SYSTEMD
-        export XDG_SESSION_DESKTOP=Hyprland XDG_CURRENT_DESKTOP=Hyprland DESKTOP_SESSION=hyprland
-        printf 'stage=backend compositor=Hyprland session=omarchy launcher=%s\n' "$launcher" >> "$session_log"
-    else
-        printf 'stage=backend compositor=kwin_wayland session=plasma-wayland reason=omarchy-fallback launcher=%s\n' "$launcher" >> "$session_log"
+# An Omarchy workspace is Omarchy's own root filesystem with no Plasma to fall
+# back to: a failed check goes to recovery, which shows the reason.
+if grep -qsE '^ID="?omarchy"?$' /etc/os-release /usr/lib/os-release; then
+    launcher=/usr/local/lib/portal/portal-omarchy-session
+    unset WAYLAND_DISPLAY XDG_MENU_PREFIX KDE_FULL_SESSION KDE_SESSION_VERSION KDE_USE_SYSTEMD PLASMA_USE_SYSTEMD
+    export XDG_SESSION_DESKTOP=Hyprland XDG_CURRENT_DESKTOP=Hyprland DESKTOP_SESSION=hyprland
+    if ! "$launcher" --check >> "$session_log" 2>&1; then
+        printf 'reason=omarchy-check renderer=%s attempt=%s timestamp=%s\n' \
+            "${ANLAND_SOCKET:+anland}" "$attempt_id" "$(date +%s)" > "$failure_marker"
+        printf 'stage=failed reason=omarchy-check\n' >> "$session_log"
+        exit 1
     fi
+    printf 'stage=backend compositor=Hyprland session=omarchy launcher=%s\n' "$launcher" >> "$session_log"
 else
     printf 'stage=backend compositor=kwin_wayland session=plasma-wayland launcher=%s\n' "$launcher" >> "$session_log"
 fi
@@ -151,9 +154,9 @@ fi
 # Package versions make a crash archive actionable without dumping the full
 # guest package database. Keep this allowlist limited to the components that
 # own the startup path and record a clear unavailable value on partial images.
-if grep -qsE '^ID="?(arch|archarm)"?$' /usr/lib/os-release /etc/os-release \
+if grep -qsE '^ID="?(arch|archarm|omarchy)"?$' /usr/lib/os-release /etc/os-release \
     && command -v pacman >/dev/null 2>&1; then
-    for package in kwin plasma-workspace plasma-desktop qt6-base mesa xorg-xwayland hyprland aquamarine hyprutils; do
+    for package in kwin plasma-workspace plasma-desktop qt6-base mesa xorg-xwayland hyprland aquamarine hyprutils omarchy omarchy-settings quickshell; do
         version=$(pacman -Q "$package" 2>/dev/null || true)
         printf 'package %s=%q\n' "$package" "${version:-unavailable}" >> "$session_log"
     done

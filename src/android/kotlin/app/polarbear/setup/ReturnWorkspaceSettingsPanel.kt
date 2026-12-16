@@ -264,7 +264,11 @@ internal fun ReturnWorkspaceSettingsPanel(
     val subtitle = remember(activeWorkspace, workspaces.activeDistro) {
         val name = activeWorkspace?.name ?: "Main"
         val distro = activeWorkspace?.distroLabel
-            ?: if (workspaces.activeDistro == Workspaces.DISTRO_ARCH) "Arch Linux" else "Debian"
+            ?: when (workspaces.activeDistro) {
+                Workspaces.DISTRO_ARCH -> "Arch Linux"
+                Workspaces.DISTRO_OMARCHY -> "Omarchy"
+                else -> "Debian"
+            }
         "$name · $distro"
     }
 

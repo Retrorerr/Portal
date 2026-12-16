@@ -1,25 +1,11 @@
--- Use upstream Omarchy defaults, with Portal owning the Android surface, input
--- devices and session lifetime. Keep the user's Hyprland config separate.
-dofile(os.getenv("OMARCHY_PATH") .. "/default/hypr/bootstrap.lua")
-require("default.hypr.helpers")
-require("default.hypr.monitor-workspaces")
-require("default.hypr.bindings.media")
-require("default.hypr.bindings.clipboard")
-require("default.hypr.bindings.tiling")
-require("default.hypr.bindings.utilities")
-require("default.hypr.bindings.applications")
-require("default.hypr.gestures")
-require("default.hypr.looknfeel")
-require("default.hypr.qconsole")
-require("default.hypr.input")
-require("default.hypr.windows")
-require("default.hypr.pop")
-require("default.hypr.envs")
-require("default.hypr.require_optional").module("omarchy.current.theme.hyprland")
+-- Portal's entry config for Omarchy's Hyprland.
+--
+-- Hyprland loads the user's own ~/.config/hypr/hyprland.lua exactly as on a
+-- native Omarchy machine (Omarchy defaults, then the user's files). Portal
+-- adds only what its Android output needs, and nothing that replaces an
+-- Omarchy default or binding.
 
-local scale = tonumber(os.getenv("PORTAL_DESKTOP_SCALE")) or 1
-if scale < 0.5 or scale > 5 then scale = 1 end
-_G.portal_scale = scale
+local home = os.getenv("HOME")
 
 local function read_transform()
   local runtime = os.getenv("XDG_RUNTIME_DIR")
@@ -32,48 +18,52 @@ local function read_transform()
   return math.floor(t)
 end
 
+local scale = tonumber(os.getenv("PORTAL_DESKTOP_SCALE")) or 1
+if scale < 0.5 or scale > 5 then scale = 1 end
+_G.portal_scale = scale
+
+-- Android's screen: Portal's scale for its density and the current rotation
+-- (Anland renders pre-rotated buffers). A rule the user writes for ANLAND-1
+-- in hypr/monitors.lua is more specific than Omarchy's catch-all default and
+-- loads later, so it wins.
+hl.monitor({ output = "ANLAND-1", mode = "preferred", position = "auto", scale = scale, transform = read_transform() })
+
+-- Called over Hyprland's IPC when Android rotates the display.
 function _G.portal_set_transform(t)
   t = tonumber(t) or 0
   if t < 0 or t > 3 then t = 0 end
   hl.monitor({ output = "ANLAND-1", mode = "preferred", position = "auto", scale = _G.portal_scale, transform = math.floor(t) })
 end
 
-hl.monitor({ output = "", mode = "preferred", position = "auto", scale = scale, transform = read_transform() })
+-- The user's configuration, as Hyprland would load it without Portal.
+local user_config = home .. "/.config/hypr/hyprland.lua"
+local f = io.open(user_config, "r")
+if f then
+  f:close()
+  dofile(user_config)
+else
+  -- Before Omarchy's first-run setup has given this user a config.
+  dofile((os.getenv("OMARCHY_PATH") or "/usr/share/omarchy") .. "/default/hypr/bootstrap.lua")
+  require("default.hypr.omarchy")
+end
+
 hl.config({
+  -- Android's density gives scales such as 2.1 that don't divide the mode.
   debug = { disable_scale_checks = true },
-  misc = { disable_hyprland_logo = true, disable_splash_rendering = true },
-  input = { kb_options = "" },
+  -- Anland composites the cursor into the frame; it has no cursor plane.
   cursor = { no_hardware_cursors = true },
 })
--- Android may reserve the Meta key on external keyboards.
-o.bind("ALT + RETURN", "Terminal", o.launch_terminal())
-o.bind("ALT + SPACE", "Omarchy menu", { menu = "root" })
-o.bind("ALT + SHIFT + SPACE", "Apps", { ipc = "omarchy.dock.apps" })
-o.bind("ALT + F4", "Close window", hl.dsp.window.close())
-o.bind("CTRL + ALT + LEFT", "Previous workspace", hl.dsp.focus({ workspace = "m-1" }))
-o.bind("CTRL + ALT + RIGHT", "Next workspace", hl.dsp.focus({ workspace = "m+1" }))
+
+-- What uwsm does once the compositor is up: hand the session environment to
+-- the user service manager and start graphical-session.target, which starts
+-- the user units Omarchy enabled (wallpaper, crash watch, notifications).
+-- Portal's input method bridge connects Android's keyboards.
 hl.on("hyprland.start", function()
   hl.exec_cmd([[
     echo "$HYPRLAND_INSTANCE_SIGNATURE" > "$XDG_RUNTIME_DIR/portal-hyprland"
     dbus-update-activation-environment --all
-    # Start the graphical session's wallpaper service without a systemd user manager.
-    owed --prepare-intro "$(omarchy-theme-bg-boot-intro --resolve-startup)" &
-    /usr/local/bin/portal-ime-bridge &
-    /usr/local/bin/portal-ibus-lazy &
-    if [ -x /usr/local/bin/localdesktop-apply-initial-appearance ]; then
-      /usr/local/bin/localdesktop-apply-initial-appearance &
-    fi
-    omarchy-theme-set-gnome &
-    exec omarchy-launch-shell
+    systemctl --user import-environment
+    systemctl --user start graphical-session.target
+    exec /usr/local/bin/portal-ime-bridge
   ]])
 end)
-local optional = require("default.hypr.require_optional")
-for _, name in ipairs({"input", "bindings", "looknfeel", "autostart"}) do
-  optional.module("hypr." .. name)
-end
-require("default.hypr.toggles")
-local extra = io.open(os.getenv("HOME") .. "/.config/omarchy/portal.lua", "r")
-if extra then
-  extra:close()
-  dofile(os.getenv("HOME") .. "/.config/omarchy/portal.lua")
-end

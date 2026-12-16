@@ -275,6 +275,7 @@ fn state_json() -> String {
     listing["unavailableDistros"] = [
         crate::core::distro::GuestDistro::Debian13,
         crate::core::distro::GuestDistro::ArchArm,
+        crate::core::distro::GuestDistro::Omarchy,
     ]
     .into_iter()
     .filter_map(|distro| {
@@ -437,6 +438,9 @@ fn string_result(env: &mut JNIEnv, refusal: Option<String>) -> jstring {
 /// first-run installer sets up a fresh system for `distro`.
 /// Why this device can't run `distro`'s desktop, if it can't.
 fn distro_unavailable(distro: crate::core::distro::GuestDistro) -> Option<&'static str> {
+    if !crate::core::provisioning::RuntimeArtifact::for_distro(distro).is_published() {
+        return Some("This build of Portal has no image for it yet.");
+    }
     distro.unavailable_reason(crate::android::anland::kgsl_available())
 }
 

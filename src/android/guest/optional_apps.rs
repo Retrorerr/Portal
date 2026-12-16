@@ -1326,17 +1326,10 @@ pub enum ArchDesktopShell {
     Caelestia,
     Noctalia,
     NextKde,
-    Omarchy,
 }
 
 impl ArchDesktopShell {
-    pub const ALL: [Self; 5] = [
-        Self::Plasma,
-        Self::Caelestia,
-        Self::Noctalia,
-        Self::NextKde,
-        Self::Omarchy,
-    ];
+    pub const ALL: [Self; 4] = [Self::Plasma, Self::Caelestia, Self::Noctalia, Self::NextKde];
 
     pub fn setup_marker(self) -> Option<&'static str> {
         use crate::core::workspaces::*;
@@ -1345,7 +1338,6 @@ impl ArchDesktopShell {
             Self::Caelestia => Some(ARCH_CAELESTIA_SETUP_FILE),
             Self::Noctalia => Some(ARCH_NOCTALIA_SETUP_FILE),
             Self::NextKde => Some(ARCH_NEXTKDE_SETUP_FILE),
-            Self::Omarchy => Some(ARCH_OMARCHY_SETUP_FILE),
         }
     }
 
@@ -1355,7 +1347,6 @@ impl ArchDesktopShell {
             Self::Caelestia => "caelestia",
             Self::Noctalia => "noctalia",
             Self::NextKde => "nextkde",
-            Self::Omarchy => "omarchy",
         }
     }
 
@@ -1365,7 +1356,6 @@ impl ArchDesktopShell {
             "caelestia" => Some(Self::Caelestia),
             "noctalia" => Some(Self::Noctalia),
             "nextkde" => Some(Self::NextKde),
-            "omarchy" => Some(Self::Omarchy),
             _ => None,
         }
     }
@@ -1376,7 +1366,6 @@ impl ArchDesktopShell {
             Self::Caelestia => "Caelestia Shell",
             Self::Noctalia => "Noctalia Shell",
             Self::NextKde => "NextKde Shell",
-            Self::Omarchy => "Omarchy Shell",
         }
     }
 
@@ -1386,7 +1375,6 @@ impl ArchDesktopShell {
             Self::Caelestia => "/usr/local/lib/portal/portal-setup-caelestia",
             Self::Noctalia => "/usr/local/lib/portal/portal-setup-noctalia",
             Self::NextKde => "/usr/local/lib/portal/portal-setup-nextkde",
-            Self::Omarchy => "/usr/local/lib/portal/portal-setup-omarchy",
         }
     }
 
@@ -1400,21 +1388,6 @@ impl ArchDesktopShell {
                         .is_file()
             }
             Self::Noctalia => fs_root.join("usr/bin/noctalia").is_file(),
-            Self::Omarchy => [
-                "usr/bin/Hyprland",
-                "usr/bin/start-hyprland",
-                "usr/bin/hyprctl",
-                "usr/bin/foot",
-                "usr/bin/socat",
-                "usr/bin/jq",
-                "usr/bin/xdg-terminal-exec",
-                "usr/lib/libaquamarine.so.15",
-                "opt/portal-omarchy-4.6.1/.desktop-v2",
-                "opt/portal-omarchy-4.6.1/usr/bin/quickshell",
-                "opt/portal-omarchy-4.6.1/usr/share/omarchy/shell/shell.qml",
-            ]
-            .iter()
-            .all(|path| fs_root.join(path).is_file()),
             Self::NextKde => {
                 let home = user_home(fs_root);
                 (fs_root.join("usr/bin/quickshell").is_file()
@@ -1986,12 +1959,10 @@ pub fn install_arch_extras_for_setup(
         (true, ArchDesktopShell::Caelestia) => "Setting up AUR and Caelestia Shell",
         (true, ArchDesktopShell::Noctalia) => "Setting up AUR and Noctalia Shell",
         (true, ArchDesktopShell::NextKde) => "Setting up AUR and NextKde Shell",
-        (true, ArchDesktopShell::Omarchy) => "Setting up AUR and Omarchy Shell",
         (true, ArchDesktopShell::Plasma) => "Setting up AUR",
         (false, ArchDesktopShell::Caelestia) => "Setting up Caelestia Shell",
         (false, ArchDesktopShell::Noctalia) => "Setting up Noctalia Shell",
         (false, ArchDesktopShell::NextKde) => "Setting up NextKde Shell",
-        (false, ArchDesktopShell::Omarchy) => "Setting up Omarchy Shell",
         (false, ArchDesktopShell::Plasma) => unreachable!(),
     };
     report(0.02, format!("{label} (selecting fastest mirror)"));
@@ -2015,63 +1986,6 @@ pub fn install_arch_extras_for_setup(
             }
         }
         ArchDesktopShell::Noctalia => push_pkg("noctalia"),
-        ArchDesktopShell::Omarchy => {
-            for pkg in [
-                "adwaita-fonts",
-                "adwaita-icon-theme",
-                "bash-completion",
-                "bat",
-                "cliphist",
-                "curl",
-                "desktop-file-utils",
-                "eza",
-                "fastfetch",
-                "fd",
-                "ffmpegthumbnailer",
-                "foot",
-                "fzf",
-                "git",
-                "gnome-keyring",
-                "gnome-themes-extra",
-                "grim",
-                "gum",
-                "hyprland",
-                "hyprpicker",
-                "hyprsunset",
-                "imagemagick",
-                "inotify-tools",
-                "jq",
-                "lazygit",
-                "man-db",
-                "neovim",
-                "nodejs",
-                "pamixer",
-                "papers",
-                "qt6-imageformats",
-                "qt6-multimedia-ffmpeg",
-                "quickshell",
-                "ripgrep",
-                "slurp",
-                "socat",
-                "starship",
-                "tesseract-data-eng",
-                "tldr",
-                "tmux",
-                "tree-sitter-cli",
-                "ttf-jetbrains-mono-nerd",
-                "uv",
-                "wl-clipboard",
-                "woff2-font-awesome",
-                "wtype",
-                "xdg-desktop-portal-gtk",
-                "xdg-desktop-portal-hyprland",
-                "xdg-terminal-exec",
-                "yt-dlp",
-                "zoxide",
-            ] {
-                push_pkg(pkg);
-            }
-        }
         ArchDesktopShell::NextKde => {
             for pkg in [
                 "quickshell",
@@ -2278,25 +2192,6 @@ pub fn install_arch_extras_for_setup(
                 String::from_utf8_lossy(&output.stderr)
             );
         }
-        ArchDesktopShell::Omarchy => {
-            report(0.9, "Downloading Omarchy desktop".to_owned());
-            let output = GuestRuntime::active().execute(
-                ProcessSpec::new(shell.setup_script())
-                    .with_env("HOME", "/root")
-                    .with_env(
-                        "PATH",
-                        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-                    ),
-                None,
-                None,
-            );
-            anyhow::ensure!(
-                output.status.success() && shell.is_installed(&root()),
-                "Omarchy setup failed ({}): {}",
-                output.status,
-                log_tail(&output.stderr)
-            );
-        }
         ArchDesktopShell::Noctalia => {
             anyhow::ensure!(
                 installed.contains("noctalia"),
@@ -2390,12 +2285,10 @@ pub fn install_arch_extras_for_setup(
         (true, ArchDesktopShell::Caelestia) => "AUR and Caelestia Shell ready",
         (true, ArchDesktopShell::Noctalia) => "AUR and Noctalia Shell ready",
         (true, ArchDesktopShell::NextKde) => "AUR and NextKde Shell ready",
-        (true, ArchDesktopShell::Omarchy) => "AUR and Omarchy Shell ready",
         (true, ArchDesktopShell::Plasma) => "AUR ready",
         (false, ArchDesktopShell::Caelestia) => "Caelestia Shell ready",
         (false, ArchDesktopShell::Noctalia) => "Noctalia Shell ready",
         (false, ArchDesktopShell::NextKde) => "NextKde Shell ready",
-        (false, ArchDesktopShell::Omarchy) => "Omarchy Shell ready",
         (false, ArchDesktopShell::Plasma) => unreachable!(),
     };
     report(1.0, ready.to_owned());

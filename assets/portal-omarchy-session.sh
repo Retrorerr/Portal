@@ -1,65 +1,52 @@
 #!/bin/bash
-# Hyprland owns the Anland output and the session bus directly.
-set -eu
+# Start upstream Omarchy's Hyprland session on Portal's Anland output.
+#
+# A native Omarchy machine logs in through greetd and starts Hyprland with
+# uwsm, which needs systemd. Portal runs without systemd, so this does what
+# uwsm's start does for the session: it loads the same environment files
+# (env.d from Omarchy and the user) and runs Hyprland through Hyprland's own
+# start-hyprland launcher. Hyprland then loads the user's
+# ~/.config/hypr/hyprland.lua (see portal-omarchy.lua). User services run
+# through Portal's `systemctl --user` (portal-systemctl).
+set -u
 
-anland_dir=/usr/local/lib/portal/anland
+portal=/usr/local/lib/portal
+anland_dir=$portal/anland
 anland_lib=$anland_dir/libaquamarine.so.15
-prefix=/opt/portal-omarchy-4.6.1/usr
+gpu=$portal/gpu/current
 compositor=/usr/bin/Hyprland
 
 omarchy_can_run() {
+    local ldd_out
     if [ -z "${ANLAND_SOCKET:-}" ]; then
-        printf 'omarchy-check: ANLAND_SOCKET is unset (GPU mode required)\n' >&2
+        echo 'omarchy-check: ANLAND_SOCKET is unset (GPU mode required)' >&2
         return 1
     fi
-    if [ ! -x /usr/bin/start-hyprland ] || [ ! -x /usr/bin/Hyprland ]; then
-        printf 'omarchy-check: Hyprland binary missing\n' >&2
-        return 1
-    fi
-    if [ ! -f /opt/portal-omarchy-4.6.1/.complete ] ||
-        [ ! -x "$prefix/bin/quickshell" ] ||
-        [ ! -f "$prefix/share/omarchy/shell/shell.qml" ]; then
-        printf 'omarchy-check: Omarchy shell runtime incomplete\n' >&2
-        return 1
-    fi
+    for file in /usr/bin/start-hyprland "$compositor" /usr/share/omarchy/version; do
+        [ -e "$file" ] || { echo "omarchy-check: $file is missing" >&2; return 1; }
+    done
     if [ ! -r "$anland_lib" ]; then
-        printf 'omarchy-check: private Anland Aquamarine library missing\n' >&2
+        echo 'omarchy-check: Portal Anland Aquamarine library missing' >&2
         return 1
     fi
-    local check_ld="$anland_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    local hypr_ldd lib_ldd
-    # Keep pacman upgrades and custom builds authoritative. Only the exact
-    # Arch ARM 0.57.2-4 build needs this backport for implicit pointer grabs.
-    local stock=fa9e640c8af6a49794faea70f9a1ad1c87bd35af2955dbd4fdef961976c3fc44
-    if [[ -x $anland_dir/Hyprland ]] && echo "$stock  /usr/bin/Hyprland" | sha256sum --status -c -; then
-        if hypr_ldd=$(LD_LIBRARY_PATH="$check_ld" ldd -r "$anland_dir/Hyprland" 2>&1) &&
-            ! grep -Eq 'not found|undefined symbol' <<< "$hypr_ldd"; then
-            compositor=$anland_dir/Hyprland
-        else
-            printf 'omarchy-check: private compositor dependency mismatch, using packaged Hyprland\n' >&2
-        fi
-    fi
-    if [[ $compositor == /usr/bin/Hyprland ]] && ! hypr_ldd=$(LD_LIBRARY_PATH="$check_ld" ldd "$compositor" 2>&1); then
-        printf 'omarchy-check: ldd %s failed\n' "$compositor" >&2
+    # Hyprland must take Portal's Aquamarine build (the same ABI as Omarchy's
+    # aquamarine package plus the Anland backend), and both must still load
+    # after an Omarchy update.
+    if ! ldd_out=$(LD_LIBRARY_PATH="$anland_dir" ldd "$compositor" 2>&1) ||
+        ! grep -Fq "libaquamarine.so.15 => $anland_lib" <<< "$ldd_out" ||
+        grep -q 'not found' <<< "$ldd_out"; then
+        echo 'omarchy-check: Hyprland no longer matches Portal Aquamarine (libaquamarine.so.15)' >&2
         return 1
     fi
-    if ! printf '%s\n' "$hypr_ldd" | grep -Fq "libaquamarine.so.15 => $anland_lib"; then
-        printf 'omarchy-check: Hyprland ABI mismatch (expected libaquamarine.so.15)\n' >&2
+    if ! ldd_out=$(LD_LIBRARY_PATH="$anland_dir" ldd -r "$anland_lib" 2>&1) ||
+        grep -Eq 'not found|undefined symbol' <<< "$ldd_out"; then
+        echo 'omarchy-check: Portal Aquamarine no longer loads against this Omarchy' >&2
         return 1
     fi
-    if printf '%s\n' "$hypr_ldd" | grep -Eq 'not found'; then
-        printf 'omarchy-check: Hyprland has missing shared libraries\n' >&2
+    if ! "$portal/portal-omarchy-gpu" --ensure >&2; then
+        echo 'omarchy-check: Portal graphics overlay unavailable' >&2
         return 1
     fi
-    if ! lib_ldd=$(LD_LIBRARY_PATH="$check_ld" ldd -r "$anland_lib" 2>&1); then
-        printf 'omarchy-check: ldd -r %s failed\n' "$anland_lib" >&2
-        return 1
-    fi
-    if printf '%s\n' "$lib_ldd" | grep -Eq 'not found|undefined symbol'; then
-        printf 'omarchy-check: private Aquamarine ABI mismatch after guest upgrade\n' >&2
-        return 1
-    fi
-    return 0
 }
 
 if [ "${1:-}" = "--check" ]; then
@@ -67,30 +54,49 @@ if [ "${1:-}" = "--check" ]; then
     exit $?
 fi
 
-if ! omarchy_can_run; then
-    printf 'omarchy: falling back to Plasma session\n' >&2
-    exec /usr/bin/startplasma-wayland
-fi
+omarchy_can_run || exit 1
 
+# The environment uwsm gives an Omarchy session: system then user env.d
+# files, then the user's env file. Omarchy's own env.d sets OMARCHY_PATH,
+# TERMINAL, EDITOR and the rest.
+set -a
+for file in /usr/share/uwsm/env.d/* "${XDG_CONFIG_HOME:-$HOME/.config}"/uwsm/env.d/* \
+    "${XDG_CONFIG_HOME:-$HOME/.config}/uwsm/env" "${XDG_CONFIG_HOME:-$HOME/.config}/uwsm/env-hyprland"; do
+    [ -f "$file" ] && . "$file"
+done
+# systemd's environment.d, which the user manager would apply.
+for file in /usr/lib/environment.d/*.conf /etc/environment.d/*.conf "${XDG_CONFIG_HOME:-$HOME/.config}"/environment.d/*.conf; do
+    [ -f "$file" ] && . "$file"
+done
+set +a
+export OMARCHY_PATH=${OMARCHY_PATH:-/usr/share/omarchy}
+export XDG_CURRENT_DESKTOP=Hyprland XDG_SESSION_DESKTOP=Hyprland DESKTOP_SESSION=hyprland
+export XDG_SESSION_TYPE=wayland
+# No systemd: Hyprland must not wait for or export into a user manager.
+export HYPRLAND_NO_SD_VARS=1 HYPRLAND_NO_SD_NOTIFY=1 HYPRLAND_NO_SD_TARGET=1
+unset SESSION_MANAGER WAYLAND_SOCKET WAYLAND_DISPLAY
+
+# Portal's display and GPU path: Aquamarine's Anland backend, and the KGSL
+# Mesa/Turnip/Xwayland overlay in place of Omarchy's Mesa (which can't reach
+# Android's GPU). Omarchy's packages stay installed and untouched.
 export AQ_ANLAND=1
+export LD_LIBRARY_PATH="$anland_dir:$gpu/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LIBGL_DRIVERS_PATH="$gpu/usr/lib/dri"
+export GBM_BACKENDS_PATH="$gpu/usr/lib/gbm"
+export LIBVA_DRIVERS_PATH="$gpu/usr/lib/dri"
+export __EGL_VENDOR_LIBRARY_FILENAMES="$gpu/usr/share/glvnd/egl_vendor.d/50_mesa.json"
+export VK_DRIVER_FILES=$(ls "$gpu"/usr/share/vulkan/icd.d/freedreno_icd.*.json 2>/dev/null | head -1)
+export PATH="$portal/omarchy-bin:$gpu/usr/bin:$PATH"
+
+# Portal's display scale (from Android's density) until the user picks one.
 scale_file=$HOME/.local/state/portal/omarchy-scale
-plan=/var/lib/localdesktop/initial-setup-plan-v2
 mkdir -p "${scale_file%/*}"
-if [[ ! -s $scale_file && -s $plan ]]; then
-    awk -F= '$1=="scale" {print $2}' "$plan" > "$scale_file"
-fi
-if [[ ! -s $scale_file ]]; then
-    awk -F= '$1=="LOCALDESKTOP_OUTPUT_DENSITY" {print int($2*0.6+0.5)/120}' /tmp/localdesktop-output > "$scale_file" || true
+if [ ! -s "$scale_file" ]; then
+    awk -F= '$1=="LOCALDESKTOP_OUTPUT_DENSITY" {print int($2*0.6+0.5)/120}' /tmp/localdesktop-output > "$scale_file" 2>/dev/null || true
 fi
 export PORTAL_DESKTOP_SCALE=$(cat "$scale_file" 2>/dev/null || true)
-export OMARCHY_PATH="$prefix/share/omarchy"
-export OMARCHY_PACKAGED_THEMES_PATH="$OMARCHY_PATH/themes"
-export QT_QPA_PLATFORMTHEME=qtengine
-export XDG_DATA_DIRS="$prefix/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-export PATH="$prefix/bin:$PATH"
-export QML_IMPORT_PATH="$prefix/lib/qt6/qml${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"
-export XDG_CURRENT_DESKTOP=Hyprland XDG_SESSION_DESKTOP=Hyprland
-export HYPRLAND_NO_SD_VARS=1 HYPRLAND_NO_SD_NOTIFY=1 HYPRLAND_NO_SD_TARGET=1
-unset SESSION_MANAGER WAYLAND_SOCKET
-export LD_LIBRARY_PATH="$anland_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-exec start-hyprland --path "$compositor" -- -c /usr/local/lib/portal/portal-omarchy.lua
+
+# Start each session with fresh user unit state, as a new user manager would.
+rm -rf "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/portal-systemd"
+
+exec start-hyprland --path "$compositor" -- -c "$portal/portal-omarchy.lua"

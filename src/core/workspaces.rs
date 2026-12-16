@@ -313,11 +313,15 @@ fn is_main_install_entry(name: &str) -> bool {
 }
 
 /// The production test of a committed install: the runtime's completion
-/// marker over a valid Debian 13 or Arch Linux ARM tree.
+/// marker over a valid Debian 13, Arch Linux ARM or Omarchy tree.
 pub fn system_ready(rootfs: &Path) -> bool {
     crate::core::provisioning::RuntimeArtifact::production().is_bootable(rootfs)
         || crate::core::provisioning::RuntimeArtifact::for_distro(
             crate::core::distro::GuestDistro::ArchArm,
+        )
+        .is_bootable(rootfs)
+        || crate::core::provisioning::RuntimeArtifact::for_distro(
+            crate::core::distro::GuestDistro::Omarchy,
         )
         .is_bootable(rootfs)
 }

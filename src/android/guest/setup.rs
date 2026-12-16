@@ -1089,9 +1089,6 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
                     );
                 }
                 if let Err(error) = result {
-                    if shell == ArchDesktopShell::Omarchy {
-                        return Err(error.context("Could not install the Omarchy desktop"));
-                    }
                     log::warn!(
                         "Arch extras setup did not finish (aur={want_aur}, shell={shell:?}); leaving stock Plasma intact: {error:#}"
                     );
@@ -1570,7 +1567,7 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
         &fs_root.join("usr/local/bin/startplasma-localdesktop"),
         &launcher,
     );
-    if crate::core::config::active_distro().supports_pacman_updates() {
+    if crate::core::config::active_distro().uses_pacman() {
         write_executable(&fs_root.join("usr/local/bin/portal-session"), &launcher);
     }
     write_executable(
@@ -2354,65 +2351,8 @@ fn setup_system_services(_: &SetupOptions) -> StageOutput {
 /// both first-run setup and live veil shell switches always run the latest
 /// version.
 pub(crate) fn sync_arch_shell_setup_scripts(fs_root: &Path) {
-    if crate::core::config::active_distro().supports_pacman_updates() {
-        let base = fs_root.join("usr/local/lib/portal");
-        for (name, script) in [
-            (
-                "portal-setup-omarchy",
-                include_str!("../../../assets/portal-setup-omarchy.sh"),
-            ),
-            (
-                "portal-omarchy-session",
-                include_str!("../../../assets/portal-omarchy-session.sh"),
-            ),
-            (
-                "portal-omarchy.lua",
-                include_str!("../../../assets/portal-omarchy.lua"),
-            ),
-            (
-                "portal-uwsm-app",
-                include_str!("../../../assets/portal-uwsm-app.sh"),
-            ),
-        ] {
-            write_executable(&base.join(name), script);
-        }
-        sync_guest_asset(
-            &base.join("omarchy-packages.sha256"),
-            include_str!("../../../assets/portal-omarchy-packages.sha256")
-                .replace("\r\n", "\n")
-                .as_bytes(),
-            0o644,
-        )
-        .expect("Failed to install the Omarchy package manifest");
-        sync_guest_asset(
-            &base.join("anland/libaquamarine.so.15"),
-            include_bytes!("../../../assets/guest-arm64/portal-aquamarine.so"),
-            0o755,
-        )
-        .expect("Failed to install the Anland backend");
-        sync_guest_asset(
-            &base.join("anland/LICENSE"),
-            include_bytes!("../../../patches/aquamarine/LICENSE"),
-            0o644,
-        )
-        .expect("Failed to install the Anland backend license");
-        // Only expand the compositor in guests with Hyprland installed.
-        // The session checks the distribution binary before selecting it.
-        if fs_root.join("usr/bin/Hyprland").is_file() {
-            const HYPRLAND: CompressedPayload = compressed_payload!("guest-arm64/portal-hyprland");
-            let target = base.join("anland/Hyprland");
-            sync_guest_asset(
-                &base.join("anland/Hyprland-LICENSE"),
-                include_bytes!("../../../patches/hyprland/LICENSE"),
-                0o644,
-            )
-            .expect("Failed to install the Hyprland license");
-            if !payload_is_current(&target, &HYPRLAND) {
-                write_guest_binary_result(&target, &HYPRLAND)
-                    .expect("Failed to install the Hyprland compositor");
-                mark_payload_current(&target, &HYPRLAND);
-            }
-        }
+    if crate::core::config::active_distro() == crate::core::distro::GuestDistro::Omarchy {
+        sync_omarchy_session_files(fs_root);
     }
     write_executable(
         &fs_root.join("usr/local/lib/portal/portal-setup-plasma"),
@@ -2430,6 +2370,72 @@ pub(crate) fn sync_arch_shell_setup_scripts(fs_root: &Path) {
         &fs_root.join("usr/local/lib/portal/portal-setup-nextkde"),
         PORTAL_SETUP_NEXTKDE,
     );
+}
+
+/// What an Omarchy workspace needs from Portal on every launch: the Anland
+/// session (Hyprland's private Anland backend, the GPU overlay helper and a
+/// `systemctl --user` stand-in for the user units Omarchy starts), and the
+/// pacman option Android's kernels need. Everything else is Omarchy's own.
+fn sync_omarchy_session_files(fs_root: &Path) {
+    use crate::core::omarchy;
+    let base = fs_root.join("usr/local/lib/portal");
+    for (name, script) in [
+        (
+            "portal-omarchy-session",
+            include_str!("../../../assets/portal-omarchy-session.sh"),
+        ),
+        (
+            "portal-omarchy-gpu",
+            include_str!("../../../assets/portal-omarchy-gpu.sh"),
+        ),
+        (
+            "omarchy-bin/systemctl",
+            include_str!("../../../assets/portal-systemctl.py"),
+        ),
+    ] {
+        write_executable(&base.join(name), script);
+    }
+    write_executable(
+        &base.join("portal-pacman-sandbox"),
+        &omarchy::pacman_sandbox_helper(),
+    );
+    sync_guest_asset(
+        &base.join("portal-omarchy.lua"),
+        normalize_guest_text(include_str!("../../../assets/portal-omarchy.lua")).as_bytes(),
+        0o644,
+    )
+    .expect("Failed to install the Omarchy session configuration");
+    sync_guest_asset(
+        &base.join("anland/libaquamarine.so.15"),
+        include_bytes!("../../../assets/guest-arm64/portal-aquamarine.so"),
+        0o755,
+    )
+    .expect("Failed to install the Anland backend");
+    sync_guest_asset(
+        &base.join("anland/LICENSE"),
+        include_bytes!("../../../patches/aquamarine/LICENSE"),
+        0o644,
+    )
+    .expect("Failed to install the Anland backend license");
+
+    let conf = fs_root.join("etc/pacman.conf");
+    if let Some(updated) = fs::read_to_string(&conf)
+        .ok()
+        .and_then(|text| omarchy::pacman_conf_without_filesystem_sandbox(&text))
+    {
+        if let Err(error) = sync_guest_asset(&conf, updated.as_bytes(), 0o644) {
+            log::warn!("pacman's filesystem sandbox left on: {error:#}");
+        }
+    }
+    let user = crate::core::desktop_account::active_desktop_user(fs_root);
+    let hooks = chroot_home_dir(fs_root, &user).join(omarchy::PRE_REFRESH_PACMAN_HOOK_DIR);
+    if let Err(error) = sync_guest_asset(
+        &hooks.join(omarchy::PRE_REFRESH_PACMAN_HOOK),
+        omarchy::pre_refresh_pacman_hook().as_bytes(),
+        0o755,
+    ) {
+        log::warn!("Omarchy pacman hook not installed: {error:#}");
+    }
 }
 
 /// Apps now install with their developers' own installers: drop Portal's
@@ -3632,8 +3638,8 @@ pub fn sync_session_runtime_files(fs_root: &Path, ui_scale: i32) {
         }
     }
     // A pacman killed with the last session (or by Android) leaves its lock,
-    // and then every pacman in Konsole refuses to start.
-    if crate::core::config::active_distro().supports_pacman_updates() {
+    // and then every pacman in a terminal refuses to start.
+    if crate::core::config::active_distro().uses_pacman() {
         if let Err(error) = super::system_updates::clear_stale_pacman_lock(fs_root) {
             log::warn!("Left pacman's lock in place: {error:#}");
         }
@@ -4308,6 +4314,30 @@ fn setup_desktop_login(_: &SetupOptions) -> StageOutput {
 
 fn validate_required_session_files(fs_root: &Path) -> anyhow::Result<()> {
     let distro = crate::core::config::active_distro();
+    if distro == crate::core::distro::GuestDistro::Omarchy {
+        for relative in [
+            "tmp/.X11-unix",
+            "var/tmp",
+            "usr/local/bin/startplasma-localdesktop",
+            "usr/local/bin/portal-session",
+            "usr/local/bin/portal-ime-bridge",
+            "usr/local/lib/portal/portal-omarchy-session",
+            "usr/local/lib/portal/portal-omarchy.lua",
+            "usr/local/lib/portal/portal-omarchy-gpu",
+            "usr/local/lib/portal/omarchy-bin/systemctl",
+            "usr/local/lib/portal/anland/libaquamarine.so.15",
+            "usr/bin/Hyprland",
+            "usr/bin/start-hyprland",
+            PIPEWIRE_CLIENT_NO_RT_PATHS[0],
+            PIPEWIRE_CLIENT_NO_RT_PATHS[1],
+        ] {
+            anyhow::ensure!(
+                fs_root.join(relative).exists(),
+                "Required Omarchy session path is missing: {relative}"
+            );
+        }
+        return Ok(());
+    }
     for relative in [
         "tmp/.X11-unix",
         "tmp/.ICE-unix",
@@ -5606,6 +5636,7 @@ fn stage_weight(name: &str, options: &SetupOptions) -> usize {
         ("optional-apps", true, Some(plan)) => 1 + 2 * plan.selected_apps().len(),
         ("mozilla-firefox", _, _) => 2,
         ("flatpak-gl", _, _) => 2,
+        ("omarchy-gpu", _, _) => 2,
         _ => 1,
     }
 }
@@ -5671,7 +5702,51 @@ fn stages() -> Vec<NamedSetupStage> {
     if !distro.supports_apt_updates() {
         list.retain(|(name, _)| *name != "mozilla-firefox");
     }
+    if distro == crate::core::distro::GuestDistro::Omarchy {
+        // Omarchy's image is installed the way its ISO installs a laptop;
+        // its apps come from Omarchy's own installers, not Portal's catalog.
+        list.retain(|(name, _)| !matches!(*name, "onboard-signal-fix" | "optional-apps"));
+        for (name, stage) in list.iter_mut() {
+            if *name == "plasma-wayland" {
+                *name = "omarchy-session";
+                *stage = Box::new(setup_omarchy_session);
+            }
+        }
+        let login = list
+            .iter()
+            .position(|(name, _)| *name == "desktop-login")
+            .map_or(list.len(), |index| index + 1);
+        list.insert(login, ("omarchy-gpu", Box::new(setup_omarchy_gpu)));
+    }
     list
+}
+
+/// Portal's session files for an Omarchy root (see `sync_omarchy_session_files`).
+fn setup_omarchy_session(_: &SetupOptions) -> StageOutput {
+    if let Err(error) = try_sync_session_runtime_files(&rootfs(), 1) {
+        return Some(thread::spawn(move || Err(error)));
+    }
+    None
+}
+
+/// Portal's KGSL Mesa and Xwayland for Omarchy's Hyprland, unpacked beside
+/// Omarchy's own packages (assets/portal-omarchy-gpu.sh) so pacman never
+/// sees them. The session repairs a missing overlay; this only fetches it
+/// while setup is already online.
+fn setup_omarchy_gpu(_: &SetupOptions) -> StageOutput {
+    Some(thread::spawn(|| {
+        let output = GuestRuntime::active().execute(
+            ProcessSpec::new("exec /usr/local/lib/portal/portal-omarchy-gpu --install"),
+            None,
+            None,
+        );
+        anyhow::ensure!(
+            output.status.success(),
+            "Portal's graphics drivers for Omarchy could not be installed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    }))
 }
 
 fn run_all_stages(
@@ -5946,6 +6021,9 @@ fn read_appearance_proof(path: &Path) -> anyhow::Result<Option<String>> {
 }
 
 fn is_alternate_desktop_shell(root: &Path) -> bool {
+    if crate::core::distro::os_release_is_omarchy(root) {
+        return true;
+    }
     let choice = fs::read_to_string(root.join("var/lib/localdesktop/desktop-shell"))
         .map(|s| s.trim().to_owned())
         .unwrap_or_default();
@@ -5953,7 +6031,6 @@ fn is_alternate_desktop_shell(root: &Path) -> bool {
         "caelestia" => root
             .join("etc/xdg/quickshell/caelestia/shell.qml")
             .is_file(),
-        "omarchy" => super::optional_apps::ArchDesktopShell::Omarchy.is_installed(root),
         "noctalia" => root.join("usr/bin/noctalia").is_file(),
         "nextkde" => chroot_home_dir(
             root,

@@ -581,12 +581,18 @@ def using_nextkde_shell():
     return choice == "nextkde" and NEXTKDE_SHELL_QML.is_file() and os.access(NEXTKDE_PLATFORM_BIN, os.X_OK)
 
 
+OS_RELEASE_PATHS = (Path("/etc/os-release"), Path("/usr/lib/os-release"))
+
+
 def using_omarchy_shell():
-    try:
-        choice = DESKTOP_SHELL_PATH.read_text(encoding="ascii").strip()
-    except OSError:
-        return False
-    return choice == "omarchy" and Path("/opt/portal-omarchy-4.6.1/.complete").is_file()
+    """An Omarchy workspace: Omarchy's own root, identified by its os-release."""
+    for path in OS_RELEASE_PATHS:
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        return any(line.strip() in ("ID=omarchy", 'ID="omarchy"') for line in lines)
+    return False
 
 
 def using_alternate_shell():

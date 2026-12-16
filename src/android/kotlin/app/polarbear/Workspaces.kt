@@ -41,6 +41,13 @@ object Workspaces {
     private const val TAG = "PortalWorkspaces"
     const val DISTRO_DEBIAN = "debian-13"
     const val DISTRO_ARCH = "arch-arm"
+    const val DISTRO_OMARCHY = "omarchy"
+
+    private fun defaultDistroLabel(distro: String): String = when (distro) {
+        DISTRO_ARCH -> "Arch Linux"
+        DISTRO_OMARCHY -> "Omarchy"
+        else -> "Debian"
+    }
     /** Previews are a third of the desktop's size: sharp on a card, small on disk. */
     private const val PREVIEW_DIVISOR = 3
     private const val PREVIEW_QUALITY = 85
@@ -132,9 +139,9 @@ object Workspaces {
                 needsSetup = item.optBoolean("needsSetup"),
                 createdUnix = item.optLong("created"),
                 distro = distro,
-                distroLabel = item.optString("distroLabel", if (distro == DISTRO_ARCH) "Arch Linux" else "Debian")
-                    .ifEmpty { if (distro == DISTRO_ARCH) "Arch Linux" else "Debian" },
-                experimental = item.optBoolean("experimental", distro == DISTRO_ARCH),
+                distroLabel = item.optString("distroLabel", defaultDistroLabel(distro))
+                    .ifEmpty { defaultDistroLabel(distro) },
+                experimental = item.optBoolean("experimental", distro == DISTRO_ARCH || distro == DISTRO_OMARCHY),
             )
         }
         val active = root.optString("active")

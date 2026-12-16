@@ -119,6 +119,9 @@ pub fn default_check_for(distro: crate::core::distro::GuestDistro) -> String {
         crate::core::distro::GuestDistro::ArchArm => {
             "pacman -Q plasma-desktop kwin kscreen dolphin konsole".to_string()
         }
+        crate::core::distro::GuestDistro::Omarchy => {
+            "pacman -Q omarchy omarchy-settings hyprland quickshell".to_string()
+        }
     }
 }
 

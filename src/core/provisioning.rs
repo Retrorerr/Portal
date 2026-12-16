@@ -288,7 +288,17 @@ impl RuntimeArtifact {
                 serde_json::from_str(include_str!("../../assets/arch-runtime.json"))
                     .expect("Invalid Arch release runtime manifest")
             }
+            crate::core::distro::GuestDistro::Omarchy => {
+                serde_json::from_str(include_str!("../../assets/omarchy-runtime.json"))
+                    .expect("Invalid Omarchy release runtime manifest")
+            }
         }
+    }
+
+    /// Whether the manifest names a released image. A distribution is pinned
+    /// with an empty placeholder until its first image is published.
+    pub fn is_published(&self) -> bool {
+        self.compressed_bytes > 0
     }
 
     pub fn for_active_workspace() -> Self {
@@ -296,7 +306,9 @@ impl RuntimeArtifact {
     }
 
     pub fn distro(&self) -> crate::core::distro::GuestDistro {
-        if self.version.starts_with("arch-") {
+        if self.version.starts_with("omarchy-") {
+            crate::core::distro::GuestDistro::Omarchy
+        } else if self.version.starts_with("arch-") {
             crate::core::distro::GuestDistro::ArchArm
         } else {
             crate::core::distro::GuestDistro::Debian13

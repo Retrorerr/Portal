@@ -118,7 +118,6 @@ private fun ArchDesktopShell.showcaseAssetPath(): String? = when (this) {
     ArchDesktopShell.Caelestia -> "shell-showcase/caelestia.mp4"
     ArchDesktopShell.Noctalia -> "shell-showcase/noctalia.mp4"
     ArchDesktopShell.NextKde -> "shell-showcase/nextkde.mp4"
-    ArchDesktopShell.Omarchy -> null
 }
 
 /**
@@ -652,7 +651,6 @@ private fun ShellLivePreview(
             ArchDesktopShell.Caelestia -> drawCaelestiaPreview(d, t, pulse, u, icons, mark, threshold)
             ArchDesktopShell.Noctalia -> drawNoctaliaPreview(d, t, pulse, u, icons)
             ArchDesktopShell.NextKde -> drawNextKdePreview(d, t, pulse, u, icons)
-            ArchDesktopShell.Omarchy -> drawOmarchyPreview(t, u)
             ArchDesktopShell.Plasma -> Unit
         }
     }
@@ -1185,23 +1183,4 @@ private fun DrawScope.drawLiquidGlassPill(
         cr,
         style = Stroke(0.22f * u),
     )
-}
-
-private fun DrawScope.drawOmarchyPreview(t: Float, u: Float) {
-    drawRect(Brush.linearGradient(listOf(Color(0xFF27265B), Color(0xFFE24C65), Color(0xFF372957))))
-    drawRect(Color(0xAA151621), size = Size(size.width, 4f * u))
-    repeat(5) { i ->
-        drawCircle(if (i == 0) Color(0xFFC0CAF5) else Color(0xFF676E95), .65f * u, Offset((2 + 3 * i) * u, 2 * u))
-    }
-    drawRect(Color(0xFFA9B1D6), Offset(45 * u, 1.6f * u), Size(10 * u, .8f * u))
-    repeat(2) { i ->
-        val x = (1.5f + 49 * i) * u
-        val y = (5.5f + (1 - t) * 5f) * u
-        drawRect(if (i == 0) Color(0xFF7AA2F7) else Color(0xFF414868), Offset(x, y), Size(48 * u, size.height - 7 * u))
-        drawRect(Color(0xFF1A1B26), Offset(x + .25f * u, y + .25f * u), Size(47.5f * u, size.height - 7.5f * u))
-        repeat(if (i == 0) 7 else 3) { line ->
-            val ink = listOf(Color(0xFF9ECE6A), Color(0xFFC0CAF5), Color(0xFF7AA2F7))
-            drawRect(ink[line % 3], Offset(x + 2 * u, y + (2 + line * 2) * u), Size((9 + (line * 11) % 26) * u, .65f * u))
-        }
-    }
 }

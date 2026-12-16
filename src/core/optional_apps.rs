@@ -86,6 +86,8 @@ pub fn prepare_package_manager_command(distro: GuestDistro) -> String {
     match distro {
         GuestDistro::Debian13 => prepare_apt_command(),
         GuestDistro::ArchArm => "pacman -Syu --noconfirm".to_owned(),
+        // Omarchy installs apps through its own menu and `omarchy update`.
+        GuestDistro::Omarchy => "true".to_owned(),
     }
 }
 
@@ -94,6 +96,9 @@ pub fn prepare_package_manager_command(distro: GuestDistro) -> String {
 pub fn install_command_for(app: OptionalApp, distro: GuestDistro) -> Option<String> {
     match distro {
         GuestDistro::Debian13 => Some(install_command(app)),
+        // Omarchy's own installers (Super + Alt + Space > Install) own apps,
+        // like on a native Omarchy machine.
+        GuestDistro::Omarchy => None,
         GuestDistro::ArchArm => match app {
             OptionalApp::Chatgpt => Some(chatgpt_arch_install_command()),
             OptionalApp::Claude => Some(claude_arch_install_command()),
@@ -238,6 +243,7 @@ pub fn remove_command(app: OptionalApp) -> Option<String> {
 pub fn remove_command_for(app: OptionalApp, distro: GuestDistro) -> Option<String> {
     match distro {
         GuestDistro::Debian13 => remove_command(app),
+        GuestDistro::Omarchy => None,
         GuestDistro::ArchArm => match app {
             OptionalApp::Steam => None,
             OptionalApp::Claude => Some(

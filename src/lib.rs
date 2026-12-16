@@ -25,6 +25,7 @@ pub mod core {
     pub mod ime_policy;
     pub mod install_plan;
     pub mod mesa_layer;
+    pub mod omarchy;
     pub mod optional_apps;
     pub mod pacman_updates;
     pub mod plasma_panels;

@@ -1,0 +1,597 @@
+#!/usr/bin/env python3
+"""`systemctl --user` for desktops running without a systemd user manager.
+
+Android gives an app neither a PID 1 nor a delegated cgroup, so `systemd
+--user` cannot start inside Portal. Omarchy, like other systemd desktops,
+starts its session services as user units (the wallpaper daemon, crash watch,
+notifications, input method) and manages them with `systemctl --user`. This
+runner reads the same unit files from the standard user unit paths and runs
+their services, so those units work unchanged. System-scope calls go to the
+real systemctl.
+
+Supported: start, stop, restart, try-restart, reload-or-restart, kill,
+enable, disable (with --now), is-active, is-enabled, is-failed, status, show,
+reset-failed, daemon-reload, cancel, import-environment, set-environment,
+unset-environment, show-environment, list-units, list-unit-files,
+list-timers. Targets start the services they want; timers and sockets are
+reported inactive.
+"""
+import os
+import re
+import shlex
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+REAL = "/usr/bin/systemctl"
+HOME = Path(os.environ.get("HOME") or os.path.expanduser("~"))
+RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+STATE = RUNTIME / "portal-systemd"
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "systemd/user"
+SEARCH = [CONFIG, Path("/etc/systemd/user"), Path("/usr/local/lib/systemd/user"), Path("/usr/lib/systemd/user")]
+ENV_FILE = STATE / "environment"
+
+
+def unit_name(name):
+    return name if "." in name else name + ".service"
+
+
+def find_unit(name):
+    base = name
+    template = None
+    m = re.match(r"^(.+@)([^.]*)(\.[a-z]+)$", name)
+    if m and m.group(2):
+        template = m.group(1) + m.group(3)
+    for directory in SEARCH:
+        for candidate in (base, template):
+            if candidate and (directory / candidate).is_file():
+                return directory / candidate
+    return None
+
+
+def parse_unit(name):
+    """Sections of a unit with its drop-ins; values are lists (repeatable)."""
+    path = find_unit(name)
+    if path is None:
+        return None
+    files = [path]
+    stem = name
+    m = re.match(r"^(.+@)[^.]*(\.[a-z]+)$", name)
+    names = [stem] + ([m.group(1) + m.group(2)] if m else [])
+    for directory in reversed(SEARCH):
+        for n in names:
+            d = directory / (n + ".d")
+            if d.is_dir():
+                files += sorted(d.glob("*.conf"))
+    sections = {}
+    for file in files:
+        section = None
+        try:
+            lines = file.read_text(errors="replace").splitlines()
+        except OSError:
+            continue
+        joined = []
+        for line in lines:
+            if joined and joined[-1].endswith("\\"):
+                joined[-1] = joined[-1][:-1] + " " + line.strip()
+            else:
+                joined.append(line)
+        for line in joined:
+            line = line.strip()
+            if not line or line[0] in "#;":
+                continue
+            if line.startswith("[") and line.endswith("]"):
+                section = sections.setdefault(line[1:-1], {})
+                continue
+            if section is None or "=" not in line:
+                continue
+            key, value = (part.strip() for part in line.split("=", 1))
+            if value == "":
+                section[key] = []
+            else:
+                section.setdefault(key, []).append(value)
+    sections["__path__"] = [str(path)]
+    return sections
+
+
+def specifiers(value, name):
+    instance = ""
+    m = re.match(r"^.+@([^.]*)\.[a-z]+$", name)
+    if m:
+        instance = m.group(1)
+    table = {
+        "h": str(HOME), "t": str(RUNTIME), "u": os.environ.get("USER", ""),
+        "U": str(os.getuid()), "n": name, "N": name.rsplit(".", 1)[0],
+        "p": name.split("@")[0].rsplit(".", 1)[0], "i": instance, "I": instance,
+        "S": str(HOME / ".local/state"), "C": str(HOME / ".cache"),
+        "E": str(HOME / ".config"), "%": "%",
+    }
+    return re.sub(r"%(.)", lambda m: table.get(m.group(1), m.group(0)), value)
+
+
+def load_env():
+    env = {}
+    try:
+        for line in ENV_FILE.read_text().splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                env[k] = v
+    except OSError:
+        pass
+    return env
+
+
+def save_env(env):
+    STATE.mkdir(parents=True, exist_ok=True)
+    tmp = ENV_FILE.with_suffix(".tmp")
+    tmp.write_text("".join(f"{k}={v}\n" for k, v in sorted(env.items())))
+    tmp.replace(ENV_FILE)
+
+
+def manager_env():
+    env = dict(os.environ)
+    env.update(load_env())
+    return env
+
+
+def state_path(name, kind):
+    return STATE / f"{name}.{kind}"
+
+
+def read_pid(name):
+    try:
+        pid = int(state_path(name, "pid").read_text())
+        os.kill(pid, 0)
+        return pid
+    except (OSError, ValueError):
+        return None
+
+
+def status_of(name):
+    if read_pid(name):
+        return "active"
+    try:
+        return state_path(name, "state").read_text().strip() or "inactive"
+    except OSError:
+        return "inactive"
+
+
+def set_status(name, value):
+    STATE.mkdir(parents=True, exist_ok=True)
+    state_path(name, "state").write_text(value + "\n")
+
+
+def conditions_hold(unit, name, env):
+    for key, values in unit.get("Unit", {}).items():
+        for raw in values:
+            value = specifiers(raw, name)
+            negate = value.startswith("!")
+            value = value[1:] if negate else value
+            if key == "ConditionEnvironment":
+                k, _, v = value.partition("=")
+                result = (k in env and (not _ or env[k] == v))
+            elif key == "ConditionPathExists":
+                result = os.path.exists(value)
+            elif key == "ConditionPathIsDirectory":
+                result = os.path.isdir(value)
+            elif key == "ConditionFileIsExecutable":
+                result = os.access(value, os.X_OK)
+            elif key == "ConditionFileNotEmpty":
+                result = os.path.isfile(value) and os.path.getsize(value) > 0
+            else:
+                continue
+            if result == negate:
+                return False
+    return True
+
+
+def command_lines(unit, key, name):
+    out = []
+    for raw in unit.get("Service", {}).get(key, []):
+        raw = specifiers(raw, name)
+        ignore = False
+        while raw and raw[0] in "-@:+!":
+            ignore = ignore or raw[0] == "-"
+            raw = raw[1:]
+        try:
+            argv = shlex.split(raw)
+        except ValueError:
+            continue
+        if argv:
+            out.append((argv, ignore))
+    return out
+
+
+def service_env(unit, name, env):
+    env = dict(env)
+    service = unit.get("Service", {})
+    for file in service.get("EnvironmentFile", []):
+        file = specifiers(file, name)
+        optional = file.startswith("-")
+        try:
+            for line in Path(file.lstrip("-")).read_text().splitlines():
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    k, v = line.split("=", 1)
+                    env[k.strip()] = v.strip().strip('"')
+        except OSError:
+            if not optional:
+                return None
+    for item in service.get("Environment", []):
+        for pair in shlex.split(specifiers(item, name)):
+            if "=" in pair:
+                k, v = pair.split("=", 1)
+                env[k] = v
+    return env
+
+
+def run_all(lines, env, cwd):
+    for argv, ignore in lines:
+        code = subprocess.call(argv, env=env, cwd=cwd)
+        if code and not ignore:
+            return code
+    return 0
+
+
+def supervise(name):
+    """Body of the per-service supervisor process."""
+    unit = parse_unit(name)
+    if unit is None:
+        return 1
+    env = service_env(unit, name, manager_env())
+    service = unit.get("Service", {})
+    cwd = specifiers(service.get("WorkingDirectory", ["~"])[-1], name).lstrip("-")
+    cwd = str(HOME) if cwd == "~" else cwd
+    if not os.path.isdir(cwd):
+        cwd = str(HOME)
+    restart = service.get("Restart", ["no"])[-1]
+    delay = float(re.sub(r"[^0-9.]", "", service.get("RestartSec", ["0.1"])[-1]) or 0.1)
+    if command_lines(unit, "ExecCondition", name) and run_all(command_lines(unit, "ExecCondition", name), env, cwd):
+        set_status(name, "inactive")
+        return 0
+    if run_all(command_lines(unit, "ExecStartPre", name), env, cwd):
+        set_status(name, "failed")
+        return 1
+    starts = command_lines(unit, "ExecStart", name)
+    if not starts:
+        set_status(name, "failed")
+        return 1
+    child = None
+
+    def stop(*_):
+        if child and child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+        for argv, _ignore in command_lines(unit, "ExecStop", name):
+            subprocess.call(argv, env=env, cwd=cwd)
+        set_status(name, "inactive")
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    failures = 0
+    while True:
+        set_status(name, "active")
+        started = time.monotonic()
+        argv, ignore = starts[-1]
+        try:
+            child = subprocess.Popen(argv, env=env, cwd=cwd)
+            code = child.wait()
+        except OSError:
+            code = 203
+        run_all(command_lines(unit, "ExecStartPost", name), env, cwd)
+        ok = code == 0 or ignore
+        if restart == "always" or (restart in ("on-failure", "on-abnormal") and not ok):
+            failures = failures + 1 if time.monotonic() - started < 10 else 0
+            if failures > 5:
+                set_status(name, "failed")
+                return 1
+            time.sleep(delay)
+            continue
+        set_status(name, "inactive" if ok else "failed")
+        return 0 if ok else 1
+
+
+def wanted_by_targets(name):
+    unit = parse_unit(name)
+    if not unit:
+        return []
+    return [t for v in unit.get("Install", {}).get("WantedBy", []) + unit.get("Install", {}).get("RequiredBy", []) for t in v.split()]
+
+
+def target_members(target):
+    members = []
+    for directory in SEARCH:
+        for kind in ("wants", "requires"):
+            d = directory / f"{target}.{kind}"
+            if d.is_dir():
+                members += [p.name for p in sorted(d.iterdir())]
+    unit = parse_unit(target) or {}
+    for key in ("Wants", "Requires"):
+        for v in unit.get("Unit", {}).get(key, []):
+            members += v.split()
+    seen = []
+    for m in members:
+        if m not in seen:
+            seen.append(m)
+    return seen
+
+
+def start(name, started=None):
+    started = started if started is not None else set()
+    if name in started:
+        return 0
+    started.add(name)
+    if name.endswith(".target"):
+        set_status(name, "active")
+        code = 0
+        for member in target_members(name):
+            code |= start(member, started)
+        return 0
+    if not name.endswith(".service"):
+        return 0
+    unit = parse_unit(name)
+    if unit is None:
+        print(f"Failed to start {name}: Unit {name} not found.", file=sys.stderr)
+        return 5
+    for key in ("Requires", "Wants"):
+        for v in unit.get("Unit", {}).get(key, []):
+            for dep in v.split():
+                if dep.endswith(".service"):
+                    start(dep, started)
+    if read_pid(name):
+        return 0
+    env = manager_env()
+    if not conditions_hold(unit, name, env):
+        set_status(name, "inactive")
+        return 0
+    service = unit.get("Service", {})
+    kind = service.get("Type", ["simple"])[-1]
+    if kind == "oneshot":
+        senv = service_env(unit, name, env)
+        if senv is None:
+            set_status(name, "failed")
+            return 1
+        code = run_all(command_lines(unit, "ExecStartPre", name) + command_lines(unit, "ExecStart", name)
+                       + command_lines(unit, "ExecStartPost", name), senv, str(HOME))
+        remain = service.get("RemainAfterExit", ["no"])[-1] in ("yes", "true", "1")
+        set_status(name, "failed" if code else ("active" if remain else "inactive"))
+        return 1 if code else 0
+    STATE.mkdir(parents=True, exist_ok=True)
+    log = open(STATE / f"{name}.log", "ab", buffering=0)
+    proc = subprocess.Popen([sys.executable, os.path.abspath(__file__), "--portal-supervise", name],
+                            stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    state_path(name, "pid").write_text(str(proc.pid))
+    return 0
+
+
+def stop(name):
+    if name.endswith(".target"):
+        for member in target_members(name):
+            stop(member)
+        set_status(name, "inactive")
+        return 0
+    pid = read_pid(name)
+    if pid:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+        for _ in range(60):
+            if not read_pid(name):
+                break
+            time.sleep(0.1)
+        else:
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except OSError:
+                pass
+    try:
+        state_path(name, "pid").unlink()
+    except OSError:
+        pass
+    if status_of(name) == "active":
+        set_status(name, "inactive")
+    return 0
+
+
+def is_enabled(name):
+    for target in wanted_by_targets(name):
+        if (CONFIG / f"{target}.wants" / name).exists():
+            return "enabled"
+    for directory in SEARCH[1:]:
+        for target in wanted_by_targets(name):
+            if (directory / f"{target}.wants" / name).exists():
+                return "enabled"
+    unit = parse_unit(name)
+    if unit is None:
+        return None
+    return "disabled" if unit.get("Install") else "static"
+
+
+def enable(name):
+    unit = parse_unit(name)
+    if unit is None:
+        print(f"Failed to enable unit: Unit file {name} does not exist.", file=sys.stderr)
+        return 1
+    source = unit["__path__"][0]
+    for target in wanted_by_targets(name):
+        d = CONFIG / f"{target}.wants"
+        d.mkdir(parents=True, exist_ok=True)
+        link = d / name
+        if not link.exists():
+            try:
+                link.unlink()
+            except OSError:
+                pass
+            link.symlink_to(source)
+            print(f"Created symlink '{link}' → '{source}'.", file=sys.stderr)
+    return 0
+
+
+def disable(name):
+    for target in wanted_by_targets(name):
+        link = CONFIG / f"{target}.wants" / name
+        if link.is_symlink() or link.exists():
+            link.unlink()
+            print(f"Removed '{link}'.", file=sys.stderr)
+    return 0
+
+
+def show(name, properties):
+    active = status_of(name)
+    unit = parse_unit(name)
+    values = {
+        "Id": name, "Names": name, "LoadState": "loaded" if unit else "not-found",
+        "ActiveState": active, "SubState": {"active": "running", "failed": "failed"}.get(active, "dead"),
+        "UnitFileState": is_enabled(name) or "", "MainPID": str(read_pid(name) or 0),
+        "FragmentPath": unit["__path__"][0] if unit else "", "Result": "success" if active != "failed" else "exit-code",
+        "Job": "", "Type": (unit or {}).get("Service", {}).get("Type", ["simple"])[-1],
+    }
+    keys = properties or list(values)
+    return [f"{k}={values.get(k, '')}" for k in keys]
+
+
+def user_main(args):
+    quiet = False
+    now = False
+    properties = []
+    value_only = False
+    rest = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-q", "--quiet"):
+            quiet = True
+        elif a == "--now":
+            now = True
+        elif a.startswith("--property=") or a.startswith("-p"):
+            properties += (a.split("=", 1)[1] if "=" in a else a[2:]).split(",")
+        elif a in ("--property", "-p") and i + 1 < len(args):
+            i += 1
+            properties += args[i].split(",")
+        elif a == "--value":
+            value_only = True
+        elif a.startswith("-"):
+            if a in ("--kill-whom", "--signal", "-s", "--output", "--type", "-t", "--state") and "=" not in a:
+                i += 1
+        else:
+            rest.append(a)
+        i += 1
+    if not rest:
+        rest = ["list-units"]
+    command, units = rest[0], [unit_name(u) for u in rest[1:]]
+    if command in ("start", "restart", "reload-or-restart", "try-restart", "reload", "try-reload-or-restart"):
+        code = 0
+        for u in units:
+            if command.startswith("try") and status_of(u) != "active":
+                continue
+            if command != "start":
+                stop(u)
+            code |= start(u)
+        return code
+    if command == "stop":
+        for u in units:
+            stop(u)
+        return 0
+    if command == "kill":
+        for u in units:
+            pid = read_pid(u)
+            if pid:
+                os.killpg(pid, signal.SIGTERM)
+        return 0
+    if command in ("enable", "disable", "reenable"):
+        code = 0
+        for u in units:
+            if command in ("disable", "reenable"):
+                code |= disable(u)
+                if now and command == "disable":
+                    stop(u)
+            if command in ("enable", "reenable"):
+                code |= enable(u)
+                if now:
+                    code |= start(u)
+        return code
+    if command in ("is-active", "is-failed", "is-enabled"):
+        # Like systemctl: success when any named unit is in the asked state.
+        any_good = False
+        for u in units:
+            if command == "is-enabled":
+                state = is_enabled(u)
+                any_good |= state in ("enabled", "static", "alias")
+                state = state or "not-found"
+            else:
+                state = status_of(u)
+                any_good |= state == ("active" if command == "is-active" else "failed")
+            if not quiet:
+                print(state)
+        if any_good:
+            return 0
+        return 1 if command == "is-enabled" else 3
+    if command == "status":
+        for u in units:
+            print(f"● {u}\n     Active: {status_of(u)}  (Portal user unit runner)")
+        return 0 if all(status_of(u) == "active" for u in units) else 3
+    if command == "show":
+        for u in units or ["portal-user-manager"]:
+            for line in show(u, properties):
+                print(line.split("=", 1)[1] if value_only else line)
+        return 0
+    if command in ("daemon-reload", "daemon-reexec", "reset-failed", "cancel", "mask", "unmask", "preset", "revert"):
+        if command == "reset-failed":
+            for u in units:
+                if status_of(u) == "failed":
+                    set_status(u, "inactive")
+        return 0
+    if command in ("import-environment", "set-environment", "unset-environment", "show-environment"):
+        env = load_env()
+        if command == "import-environment":
+            for k in rest[1:] or list(os.environ):
+                if k in os.environ:
+                    env[k] = os.environ[k]
+        elif command == "set-environment":
+            for pair in rest[1:]:
+                if "=" in pair:
+                    k, v = pair.split("=", 1)
+                    env[k] = v
+        elif command == "unset-environment":
+            for k in rest[1:]:
+                env.pop(k.split("=", 1)[0], None)
+        else:
+            for k, v in sorted(manager_env().items()):
+                print(f"{k}={v}")
+            return 0
+        save_env(env)
+        return 0
+    if command in ("list-units", "list-unit-files", "list-timers", "list-sockets"):
+        if command == "list-unit-files":
+            for directory in SEARCH:
+                if directory.is_dir():
+                    for p in sorted(directory.glob("*.service")):
+                        print(f"{p.name} {is_enabled(p.name) or 'static'}")
+        elif command == "list-units":
+            if STATE.is_dir():
+                for p in sorted(STATE.glob("*.state")):
+                    name = p.name[:-6]
+                    print(f"{name} loaded {status_of(name)}")
+        return 0
+    print(f"systemctl --user {command}: not available without a systemd user manager", file=sys.stderr)
+    return 1
+
+
+def main():
+    args = sys.argv[1:]
+    if args[:1] == ["--portal-supervise"]:
+        sys.exit(supervise(args[1]))
+    if "--user" in args:
+        sys.exit(user_main([a for a in args if a != "--user"]))
+    os.execv(REAL, [REAL] + args)
+
+
+if __name__ == "__main__":
+    main()

@@ -235,7 +235,8 @@ impl OptionalApp {
     ) -> Option<&'static str> {
         match distro {
             crate::core::distro::GuestDistro::Debian13 => self.package_name(),
-            crate::core::distro::GuestDistro::ArchArm => match self {
+            crate::core::distro::GuestDistro::ArchArm
+            | crate::core::distro::GuestDistro::Omarchy => match self {
                 // OpenAI's own Arch package, from its signed repository.
                 Self::Chatgpt => Some("chatgpt-bin"),
                 Self::Claude => Some("claude-desktop-extra"),
@@ -300,7 +301,8 @@ impl OptionalApp {
     ) -> &'static [&'static str] {
         match distro {
             crate::core::distro::GuestDistro::Debian13 => self.required_packages(),
-            crate::core::distro::GuestDistro::ArchArm => match self {
+            crate::core::distro::GuestDistro::ArchArm
+            | crate::core::distro::GuestDistro::Omarchy => match self {
                 Self::Chatgpt => &["chatgpt-bin"],
                 Self::Claude => &["claude-desktop-extra"],
                 Self::Gimp => &["gimp"],

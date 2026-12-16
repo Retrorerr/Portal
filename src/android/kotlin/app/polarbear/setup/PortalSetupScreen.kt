@@ -171,15 +171,6 @@ internal enum class ArchDesktopShell(
         repoLabel = "github.com/NextKde/NextKde",
         repoUrl = "https://github.com/NextKde/NextKde",
     ),
-    Omarchy(
-        id = "omarchy",
-        label = "Omarchy",
-        displayTitle = "Omarchy · Hyprland",
-        summaryLabel = "Omarchy",
-        description = "A tiling Wayland desktop with the Omarchy bar, menu and themes. Tap the top left for apps or press Alt + Enter for a terminal. Experimental on Portal.",
-        repoLabel = "github.com/omacom/omarchy",
-        repoUrl = "https://github.com/omacom/omarchy",
-    ),
     ;
 
     companion object {
@@ -329,6 +320,7 @@ fun PortalSetupScreen(
     var setupArchShell by rememberSaveable { mutableStateOf(ArchDesktopShell.Plasma) }
     val selectedDistro = if (previewOnly) previewDistro else workspaces.activeDistro
     val isArch = selectedDistro == Workspaces.DISTRO_ARCH
+    val isOmarchy = selectedDistro == Workspaces.DISTRO_OMARCHY
     var catalogVersion by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) { if (!previewOnly) Workspaces.refresh() }
     LaunchedEffect(selectedDistro) {
@@ -343,8 +335,12 @@ fun PortalSetupScreen(
                 name = it,
                 backName = "Main",
                 distro = selectedDistro,
-                distroLabel = if (isArch) "Arch" else "Debian",
-                experimental = isArch,
+                distroLabel = when {
+                    isOmarchy -> "Omarchy"
+                    isArch -> "Arch"
+                    else -> "Debian"
+                },
+                experimental = isArch || isOmarchy,
             )
         }
     } else {
@@ -412,7 +408,7 @@ fun PortalSetupScreen(
             installSubmissionError = null
             Workspaces.setArchAurSetup(isArch && setupArchAur)
             Workspaces.setArchShellSetup(if (isArch) setupArchShell.id else ArchDesktopShell.Plasma.id)
-            val chosenApps = if (isArch) emptySet() else optionalAppIds
+            val chosenApps = if (isArch || isOmarchy) emptySet() else optionalAppIds
             val planResult = runCatching {
                 InstallPlan.fromSelections(
                     appearance = appearance,

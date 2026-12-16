@@ -135,18 +135,15 @@ class LauncherPlanTests(unittest.TestCase):
                 with mock.patch.object(helper, "using_omarchy_shell", return_value=True):
                     self.assertTrue(helper.proof_matches(proof_path, minimal_plan))
 
-    def test_omarchy_requires_both_selection_and_a_complete_install(self):
+    def test_omarchy_is_recognised_by_its_os_release(self):
         with tempfile.TemporaryDirectory() as directory:
-            choice = Path(directory) / "desktop-shell"
-            with mock.patch.object(helper, "DESKTOP_SHELL_PATH", choice):
+            release = Path(directory) / "os-release"
+            with mock.patch.object(helper, "OS_RELEASE_PATHS", (release,)):
                 self.assertFalse(helper.using_omarchy_shell())
-                choice.write_text("omarchy\n", encoding="ascii")
-                with mock.patch.object(Path, "is_file", return_value=False):
-                    self.assertFalse(helper.using_omarchy_shell())
-                with mock.patch.object(Path, "is_file", return_value=True):
-                    self.assertTrue(helper.using_omarchy_shell())
-                    choice.write_text("plasma\n", encoding="ascii")
-                    self.assertFalse(helper.using_omarchy_shell())
+                release.write_text('NAME="Arch Linux"\nID=arch\n', encoding="utf-8")
+                self.assertFalse(helper.using_omarchy_shell())
+                release.write_text('NAME="Omarchy"\nID=omarchy\nID_LIKE=arch\n', encoding="utf-8")
+                self.assertTrue(helper.using_omarchy_shell())
 
     def test_omarchy_proof_requires_the_direct_output_at_the_requested_scale(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -177,17 +174,6 @@ class LauncherPlanTests(unittest.TestCase):
                 wait.assert_any_call("quickshell", "Omarchy shell")
                 write.assert_called_once_with(proof, plan, 1, 2.1, "")
                 self.assertTrue(all(c.args == (["hyprctl", "-j", "monitors"],) for c in run.call_args_list))
-
-    def test_omarchy_pins_unique_arm_packages_and_theme_assets(self):
-        manifest = ROOT / "assets" / "portal-omarchy-packages.sha256"
-        files = set()
-        for entry in manifest.read_text(encoding="ascii").splitlines():
-            self.assertRegex(entry, r"^[a-f0-9]{64}  (?:@[a-z0-9]+@-)?[\w.+:-]+-(aarch64|any)\.pkg\.tar\.zst$")
-            name = entry.split()[1]
-            self.assertNotIn(name, files)
-            files.add(name)
-        for group in ("backgrounds", "intros", "loops"):
-            self.assertTrue(any(f.startswith(f"omarchy-themes-{group}-") for f in files))
 
     def test_panel_readback_rejects_stale_attempt_result(self):
         plan = {

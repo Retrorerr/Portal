@@ -4,7 +4,10 @@
 //! install and standard workspace. Users can also create experimental Arch
 //! Linux ARM (`GuestDistro::ArchArm`) workspaces that run KDE Plasma 6 with
 //! Portal's Anland GPU backend, Mesa KGSL/Turnip/VA-API, and XWayland KGSL
-//! supplied as native pacman packages from the `[portal]` repository.
+//! supplied as native pacman packages from the `[portal]` repository, and
+//! Omarchy (`GuestDistro::Omarchy`) workspaces: the upstream Omarchy ARM
+//! distribution in its own root, with Hyprland driving Anland directly and
+//! Omarchy's own repositories, channels, updates and migrations.
 
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
@@ -17,6 +20,7 @@ pub enum GuestDistro {
     #[serde(rename = "debian-13", alias = "debian13")]
     Debian13,
     ArchArm,
+    Omarchy,
 }
 
 impl GuestDistro {
@@ -25,6 +29,7 @@ impl GuestDistro {
         match self {
             Self::Debian13 => "debian-13",
             Self::ArchArm => "arch-arm",
+            Self::Omarchy => "omarchy",
         }
     }
 
@@ -33,6 +38,7 @@ impl GuestDistro {
         match id.trim().to_ascii_lowercase().as_str() {
             "debian-13" | "debian" => Some(Self::Debian13),
             "arch-arm" | "arch" => Some(Self::ArchArm),
+            "omarchy" => Some(Self::Omarchy),
             _ => None,
         }
     }
@@ -42,6 +48,7 @@ impl GuestDistro {
         match self {
             Self::Debian13 => "Debian 13",
             Self::ArchArm => "Arch Linux",
+            Self::Omarchy => "Omarchy",
         }
     }
 
@@ -50,19 +57,20 @@ impl GuestDistro {
         match self {
             Self::Debian13 => "Debian",
             Self::ArchArm => "Arch",
+            Self::Omarchy => "Omarchy",
         }
     }
 
     /// Whether this distribution is currently marked experimental in the UI.
     pub const fn is_experimental(self) -> bool {
-        matches!(self, Self::ArchArm)
+        matches!(self, Self::ArchArm | Self::Omarchy)
     }
 
     /// Guest multiarch/system library directory relative to the rootfs root.
     pub const fn lib_dir(self) -> &'static str {
         match self {
             Self::Debian13 => "usr/lib/aarch64-linux-gnu",
-            Self::ArchArm => "usr/lib",
+            Self::ArchArm | Self::Omarchy => "usr/lib",
         }
     }
 
@@ -93,15 +101,29 @@ impl GuestDistro {
         matches!(self, Self::Debian13)
     }
 
-    /// Whether Portal checks and runs full `pacman -Syu` upgrades.
+    /// Whether Portal checks and runs full `pacman -Syu` upgrades. Omarchy
+    /// updates itself (`omarchy update`: packages, migrations, channels), so
+    /// Portal never runs pacman against it.
     pub const fn supports_pacman_updates(self) -> bool {
         matches!(self, Self::ArchArm)
+    }
+
+    /// Whether pacman manages the guest's packages.
+    pub const fn uses_pacman(self) -> bool {
+        matches!(self, Self::ArchArm | Self::Omarchy)
+    }
+
+    /// Whether the desktop is KDE Plasma on KWin. Omarchy runs Hyprland as
+    /// its only compositor and has no Plasma.
+    pub const fn runs_plasma(self) -> bool {
+        matches!(self, Self::Debian13 | Self::ArchArm)
     }
 
     /// Whether this distribution's KWin composites with QPainter, which
     /// Portal's fallback renderer (Smithay, for GPUs without KGSL) needs.
     /// Debian runs Portal's KWin 6.3 overlay; KWin 6.8 in Arch composites
-    /// with OpenGL only, so an Arch desktop needs Anland.
+    /// with OpenGL only, so an Arch desktop needs Anland. Hyprland renders
+    /// only through Anland's GPU buffers.
     pub const fn has_qpainter_compositor(self) -> bool {
         matches!(self, Self::Debian13)
     }
@@ -111,6 +133,8 @@ impl GuestDistro {
     pub const fn unavailable_reason(self, kgsl: bool) -> Option<&'static str> {
         if kgsl || self.has_qpainter_compositor() {
             None
+        } else if matches!(self, Self::Omarchy) {
+            Some("Omarchy needs a Snapdragon (Adreno) GPU, which this device doesn't have.")
         } else {
             Some("Arch Linux needs a Snapdragon (Adreno) GPU, which this device doesn't have.")
         }
@@ -124,12 +148,15 @@ impl GuestDistro {
         match self {
             Self::Debian13 => validate_debian_layout(root),
             Self::ArchArm => validate_arch_layout(root),
+            Self::Omarchy => validate_omarchy_layout(root),
         }
     }
 
     /// Detect which supported distribution occupies `root`, if any.
     pub fn detect_rootfs(root: &Path) -> Option<Self> {
-        if validate_arch_layout(root).is_ok() {
+        if validate_omarchy_layout(root).is_ok() {
+            Some(Self::Omarchy)
+        } else if validate_arch_layout(root).is_ok() {
             Some(Self::ArchArm)
         } else if validate_debian_layout(root).is_ok() {
             Some(Self::Debian13)
@@ -169,9 +196,12 @@ pub fn os_release_is_arch(root: &Path) -> bool {
     read_os_release(root).is_ok_and(|os| is_arch_os_release(&os))
 }
 
+/// `/etc/os-release` first, as os-release(5) says: Omarchy's
+/// `omarchy-settings` replaces it with its own file and leaves Arch Linux
+/// ARM's `/usr/lib/os-release` in place. Arch and Debian link the two.
 fn read_os_release(root: &Path) -> std::io::Result<String> {
-    fs::read_to_string(root.join("usr/lib/os-release"))
-        .or_else(|_| fs::read_to_string(root.join("etc/os-release")))
+    fs::read_to_string(root.join("etc/os-release"))
+        .or_else(|_| fs::read_to_string(root.join("usr/lib/os-release")))
 }
 
 fn is_arch_os_release(os: &str) -> bool {
@@ -181,6 +211,47 @@ fn is_arch_os_release(os: &str) -> bool {
             "ID=archarm" | "ID=arch" | "ID=\"archarm\"" | "ID=\"arch\""
         )
     })
+}
+
+/// Whether `root`'s os-release names Omarchy (`ID=omarchy`, `ID_LIKE=arch`).
+pub fn os_release_is_omarchy(root: &Path) -> bool {
+    read_os_release(root).is_ok_and(|os| is_omarchy_os_release(&os))
+}
+
+/// Whether `root` is Arch Linux ARM or a distribution built on it (Omarchy):
+/// pacman, Arch package names and Arch paths apply.
+pub fn os_release_is_arch_family(root: &Path) -> bool {
+    read_os_release(root).is_ok_and(|os| is_arch_os_release(&os) || is_omarchy_os_release(&os))
+}
+
+fn is_omarchy_os_release(os: &str) -> bool {
+    os.lines()
+        .any(|l| matches!(l, "ID=omarchy" | "ID=\"omarchy\""))
+}
+
+/// Omarchy's `omarchy-settings` package owns `/etc/os-release`. The desktop
+/// is upstream Hyprland plus the Omarchy shell (Quickshell); there is no
+/// Plasma or KWin.
+fn validate_omarchy_layout(root: &Path) -> anyhow::Result<()> {
+    let os = read_os_release(root)?;
+    anyhow::ensure!(is_omarchy_os_release(&os), "Expected Omarchy");
+    for path in [
+        "usr/bin/pacman",
+        "usr/bin/bash",
+        "usr/bin/Hyprland",
+        "usr/bin/start-hyprland",
+        "usr/bin/quickshell",
+        "usr/bin/python3",
+        "usr/share/omarchy/version",
+        "etc/pacman.conf",
+    ] {
+        anyhow::ensure!(root.join(path).is_file(), "Runtime missing {path}");
+    }
+    anyhow::ensure!(
+        root.join("var/lib/pacman/local").is_dir(),
+        "Runtime missing var/lib/pacman/local"
+    );
+    Ok(())
 }
 
 fn validate_arch_layout(root: &Path) -> anyhow::Result<()> {
@@ -232,6 +303,74 @@ mod tests {
         assert_eq!(GuestDistro::from_id("arch"), Some(GuestDistro::ArchArm));
         assert_eq!(GuestDistro::from_id("debian"), Some(GuestDistro::Debian13));
         assert_eq!(GuestDistro::from_id("unknown"), None);
+        assert_eq!(GuestDistro::from_id("omarchy"), Some(GuestDistro::Omarchy));
+        let json = serde_json::to_string(&GuestDistro::Omarchy).unwrap();
+        assert_eq!(json, "\"omarchy\"");
+    }
+
+    #[test]
+    fn omarchy_is_told_apart_by_its_etc_os_release() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        for path in [
+            "usr/lib",
+            "usr/bin",
+            "etc",
+            "var/lib/pacman/local",
+            "usr/share/omarchy",
+        ] {
+            fs::create_dir_all(root.join(path)).unwrap();
+        }
+        // Upstream Omarchy keeps Arch Linux ARM's /usr/lib/os-release.
+        fs::write(
+            root.join("usr/lib/os-release"),
+            "NAME=\"Arch Linux ARM\"\nID=archarm\nID_LIKE=arch\n",
+        )
+        .unwrap();
+        for bin in [
+            "pacman",
+            "bash",
+            "Hyprland",
+            "start-hyprland",
+            "quickshell",
+            "python3",
+        ] {
+            fs::write(root.join("usr/bin").join(bin), b"").unwrap();
+        }
+        fs::write(root.join("usr/share/omarchy/version"), "4.6.1\n").unwrap();
+        fs::write(root.join("etc/pacman.conf"), "[omarchy]\n").unwrap();
+        assert!(GuestDistro::Omarchy.validate_layout(root).is_err());
+        assert_eq!(GuestDistro::detect_rootfs(root), None);
+
+        fs::write(
+            root.join("etc/os-release"),
+            "NAME=\"Omarchy\"\nID=omarchy\nID_LIKE=arch\nVERSION_ID=4.6.1\n",
+        )
+        .unwrap();
+        assert!(GuestDistro::Omarchy.validate_layout(root).is_ok());
+        assert!(GuestDistro::ArchArm.validate_layout(root).is_err());
+        assert_eq!(GuestDistro::detect_rootfs(root), Some(GuestDistro::Omarchy));
+        assert!(os_release_is_omarchy(root));
+        assert!(!os_release_is_arch(root));
+        assert!(os_release_is_arch_family(root));
+    }
+
+    #[test]
+    fn omarchy_uses_pacman_but_updates_itself() {
+        let omarchy = GuestDistro::Omarchy;
+        assert!(omarchy.is_experimental());
+        assert!(omarchy.uses_pacman());
+        assert!(!omarchy.supports_pacman_updates());
+        assert!(!omarchy.supports_apt_updates());
+        assert!(!omarchy.runs_plasma());
+        assert!(!omarchy.uses_host_mesa_layer());
+        assert!(!omarchy.uses_apk_binary_overlays());
+        assert!(!omarchy.has_qpainter_compositor());
+        assert_eq!(omarchy.lib_dir(), "usr/lib");
+        assert_eq!(omarchy.unavailable_reason(true), None);
+        assert!(omarchy
+            .unavailable_reason(false)
+            .is_some_and(|reason| reason.contains("Omarchy")));
     }
 
     #[test]

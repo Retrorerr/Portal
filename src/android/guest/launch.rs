@@ -492,7 +492,7 @@ pub fn launch() {
         let output = ArchProcess {
             // Graphical login is a fixed, validated unprivileged boundary;
             // legacy config commands must not restore a root Plasma session.
-            command: if crate::core::config::active_distro().supports_pacman_updates() {
+            command: if crate::core::config::active_distro().uses_pacman() {
                 "/usr/local/bin/portal-session".into()
             } else {
                 "/usr/local/bin/startplasma-localdesktop".into()

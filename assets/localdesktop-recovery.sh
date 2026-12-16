@@ -131,6 +131,13 @@ AUTOSTART
     chmod 755 "$config_dir/autostart"
 }
 
+# The guest recovery desktop is labwc and kdialog. A distribution without
+# them (Omarchy) ends the session so Portal's Android recovery screen shows.
+if ! command -v labwc >/dev/null 2>&1 || ! command -v kdialog >/dev/null 2>&1; then
+    printf 'stage=recovery-unavailable timestamp=%s reason=%s\n' "$(date +%s)" "$(cat "$failure_marker" 2>/dev/null || echo unknown)" >> "$recovery_log"
+    exit 1
+fi
+
 write_recovery_autostart
 printf 'stage=recovery-start timestamp=%s reason=%s\n' "$(date +%s)" "$(cat "$failure_marker" 2>/dev/null || echo unknown)" >> "$recovery_log"
 

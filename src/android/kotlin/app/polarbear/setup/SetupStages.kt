@@ -190,6 +190,9 @@ internal fun StageScope.WelcomeStage(
             StageTitle(
                 title = workspace?.name ?: "Welcome to Portal",
                 body = when {
+                    workspace != null && workspace.distro == Workspaces.DISTRO_OMARCHY ->
+                        "An experimental Omarchy workspace: Omarchy's own Hyprland desktop, apps and updates. " +
+                            "Workspaces share Portal's Android identity and permissions."
                     workspace != null && workspace.distro == Workspaces.DISTRO_ARCH ->
                         "An experimental Arch Linux ARM workspace with KDE Plasma 6 and pacman. " +
                             "Workspaces share Portal's Android identity and permissions."
@@ -444,6 +447,7 @@ internal fun StageScope.AppsStage(
     onInstall: () -> Unit,
 ) {
     val isArch = selectedDistro == Workspaces.DISTRO_ARCH
+    val isOmarchy = selectedDistro == Workspaces.DISTRO_OMARCHY
     StageLayout(
         about = {
             StageMark()
@@ -452,6 +456,8 @@ internal fun StageScope.AppsStage(
                 title = workspace?.let { "Apps for ${it.name}" } ?: "Choose your apps",
                 body = if (metrics.short) {
                     null
+                } else if (isOmarchy) {
+                    "Omarchy as it ships for ARM laptops: Hyprland, its themes, menus, keybindings and apps. It updates itself with omarchy update."
                 } else if (isArch) {
                     "Minimal Arch Linux ARM with Konsole, Dolphin, Ark, Kate, Spectacle and Firefox. Install anything else with pacman or the AUR."
                 } else {
@@ -479,12 +485,24 @@ internal fun StageScope.AppsStage(
             )
             Spacer(Modifier.height(16.dp))
             AnimatedContent(
-                targetState = isArch,
+                targetState = when {
+                    isOmarchy -> Workspaces.DISTRO_OMARCHY
+                    isArch -> Workspaces.DISTRO_ARCH
+                    else -> Workspaces.DISTRO_DEBIAN
+                },
                 transitionSpec = { copySwap() },
                 label = "apps stage distro choices",
-            ) { archSelected ->
+            ) { distroChoices ->
                 Column(Modifier.fillMaxWidth()) {
-                    if (archSelected) {
+                    if (distroChoices == Workspaces.DISTRO_OMARCHY) {
+                        Text(
+                            text = "Install more apps from the Omarchy menu (Super + Space), the same way as on a laptop.",
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            color = palette.textMuted,
+                        )
+                    } else if (distroChoices == Workspaces.DISTRO_ARCH) {
                         SetupSectionLabel(text = "Desktop shell", palette = palette)
                         Spacer(Modifier.height(9.dp))
                         ArchShellSelector(
@@ -538,7 +556,7 @@ internal fun StageScope.AppsStage(
         summary = {
             StorageCapacityBar(
                 capacity = capacity,
-                selectedIds = if (isArch) emptySet() else selectedIds,
+                selectedIds = if (isArch || isOmarchy) emptySet() else selectedIds,
                 palette = palette,
             )
         },
@@ -1164,8 +1182,10 @@ private fun SetupDistroPicker(
     onSelectDistro: (String) -> Unit,
     palette: PortalPalette,
 ) {
-    // Arch's KWin needs Anland, so a device without an Adreno GPU can't run it.
+    // Arch's KWin and Omarchy's Hyprland need Anland, so a device without an
+    // Adreno GPU can't run them.
     val archUnavailable = Workspaces.state.value.unavailableDistros[Workspaces.DISTRO_ARCH]
+    val omarchyUnavailable = Workspaces.state.value.unavailableDistros[Workspaces.DISTRO_OMARCHY]
     Row(
         modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1174,7 +1194,7 @@ private fun SetupDistroPicker(
             title = "Debian 13",
             subtitle = "Stable · apt",
             badge = null,
-            selected = selectedDistro != Workspaces.DISTRO_ARCH,
+            selected = selectedDistro != Workspaces.DISTRO_ARCH && selectedDistro != Workspaces.DISTRO_OMARCHY,
             palette = palette,
             modifier = Modifier.weight(1f).fillMaxHeight(),
             onClick = { onSelectDistro(Workspaces.DISTRO_DEBIAN) },
@@ -1188,6 +1208,20 @@ private fun SetupDistroPicker(
             modifier = Modifier.weight(1f).fillMaxHeight(),
             enabled = archUnavailable == null,
             onClick = { onSelectDistro(Workspaces.DISTRO_ARCH) },
+        )
+        SetupDistroOption(
+            title = "Omarchy",
+            subtitle = when {
+                omarchyUnavailable == null -> "Hyprland · omarchy update"
+                omarchyUnavailable.contains("Snapdragon") -> "Needs a Snapdragon GPU"
+                else -> "Not available yet"
+            },
+            badge = "Experimental",
+            selected = selectedDistro == Workspaces.DISTRO_OMARCHY,
+            palette = palette,
+            modifier = Modifier.weight(1f).fillMaxHeight(),
+            enabled = omarchyUnavailable == null,
+            onClick = { onSelectDistro(Workspaces.DISTRO_OMARCHY) },
         )
     }
 }

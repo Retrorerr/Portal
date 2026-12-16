@@ -27,10 +27,10 @@ private val EXTRACTED = Regex("""Extracting (.+?) runtime: (\d+) entries""")
 private val STAGE = Regex("""(?:Configuring Portal \(|Portal setup stage complete: )([a-z0-9-]+)""")
 private val APP = Regex("""Installing optional app (\d+) of (\d+): (.+) \((downloading|installing)\)""")
 private val STEAM_CLIENT = Regex("""Downloading Steam client(?:: (\d+) / (\d+) MB)?""")
-private val ARCH_EXTRAS_DL = Regex("""Setting up (AUR and (?:Caelestia|Noctalia|NextKde|Omarchy) Shell|(?:Caelestia|Noctalia|NextKde|Omarchy) Shell|AUR): downloading (\d+) / (\d+) MB""")
-private val ARCH_EXTRAS_DL_OPEN = Regex("""Setting up (AUR and (?:Caelestia|Noctalia|NextKde|Omarchy) Shell|(?:Caelestia|Noctalia|NextKde|Omarchy) Shell|AUR): downloading \((\d+) MB\)""")
-private val ARCH_EXTRAS_INSTALL = Regex("""Setting up (AUR and (?:Caelestia|Noctalia|NextKde|Omarchy) Shell|(?:Caelestia|Noctalia|NextKde|Omarchy) Shell|AUR): installing (\d+) of (\d+)""")
-private val ARCH_EXTRAS_PHASE = Regex("""Setting up (AUR and (?:Caelestia|Noctalia|NextKde|Omarchy) Shell|(?:Caelestia|Noctalia|NextKde|Omarchy) Shell|AUR)(?: \(([^)]+)\))?""")
+private val ARCH_EXTRAS_DL = Regex("""Setting up (AUR and (?:Caelestia|Noctalia|NextKde) Shell|(?:Caelestia|Noctalia|NextKde) Shell|AUR): downloading (\d+) / (\d+) MB""")
+private val ARCH_EXTRAS_DL_OPEN = Regex("""Setting up (AUR and (?:Caelestia|Noctalia|NextKde) Shell|(?:Caelestia|Noctalia|NextKde) Shell|AUR): downloading \((\d+) MB\)""")
+private val ARCH_EXTRAS_INSTALL = Regex("""Setting up (AUR and (?:Caelestia|Noctalia|NextKde) Shell|(?:Caelestia|Noctalia|NextKde) Shell|AUR): installing (\d+) of (\d+)""")
+private val ARCH_EXTRAS_PHASE = Regex("""Setting up (AUR and (?:Caelestia|Noctalia|NextKde) Shell|(?:Caelestia|Noctalia|NextKde) Shell|AUR)(?: \(([^)]+)\))?""")
 private val NEXTKDE_BUILD_STEP = Regex("""Building NextKde Shell: (\d+) of (\d+)""")
 
 fun installStep(progress: Int, message: String, distroLabel: String = "Debian"): InstallStep {
@@ -84,9 +84,6 @@ fun installStep(progress: Int, message: String, distroLabel: String = "Debian"):
     if (message.startsWith("Configuring Noctalia Shell")) {
         return InstallStep(index, "Configuring Noctalia Shell")
     }
-    if (message.startsWith("Downloading Omarchy desktop")) {
-        return InstallStep(index, "Downloading Omarchy desktop")
-    }
     if (message.startsWith("Downloading NextKde Shell")) {
         return InstallStep(index, "Downloading NextKde Shell")
     }
@@ -117,12 +114,14 @@ fun installStep(progress: Int, message: String, distroLabel: String = "Debian"):
         0 -> "Downloading $distroLabel"
         1 -> if (progress < 52) "Checking the download" else "Unpacking $distroLabel"
         2 -> when (STAGE.find(message)?.groupValues?.get(1)) {
-            "mesa-kgsl-layer", "flatpak-gl", "va-layer" -> "Setting up graphics"
+            "mesa-kgsl-layer", "flatpak-gl", "va-layer", "omarchy-gpu" -> "Setting up graphics"
             "desktop-login" -> "Preparing your account"
             "mozilla-firefox" -> "Installing Firefox"
             "optional-apps" -> "Installing your apps"
             else -> if (message.contains("graphics", ignoreCase = true)) {
                 "Setting up graphics"
+            } else if (distroLabel == "Omarchy") {
+                "Setting up Omarchy"
             } else {
                 "Setting up KDE Plasma"
             }
@@ -132,7 +131,7 @@ fun installStep(progress: Int, message: String, distroLabel: String = "Debian"):
             message.contains("compatibility graphics", ignoreCase = true) ->
                 "Starting with compatibility graphics"
             message.contains("appearance", ignoreCase = true) -> "Applying your appearance and size"
-            else -> "Starting Plasma"
+            else -> if (distroLabel == "Omarchy") "Starting Omarchy" else "Starting Plasma"
         }
     }
     return InstallStep(index, label)
