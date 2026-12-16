@@ -847,6 +847,49 @@ char *drmGetDeviceNameFromFd2(int fd) {
     return real ? real(fd) : (char *)0;
 }
 
+/* Match the lifetime of PRIME imports with real KGSL GPU objects. In
+ * particular an invalid dma-buf must fail before the compositor accepts
+ * it. Layouts and request numbers are from the LP64 msm_kgsl.h UAPI. */
+#define KGSL_GPUOBJ_IMPORT 0xc0200948UL
+#define KGSL_GPUMEM_FREE_ID 0xc0080935UL
+#define KGSL_USER_MEM_TYPE_DMABUF 3
+struct kgsl_import {
+    unsigned long priv, priv_len, flags;
+    unsigned int type, id;
+};
+struct kgsl_free_id {
+    unsigned int id, pad;
+};
+_Static_assert(sizeof(struct kgsl_import) == 32, "KGSL import layout");
+_Static_assert(sizeof(struct kgsl_free_id) == 8, "KGSL free layout");
+
+int drmPrimeFDToHandle(int fd, int dma_fd, unsigned int *handle) {
+    if (!is_kgsl_device(fd)) {
+        int (*real)(int, int, unsigned int *) = dlsym(RTLD_NEXT, "drmPrimeFDToHandle");
+        return real ? real(fd, dma_fd, handle) : -EINVAL;
+    }
+    if (!handle)
+        return -EINVAL;
+    struct kgsl_import req = {
+        .priv = (unsigned long)&dma_fd, .priv_len = sizeof(dma_fd),
+        .type = KGSL_USER_MEM_TYPE_DMABUF,
+    };
+    long rc = raw_syscall6(SYS_ioctl, fd, KGSL_GPUOBJ_IMPORT, (long)&req, 0, 0, 0);
+    if (rc < 0)
+        return set_errno_ret(rc);
+    *handle = req.id;
+    return 0;
+}
+
+int drmCloseBufferHandle(int fd, unsigned int handle) {
+    if (!is_kgsl_device(fd)) {
+        int (*real)(int, unsigned int) = dlsym(RTLD_NEXT, "drmCloseBufferHandle");
+        return real ? real(fd, handle) : -EINVAL;
+    }
+    struct kgsl_free_id req = { .id = handle };
+    return set_errno_ret(raw_syscall6(SYS_ioctl, fd, KGSL_GPUMEM_FREE_ID, (long)&req, 0, 0, 0));
+}
+
 /* Mesa's KGSL winsys exports GBM buffers as dma-bufs without a DRM
  * kernel driver. Report this at the libdrm capability boundary, leaving
  * raw GEM ioctls, KMS, sync objects and the /dev/null fallback alone. */

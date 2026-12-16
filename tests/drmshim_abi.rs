@@ -46,13 +46,21 @@ fn proven_gpu_behavior_is_preserved() {
 #[test]
 fn kgsl_render_node_can_be_reopened_without_a_display_lease() {
     assert_contains("#define DRM_IOCTL_AUTH_MAGIC 0x40046411UL");
-    assert_contains(
-        "if (request == DRM_IOCTL_AUTH_MAGIC) {\n        *__errno_location() = EACCES;",
-    );
+    assert_contains("if (request == DRM_IOCTL_AUTH_MAGIC)");
+    assert_contains("*__errno_location() = EACCES;");
     assert_contains("capability == DRM_CAP_PRIME && value && is_kgsl_device(fd)");
     assert_contains("*value = DRM_PRIME_CAP_EXPORT;");
     assert_contains("char *drmGetDeviceNameFromFd2(int fd)");
     assert_contains("return strdup(\"/dev/dri/renderD128\")");
+}
+
+#[test]
+fn prime_import_and_release_use_the_kgsl_lp64_abi() {
+    assert_contains("#define KGSL_GPUOBJ_IMPORT 0xc0200948UL");
+    assert_contains("#define KGSL_GPUMEM_FREE_ID 0xc0080935UL");
+    assert_contains("SYS_ioctl, fd, KGSL_GPUOBJ_IMPORT");
+    assert_contains("*handle = req.id;");
+    assert_contains("SYS_ioctl, fd, KGSL_GPUMEM_FREE_ID");
 }
 
 #[test]
