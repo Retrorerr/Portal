@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import app.polarbear.setup.*
 import app.polarbear.setup.components.*
@@ -602,6 +603,7 @@ private fun UtilityBubble(
                     textAlign = TextAlign.Center,
                     lineHeight = 14.sp,
                     maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             AnimatedVisibility(
@@ -621,6 +623,7 @@ private fun UtilityBubble(
                         textAlign = TextAlign.Center,
                         lineHeight = 12.sp,
                         maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -653,6 +656,7 @@ private fun CompactRoundtable(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Portal controls", Modifier.weight(1f), color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.width(12.dp))
             Box(Modifier.onGloballyPositioned { onHubBounds(it.unclippedRect()) }) {
                 QuietButton("Done", palette, onClick = onClose)
             }

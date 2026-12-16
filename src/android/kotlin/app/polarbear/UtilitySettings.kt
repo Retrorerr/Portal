@@ -126,7 +126,7 @@ internal fun PortalSettingsContent(
             SettingsDivider(palette)
             SettingsToggle(
                 title = "Low-latency audio",
-                subtitle = "Skips Android's sound effects",
+                subtitle = "Skips audio effects like Dolby and EQ",
                 checked = host.lowLatencyAudio,
                 palette = palette,
                 onChange = host::setLowLatencyAudioEnabled,
