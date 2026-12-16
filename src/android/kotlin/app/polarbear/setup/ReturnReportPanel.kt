@@ -76,7 +76,7 @@ internal fun ReturnReportPanel(palette: PortalPalette, onClose: () -> Unit) {
         if (!PortalReport.openForm(context, form, details)) {
             PortalReport.copy(context, details)
             showExportStatus = false
-            notice = "No browser found. The device details are copied."
+            notice = "No browser found, so the device details were copied."
         }
     }
     val height = veilPanelRoom(560.dp)

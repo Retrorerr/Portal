@@ -321,7 +321,7 @@ private fun ReturnAnlandAffordance(
                         )
                         Spacer(modifier = Modifier.height(5.dp))
                         Text(
-                            text = "Preparing Anland and GPU acceleration",
+                            text = "Preparing GPU acceleration",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                             color = palette.textMuted,
@@ -731,7 +731,7 @@ internal fun PortalReturnScreen(
                         modifier = Modifier
                             .size(
                                 when {
-                                    shortScreen -> 56.dp
+                                    shortScreen -> PortalDimens.CompactLogoSize
                                     compactWidth -> PortalDimens.CompactLogoSize
                                     else -> PortalDimens.LogoSize
                                 },

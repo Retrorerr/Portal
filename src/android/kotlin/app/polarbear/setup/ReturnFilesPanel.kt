@@ -371,7 +371,7 @@ private fun TransferStatus(palette: PortalPalette) {
         val determinate = running != null && running.total > 0
         val progress = animateFloatAsState(
             if (determinate) (running!!.bytes.toDouble() / running.total).toFloat().coerceIn(0f, 1f) else 0f,
-            spring(dampingRatio = 1f, stiffness = 180f),
+            spring(dampingRatio = 1f, stiffness = 180f, visibilityThreshold = PortalProgressRest),
             label = "file copy progress",
         )
         val sweep = if (!determinate && active.isNotEmpty()) {
@@ -412,7 +412,7 @@ private fun TransferStatus(palette: PortalPalette) {
                     Text(item.name, color = palette.textPrimary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(when (item.phase) {
-                            TransferPhase.Queued -> "Waiting"
+                            TransferPhase.Queued -> "Waiting…"
                             TransferPhase.Running -> if (item.total > 0) "${formatBytes(item.bytes)} / ${formatBytes(item.total)}" else formatBytes(item.bytes)
                             TransferPhase.Done -> if (item.kind == TransferKind.Import) "Added to Downloads" else "Saved to Android"
                             TransferPhase.Failed -> item.error ?: "Could not copy this file"

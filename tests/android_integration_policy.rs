@@ -1115,7 +1115,7 @@ fn return_to_plasma_anland_affordance_is_inline_and_native_state_driven() {
     for required in [
         "Accelerated graphics available →",
         "Enabling accelerated graphics…",
-        "Preparing Anland and GPU acceleration",
+        "Preparing GPU acceleration",
         "ReturnAnlandAffordance",
         "ComposeOverlay.anlandRepairState()",
         "ComposeOverlay.repairEnableAnland()",
