@@ -2,6 +2,7 @@ package app.polarbear
 
 import android.content.Context
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
@@ -9,10 +10,13 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.PointerIcon
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
 import android.widget.FrameLayout
 import androidx.annotation.RequiresApi
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 
 /**
  * Hides Android's own arrow on the tablet while a desktop on another display
@@ -247,6 +251,73 @@ internal class AndroidCursorShield(context: Context, private val forward: (Motio
  */
 internal open class ArrowHidingFrame(context: Context) : FrameLayout(context) {
     private val empty = PointerIcon.getSystemIcon(context, PointerIcon.TYPE_NULL)
+    private var leftEdge = 0
+    private var rightEdge = 0
+    private var pointerArea: Rect? = null
+    private val clearExclusion = Runnable {
+        if (pointerArea != null) {
+            pointerArea = null
+            ViewCompat.setSystemGestureExclusionRects(this, emptyList())
+        }
+    }
+
+    override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
+        val gestures = WindowInsetsCompat.toWindowInsetsCompat(insets, this)
+            .getInsets(WindowInsetsCompat.Type.systemGestures())
+        leftEdge = gestures.left
+        rightEdge = gestures.right
+        return super.onApplyWindowInsets(insets)
+    }
+
+    // Some Android builds intercept a mouse press in the Back strip before
+    // dispatching it to the window. Reserve just the hovered area ahead of
+    // the press. A hover exit can precede a click, so let it expire on idle.
+    private fun trackEdgePointer(event: MotionEvent) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || event.pointerCount != 1) return
+        if (!event.isFromSource(InputDevice.SOURCE_MOUSE) && !event.isFromSource(InputDevice.SOURCE_TOUCHPAD)) {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) clearExclusion.run()
+            return
+        }
+        when (event.actionMasked) {
+            MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE,
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> Unit
+            else -> return
+        }
+        val x = event.x.toInt()
+        val y = event.y.toInt()
+        val left = x < leftEdge
+        if ((!left && x < width - rightEdge) || SessionControls.blocksDesktopInput()) {
+            clearExclusion.run()
+            return
+        }
+        val radius = (24 * resources.displayMetrics.density).toInt()
+        val current = pointerArea
+        if (current == null || !current.contains(x, y) || kotlin.math.abs(y - current.centerY()) > radius / 2) {
+            val rect = Rect(
+                if (left) 0 else width - rightEdge, (y - radius).coerceAtLeast(0),
+                if (left) leftEdge else width, (y + radius).coerceAtMost(height),
+            )
+            pointerArea = rect
+            ViewCompat.setSystemGestureExclusionRects(this, listOf(rect))
+        }
+        removeCallbacks(clearExclusion)
+        postDelayed(clearExclusion, 5000)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        trackEdgePointer(event)
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        trackEdgePointer(event)
+        return super.dispatchTouchEvent(event)
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus) clearExclusion.run()
+    }
 
     override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? {
         if (!hidesArrow()) return super.onResolvePointerIcon(event, pointerIndex)
