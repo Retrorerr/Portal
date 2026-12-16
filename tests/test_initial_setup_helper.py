@@ -163,6 +163,12 @@ class LauncherPlanTests(unittest.TestCase):
                 mock.patch.object(helper, "run_checked") as run,
                 mock.patch.object(helper, "write_proof") as write,
             ):
+                run.side_effect = helper.ApplyError("shell IPC unavailable")
+                with self.assertRaises(helper.ApplyError):
+                    helper.apply()
+                run.assert_called_once_with(["omarchy-shell", "notifications", "ping"])
+                write.assert_not_called()
+                run.side_effect = None
                 for name, scale in [("WAYLAND-1", 2.1), ("ANLAND-1", 1)]:
                     run.return_value = json.dumps([dict(id=0, name=name, scale=scale)])
                     with self.assertRaises(helper.ApplyError):
@@ -171,9 +177,8 @@ class LauncherPlanTests(unittest.TestCase):
                 run.return_value = json.dumps([dict(id=0, name="ANLAND-1", scale=2.1)])
                 helper.apply()
                 wait.assert_any_call("Hyprland", "Omarchy compositor")
-                wait.assert_any_call("quickshell", "Omarchy shell")
                 write.assert_called_once_with(proof, plan, 1, 2.1, "")
-                self.assertTrue(all(c.args == (["hyprctl", "-j", "monitors"],) for c in run.call_args_list))
+                run.assert_called_with(["hyprctl", "-j", "monitors"])
 
     def test_panel_readback_rejects_stale_attempt_result(self):
         plan = {

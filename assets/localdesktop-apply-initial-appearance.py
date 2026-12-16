@@ -741,12 +741,21 @@ def apply():
                 raise ApplyError(f"selected app desktop entry is missing: {app_id}")
         if using_omarchy_shell() and os.environ.get("XDG_CURRENT_DESKTOP") == "Hyprland":
             wait_for_process("Hyprland", "Omarchy compositor")
-            wait_for_process("quickshell", "Omarchy shell")
-            outputs = json.loads(run_checked(["hyprctl", "-j", "monitors"]))
-            output = next((m for m in outputs if m["name"] == "ANLAND-1"), None)
-            if not output or not scale_matches(output["scale"], quantized_scale(requested_scale)):
+            # The startup cover is also a quickshell process. Only the
+            # desktop shell answers IPC in this session.
+            run_checked(["omarchy-shell", "notifications", "ping"])
+            try:
+                outputs = json.loads(run_checked(["hyprctl", "-j", "monitors"]))
+            except json.JSONDecodeError as error:
+                raise ApplyError("hyprctl returned invalid monitor data") from error
+            if not isinstance(outputs, list):
+                raise ApplyError("hyprctl returned no monitor list")
+            output = next((m for m in outputs if isinstance(m, dict) and m.get("name") == "ANLAND-1"), None)
+            if not output or not scale_matches(output.get("scale"), quantized_scale(requested_scale)):
                 raise ApplyError("Omarchy did not apply the requested display scale")
-            write_proof(proof_path, plan, int(output["id"]) + 1, output["scale"], "")
+            if type(output.get("id")) is not int or output["id"] < 0:
+                raise ApplyError("Hyprland did not report a valid monitor ID")
+            write_proof(proof_path, plan, output["id"] + 1, output["scale"], "")
             return
         if not (Path("/usr/share/applications") / "org.kde.konsole.desktop").is_file():
             raise ApplyError("Konsole desktop entry is missing")
