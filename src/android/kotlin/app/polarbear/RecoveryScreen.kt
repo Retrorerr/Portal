@@ -222,7 +222,7 @@ object RecoveryScreen {
             nativeExportDiagnostics()
         } catch (e: UnsatisfiedLinkError) {
             Log.e(TAG, "nativeExportDiagnostics unavailable", e)
-            state.value = state.value.copy(exporting = false, exportStatus = "Export is unavailable")
+            state.value = state.value.copy(exporting = false, exportStatus = "Export is unavailable right now")
         }
     }
 }

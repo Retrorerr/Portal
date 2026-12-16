@@ -91,7 +91,7 @@ object CapturePermissions {
                 lastDeniedNote[kind] = now
                 Toast.makeText(
                     activity,
-                    "No ${label(kind)} access. Enable it in Settings › Apps › Portal › Permissions.",
+                    "No ${label(kind)} access. Allow it in Settings › Apps › Portal › Permissions.",
                     Toast.LENGTH_LONG,
                 ).show()
             }

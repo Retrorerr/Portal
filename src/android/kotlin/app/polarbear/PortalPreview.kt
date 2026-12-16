@@ -123,7 +123,7 @@ object PortalPreview {
         hostActivity = null
         previous?.let { (it.parent as? ViewGroup)?.removeView(it) }
         if (previous != null) {
-            host?.setOverlayHighRefresh(ComposeOverlay.isShowing())
+            host?.setOverlayHighRefresh(ComposeOverlay.isShowing() || RecoveryScreen.isShowing())
             Log.i(TAG, "setup preview closed")
         }
     }

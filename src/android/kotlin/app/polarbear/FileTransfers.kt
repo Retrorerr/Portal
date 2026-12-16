@@ -205,7 +205,7 @@ object FileTransfers {
                     importDirectory = it.getString("downloads")
                     importLabel = it.optString("label", "Downloads")
                     browse(importDirectory)
-                }.onFailure { message = it.message ?: "Could not open Linux files" }
+                }.onFailure { message = it.message ?: "Could not open desktop files" }
             }
         }
     }
@@ -266,7 +266,7 @@ object FileTransfers {
         return false
     }
     fun chooseFiles() {
-        if (importDirectory.isEmpty()) { open(); message = "Linux files are still opening"; return }
+        if (importDirectory.isEmpty()) { open(); message = "Desktop files are still opening"; return }
         if (pendingImportWorkspace != null || pendingSave.isNotEmpty() || Workspaces.state.value.switching != null) return
         message = null
         pendingImportWorkspace = workspace
@@ -457,7 +457,7 @@ object FileTransfers {
                     ) return@post
                     version.onSuccess { chooseSaveDestination(listOf(GuestFile(item.source, item.name, false,
                         it.getLong("size"), it.getLong("modified"), it.getString("identity")))) }
-                        .onFailure { message = "Could not open this Linux file again. Refresh Files and choose it again." }
+                        .onFailure { message = "Could not open this desktop file again. Choose it again in Save files." }
                 }
             }
         }
