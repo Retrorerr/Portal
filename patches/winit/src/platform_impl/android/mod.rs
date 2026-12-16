@@ -1078,10 +1078,25 @@ impl<T: 'static> EventLoop<T> {
                         }
                     }
 
-                    // 2. Mouse / Touchpad Pointer Movement
-                    if (action == MotionAction::HoverMove || action == MotionAction::Move)
+                    // Button samples carry coordinates too. A press can be the
+                    // first sample after focus changes, and the final move may
+                    // be batched into the release. Position the pointer before
+                    // changing the button state so both ends of a drag land
+                    // on the right surface. Bare touchpad contacts can be the
+                    // synthetic fingers of a gesture, not a cursor position.
+                    let button_position = match action {
+                        MotionAction::Down | MotionAction::Up => is_mouse,
+                        MotionAction::ButtonPress | MotionAction::ButtonRelease => {
+                            is_mouse || is_touchpad
+                        },
+                        _ => false,
+                    };
+                    if (matches!(action, MotionAction::HoverMove | MotionAction::Move)
+                        || button_position)
                         && !has_gesture_scroll
                         && !two_fingers
+                        && pointer.x().is_finite()
+                        && pointer.y().is_finite()
                     {
                         if is_touchpad {
                             self.end_touchpad_scroll(callback, device_id, event::TouchPhase::Ended);
