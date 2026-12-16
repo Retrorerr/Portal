@@ -30,6 +30,7 @@ const COMPRESSED_PAYLOADS: &[&str] = &[
     "kwin-anland-arm64/kwin_wayland",
     "xwayland-portal/Xwayland",
     "guest-arm64/portal-box64",
+    "guest-arm64/portal-hyprland",
 ];
 
 fn compressed_payloads() {

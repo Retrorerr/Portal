@@ -2396,6 +2396,23 @@ pub(crate) fn sync_arch_shell_setup_scripts(fs_root: &Path) {
             0o644,
         )
         .expect("Failed to install the Anland backend license");
+        // Only expand the compositor in guests with Hyprland installed.
+        // The session checks the distribution binary before selecting it.
+        if fs_root.join("usr/bin/Hyprland").is_file() {
+            const HYPRLAND: CompressedPayload = compressed_payload!("guest-arm64/portal-hyprland");
+            let target = base.join("anland/Hyprland");
+            sync_guest_asset(
+                &base.join("anland/Hyprland-LICENSE"),
+                include_bytes!("../../../patches/hyprland/LICENSE"),
+                0o644,
+            )
+            .expect("Failed to install the Hyprland license");
+            if !payload_is_current(&target, &HYPRLAND) {
+                write_guest_binary_result(&target, &HYPRLAND)
+                    .expect("Failed to install the Hyprland compositor");
+                mark_payload_current(&target, &HYPRLAND);
+            }
+        }
     }
     write_executable(
         &fs_root.join("usr/local/lib/portal/portal-setup-plasma"),

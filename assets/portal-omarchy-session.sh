@@ -5,6 +5,7 @@ set -eu
 anland_dir=/usr/local/lib/portal/anland
 anland_lib=$anland_dir/libaquamarine.so.15
 prefix=/opt/portal-omarchy-4.6.1/usr
+compositor=/usr/bin/Hyprland
 
 omarchy_can_run() {
     if [ -z "${ANLAND_SOCKET:-}" ]; then
@@ -27,8 +28,19 @@ omarchy_can_run() {
     fi
     local check_ld="$anland_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     local hypr_ldd lib_ldd
-    if ! hypr_ldd=$(LD_LIBRARY_PATH="$check_ld" ldd /usr/bin/Hyprland 2>&1); then
-        printf 'omarchy-check: ldd /usr/bin/Hyprland failed\n' >&2
+    # Keep pacman upgrades and custom builds authoritative. Only the exact
+    # Arch ARM 0.57.2-4 build needs this backport for implicit pointer grabs.
+    local stock=fa9e640c8af6a49794faea70f9a1ad1c87bd35af2955dbd4fdef961976c3fc44
+    if [[ -x $anland_dir/Hyprland ]] && echo "$stock  /usr/bin/Hyprland" | sha256sum --status -c -; then
+        if hypr_ldd=$(LD_LIBRARY_PATH="$check_ld" ldd -r "$anland_dir/Hyprland" 2>&1) &&
+            ! grep -Eq 'not found|undefined symbol' <<< "$hypr_ldd"; then
+            compositor=$anland_dir/Hyprland
+        else
+            printf 'omarchy-check: private compositor dependency mismatch, using packaged Hyprland\n' >&2
+        fi
+    fi
+    if [[ $compositor == /usr/bin/Hyprland ]] && ! hypr_ldd=$(LD_LIBRARY_PATH="$check_ld" ldd "$compositor" 2>&1); then
+        printf 'omarchy-check: ldd %s failed\n' "$compositor" >&2
         return 1
     fi
     if ! printf '%s\n' "$hypr_ldd" | grep -Fq "libaquamarine.so.15 => $anland_lib"; then
@@ -81,4 +93,4 @@ export XDG_CURRENT_DESKTOP=Hyprland XDG_SESSION_DESKTOP=Hyprland
 export HYPRLAND_NO_SD_VARS=1 HYPRLAND_NO_SD_NOTIFY=1 HYPRLAND_NO_SD_TARGET=1
 unset SESSION_MANAGER WAYLAND_SOCKET
 export LD_LIBRARY_PATH="$anland_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-exec start-hyprland -- -c /usr/local/lib/portal/portal-omarchy.lua
+exec start-hyprland --path "$compositor" -- -c /usr/local/lib/portal/portal-omarchy.lua

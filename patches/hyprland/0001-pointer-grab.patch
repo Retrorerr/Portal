@@ -1,0 +1,17 @@
+--- a/src/managers/input/InputManager.cpp
++++ b/src/managers/input/InputManager.cpp
+@@ -390,9 +390,11 @@
+
+     // if we are holding a pointer button,
+     // and we're not dnd-ing, don't refocus. Keep focus on last surface.
+-    if (!overridePos.has_value() && !PROTO::data->dndActive() && !m_currentlyHeldButtons.empty() && Desktop::focusState()->surface() &&
+-        Desktop::focusState()->surface()->m_mapped && g_pSeatManager->m_state.pointerFocus && !m_hardInput) {
+-        foundSurface = g_pSeatManager->m_state.pointerFocus.lock();
++    // An implicit pointer grab belongs to the pressed surface. A layer
++    // surface can receive a button press with no keyboard focus anywhere.
++    const auto grabbedSurface = g_pSeatManager->m_state.pointerFocus.lock();
++    if (!overridePos.has_value() && !PROTO::data->dndActive() && !m_currentlyHeldButtons.empty() && grabbedSurface && grabbedSurface->m_mapped && !m_hardInput) {
++        foundSurface = grabbedSurface;
+
+         // IME popups aren't desktop-like elements
+         // TODO: make them.
