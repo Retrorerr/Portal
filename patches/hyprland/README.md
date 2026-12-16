@@ -9,11 +9,10 @@ Refresh the target on final release and hit-test again before the next
 implicit grab. Send updated local coordinates even when the same layer
 stays under a stationary pointer as its geometry changes.
 
-Portal selects the private build via `start-hyprland --path` only for
-the matching Arch Linux ARM 0.57.2-4 executable. The launcher checks its
-SHA-256 and the private build's dynamic dependencies. The pacman files
-remain intact. Retest the distribution compositor on upgrade and retire
-the overlay once it handles this grab correctly.
+Portal no longer ships this build. It served the Arch workspace's Omarchy
+shell, which Omarchy workspaces replaced; those run Omarchy's own Hyprland
+package unchanged. The patches stay here to be sent upstream, and the
+regression check below applies to Omarchy's Hyprland as it is.
 
 ## Rebuild
 
