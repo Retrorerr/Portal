@@ -1,0 +1,177 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 8558e2e..f57b40d 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -111,6 +111,7 @@ endfunction()
+
+ protocolwayland()
+
++protocolnew("unstable/keyboard-shortcuts-inhibit" "keyboard-shortcuts-inhibit-unstable-v1" false)
+ protocolnew("stable/xdg-shell" "xdg-shell" false)
+ protocolnew("stable/linux-dmabuf" "linux-dmabuf-v1" false)
+
+diff --git a/include/aquamarine/backend/Wayland.hpp b/include/aquamarine/backend/Wayland.hpp
+index 7e6636f..f9bc285 100644
+--- a/include/aquamarine/backend/Wayland.hpp
++++ b/include/aquamarine/backend/Wayland.hpp
+@@ -11,6 +11,8 @@
+ #include <xdg-shell.hpp>
+ #include <linux-dmabuf-v1.hpp>
+ #include <tuple>
++#include <map>
++#include <keyboard-shortcuts-inhibit-unstable-v1.hpp>
+
+ namespace Aquamarine {
+     class CBackend;
+@@ -92,6 +94,8 @@ namespace Aquamarine {
+             Hyprutils::Memory::CSharedPointer<CCWlCallback>  frameCallback;
+             Hyprutils::Math::Vector2D                        surfaceSize;
+             Hyprutils::Math::Vector2D                        pendingSize;
++            Hyprutils::Memory::CSharedPointer<CCZwpKeyboardShortcutsInhibitorV1> inhibitor;
++            int scale = 1;
+             bool                                             announced = false;
+         } waylandState;
+
+@@ -129,6 +133,16 @@ namespace Aquamarine {
+         const std::string name = "wl_pointer";
+     };
+
++    class CWaylandTouch : public ITouch {
++      public:
++        const std::string& getName() override {
++            static const std::string name = "wl_touch";
++            return name;
++        }
++        Hyprutils::Memory::CSharedPointer<CCWlTouch> touch;
++        std::map<int32_t, Hyprutils::Memory::CWeakPointer<CWaylandOutput>> contacts;
++    };
++
+     class CWaylandBackend : public IBackendImplementation {
+       public:
+         virtual ~CWaylandBackend();
+@@ -164,6 +178,9 @@ namespace Aquamarine {
+         std::vector<Hyprutils::Memory::CSharedPointer<CWaylandPointer>>  pointers;
+         std::vector<FIdleCallback>                                       idleCallbacks;
+
++        Hyprutils::Memory::CSharedPointer<CWaylandTouch> touch;
++        Hyprutils::Memory::CSharedPointer<CCZwpKeyboardShortcutsInhibitManagerV1> inhibitorManager;
++
+         // pointer focus
+         Hyprutils::Memory::CWeakPointer<CWaylandOutput> focusedOutput;
+         uint32_t                                        lastEnterSerial = 0;
+diff --git a/src/backend/Wayland.cpp b/src/backend/Wayland.cpp
+index 6af7b93..fcda0a3 100644
+--- a/src/backend/Wayland.cpp
++++ b/src/backend/Wayland.cpp
+@@ -63,6 +63,8 @@ wl_shm_format shmFormatFromDRM(uint32_t drmFormat) {
+
+ Aquamarine::CWaylandBackend::~CWaylandBackend() {
+     outputs.clear();
++    touch.reset();
++    inhibitorManager.reset();
+     keyboards.clear();
+     pointers.clear();
+     idleCallbacks.clear();
+@@ -116,7 +118,10 @@ bool Aquamarine::CWaylandBackend::start() {
+
+         const std::string NAME = name;
+
+-        if (NAME == "wl_seat") {
++        if (NAME == "zwp_keyboard_shortcuts_inhibit_manager_v1") {
++            inhibitorManager = makeShared<CCZwpKeyboardShortcutsInhibitManagerV1>((wl_proxy*)wl_registry_bind(
++                (wl_registry*)waylandState.registry->resource(), id, &zwp_keyboard_shortcuts_inhibit_manager_v1_interface, 1));
++        } else if (NAME == "wl_seat") {
+             TRACE(backend->log(AQ_LOG_TRACE, std::format("  > binding to global: {} (version {}) with id {}", name, 9, id)));
+             waylandState.seat = makeShared<CCWlSeat>((wl_proxy*)wl_registry_bind((wl_registry*)waylandState.registry->resource(), id, &wl_seat_interface, 9));
+             initSeat();
+@@ -355,6 +360,47 @@ void Aquamarine::CWaylandBackend::initSeat() {
+         const bool HAS_KEYBOARD = ((uint32_t)cap) & WL_SEAT_CAPABILITY_KEYBOARD;
+         const bool HAS_POINTER  = ((uint32_t)cap) & WL_SEAT_CAPABILITY_POINTER;
+
++        if ((cap & WL_SEAT_CAPABILITY_TOUCH) && !touch) {
++            touch = makeShared<CWaylandTouch>();
++            touch->touch = makeShared<CCWlTouch>(waylandState.seat->sendGetTouch());
++            touch->touch->setDown([this](CCWlTouch*, uint32_t, uint32_t time, wl_proxy* surface, int32_t id, wl_fixed_t x, wl_fixed_t y) {
++                for (const auto& output : outputs) {
++                    const auto size = output->waylandState.surfaceSize;
++                    if (surface != output->waylandState.surface->resource() || size.x <= 0 || size.y <= 0)
++                        continue;
++                    touch->contacts[id] = output;
++                    touch->events.down.emit(ITouch::SDownEvent{time, id, Vector2D{wl_fixed_to_double(x), wl_fixed_to_double(y)} / size});
++                    break;
++                }
++            });
++            touch->touch->setMotion([this](CCWlTouch*, uint32_t time, int32_t id, wl_fixed_t x, wl_fixed_t y) {
++                auto it = touch->contacts.find(id);
++                if (it == touch->contacts.end())
++                    return;
++                if (auto output = it->second.lock()) {
++                    const auto size = output->waylandState.surfaceSize;
++                    if (size.x > 0 && size.y > 0)
++                        touch->events.move.emit(ITouch::SMotionEvent{time, id, Vector2D{wl_fixed_to_double(x), wl_fixed_to_double(y)} / size});
++                }
++            });
++            touch->touch->setUp([this](CCWlTouch*, uint32_t, uint32_t time, int32_t id) {
++                if (touch->contacts.erase(id))
++                    touch->events.up.emit(ITouch::SUpEvent{time, id});
++            });
++            touch->touch->setFrame([this](CCWlTouch*) { touch->events.frame.emit(); });
++            touch->touch->setCancel([this](CCWlTouch*) {
++                for (auto& [id, output] : touch->contacts)
++                    touch->events.cancel.emit(ITouch::SCancelEvent{0, id});
++                touch->contacts.clear();
++                touch->events.frame.emit();
++            });
++            idleCallbacks.emplace_back([this]() {
++                if (touch)
++                    backend->events.newTouch.emit(SP<ITouch>(touch));
++            });
++        } else if (!(cap & WL_SEAT_CAPABILITY_TOUCH))
++            touch.reset();
++
+         if (HAS_KEYBOARD && keyboards.empty()) {
+             auto k = keyboards.emplace_back(makeShared<CWaylandKeyboard>(makeShared<CCWlKeyboard>(waylandState.seat->sendGetKeyboard()), self));
+             idleCallbacks.emplace_back([this, k]() { backend->events.newKeyboard.emit(SP<IKeyboard>(k)); });
+@@ -558,7 +604,7 @@ Aquamarine::CWaylandOutput::CWaylandOutput(const std::string& name_, Hyprutils::
+             h = 720;
+         }
+         // The following xdg_surface.configure completes and acknowledges this size.
+-        waylandState.pendingSize = {w, h};
++        waylandState.pendingSize = {w * waylandState.scale, h * waylandState.scale};
+     });
+
+     waylandState.xdgToplevel->setClose([this](CCXdgToplevel* r) { destroy(); });
+@@ -566,6 +612,15 @@ Aquamarine::CWaylandOutput::CWaylandOutput(const std::string& name_, Hyprutils::
+     waylandState.xdgToplevel->sendSetTitle(std::format("aquamarine - {}", name).c_str());
+     waylandState.xdgToplevel->sendSetAppId("aquamarine");
+
++    if (const char* scale = getenv("AQ_NESTED_SCALE")) {
++        waylandState.scale = std::clamp(atoi(scale), 1, 3);
++        waylandState.surface->sendSetBufferScale(waylandState.scale);
++        waylandState.xdgToplevel->sendSetFullscreen(nullptr);
++        if (backend->inhibitorManager)
++            waylandState.inhibitor = makeShared<CCZwpKeyboardShortcutsInhibitorV1>(
++                backend->inhibitorManager->sendInhibitShortcuts(waylandState.surface->resource(), backend->waylandState.seat->resource()));
++    }
++
+     auto inputRegion = makeShared<CCWlRegion>(backend->waylandState.compositor->sendCreateRegion());
+     inputRegion->sendAdd(0, 0, INT32_MAX, INT32_MAX);
+
+@@ -608,6 +663,8 @@ Aquamarine::CWaylandOutput::~CWaylandOutput() {
+     events.destroy.emit();
+     // frameIdle captures a raw this and may still be queued; pull it before we die.
+     backend->backend->removeIdleEvent(frameIdle);
++    if (waylandState.inhibitor)
++        waylandState.inhibitor->sendDestroy();
+     if (waylandState.xdgToplevel)
+         waylandState.xdgToplevel->sendDestroy();
+     if (waylandState.xdgSurface)
+@@ -722,7 +779,7 @@ bool Aquamarine::CWaylandOutput::commit() {
+     }
+
+     waylandState.surface->sendCommit();
+-    waylandState.surfaceSize = STATE.buffer->size;
++    waylandState.surfaceSize = STATE.buffer->size / waylandState.scale;
+
+     // Flush immediately: commit() runs from the consumer's render path, outside
+     // dispatchEvents() (which flushes only at its top). Without this the buffer commit and

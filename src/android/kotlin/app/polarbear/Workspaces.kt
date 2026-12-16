@@ -493,30 +493,11 @@ object Workspaces {
         }
     }
 
-    /** Record whether Arch first-run setup should install and enable Caelestia Shell. */
-    fun setArchCaelestiaSetup(enabled: Boolean) {
+    fun setArchShellSetup(shellId: String) {
         try {
-            ComposeOverlay.nativeSetArchCaelestiaSetup(enabled)
+            ComposeOverlay.nativeSetArchShellSetup(shellId)
         } catch (_: UnsatisfiedLinkError) {
-            Log.e(TAG, "nativeSetArchCaelestiaSetup unavailable")
-        }
-    }
-
-    /** Record whether Arch first-run setup should install and enable Noctalia Shell. */
-    fun setArchNoctaliaSetup(enabled: Boolean) {
-        try {
-            ComposeOverlay.nativeSetArchNoctaliaSetup(enabled)
-        } catch (_: UnsatisfiedLinkError) {
-            Log.e(TAG, "nativeSetArchNoctaliaSetup unavailable")
-        }
-    }
-
-    /** Record whether Arch first-run setup should build and enable NextKde Shell. */
-    fun setArchNextKdeSetup(enabled: Boolean) {
-        try {
-            ComposeOverlay.nativeSetArchNextKdeSetup(enabled)
-        } catch (_: UnsatisfiedLinkError) {
-            Log.e(TAG, "nativeSetArchNextKdeSetup unavailable")
+            Log.e(TAG, "nativeSetArchShellSetup unavailable")
         }
     }
 

@@ -1047,23 +1047,17 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
     if !distro.supports_apt_updates() {
         let workspace = crate::core::config::workspace_dir();
         let aur_marker = workspace.join(crate::core::workspaces::ARCH_AUR_SETUP_FILE);
-        let caelestia_marker = workspace.join(crate::core::workspaces::ARCH_CAELESTIA_SETUP_FILE);
-        let noctalia_marker = workspace.join(crate::core::workspaces::ARCH_NOCTALIA_SETUP_FILE);
-        let nextkde_marker = workspace.join(crate::core::workspaces::ARCH_NEXTKDE_SETUP_FILE);
+        use super::optional_apps::ArchDesktopShell;
         let want_aur = aur_marker.is_file();
-        let want_caelestia = caelestia_marker.is_file();
-        let want_noctalia = noctalia_marker.is_file();
-        let want_nextkde = nextkde_marker.is_file();
-        let shell = if want_nextkde {
-            super::optional_apps::ArchDesktopShell::NextKde
-        } else if want_noctalia {
-            super::optional_apps::ArchDesktopShell::Noctalia
-        } else if want_caelestia {
-            super::optional_apps::ArchDesktopShell::Caelestia
-        } else {
-            super::optional_apps::ArchDesktopShell::Plasma
-        };
-        if want_aur || shell != super::optional_apps::ArchDesktopShell::Plasma {
+        let shell = ArchDesktopShell::ALL
+            .into_iter()
+            .rev()
+            .find(|s| {
+                s.setup_marker()
+                    .is_some_and(|m| workspace.join(m).is_file())
+            })
+            .unwrap_or(ArchDesktopShell::Plasma);
+        if want_aur || shell != ArchDesktopShell::Plasma {
             let (from, to) = stage_span("optional-apps", options);
             let report = options.progress.clone();
             let reached = Arc::new(std::sync::atomic::AtomicU16::new(from));
@@ -1095,6 +1089,9 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
                     );
                 }
                 if let Err(error) = result {
+                    if shell == ArchDesktopShell::Omarchy {
+                        return Err(error.context("Could not install the Omarchy desktop"));
+                    }
                     log::warn!(
                         "Arch extras setup did not finish (aur={want_aur}, shell={shell:?}); leaving stock Plasma intact: {error:#}"
                     );
@@ -1102,14 +1099,10 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
                 if want_aur {
                     let _ = fs::remove_file(&aur_marker);
                 }
-                if want_caelestia {
-                    let _ = fs::remove_file(&caelestia_marker);
-                }
-                if want_noctalia {
-                    let _ = fs::remove_file(&noctalia_marker);
-                }
-                if want_nextkde {
-                    let _ = fs::remove_file(&nextkde_marker);
+                for alternate in ArchDesktopShell::ALL {
+                    if let Some(marker) = alternate.setup_marker() {
+                        let _ = fs::remove_file(workspace.join(marker));
+                    }
                 }
                 Ok(())
             }));
@@ -2358,6 +2351,41 @@ fn setup_system_services(_: &SetupOptions) -> StageOutput {
 /// both first-run setup and live veil shell switches always run the latest
 /// version.
 pub(crate) fn sync_arch_shell_setup_scripts(fs_root: &Path) {
+    if crate::core::config::active_distro().supports_pacman_updates() {
+        let base = fs_root.join("usr/local/lib/portal");
+        for (name, script) in [
+            (
+                "portal-setup-omarchy",
+                include_str!("../../../assets/portal-setup-omarchy.sh"),
+            ),
+            (
+                "portal-omarchy-session",
+                include_str!("../../../assets/portal-omarchy-session.sh"),
+            ),
+            (
+                "portal-omarchy.lua",
+                include_str!("../../../assets/portal-omarchy.lua"),
+            ),
+            (
+                "portal-uwsm-app",
+                include_str!("../../../assets/portal-uwsm-app.sh"),
+            ),
+        ] {
+            write_executable(&base.join(name), script);
+        }
+        sync_guest_asset(
+            &base.join("nested/libaquamarine.so.15"),
+            include_bytes!("../../../assets/guest-arm64/portal-aquamarine.so"),
+            0o755,
+        )
+        .expect("Failed to install the nested Wayland backend");
+        sync_guest_asset(
+            &base.join("nested/LICENSE"),
+            include_bytes!("../../../patches/aquamarine/LICENSE"),
+            0o644,
+        )
+        .expect("Failed to install the nested Wayland backend license");
+    }
     write_executable(
         &fs_root.join("usr/local/lib/portal/portal-setup-plasma"),
         PORTAL_SETUP_PLASMA,
@@ -5897,6 +5925,7 @@ fn is_alternate_desktop_shell(root: &Path) -> bool {
         "caelestia" => root
             .join("etc/xdg/quickshell/caelestia/shell.qml")
             .is_file(),
+        "omarchy" => super::optional_apps::ArchDesktopShell::Omarchy.is_installed(root),
         "noctalia" => root.join("usr/bin/noctalia").is_file(),
         "nextkde" => chroot_home_dir(
             root,

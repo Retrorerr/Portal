@@ -132,6 +132,21 @@ class LauncherPlanTests(unittest.TestCase):
                     self.assertTrue(helper.proof_matches(proof_path, minimal_plan))
                 with mock.patch.object(helper, "using_nextkde_shell", return_value=True):
                     self.assertTrue(helper.proof_matches(proof_path, minimal_plan))
+                with mock.patch.object(helper, "using_omarchy_shell", return_value=True):
+                    self.assertTrue(helper.proof_matches(proof_path, minimal_plan))
+
+    def test_omarchy_requires_both_selection_and_a_complete_install(self):
+        with tempfile.TemporaryDirectory() as directory:
+            choice = Path(directory) / "desktop-shell"
+            with mock.patch.object(helper, "DESKTOP_SHELL_PATH", choice):
+                self.assertFalse(helper.using_omarchy_shell())
+                choice.write_text("omarchy\n", encoding="ascii")
+                with mock.patch.object(Path, "is_file", return_value=False):
+                    self.assertFalse(helper.using_omarchy_shell())
+                with mock.patch.object(Path, "is_file", return_value=True):
+                    self.assertTrue(helper.using_omarchy_shell())
+                    choice.write_text("plasma\n", encoding="ascii")
+                    self.assertFalse(helper.using_omarchy_shell())
 
     def test_panel_readback_rejects_stale_attempt_result(self):
         plan = {

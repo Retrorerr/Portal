@@ -581,8 +581,16 @@ def using_nextkde_shell():
     return choice == "nextkde" and NEXTKDE_SHELL_QML.is_file() and os.access(NEXTKDE_PLATFORM_BIN, os.X_OK)
 
 
+def using_omarchy_shell():
+    try:
+        choice = DESKTOP_SHELL_PATH.read_text(encoding="ascii").strip()
+    except OSError:
+        return False
+    return choice == "omarchy" and Path("/opt/portal-omarchy-4.6.1/.complete").is_file()
+
+
 def using_alternate_shell():
-    return using_caelestia_shell() or using_noctalia_shell() or using_nextkde_shell()
+    return using_caelestia_shell() or using_noctalia_shell() or using_nextkde_shell() or using_omarchy_shell()
 
 
 def wait_for_process(proc_name, label):
@@ -735,6 +743,10 @@ def apply():
             widget_ids = ""
         elif noctalia_shell:
             wait_for_noctalia()
+            widget_ids = ""
+        elif using_omarchy_shell():
+            wait_for_process("Hyprland", "Omarchy compositor")
+            wait_for_process("quickshell", "Omarchy shell")
             widget_ids = ""
         elif nextkde_shell:
             wait_for_nextkde()

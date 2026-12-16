@@ -516,6 +516,7 @@ fn main_install(files: &Path) {
         "portal-runtime.tar.xz.part.offset",
         "portal-install-plan-v1.json",
         "optional-apps-deferred",
+        "arch-setup-omarchy-v1",
     ] {
         fs::write(files.join(file), "x").unwrap();
     }
@@ -556,6 +557,7 @@ fn assert_main_install_gone(files: &Path) {
         "portal-runtime.tar.xz.part.offset",
         "portal-install-plan-v1.json",
         "optional-apps-deferred",
+        "arch-setup-omarchy-v1",
         "workspaces/.deleting-main",
     ] {
         assert!(

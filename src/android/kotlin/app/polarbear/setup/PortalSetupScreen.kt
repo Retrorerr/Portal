@@ -171,6 +171,15 @@ internal enum class ArchDesktopShell(
         repoLabel = "github.com/NextKde/NextKde",
         repoUrl = "https://github.com/NextKde/NextKde",
     ),
+    Omarchy(
+        id = "omarchy",
+        label = "Omarchy",
+        displayTitle = "Omarchy · Hyprland",
+        summaryLabel = "Omarchy",
+        description = "A tiling Wayland desktop with the Omarchy bar, menu and themes. Tap the top left for apps or press Alt + Enter for a terminal. Experimental on Portal.",
+        repoLabel = "github.com/omacom/omarchy",
+        repoUrl = "https://github.com/omacom/omarchy",
+    ),
     ;
 
     companion object {
@@ -402,9 +411,7 @@ fun PortalSetupScreen(
         } else if (phase == SetupPhase.Configure && !beginAccepted) {
             installSubmissionError = null
             Workspaces.setArchAurSetup(isArch && setupArchAur)
-            Workspaces.setArchCaelestiaSetup(isArch && setupArchShell == ArchDesktopShell.Caelestia)
-            Workspaces.setArchNoctaliaSetup(isArch && setupArchShell == ArchDesktopShell.Noctalia)
-            Workspaces.setArchNextKdeSetup(isArch && setupArchShell == ArchDesktopShell.NextKde)
+            Workspaces.setArchShellSetup(if (isArch) setupArchShell.id else ArchDesktopShell.Plasma.id)
             val chosenApps = if (isArch) emptySet() else optionalAppIds
             val planResult = runCatching {
                 InstallPlan.fromSelections(

@@ -853,68 +853,29 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetArchAurSetup(
     }
 }
 
-/// JNI: record whether Arch first-run setup should install and enable
-/// Caelestia Shell (`caelestia-kde`).
+/// Use one mutually exclusive choice, retaining the existing on-disk markers
+/// so older, interrupted installations can still resume.
 #[no_mangle]
-pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetArchCaelestiaSetup(
-    _env: JNIEnv,
+pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetArchShellSetup(
+    mut env: JNIEnv,
     _class: JObject,
-    enabled: jboolean,
+    id: JString,
 ) {
+    use crate::android::guest::optional_apps::ArchDesktopShell;
+    let Some(selected) = read_string(&mut env, &id).and_then(|id| ArchDesktopShell::from_id(&id))
+    else {
+        return;
+    };
     let dir = config::workspace_dir();
-    let marker = dir.join(workspaces::ARCH_CAELESTIA_SETUP_FILE);
-    if enabled != 0 {
-        let _ = std::fs::remove_file(dir.join(workspaces::ARCH_NOCTALIA_SETUP_FILE));
-        let _ = std::fs::remove_file(dir.join(workspaces::ARCH_NEXTKDE_SETUP_FILE));
-        if let Some(parent) = marker.parent() {
-            let _ = std::fs::create_dir_all(parent);
+    for shell in ArchDesktopShell::ALL {
+        let Some(marker) = shell.setup_marker() else {
+            continue;
+        };
+        if shell == selected {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join(marker), "1\n");
+        } else {
+            let _ = std::fs::remove_file(dir.join(marker));
         }
-        let _ = std::fs::write(&marker, "1\n");
-    } else {
-        let _ = std::fs::remove_file(&marker);
-    }
-}
-
-/// JNI: record whether Arch first-run setup should install and enable
-/// Noctalia Shell (`noctalia`).
-#[no_mangle]
-pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetArchNoctaliaSetup(
-    _env: JNIEnv,
-    _class: JObject,
-    enabled: jboolean,
-) {
-    let dir = config::workspace_dir();
-    let marker = dir.join(workspaces::ARCH_NOCTALIA_SETUP_FILE);
-    if enabled != 0 {
-        let _ = std::fs::remove_file(dir.join(workspaces::ARCH_CAELESTIA_SETUP_FILE));
-        let _ = std::fs::remove_file(dir.join(workspaces::ARCH_NEXTKDE_SETUP_FILE));
-        if let Some(parent) = marker.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let _ = std::fs::write(&marker, "1\n");
-    } else {
-        let _ = std::fs::remove_file(&marker);
-    }
-}
-
-/// JNI: record whether Arch first-run setup should build and enable
-/// NextKde (KOS Desktop Shell).
-#[no_mangle]
-pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetArchNextKdeSetup(
-    _env: JNIEnv,
-    _class: JObject,
-    enabled: jboolean,
-) {
-    let dir = config::workspace_dir();
-    let marker = dir.join(workspaces::ARCH_NEXTKDE_SETUP_FILE);
-    if enabled != 0 {
-        let _ = std::fs::remove_file(dir.join(workspaces::ARCH_CAELESTIA_SETUP_FILE));
-        let _ = std::fs::remove_file(dir.join(workspaces::ARCH_NOCTALIA_SETUP_FILE));
-        if let Some(parent) = marker.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let _ = std::fs::write(&marker, "1\n");
-    } else {
-        let _ = std::fs::remove_file(&marker);
     }
 }

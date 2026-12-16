@@ -105,12 +105,8 @@ object ComposeOverlay {
     @JvmStatic external fun nativeSetActiveWorkspaceDistro(distro: String): String?
     /** Record whether Arch setup should install AUR tooling (base-devel, git, yay). */
     @JvmStatic external fun nativeSetArchAurSetup(enabled: Boolean)
-    /** Record whether Arch setup should install and enable Caelestia Shell. */
-    @JvmStatic external fun nativeSetArchCaelestiaSetup(enabled: Boolean)
-    /** Record whether Arch setup should install and enable Noctalia Shell. */
-    @JvmStatic external fun nativeSetArchNoctaliaSetup(enabled: Boolean)
-    /** Record whether Arch setup should build and enable NextKde Shell. */
-    @JvmStatic external fun nativeSetArchNextKdeSetup(enabled: Boolean)
+    /** Record the mutually exclusive desktop choice for Arch first-run setup. */
+    @JvmStatic external fun nativeSetArchShellSetup(shellId: String)
     /** Current Arch desktop shell state as JSON (active, installed, progress). */
     @JvmStatic external fun nativeArchShellState(): String?
     /** Switch (installing if needed) the active Arch workspace's desktop shell. */

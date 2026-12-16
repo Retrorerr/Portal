@@ -64,6 +64,14 @@ elif [ "$shell_choice" = noctalia ]; then
     if [ -x "$noctalia_bin" ]; then
         shell_kind=noctalia
     fi
+elif [ "$shell_choice" = omarchy ]; then
+    if [ -x /usr/bin/start-hyprland ] && [ -e /usr/lib/libaquamarine.so.15 ] &&
+        [ -f /opt/portal-omarchy-4.6.1/.complete ] && [ -x /opt/portal-omarchy-4.6.1/usr/bin/quickshell ] &&
+        [ -f /opt/portal-omarchy-4.6.1/usr/share/omarchy/shell/shell.qml ]; then
+        shell_kind=omarchy
+    else
+        echo "$WAYLAND_DISPLAY" > "$XDG_RUNTIME_DIR/portal-nested-display"
+    fi
 elif [ "$shell_choice" = nextkde ]; then
     if kos_available; then
         shell_kind=nextkde
@@ -108,6 +116,10 @@ if [ "$shell_kind" = caelestia ]; then
         *";quickshell.hyprland.ipc.warning=false;"*) ;;
         *) export QT_LOGGING_RULES="${QT_LOGGING_RULES:+$QT_LOGGING_RULES;}quickshell.hyprland.ipc.warning=false" ;;
     esac
+elif [ "$shell_kind" = omarchy ]; then
+    shell_bin=/usr/local/lib/portal/portal-omarchy-session
+    shell_proc=start-hyprland
+    shell_log=$state_dir/omarchy.log
 elif [ "$shell_kind" = noctalia ]; then
     shell_bin=$noctalia_bin
     shell_proc=noctalia
@@ -331,7 +343,7 @@ start_shell() {
         else
             "$shell_bin" -n -p "$caelestia_config" >> "$shell_log" 2>&1 &
         fi
-    elif [ "$shell_kind" = noctalia ]; then
+    elif [ "$shell_kind" = noctalia ] || [ "$shell_kind" = omarchy ]; then
         # Keep a real writable log fd (never /dev/null) so Electron/Vesktop
         # apps launched from the shell inherit valid stdio.
         trim_shell_log "$shell_log"
@@ -390,6 +402,15 @@ while [ -S "$socket" ] && [ "$stopping" -eq 0 ]; do
         child=
         shell_pid=
         # A clean exit with no shell left is a deliberate quit.
+        if [ "$shell_kind" = omarchy ] && [ "$stopping" -eq 0 ] && [ -S "$socket" ]; then
+            # An inner logout or failed start must not strand an empty KWin.
+            # Leave the workspace reachable so the user can select a shell.
+            shell_kind=plasma
+            echo "$WAYLAND_DISPLAY" > "$XDG_RUNTIME_DIR/portal-nested-display"
+            shell_proc=plasmashell
+            shell_bin=/usr/bin/plasmashell
+            continue
+        fi
         if [ "$status" -eq 0 ] && [ -z "$(running_shell)" ]; then
             break
         fi

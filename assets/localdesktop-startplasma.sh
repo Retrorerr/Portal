@@ -226,13 +226,27 @@ start_clipboard_bridge() {
     # KWin's wrapper takes the first free wayland-N in the per-user runtime
     # directory (Anland's host socket lives in /tmp), so discover the name.
     (
+        nested=0
+        if [ "$(cat /var/lib/localdesktop/desktop-shell 2>/dev/null)" = omarchy ]; then
+            nested=1
+        fi
         while kill -0 "$session_pid" 2>/dev/null; do
             for inner_socket in "$XDG_RUNTIME_DIR"/wayland-[0-9]*; do
                 [ -S "$inner_socket" ] || continue
+                # The clipboard belongs to the compositor serving the apps.
+                # Wait for its actual socket, even when KWin starts first.
+                if [ "$nested" = 1 ]; then
+                    [ -r "$XDG_RUNTIME_DIR/portal-nested-display" ] || continue
+                    read -r display < "$XDG_RUNTIME_DIR/portal-nested-display" || continue
+                    [ "${inner_socket##*/}" = "$display" ] || continue
+                fi
                 printf 'stage=clipboard-bridge status=connecting socket=%s\n' "$inner_socket"
                 WAYLAND_DISPLAY="${inner_socket##*/}" \
                     XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
                     /usr/local/bin/localdesktop-clipboard-sync
+                # A nested compositor can exit while the parent stays up.
+                # Reconnect once the supervisor publishes its fallback socket.
+                [ "$nested" = 1 ] && break
                 break 2
             done
             sleep 1
@@ -271,6 +285,7 @@ printf 'stage=audio-wait ready=%s waited_ms=%s\n' "$audio_ready" \
 
 # A normal dbus-run-session owns the bus for the complete Plasma process tree;
 # no user systemd daemon is started in PRoot.
+rm -f "$XDG_RUNTIME_DIR/portal-nested-display"
 dbus-run-session -- /usr/local/bin/portal-logout /usr/bin/startplasma-wayland >> "$session_log" 2>&1 &
 session_pid=$!
 printf 'stage=session-start pid=%s timestamp=%s\n' "$session_pid" "$(date +%s)" >> "$session_log"

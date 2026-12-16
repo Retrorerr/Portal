@@ -185,6 +185,7 @@ const MAIN_INSTALL_ENTRIES: &[&str] = &[
     ARCH_CAELESTIA_SETUP_FILE,
     ARCH_NOCTALIA_SETUP_FILE,
     ARCH_NEXTKDE_SETUP_FILE,
+    ARCH_OMARCHY_SETUP_FILE,
 ];
 /// Deferred jobs may outlive a display and wait behind a foreground
 /// installer. They must still belong to this exact installation at every
@@ -297,6 +298,7 @@ pub const ARCH_NOCTALIA_SETUP_FILE: &str = "arch-setup-noctalia-v1";
 /// One-shot opt-in marker set during Arch setup to build and enable
 /// NextKde (`KOS` desktop shell + KWin glass effects) before the desktop opens.
 pub const ARCH_NEXTKDE_SETUP_FILE: &str = "arch-setup-nextkde-v1";
+pub const ARCH_OMARCHY_SETUP_FILE: &str = "arch-setup-omarchy-v1";
 /// Where Main's files go while they are deleted, so an interrupted delete
 /// leaves nothing that reads as an install.
 const MAIN_TRASH_DIR: &str = ".deleting-main";
