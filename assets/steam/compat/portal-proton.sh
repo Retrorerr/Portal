@@ -78,6 +78,11 @@ case "$PORTAL_PROTON" in
     *) proton="$PORTAL_PROTON" ;;
 esac
 if [ -z "$proton" ] || [ ! -f "$proton" ]; then
+    # Steam probes Direct3D hardware via d3ddriverquery on first login;
+    # exit quietly rather than interrupting sign-in with a missing-Proton popup.
+    case "$1" in
+        *d3ddriverquery*) exit 1 ;;
+    esac
     case "$PORTAL_PROTON" in
         ""|experimental)
             # Steam does not pull Proton in for a custom tool (only

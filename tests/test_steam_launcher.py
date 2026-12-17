@@ -155,6 +155,16 @@ class SteamRemovalShellSafetyTests(unittest.TestCase):
         self.assertIn("pkill -9 -f '/steamrtarm64/[s]team'", source)
         self.assertNotIn("pkill -f '/steamrtarm64/steam'", source)
 
+    def test_missing_proton_skips_popup_for_steam_d3ddriverquery_probe(self):
+        with tempfile.TemporaryDirectory(prefix='portal-proton-probe-') as tmp:
+            env = dict(os.environ, HOME=tmp, STEAM_COMPAT_CLIENT_INSTALL_PATH=tmp, PATH='/usr/bin:/bin')
+            res = subprocess.run(
+                ['sh', str(PROTON_TOOL), 'run', '/home/desktop/.local/share/Steam/bin/d3ddriverquery64.exe'],
+                env=env, capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(res.returncode, 1)
+            self.assertEqual(res.stderr, '')
+
 
 if __name__ == '__main__':
     unittest.main()
