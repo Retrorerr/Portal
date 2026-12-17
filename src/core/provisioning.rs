@@ -542,7 +542,8 @@ impl RuntimeArtifact {
             format!("{version}\n{digest}\n")
         } else {
             anyhow::bail!(
-                "Cannot mark Portal installed: the validated Debian image is unavailable"
+                "Cannot mark Portal installed: the validated {} image is unavailable",
+                self.distro().short_name()
             );
         };
 
@@ -784,7 +785,7 @@ impl RuntimeArtifact {
             if error.downcast_ref::<WaitingForNetwork>().is_some() {
                 offline_waits += 1;
                 log::warn!(
-                    "Debian runtime download lost its connection: {error:#}; waiting to resume"
+                    "{distro} runtime download lost its connection: {error:#}; waiting to resume"
                 );
                 self.emit(
                     &report,
@@ -797,7 +798,7 @@ impl RuntimeArtifact {
             }
             failures += 1;
             log::warn!(
-                "Debian runtime attempt {failures}/3 failed: {error:#}; resumable state preserved"
+                "{distro} runtime attempt {failures}/3 failed: {error:#}; resumable state preserved"
             );
             if failures >= 3 {
                 return Err(error);
