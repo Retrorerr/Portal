@@ -1,7 +1,19 @@
 {
-  "version": "omarchy-arm64-0.0.0-unpublished",
-  "url": "https://github.com/Retrorerr/ArchPortal/releases/download/runtime-omarchy-arm64-unpublished/portal-omarchy-arm64-unpublished.tar.zst",
-  "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-  "compressed_bytes": 0,
-  "source_commit": "0000000000000000000000000000000000000000"
+  "version": "omarchy-arm64-2026.12.17.3",
+  "url": "https://github.com/Retrorerr/ArchPortal/releases/download/runtime-omarchy-arm64-2026.12.17.3/portal-omarchy-arm64-2026.12.17.3.tar.zst.part00",
+  "sha256": "5d81f7d4e06262c09ada5a5f5bdea2754aeb806f87f4bb24de945f0ed5f267d9",
+  "compressed_bytes": 2344017818,
+  "source_commit": "f969af303071aa4bf978c8d518dd2ac190a96708",
+  "parts": [
+    {
+      "url": "https://github.com/Retrorerr/ArchPortal/releases/download/runtime-omarchy-arm64-2026.12.17.3/portal-omarchy-arm64-2026.12.17.3.tar.zst.part00",
+      "sha256": "71f97daca606130c5f71b220a45cf819e04bd2d8343f5d6d064441a137cda742",
+      "compressed_bytes": 1500000000
+    },
+    {
+      "url": "https://github.com/Retrorerr/ArchPortal/releases/download/runtime-omarchy-arm64-2026.12.17.3/portal-omarchy-arm64-2026.12.17.3.tar.zst.part01",
+      "sha256": "f96890275dd5c6e1c0c58033c84501596d9a269b17ead6f581c723ad5a30d623",
+      "compressed_bytes": 844017818
+    }
+  ]
 }

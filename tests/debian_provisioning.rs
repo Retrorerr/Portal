@@ -789,6 +789,25 @@ fn production_runtime_artifact_matches_manifest_and_archive_verification() {
 }
 
 #[test]
+fn omarchy_runtime_manifest_is_published_with_consistent_parts() {
+    let artifact = RuntimeArtifact::for_distro(core::distro::GuestDistro::Omarchy);
+    assert!(artifact.is_published());
+    assert!(artifact.version.starts_with("omarchy-arm64-"));
+    assert_eq!(artifact.sha256.len(), 64);
+    assert!(artifact.url.starts_with("https://github.com/Retrorerr/ArchPortal/releases/download/"));
+    if !artifact.parts.is_empty() {
+        let sum: u64 = artifact.parts.iter().map(|p| p.compressed_bytes).sum();
+        assert_eq!(sum, artifact.compressed_bytes);
+        for part in &artifact.parts {
+            assert!(part.compressed_bytes > 0);
+            assert!(part.compressed_bytes < 2 * 1024 * 1024 * 1024);
+            assert_eq!(part.sha256.len(), 64);
+            assert!(part.url.starts_with("https://github.com/Retrorerr/ArchPortal/releases/download/"));
+        }
+    }
+}
+
+#[test]
 fn runtime_manifest_provenance_is_optional_and_forward_compatible() {
     // Older manifests without `source_commit` must still parse, newer ones
     // with provenance (and unknown future fields) must be accepted: the
