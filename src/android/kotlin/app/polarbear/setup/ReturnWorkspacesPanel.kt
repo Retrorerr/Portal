@@ -822,8 +822,9 @@ private fun WorkspaceTile(
                                 .border(0.75.dp, palette.accent.copy(alpha = 0.65f), RoundedCornerShape(50))
                                 .padding(horizontal = if (narrowTile) 6.dp else 7.dp, vertical = 3.dp),
                         ) {
+                            val distroName = if (workspace.distro == Workspaces.DISTRO_OMARCHY) "Omarchy" else "Arch"
                             Text(
-                                if (narrowTile && running) "Arch" else "Arch · Exp",
+                                if (narrowTile && running) distroName else "$distroName · Exp",
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = palette.accent,
