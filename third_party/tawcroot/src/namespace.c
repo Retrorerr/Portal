@@ -365,10 +365,23 @@ static long namespace_cap(const tawcroot_syscall_args *a, ucontext_t *uc)
     (void)uc;
     if (!tawcroot_namespace.user) {
         long rv = TAWC_RAW(a->nr, a->a, a->b, 0, 0, 0, 0);
-        /* See identity.c: fake root's capset succeeds. */
-        if (a->nr == __NR_capset && rv == TAWC_EPERM && tawcroot_identity_fake_caps())
-            return 0;
-        return rv;
+        if (rv && !(a->nr == __NR_capset && rv == TAWC_EPERM && tawcroot_identity_fake_caps()))
+            return rv;
+        /* Overlay only our own virtual identity bits in the first
+         * capability word (common to all three Linux ABI versions).
+         * Leave version probes and queries about other tasks alone. */
+        struct __user_cap_header_struct self;
+        if (!a->b || tawc_copy_from_guest(&self, sizeof self, (void *)a->a) < 0 ||
+            (self.pid && self.pid != tawc_getpid())) return rv;
+        struct __user_cap_data_struct data;
+        if (tawc_copy_from_guest(&data, sizeof data, (void *)a->b) < 0) return TAWC_EFAULT;
+        if (a->nr == __NR_capset)
+            return tawcroot_identity_capset(data.effective, data.permitted);
+        uint32_t effective, permitted;
+        tawcroot_identity_capget(&effective, &permitted);
+        data.effective |= effective;
+        data.permitted |= permitted;
+        return tawc_copy_to_guest((void *)a->b, &data, sizeof data);
     }
     struct __user_cap_header_struct header;
     if (tawc_copy_from_guest(&header, sizeof header, (void *)a->a) < 0) return TAWC_EFAULT;

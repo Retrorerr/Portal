@@ -59,3 +59,5 @@ void tawcroot_identity_effective_ids(uint32_t *uid, uint32_t *gid);
 int tawcroot_identity_fake_caps(void);
 void tawcroot_identity_set_keepcaps(int keep);
 int tawcroot_identity_keepcaps(void);
+void tawcroot_identity_capget(uint32_t *effective, uint32_t *permitted);
+long tawcroot_identity_capset(uint32_t effective, uint32_t permitted);

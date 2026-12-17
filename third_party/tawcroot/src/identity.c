@@ -26,12 +26,11 @@
  * is shared) — same bounded-failure stance as the chroot globals.
  *
  * Syscall semantics follow the kernel's (kernel/sys.c), applied to the
- * virtual state, with privilege ⇔ euid == 0 standing in for
- * CAP_SETUID/CAP_SETGID ("fake root has all caps, others none" is the
- * whole capability model — capget/capset are not modeled further).
+ * virtual state, including CAP_SETUID/CAP_SETGID across a uid drop.
  * On every e[ug]id change, fs[ug]id follows, as the kernel does.
  */
 
+#include <linux/capability.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -53,6 +52,17 @@ _Static_assert(sizeof(tawc_identity) % sizeof(uint32_t) == 0,
 
 static uint32_t      g_ident_seq;  /* even=stable, odd=writing */
 static tawc_identity g_ident;      /* protected by g_ident_seq */
+
+/* These two bits authorize changes to guest IDs only. They are never
+ * installed in the kernel. exec starts with the new image's identity. */
+#define ID_CAPS ((1u << CAP_SETUID) | (1u << CAP_SETGID))
+static _Atomic uint32_t g_effective, g_permitted;
+static int g_keepcaps;
+
+static int can_set_id(int is_gid)
+{
+	return (g_effective >> (is_gid ? CAP_SETGID : CAP_SETUID)) & 1;
+}
 
 /* (uid_t)-1: "keep" in the setre*id/setres*id families, invalid in
  * set[ug]id. */
@@ -118,12 +128,36 @@ static void ident_writer_release(uint32_t s, const tawc_identity *next)
 	tawcroot_id_beacon_update();
 }
 
+void tawcroot_identity_capget(uint32_t *effective, uint32_t *permitted)
+{
+	*effective = g_effective;
+	*permitted = g_permitted;
+}
+
+long tawcroot_identity_capset(uint32_t effective, uint32_t permitted)
+{
+	effective &= ID_CAPS;
+	permitted &= ID_CAPS;
+	uint32_t seq = ident_writer_acquire();
+	long rv = 0;
+	if ((effective & ~permitted) || (permitted & ~g_permitted)) {
+		rv = TAWC_EPERM;
+	} else {
+		g_effective = effective;
+		g_permitted = permitted;
+	}
+	ident_writer_release(seq, &g_ident);
+	return rv;
+}
+
 void tawcroot_identity_load(const tawc_identity *in)
 {
 	tawc_identity id = *in;
 	if (id.ngroups > TAWC_IDENTITY_NGROUPS)
 		id.ngroups = TAWC_IDENTITY_NGROUPS;
 	uint32_t s = ident_writer_acquire();
+	g_effective = id.euid == 0 ? ID_CAPS : 0;
+	g_permitted = id.ruid == 0 ? ID_CAPS : g_effective;
 	ident_writer_release(s, &id);
 }
 
@@ -132,8 +166,7 @@ void tawcroot_identity_reset(void)
 	tawc_identity id = { 0 };
 	id.ngroups   = 1;
 	id.groups[0] = 0;
-	uint32_t s = ident_writer_acquire();
-	ident_writer_release(s, &id);
+	tawcroot_identity_load(&id);
 }
 
 static int ident_try_read_id(const uint32_t *id, uint32_t *value)
@@ -176,9 +209,7 @@ uint32_t tawcroot_identity_euid(void)
 /* ----- set*id rule engine ----------------------------------------- */
 
 /* The uid and gid families follow identical rules over their own
- * (r, e, s, fs) quad; only the privilege predicate is shared (euid ==
- * 0 — the kernel checks CAP_SETGID for the gid family, which fake
- * root's euid stands in for). A view of pointers into a local copy
+ * (r, e, s, fs) quad. A view of pointers into a local copy
  * lets one rule implementation serve both. */
 struct id_view {
 	uint32_t *r, *e, *s, *fs;
@@ -196,6 +227,19 @@ static struct id_view gid_view(tawc_identity *id)
 				 &id->fsgid };
 }
 
+/* KEEPCAPS preserves the permitted set only. The caller must explicitly
+ * make a retained bit effective again with capset before changing IDs. */
+static void publish_ids(uint32_t seq, const tawc_identity *id)
+{
+	if (g_ident.euid == 0 && id->euid != 0)
+		g_effective = 0;
+	if (g_ident.euid != 0 && id->euid == 0)
+		g_effective = g_permitted;
+	if (!g_keepcaps && id->ruid && id->euid && id->suid)
+		g_effective = g_permitted = 0;
+	ident_writer_release(seq, id);
+}
+
 /* setuid/setgid: privileged → r=e=s=v; unprivileged → allowed iff
  * v ∈ {r, s}, sets e only. fs follows e. (uid_t)-1 is EINVAL. */
 static long do_setid(uint32_t v, int is_gid)
@@ -205,7 +249,7 @@ static long do_setid(uint32_t v, int is_gid)
 	tawc_identity id = g_ident;
 	struct id_view w = is_gid ? gid_view(&id) : uid_view(&id);
 	long rv = 0;
-	if (id.euid == 0) {
+	if (can_set_id(is_gid)) {
 		*w.r = *w.e = *w.s = v;
 	} else if (v == *w.r || v == *w.s) {
 		*w.e = v;
@@ -213,7 +257,7 @@ static long do_setid(uint32_t v, int is_gid)
 		rv = TAWC_EPERM;
 	}
 	if (rv == 0) *w.fs = *w.e;
-	ident_writer_release(seq, &id);
+	publish_ids(seq, &id);
 	return rv;
 }
 
@@ -226,7 +270,7 @@ static long do_setreid(uint32_t r, uint32_t e, int is_gid)
 	uint32_t seq = ident_writer_acquire();
 	tawc_identity id = g_ident;
 	struct id_view w = is_gid ? gid_view(&id) : uid_view(&id);
-	int priv = id.euid == 0;
+	int priv = can_set_id(is_gid);
 	uint32_t old_r = *w.r, old_e = *w.e, old_s = *w.s;
 	long rv = 0;
 	/* Validate BOTH ids before applying either: set*id calls are
@@ -244,7 +288,7 @@ static long do_setreid(uint32_t r, uint32_t e, int is_gid)
 			*w.s = *w.e;
 		*w.fs = *w.e;
 	}
-	ident_writer_release(seq, &id);
+	publish_ids(seq, &id);
 	return rv;
 }
 
@@ -255,7 +299,7 @@ static long do_setresid(uint32_t r, uint32_t e, uint32_t s, int is_gid)
 	uint32_t seq = ident_writer_acquire();
 	tawc_identity id = g_ident;
 	struct id_view w = is_gid ? gid_view(&id) : uid_view(&id);
-	int priv = id.euid == 0;
+	int priv = can_set_id(is_gid);
 	uint32_t old_r = *w.r, old_e = *w.e, old_s = *w.s;
 	long rv = 0;
 	const uint32_t v[3] = { r, e, s };
@@ -272,7 +316,7 @@ static long do_setresid(uint32_t r, uint32_t e, uint32_t s, int is_gid)
 		if (s != ID_KEEP) *w.s = s;
 		*w.fs = *w.e;
 	}
-	ident_writer_release(seq, &id);
+	publish_ids(seq, &id);
 	return rv;
 }
 
@@ -286,7 +330,7 @@ static long do_setfsid(uint32_t v, int is_gid)
 	struct id_view w = is_gid ? gid_view(&id) : uid_view(&id);
 	uint32_t prev = *w.fs;
 	if (v != ID_KEEP &&
-	    (id.euid == 0 ||
+	    (can_set_id(is_gid) ||
 	     v == *w.r || v == *w.e || v == *w.s || v == *w.fs))
 		*w.fs = v;
 	ident_writer_release(seq, &id);
@@ -304,7 +348,6 @@ static long do_setfsid(uint32_t v, int is_gid)
  * privileges the process never really had. A uid change that leaves
  * no root id keeps the fake capabilities only under KEEPCAPS, as the
  * kernel's permanent-drop rule does. Per process: exec starts over. */
-static int g_keepcaps;
 static int g_caps_kept;
 
 static int any_root_uid(void)
@@ -388,7 +431,7 @@ static long handle_setgroups(const tawcroot_syscall_args *args, ucontext_t *uc)
 	 * unprivileged caller with a bad pointer gets EPERM, not EFAULT
 	 * (kernel order). The authoritative check re-runs under the
 	 * writer lock. */
-	if (tawcroot_identity_euid() != 0) return TAWC_EPERM;
+	if (!can_set_id(1)) return TAWC_EPERM;
 	if (n > (int)TAWC_IDENTITY_NGROUPS) return TAWC_ENOMEM;
 	uint32_t local[TAWC_IDENTITY_NGROUPS];
 	uint32_t count = 0;
@@ -401,7 +444,7 @@ static long handle_setgroups(const tawcroot_syscall_args *args, ucontext_t *uc)
 	uint32_t seq = ident_writer_acquire();
 	tawc_identity id = g_ident;
 	long rv = 0;
-	if (id.euid != 0) {
+	if (!can_set_id(1)) {
 		rv = TAWC_EPERM;
 	} else {
 		id.ngroups = count;
