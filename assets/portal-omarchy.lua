@@ -28,11 +28,27 @@ _G.portal_scale = scale
 -- loads later, so it wins.
 hl.monitor({ output = "ANLAND-1", mode = "preferred", position = "auto", scale = scale, transform = read_transform() })
 
+local function current_monitor()
+  if not hl.get_monitors then return nil end
+  for _, monitor in ipairs(hl.get_monitors()) do
+    if monitor.name == "ANLAND-1" then return monitor end
+  end
+  return nil
+end
+
+local function current_scale()
+  local monitor = current_monitor()
+  if monitor and monitor.scale and monitor.scale >= 0.5 and monitor.scale <= 5 then
+    return monitor.scale
+  end
+  return _G.portal_scale
+end
+
 -- Called over Hyprland's IPC when Android rotates the display.
 function _G.portal_set_transform(t)
   t = tonumber(t) or 0
   if t < 0 or t > 3 then t = 0 end
-  hl.monitor({ output = "ANLAND-1", mode = "preferred", position = "auto", scale = _G.portal_scale, transform = math.floor(t) })
+  hl.monitor({ output = "ANLAND-1", mode = "preferred", position = "auto", scale = current_scale(), transform = math.floor(t) })
 end
 
 -- The user's configuration, as Hyprland would load it without Portal.
@@ -59,6 +75,11 @@ hl.config({
 -- seat's exclusive input-method-v2 slot, hand the session environment to the
 -- user service manager, and start graphical-session.target and XDG autostart.
 hl.on("hyprland.start", function()
+  local wanted = read_transform()
+  local monitor = current_monitor()
+  if monitor and monitor.transform ~= wanted then
+    _G.portal_set_transform(wanted)
+  end
   hl.exec_cmd([[
     echo "$HYPRLAND_INSTANCE_SIGNATURE" > "$XDG_RUNTIME_DIR/portal-hyprland"
     ime_ready="$XDG_RUNTIME_DIR/portal-ime-ready"
