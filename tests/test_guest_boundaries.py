@@ -97,6 +97,96 @@ class GuestBoundaries(unittest.TestCase):
         self.assertNotIn(secret, log.getvalue())
         self.assertNotIn(encoded, log.getvalue())
 
+    def test_wayland_v2_ready_marker_and_field_switch_reset_private(self):
+        bridge = runpy.run_path(str(ASSETS / "portal-ime-bridge.py"))
+
+        def wl_global(name, iface):
+            raw = iface.encode() + b"\0"
+            pad = b"\0" * (((len(raw) + 3) // 4) * 4 - len(raw))
+            body = struct.pack("<II", name, len(raw)) + raw + pad + struct.pack("<I", 1)
+            return struct.pack("<II", 2, ((8 + len(body)) << 16) | 0) + body
+
+        def wl_msg(obj_id, opcode, body=b""):
+            return struct.pack("<II", obj_id, ((8 + len(body)) << 16) | opcode) + body
+
+        registry = (
+            wl_global(1, "wl_seat")
+            + wl_global(2, "zwp_input_method_manager_v2")
+            + wl_msg(3, 0, struct.pack("<I", 1))
+        )
+        ready_sync = wl_msg(9, 0, struct.pack("<I", 2))
+        # Field 1: password field activates.
+        field1 = wl_msg(6, 0) + wl_msg(6, 4, struct.pack("<II", 0, 8)) + wl_msg(6, 5)
+        # Direct switch to Field 2 (deactivate + activate in one done, no content_type).
+        field2 = wl_msg(6, 1) + wl_msg(6, 0) + wl_msg(6, 5)
+        # Deactivate cleanly.
+        end = wl_msg(6, 1) + wl_msg(6, 5)
+
+        sock = Mock()
+        sock.recv.side_effect = [registry, ready_sync + field1, field2, end, b""]
+        written = []
+        with tempfile.TemporaryDirectory() as work, contextlib.ExitStack() as stack:
+            ready_path = Path(work) / "ime-ready"
+            stack.enter_context(patch.dict(os.environ, {
+                "WAYLAND_DISPLAY": "wayland-1",
+                "XDG_RUNTIME_DIR": work,
+                "PORTAL_IME_READY_FILE": str(ready_path),
+            }, clear=False))
+            os.environ.pop("WAYLAND_SOCKET", None)
+            stack.enter_context(patch.object(bridge["socket"], "socket", return_value=sock))
+            stack.enter_context(patch("time.monotonic_ns", side_effect=[100, 100]))
+            stack.enter_context(patch("select.select", side_effect=[
+                ([sock], [], []), ([sock], [], []), ([sock], [], []), ([sock], [], []), ([sock], [], [])]))
+            for name in ["mkfifo", "chmod", "close"]:
+                stack.enter_context(patch("os." + name))
+            stack.enter_context(patch("os.open", return_value=7))
+            stack.enter_context(patch("os.write", side_effect=lambda fd, data: written.append(data) or len(data)))
+            bridge["run_v2"]()
+            self.assertTrue(ready_path.is_file())
+        events = [item.decode() for item in written if item.startswith((b"ACTIVATE:", b"PRIVATE:", b"DEACTIVATE:"))]
+        self.assertEqual(events, [
+            "ACTIVATE:wayland:100:0\n",
+            "PRIVATE:wayland:100:1\n",
+            "ACTIVATE:wayland:101:0\n",
+            "DEACTIVATE:wayland:101:0\n",
+        ])
+
+    def test_wayland_v2_unavailable_does_not_mark_ready(self):
+        bridge = runpy.run_path(str(ASSETS / "portal-ime-bridge.py"))
+
+        def wl_global(name, iface):
+            raw = iface.encode() + b"\0"
+            pad = b"\0" * (((len(raw) + 3) // 4) * 4 - len(raw))
+            body = struct.pack("<II", name, len(raw)) + raw + pad + struct.pack("<I", 1)
+            return struct.pack("<II", 2, ((8 + len(body)) << 16) | 0) + body
+
+        def wl_msg(obj_id, opcode, body=b""):
+            return struct.pack("<II", obj_id, ((8 + len(body)) << 16) | opcode) + body
+
+        registry = (
+            wl_global(1, "wl_seat")
+            + wl_global(2, "zwp_input_method_manager_v2")
+            + wl_msg(3, 0, struct.pack("<I", 1))
+        )
+        rejected = wl_msg(6, 6) + wl_msg(9, 0, struct.pack("<I", 2))
+        sock = Mock()
+        sock.recv.side_effect = [registry, rejected]
+        with tempfile.TemporaryDirectory() as work, contextlib.ExitStack() as stack:
+            ready_path = Path(work) / "ime-ready"
+            stack.enter_context(patch.dict(os.environ, {
+                "WAYLAND_DISPLAY": "wayland-1",
+                "XDG_RUNTIME_DIR": work,
+                "PORTAL_IME_READY_FILE": str(ready_path),
+            }, clear=False))
+            os.environ.pop("WAYLAND_SOCKET", None)
+            stack.enter_context(patch.object(bridge["socket"], "socket", return_value=sock))
+            stack.enter_context(patch("select.select", side_effect=[([sock], [], []), ([sock], [], [])]))
+            for name in ["mkfifo", "chmod", "close"]:
+                stack.enter_context(patch("os." + name))
+            stack.enter_context(patch("os.open", return_value=7))
+            bridge["run_v2"]()
+            self.assertFalse(ready_path.exists())
+
     def test_ibus_pending_input_is_scoped_to_the_original_field(self):
         path = ASSETS / "portal-ibus-engine.py"
         scope = runpy.run_path(str(path))

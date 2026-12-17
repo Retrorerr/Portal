@@ -179,10 +179,13 @@ def run_v2():
     im_id = 6
     vk_mgr_id = 7
     vk_id = 8
+    ready_sync_id = 9
     vk_ready = False
+    ready_file = os.environ.get("PORTAL_IME_READY_FILE", "")
 
     active = False
     pending_active = None
+    saw_deactivate = False
     pending_private = None
     serial = 0
     current_preedit = ""
@@ -366,11 +369,23 @@ def run_v2():
                         # Opcode 0: get_input_method(seat, input_method)
                         s.sendall(struct.pack("<IIII", im_mgr_id, (16 << 16) | 0, seat_id, im_id))
                         setup_virtual_keyboard()
+                        # Round-trip so a compositor rejection (unavailable) arrives before readiness.
+                        s.sendall(struct.pack("<III", 1, (12 << 16) | 0, ready_sync_id))
                         log("Bound zwp_input_method_v2")
+                    elif obj_id == ready_sync_id and opcode == 0:  # wl_callback.done
+                        if ready_file:
+                            try:
+                                tmp = ready_file + ".tmp"
+                                with open(tmp, "wb") as marker:
+                                    marker.write(b"1\n")
+                                os.replace(tmp, ready_file)
+                            except OSError:
+                                log("Failed to write IME readiness marker")
                     elif obj_id == im_id:
                         if opcode == 0:  # activate
                             pending_active = True
                         elif opcode == 1:  # deactivate
+                            saw_deactivate = True
                             pending_active = False
                         elif opcode == 4:  # content_type(hint, purpose)
                             hint, purpose = struct.unpack("<II", msg_body[:8])
@@ -379,13 +394,15 @@ def run_v2():
                         elif opcode == 5:  # done
                             serial = (serial + 1) & 0xFFFFFFFF
                             if pending_active is True:
-                                if not active:
+                                if not active or saw_deactivate:
                                     active = True
                                     current_preedit = ""
-                                    token = time.monotonic_ns()
+                                    token = max(token + 1, time.monotonic_ns())
                                     log("IME v2 ACTIVATE")
                                     notify_portal(True, token)
-                                if pending_private is not None:
+                                    if pending_private:
+                                        notify_portal(True, token, True)
+                                elif pending_private is not None:
                                     notify_portal(True, token, pending_private)
                             elif pending_active is False:
                                 if active:
@@ -396,6 +413,7 @@ def run_v2():
                             elif active and pending_private is not None:
                                 notify_portal(True, token, pending_private)
                             pending_active = None
+                            saw_deactivate = False
                             pending_private = None
                         elif opcode == 6:  # unavailable
                             log("zwp_input_method_v2 unavailable")
