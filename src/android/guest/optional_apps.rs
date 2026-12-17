@@ -734,9 +734,11 @@ fn remove(app: OptionalApp) -> anyhow::Result<()> {
         return Ok(());
     }
     // Steam: stop the client, then remove everything but the games.
+    // Bracket `[s]` in the regex so `pkill -f` never matches its own
+    // `su -c` / `sh -c` command line and kills the removal shell.
     let output = GuestRuntime::active().execute(
         ProcessSpec::new(format!(
-            "pkill -f '/steamrtarm64/steam' ; sleep 1; \
+            "pkill -f '/steamrtarm64/[s]team' ; pkill -f '/usr/local/bin/[s]team' ; sleep 1; \
              S=\"$HOME/{STEAM_ROOT_HOME_REL}\"; \
              [ -d \"$S\" ] && find \"$S\" -mindepth 1 -maxdepth 1 ! -name steamapps -exec rm -rf {{}} + ; \
              rm -f \"$HOME/.steam/steam\" \"$HOME/.steam/root\" \"$HOME/.steam/sdk64\" \"$HOME/.steam/steam.pid\"; true"
