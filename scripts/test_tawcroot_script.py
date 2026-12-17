@@ -10,7 +10,7 @@ import tempfile
 def main():
     uid = os.getuid()
     assert uid != 0
-    for path, owner in [('/run', 0), ('/run/user', 0), (f'/run/user/{uid}', uid)]:
+    for path, owner in [('/run', 0), ('/run/lock', 0), ('/run/user', 0), (f'/run/user/{uid}', uid)]:
         assert os.stat(path).st_uid == owner, path
         fd = os.open(path, os.O_DIRECTORY)
         try:

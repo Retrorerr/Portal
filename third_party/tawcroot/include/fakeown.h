@@ -47,9 +47,10 @@ static inline int tawcroot_fakeown_rel_is_system(const char *rel)
 	if (!rel) return 0;
 	while (*rel == '/') rel++;
 	if (rel[0] == '\0') return 1;
-	/* The system creates the runtime hierarchy. Only its parents are
-	 * root owned: /run/user/<uid> and its contents belong to the user. */
-	if (tawc_streq(rel, "run") || tawc_streq(rel, "run/user"))
+	/* System-created runtime directories are root owned. Keep these
+	 * exact: user runtime trees and individual locks have other owners. */
+	if (tawc_streq(rel, "run") || tawc_streq(rel, "run/user") ||
+	    tawc_streq(rel, "run/lock"))
 		return 1;
 	static const char *const roots[] = {
 		"usr", "bin", "sbin", "lib", "lib64",
