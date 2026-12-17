@@ -156,7 +156,7 @@ open class PortalActivity : GameActivity() {
         nativeSetFunctionKeyModifier(functionKeyModifier.evdevCode)
         FunctionKeyStrip.attach(this)
         lowLatencyAudio = runCatching { audioOutputFile().readText().trim() == "low-latency" }.getOrDefault(false)
-        screenInhibition.start()
+        screenInhibition.start(applicationContext)
         retireMenuShortcut()
         AndroidBattery.start(this)
         watchEnvironment()

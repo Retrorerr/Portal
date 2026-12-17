@@ -1,10 +1,16 @@
 package app.polarbear
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.LocalServerSocket
 import android.net.LocalSocket
+import android.net.LocalSocketAddress
 import android.os.Process
 import android.util.Log
 import java.io.IOException
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
@@ -13,14 +19,16 @@ internal class ScreenInhibition(private val onChanged: () -> Unit) {
     private val connections = AtomicInteger()
     val active: Boolean get() = connections.get() > 0
 
-    fun start() {
+    fun start(context: Context) {
         // The desktop launcher passes the same per-process name to the guest.
+        val name = "portal-screen-inhibit.${Process.myPid()}"
         val server = try {
-            LocalServerSocket("portal-screen-inhibit.${Process.myPid()}")
+            LocalServerSocket(name)
         } catch (error: IOException) {
             Log.w("ScreenInhibition", "Could not listen for desktop display requests", error)
             return
         }
+        observeScreen(context, "$name.sleep")
         // Portal hosts one Activity per app process. Its exit closes the listener.
         thread(name = "screen-inhibit-listener", isDaemon = true) {
             try {
@@ -31,6 +39,40 @@ internal class ScreenInhibition(private val onChanged: () -> Unit) {
                 Log.w("ScreenInhibition", "Desktop display request listener stopped", error)
             }
         }
+    }
+
+    // The system can switch activities without going to sleep. Only the
+    // interactive-state broadcasts correspond to display sleep and wake.
+    // Keep the broadcast pending for at most the guest's delay window.
+    // This cannot veto Android suspend or replace the device lock.
+    private fun observeScreen(context: Context, address: String) {
+        val events = Executors.newSingleThreadExecutor { task ->
+            Thread(task, "screen-events").apply { isDaemon = true }
+        }
+        context.registerReceiver(object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                val sleeping = intent.action == Intent.ACTION_SCREEN_OFF
+                val pending = goAsync()
+                events.execute {
+                    try {
+                        LocalSocket().use { socket ->
+                            socket.connect(LocalSocketAddress(address))
+                            if (socket.peerCredentials.uid != Process.myUid()) return@use
+                            socket.soTimeout = 5000
+                            socket.outputStream.write(if (sleeping) 1 else 0)
+                            if (sleeping) socket.inputStream.read()
+                        }
+                    } catch (_: IOException) {
+                        // No running guest bus, or the delay has expired.
+                    } finally {
+                        pending.finish()
+                    }
+                }
+            }
+        }, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        })
     }
 
     private fun accept(socket: LocalSocket) {
