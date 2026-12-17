@@ -12,6 +12,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "io.h"
 
 /* Decoration "keep the kernel's mode" marker for fakeown's mode output
  * field. A record's mode rides a different layout (struct stat mode vs
@@ -46,6 +47,10 @@ static inline int tawcroot_fakeown_rel_is_system(const char *rel)
 	if (!rel) return 0;
 	while (*rel == '/') rel++;
 	if (rel[0] == '\0') return 1;
+	/* The system creates the runtime hierarchy. Only its parents are
+	 * root owned: /run/user/<uid> and its contents belong to the user. */
+	if (tawc_streq(rel, "run") || tawc_streq(rel, "run/user"))
+		return 1;
 	static const char *const roots[] = {
 		"usr", "bin", "sbin", "lib", "lib64",
 		"etc", "opt", "boot", "root",

@@ -372,6 +372,18 @@ void tawcroot_loader_exec(const struct tawc_loader_exec_args *args)
 	if (resolved_fd < 0) LOADER_FAIL(75);
 	bin_fd = (int)resolved_fd;
 
+	/* Linux exposes the final #! interpreter through /proc/PID/exe,
+	 * while AT_EXECFN and comm still describe the script. Publish only
+	 * after resolution, for both initial launch and exec-child. Plain
+	 * ELF argv[0] is caller-controlled and says nothing about the exe. */
+	if (eff_argc > (args->argc > 0 ? args->argc : 1)) {
+		static char interpreter[TAWC_LDR_PATH_MAX];
+		long n = tawcroot_fd_to_guest_abs(bin_fd, interpreter, sizeof interpreter);
+		tawcroot_set_guest_exe_path(n > 0 ? interpreter : eff_argv[0]);
+	}
+	if (tawcroot_rootfs_fd >= 0)
+		tawcroot_id_beacon_arm();
+
 	struct tawc_loader_image bin_img;
 	uint8_t ebuf[sizeof(tawc_elf64_ehdr)];
 	uint8_t pbuf[64 * 64];
@@ -511,10 +523,7 @@ void tawcroot_loader_exec(const struct tawc_loader_exec_args *args)
 		.at_phent      = bin_pl.phentsize,
 		.at_base       = at_base,
 		.at_entry      = bin_pl.entry,
-		/* AT_EXECFN is the path the guest "asked to exec" — use the
-		 * original guest path, not the shebang-resolved interpreter,
-		 * so /proc/self/exe-equivalent semantics match what the guest
-		 * intended. */
+		/* AT_EXECFN retains the path passed to execve. */
 		.at_execfn     = args->guest_path,
 		.at_platform   = args->platform,
 		.at_random16   = random16,
@@ -643,7 +652,6 @@ void tawcroot_loader_exec_child(int state_fd, const char *platform)
 	if (st.has_identity) tawcroot_identity_load(&st.identity);
 	tawcroot_namespace = st.namespaces;
 	tawcroot_namespace_restore();
-	tawcroot_id_beacon_arm();
 
 	/* Don't bother closing — we're about to hand control to the guest
 	 * and any leftover fd dies on the next execve. */
