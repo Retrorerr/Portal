@@ -47,6 +47,12 @@ start() {
 	# Users and groups the services run as (messagebus/dbus, polkitd, ...);
 	# the rootfs was unpacked without running their maintainer scripts.
 	command -v systemd-sysusers >/dev/null && systemd-sysusers >/dev/null 2>&1
+	# /var/lock normally points here. Apply the distribution's directory
+	# policy before package hooks or services try to take their first lock.
+	# Never run the full boot cleanup against a persistent workspace.
+	if [ ! -d /run/lock ] && command -v systemd-tmpfiles >/dev/null; then
+		systemd-tmpfiles --create --prefix=/run/lock >>"$log" 2>&1
+	fi
 	if getent passwd dbus >/dev/null; then
 		dbus_user=dbus
 	else
