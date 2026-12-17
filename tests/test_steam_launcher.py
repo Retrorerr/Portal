@@ -152,6 +152,7 @@ class SteamRemovalShellSafetyTests(unittest.TestCase):
     def test_steam_remove_pkill_does_not_match_its_own_shell(self):
         source = (Path(__file__).resolve().parents[1] / 'src/android/guest/optional_apps.rs').read_text(encoding='utf-8')
         self.assertIn("pkill -f '/steamrtarm64/[s]team'", source)
+        self.assertIn("pkill -9 -f '/steamrtarm64/[s]team'", source)
         self.assertNotIn("pkill -f '/steamrtarm64/steam'", source)
 
 

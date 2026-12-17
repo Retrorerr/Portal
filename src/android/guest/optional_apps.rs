@@ -735,10 +735,13 @@ fn remove(app: OptionalApp) -> anyhow::Result<()> {
     }
     // Steam: stop the client, then remove everything but the games.
     // Bracket `[s]` in the regex so `pkill -f` never matches its own
-    // `su -c` / `sh -c` command line and kills the removal shell.
+    // `su -c` / `sh -c` command line and kills the removal shell. Follow
+    // SIGTERM with SIGKILL because Steam's login dialog can ignore SIGTERM
+    // and then cancel Plasma/Hyprland session logout once its files vanish.
     let output = GuestRuntime::active().execute(
         ProcessSpec::new(format!(
             "pkill -f '/steamrtarm64/[s]team' ; pkill -f '/usr/local/bin/[s]team' ; sleep 1; \
+             pkill -9 -f '/steamrtarm64/[s]team' ; pkill -9 -f '/usr/local/bin/[s]team' ; sleep 0.2; \
              S=\"$HOME/{STEAM_ROOT_HOME_REL}\"; \
              [ -d \"$S\" ] && find \"$S\" -mindepth 1 -maxdepth 1 ! -name steamapps -exec rm -rf {{}} + ; \
              rm -f \"$HOME/.steam/steam\" \"$HOME/.steam/root\" \"$HOME/.steam/sdk64\" \"$HOME/.steam/steam.pid\"; true"
