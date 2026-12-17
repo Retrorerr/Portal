@@ -53,7 +53,11 @@ omarchy_can_run() {
         echo 'omarchy-check: Hyprland no longer matches Portal Aquamarine (libaquamarine.so.15)' >&2
         return 1
     fi
-    if ! ldd_out=$(LD_LIBRARY_PATH="$anland_dir" ldd -r "$anland_lib" 2>&1) ||
+    if ! "$portal/portal-omarchy-gpu" --ensure >&2; then
+        echo 'omarchy-check: Portal graphics overlay unavailable' >&2
+        return 1
+    fi
+    if ! ldd_out=$(LD_LIBRARY_PATH="$anland_dir:$gpu/usr/lib" ldd -r "$anland_lib" 2>&1) ||
         grep -Eq 'not found|undefined symbol' <<< "$ldd_out"; then
         echo 'omarchy-check: Portal Aquamarine no longer loads against this Omarchy' >&2
         return 1
@@ -65,10 +69,6 @@ omarchy_can_run() {
     fi
     if ! missing=$(LC_ALL=C comm -23 <(echo "$required") <(echo "$provided")) || [[ -n $missing ]]; then
         echo "omarchy-check: Portal needs an updated Aquamarine backend for this Omarchy: ${missing%%$'\n'*}" >&2
-        return 1
-    fi
-    if ! "$portal/portal-omarchy-gpu" --ensure >&2; then
-        echo 'omarchy-check: Portal graphics overlay unavailable' >&2
         return 1
     fi
 }

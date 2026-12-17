@@ -15,19 +15,17 @@
 #                                 unless the new one loads against this system
 #   portal-omarchy-gpu --ensure   --install only when --check fails
 set -euo pipefail
+umask 022
 
 base=/usr/local/lib/portal/gpu
 work=
 repo=https://github.com/Retrorerr/ArchPortal/releases/download/repo-aarch64
 packages=(mesa vulkan-freedreno xorg-xwayland fakeroot)
 
-loads() {
+check_elfs() {
     local dir=$1 file out
-    [[ -f $dir/.complete ]] || return 1
-    local -a files=("$dir"/usr/lib/libgallium-*.so "$dir/usr/lib/dri/kgsl_dri.so"
-        "$dir/usr/lib/gbm/dri_gbm.so" "$dir/usr/lib/libEGL_mesa.so.0"
-        "$dir/usr/lib/libgbm.so.1" "$dir/usr/lib/libvulkan_freedreno.so" "$dir/usr/bin/Xwayland")
-    for file in "${files[@]}"; do
+    shift
+    for file in "$@"; do
         [[ -e $file ]] || { echo "portal-omarchy-gpu: missing ${file#"$dir"/}" >&2; return 1; }
         out=$(LD_LIBRARY_PATH="$dir/usr/lib" ldd -r "$file" 2>&1) || return 1
         if grep -Eq 'not found|undefined symbol' <<< "$out"; then
@@ -38,13 +36,30 @@ loads() {
     done
 }
 
+loads() {
+    local dir=$1
+    [[ -f $dir/.complete ]] || return 1
+    check_elfs "$dir" "$dir"/usr/lib/libgallium-*.so "$dir/usr/lib/dri/kgsl_dri.so" \
+        "$dir/usr/lib/gbm/dri_gbm.so" "$dir/usr/lib/libEGL_mesa.so.0" \
+        "$dir/usr/lib/libgbm.so.1" "$dir/usr/lib/libvulkan_freedreno.so" "$dir/usr/bin/Xwayland"
+}
+
+loads_ipc() {
+    local dir=$1
+    [[ -f $dir/.android-ipc && -x $dir/usr/bin/fakeroot ]] || return 1
+    check_elfs "$dir" "$dir/usr/bin/faked" "$dir"/usr/lib/libfakeroot/libfakeroot-*.so
+}
+
 current_overlay() {
-    [[ -f $base/current/.android-ipc ]] && loads "$base/current"
+    loads "$base/current" && loads_ipc "$base/current"
 }
 
 install_overlay() {
-    local dest conf version file
+    local dest conf version file previous old
     mkdir -p "$base"
+    chmod 0755 "$base"
+    exec 9>"$base/.install.lock"
+    flock -x 9
     rm -rf -- "$base"/.fetch.*
     work=$(mktemp -d "$base/.fetch.XXXXXXXX")
     # EXIT, not RETURN: set -e leaves the script without returning.
@@ -65,12 +80,13 @@ EOF
         --logfile /dev/null --noconfirm --noprogressbar -Sywdd "${packages[@]}" >&2
     version=$(cd "$work/cache" && ls ./*.pkg.tar.* | sed 's|^\./||; s|-aarch64\.pkg\.tar\..*||' | sort | tr '\n' '+' | sed 's/+$//')
     dest=$base/$version
-    if [[ -f $dest/.android-ipc ]] && loads "$dest"; then
+    if loads "$dest" && loads_ipc "$dest"; then
+        chmod 0755 "$dest"
         ln -sfn "$version" "$base/current.new" && mv -T "$base/current.new" "$base/current"
         return 0
     fi
     rm -rf -- "$dest.partial"
-    mkdir -p "$dest.partial"
+    mkdir -m 0755 -p "$dest.partial"
     for file in "$work"/cache/*.pkg.tar.*; do
         bsdtar -xf "$file" -C "$dest.partial" --exclude '.PKGINFO' --exclude '.BUILDINFO' \
             --exclude '.MTREE' --exclude '.INSTALL' usr
@@ -87,15 +103,22 @@ EOF
     # The loader finds the overlay's driver by absolute path.
     sed -i "s|\"/usr/lib/libvulkan_freedreno.so\"|\"$dest/usr/lib/libvulkan_freedreno.so\"|" \
         "$dest.partial"/usr/share/vulkan/icd.d/freedreno_icd.*.json
+    chmod 0755 "$dest.partial"
     touch "$dest.partial/.complete" "$dest.partial/.android-ipc"
-    rm -rf -- "$dest"
-    mv -T "$dest.partial" "$dest"
-    # Switch only to an overlay that loads against this system's libraries.
-    if ! loads "$dest"; then
+    # Validate the staged tree before touching any live overlay directory.
+    if ! loads "$dest.partial" || ! loads_ipc "$dest.partial"; then
+        rm -rf -- "$dest.partial"
         echo "portal-omarchy-gpu: Portal's $version graphics don't match this Omarchy yet" >&2
         return 1
     fi
-    local previous=
+    old=
+    if [[ -e $dest ]]; then
+        old="$dest.old.$$"
+        rm -rf -- "$old"
+        mv -T "$dest" "$old"
+    fi
+    mv -T "$dest.partial" "$dest"
+    [[ -z $old ]] || rm -rf -- "$old"
     previous=$(readlink "$base/current" 2>/dev/null || true)
     ln -sfn "$version" "$base/current.new"
     mv -T "$base/current.new" "$base/current"

@@ -266,3 +266,230 @@ exit 19
                 self.assertEqual(result.returncode, 0 if mode == "accept" else 17)
                 self.assertEqual((Path(work) / "requested").exists(), mode != "unavailable")
                 self.assertFalse((Path(work) / "portal-logout.fifo").exists())
+
+    def test_omarchy_gpu_overlay_stages_validates_and_fixes_permissions(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            base = root / "gpu"
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            script = root / "portal-omarchy-gpu.sh"
+            script.write_text((ASSETS / "portal-omarchy-gpu.sh").read_text().replace(
+                "base=/usr/local/lib/portal/gpu", f"base={base}"
+            ))
+            script.chmod(0o755)
+
+            def write_overlay(path: Path, valid: bool = True):
+                for rel in (
+                    "usr/lib/libgallium-1.so",
+                    "usr/lib/dri/kgsl_dri.so",
+                    "usr/lib/gbm/dri_gbm.so",
+                    "usr/lib/libEGL_mesa.so.0",
+                    "usr/lib/libgbm.so.1",
+                    "usr/lib/libvulkan_freedreno.so",
+                    "usr/bin/Xwayland",
+                    "usr/bin/faked",
+                    "usr/lib/libfakeroot/libfakeroot-0.so",
+                    "usr/share/vulkan/icd.d/freedreno_icd.aarch64.json",
+                ):
+                    target = path / rel
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text('{"library_path":"/usr/lib/libvulkan_freedreno.so"}\n')
+                fakeroot_bin = path / "usr/bin/fakeroot"
+                fakeroot_bin.write_text("#!/bin/sh\nPREFIX=/usr\n")
+                fakeroot_bin.chmod(0o755)
+                if valid:
+                    (path / ".complete").touch()
+                    (path / ".android-ipc").touch()
+
+            # Build a fake package archive containing the overlay files.
+            pkg_src = root / "pkg_src"
+            write_overlay(pkg_src, valid=False)
+            pkg_tar = root / "fake-1-aarch64.pkg.tar.zst"
+            subprocess.run(["tar", "-cf", str(pkg_tar), "-C", str(pkg_src), "usr"], check=True)
+
+            # Stub pacman, bsdtar, ldd, sudo so install runs offline as non-root.
+            (bin_dir / "pacman").write_text(f"""#!/bin/sh
+while [ $# -gt 0 ]; do
+    if [ "$1" = "--cachedir" ]; then cache="$2"; shift 2; continue; fi
+    shift
+done
+cp {pkg_tar} "$cache/mesa-2-1-aarch64.pkg.tar.zst"
+""")
+            (bin_dir / "bsdtar").write_text("""#!/bin/sh
+file="" dest=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -xf) file="$2"; shift 2 ;;
+        -C) dest="$2"; shift 2 ;;
+        *) shift ;;
+    esac
+done
+tar -xf "$file" -C "$dest" usr
+""")
+            (bin_dir / "ldd").write_text("""#!/bin/sh
+case "$*" in
+    *"$FAIL_MATCH"*)
+        if [ -n "$FAIL_MATCH" ]; then
+            echo "undefined symbol: broken_abi ($*)"
+            exit 0
+        fi ;;
+esac
+echo "libc.so.6 => /usr/lib/libc.so.6"
+""")
+            (bin_dir / "sudo").write_text('#!/bin/sh\n[ "$1" = "-n" ] && shift\nexec "$@"\n')
+            for name in ("pacman", "bsdtar", "ldd", "sudo"):
+                (bin_dir / name).chmod(0o755)
+
+            env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", FAIL_MATCH="")
+            # Run with permissive umask 0000 to prove the script enforces 0755.
+            res = subprocess.run(
+                ["bash", "-c", f'umask 0000; "{script}" --install'],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            live = base / "mesa-2-1"
+            self.assertEqual(os.readlink(base / "current"), "mesa-2-1")
+            self.assertEqual(base.stat().st_mode & 0o777, 0o755)
+            self.assertEqual(live.stat().st_mode & 0o777, 0o755)
+            self.assertIn(f"PREFIX={live}/usr", (live / "usr/bin/fakeroot").read_text())
+            self.assertIn(f'"{live}/usr/lib/libvulkan_freedreno.so"',
+                          (live / "usr/share/vulkan/icd.d/freedreno_icd.aarch64.json").read_text())
+
+            # Keep live intact when a staged overlay fails IPC validation.
+            (live / ".sentinel").write_text("keep")
+            (bin_dir / "pacman").write_text(f"""#!/bin/sh
+while [ $# -gt 0 ]; do
+    if [ "$1" = "--cachedir" ]; then cache="$2"; shift 2; continue; fi
+    shift
+done
+cp {pkg_tar} "$cache/mesa-3-1-aarch64.pkg.tar.zst"
+""")
+            res = subprocess.run(
+                ["bash", str(script), "--install"],
+                env=dict(env, FAIL_MATCH="libfakeroot-0.so"),
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertFalse((base / "mesa-3-1.partial").exists())
+            self.assertFalse((base / "mesa-3-1").exists())
+            self.assertEqual(os.readlink(base / "current"), "mesa-2-1")
+            self.assertTrue((live / ".sentinel").exists())
+
+            # --check must also reject an overlay whose faked ELF fails ldd -r.
+            res = subprocess.run(
+                ["bash", str(script), "--check"],
+                env=dict(env, FAIL_MATCH="usr/bin/faked"),
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(res.returncode, 0)
+
+    def test_omarchy_session_checks_overlay_before_ldd_and_enforces_ime_env(self):
+        session_src = (ASSETS / "portal-omarchy-session.sh").read_text()
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            portal = root / "portal"
+            anland = portal / "anland"
+            gpu = portal / "gpu/current"
+            bin_dir = root / "bin"
+            for d in (anland, gpu / "usr/lib", bin_dir):
+                d.mkdir(parents=True)
+            (anland / "libaquamarine.so.15").write_text("anland")
+            (root / "Hyprland").write_text("hypr")
+            (root / "start-hyprland").write_text("start")
+            (root / "omarchy-version").write_text("4.6.1\n")
+            (root / "sys-aquamarine.so.15").write_text("sys")
+            events = root / "events.log"
+
+            gpu_helper = portal / "portal-omarchy-gpu"
+            gpu_helper.write_text(f"""#!/bin/sh
+echo "gpu:$1" >> "{events}"
+""")
+            gpu_helper.chmod(0o755)
+            (bin_dir / "ldd").write_text(f"""#!/bin/sh
+echo "ldd:$LD_LIBRARY_PATH:$*" >> "{events}"
+if [ "$1" = "-r" ]; then
+    [ "$FAIL_ANLAND_LDD" = "1" ] && echo "undefined symbol: foo"
+    echo "libgbm.so.1 => {gpu}/usr/lib/libgbm.so.1"
+else
+    echo "libaquamarine.so.15 => {anland}/libaquamarine.so.15"
+fi
+""")
+            (bin_dir / "nm").write_text("""#!/bin/sh
+echo "0000000000000000 0000000000000080 V vtable for Aquamarine::IOutput"
+if [ "$MISSING_SYM" != "1" ] || [ "$5" != "$ANLAND_LIB" ]; then
+    echo "0000000000000000 0000000000000010 T Aquamarine::IOutput::test()"
+fi
+""")
+            for name in ("ldd", "nm"):
+                (bin_dir / name).chmod(0o755)
+
+            rewritten = (
+                session_src
+                .replace("portal=/usr/local/lib/portal", f"portal={portal}")
+                .replace("compositor=/usr/bin/Hyprland", f"compositor={root / 'Hyprland'}")
+                .replace("/usr/bin/start-hyprland", str(root / "start-hyprland"))
+                .replace("/usr/share/omarchy/version", str(root / "omarchy-version"))
+                .replace("/usr/lib/libaquamarine.so.15", str(root / "sys-aquamarine.so.15"))
+            )
+            script = root / "portal-omarchy-session.sh"
+            script.write_text(rewritten)
+            script.chmod(0o755)
+
+            env = dict(
+                os.environ,
+                PATH=f"{bin_dir}:{os.environ['PATH']}",
+                ANLAND_SOCKET="/tmp/anland.sock",
+                ANLAND_LIB=str(anland / "libaquamarine.so.15"),
+            )
+            res = subprocess.run(["bash", str(script), "--check"], env=env, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            lines = events.read_text().splitlines()
+            self.assertEqual(len(lines), 3)
+            self.assertTrue(lines[0].startswith("ldd:"))
+            self.assertEqual(lines[1], "gpu:--ensure")
+            self.assertEqual(lines[2], f"ldd:{anland}:{gpu}/usr/lib:-r {anland}/libaquamarine.so.15")
+
+            # Missing vtable/method ABI mismatch must be rejected cleanly.
+            res = subprocess.run(
+                ["bash", str(script), "--check"],
+                env=dict(env, MISSING_SYM="1"),
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("Aquamarine::IOutput::test()", res.stderr)
+
+            # Undefined symbol against GPU overlay must be rejected cleanly.
+            res = subprocess.run(
+                ["bash", str(script), "--check"],
+                env=dict(env, FAIL_ANLAND_LDD="1"),
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("no longer loads", res.stderr)
+
+            # System fcitx env defaults must yield to Portal Wayland IME, while
+            # explicit user env overrides still win.
+            sys_env = root / "sys-env.d"
+            user_env = root / "user-cfg/environment.d"
+            sys_env.mkdir(parents=True)
+            user_env.mkdir(parents=True)
+            (sys_env / "10-omarchy-fcitx.conf").write_text(
+                "QT_IM_MODULE=fcitx\nSDL_IM_MODULE=fcitx\nXMODIFIERS=@im=fcitx\nINPUT_METHOD=fcitx\n"
+            )
+            env_block = session_src.split("set -a\n", 1)[1].split("\nset +a", 1)[0]
+            env_block = env_block.replace("/usr/lib/environment.d", str(sys_env))
+            env_block = env_block.replace("/usr/share/uwsm/env.d", str(root / "empty1"))
+            env_block = env_block.replace("/etc/environment.d", str(root / "empty2"))
+            probe = (
+                f"set -a\n{env_block}\nset +a\n"
+                'printf "%s|%s|%s|%s|%s\\n" "$QT_IM_MODULE" "$QT_IM_MODULES" '
+                '"${SDL_IM_MODULE:-}" "${XMODIFIERS:-}" "${INPUT_METHOD:-}"\n'
+            )
+            base_env = {"PATH": os.environ["PATH"], "HOME": str(root), "XDG_CONFIG_HOME": str(root / "user-cfg")}
+            res = subprocess.run(["bash", "-c", probe], env=base_env, capture_output=True, text=True, check=True)
+            self.assertEqual(res.stdout.strip(), "wayland|wayland|||")
+
+            (user_env / "99-user.conf").write_text("QT_IM_MODULE=fcitx\nXMODIFIERS=@im=fcitx\n")
+            res = subprocess.run(["bash", "-c", probe], env=base_env, capture_output=True, text=True, check=True)
+            self.assertEqual(res.stdout.strip(), "fcitx|wayland||@im=fcitx|")
