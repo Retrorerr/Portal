@@ -117,6 +117,18 @@ class PortableAppTests(unittest.TestCase):
             self.assertEqual(command, ['/usr/bin/box64', str(wine), '/app.exe', 'a b'])
             self.assertEqual(actual, env)
 
+    def test_x86_binary_falls_back_to_portal_bundled_box64(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / 'game'
+            self.image(app, 62)
+            bundled = Path(tmp) / 'box64'
+            bundled.write_text('#!/bin/sh\nexit 0\n')
+            bundled.chmod(0o755)
+            with patch.object(runner, 'PORTAL_BOX64', bundled), \
+                    patch.object(runner.shutil, 'which', return_value=None), \
+                    patch.object(runner.platform, 'machine', return_value='aarch64'):
+                self.assertEqual(runner.translator(app), [str(bundled)])
+
 
 if __name__ == '__main__':
     unittest.main()

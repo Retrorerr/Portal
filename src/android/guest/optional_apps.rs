@@ -87,6 +87,8 @@ const STEAM_APPINDICATOR: &[u8] =
 const STEAM_LAUNCHER_REL: &str = "usr/local/bin/steam";
 const STEAM_BOOTSTRAP_REL: &str = "usr/local/lib/portal/steam/portal-steam-bootstrap.py";
 const STEAM_DESKTOP_REL: &str = "usr/share/applications/portal-steam.desktop";
+const STEAM_LOCAL_DESKTOP_REL: &str = "usr/local/share/applications/steam.desktop";
+const STEAM_DISTRO_DESKTOP_REL: &str = "usr/share/applications/steam.desktop";
 const STEAM_ICON_REL: &str = "usr/share/icons/hicolor/256x256/apps/steam.png";
 const STEAM_COMPAT_DIR_REL: &str = "usr/share/steam/compatibilitytools.d/portal-proton-arm64";
 const STEAM_BOX64_DIR_REL: &str = "usr/share/steam/compatibilitytools.d/portal-box64";
@@ -620,6 +622,9 @@ fn install(app: OptionalApp, progress: Progress) -> anyhow::Result<()> {
             app.name()
         );
     } else {
+        if distro == crate::core::distro::GuestDistro::ArchArm {
+            rank_arch_mirrors_if_default(fs_root);
+        }
         run_pacman(
             &format!("{prepare_cmd} && {install_cmd}"),
             3,
@@ -746,6 +751,11 @@ fn remove(app: OptionalApp) -> anyhow::Result<()> {
         log_tail(&output.stderr)
     );
     fs::remove_file(fs_root.join(STEAM_MARKER_REL)).or_else(ignore_missing)?;
+    if distro == crate::core::distro::GuestDistro::Omarchy
+        && installed_pacman_packages(&fs_root.join("var/lib/pacman/local")).contains("steam")
+    {
+        run_pacman("pacman -R --noconfirm steam", 50, 95, entry_progress(app))?;
+    }
     sync_steam_integration(fs_root);
     Ok(())
 }
@@ -816,6 +826,37 @@ fn guest_text(text: &str) -> Vec<u8> {
     text.replace("\r\n", "\n").into_bytes()
 }
 
+/// Arch and Omarchy merge `/usr/sbin` into `/usr/bin` via a symlink.
+/// Never overwrite `/usr/sbin/lsof` there: it would replace pacman's
+/// `/usr/bin/lsof` (which works natively via tawcroot's `/proc/net/tcp`)
+/// and cause `portal-lsof` to re-exec itself on non-TCP queries.
+fn usr_sbin_is_separate_dir(fs_root: &Path) -> bool {
+    fs::symlink_metadata(fs_root.join("usr/sbin"))
+        .is_ok_and(|meta| meta.file_type().is_dir())
+}
+
+/// Whether Steam is installed in `fs_root`. On Omarchy, the signed `steam`
+/// package (`/usr/bin/steam`) is authoritative so both Portal's Apps panel
+/// and Omarchy's native `omarchy install/remove gaming steam` stay in sync.
+fn steam_present(fs_root: &Path) -> bool {
+    if crate::core::distro::os_release_is_omarchy(fs_root) {
+        fs_root.join("usr/bin/steam").is_file()
+    } else {
+        fs_root.join(STEAM_MARKER_REL).is_file()
+    }
+}
+
+fn remove_if_portal_managed(path: &Path) {
+    let ours = fs::read_to_string(path).is_ok_and(|text| {
+        text.contains("Managed by Portal")
+            || text.contains("X-Portal-Managed=true")
+            || text.contains("Valve's native ARM64 Linux Steam client")
+    });
+    if ours {
+        let _ = fs::remove_file(path);
+    }
+}
+
 fn sync_steam_files(fs_root: &Path) -> anyhow::Result<()> {
     write_file(
         &fs_root.join(STEAM_LAUNCHER_REL),
@@ -827,12 +868,30 @@ fn sync_steam_files(fs_root: &Path) -> anyhow::Result<()> {
         &guest_text(STEAM_BOOTSTRAP),
         0o755,
     )?;
-    write_file(
-        &fs_root.join(STEAM_DESKTOP_REL),
-        &guest_text(STEAM_DESKTOP),
-        0o644,
-    )?;
-    write_file(&fs_root.join(STEAM_ICON_REL), STEAM_ICON, 0o644)?;
+    if fs_root.join(STEAM_DISTRO_DESKTOP_REL).is_file() {
+        // Distro owns `/usr/share/applications/steam.desktop` (e.g. Omarchy's
+        // `steam` package). Shadow it in `/usr/local/share/applications/` per
+        // XDG precedence so there is a single Steam entry and `gtk-launch steam`
+        // invokes Portal's launcher without touching pacman-owned files.
+        write_file(
+            &fs_root.join(STEAM_LOCAL_DESKTOP_REL),
+            &guest_text(STEAM_DESKTOP),
+            0o644,
+        )?;
+        remove_if_portal_managed(&fs_root.join(STEAM_DESKTOP_REL));
+        let icon_path = fs_root.join(STEAM_ICON_REL);
+        if !icon_path.exists() {
+            write_file(&icon_path, STEAM_ICON, 0o644)?;
+        }
+    } else {
+        write_file(
+            &fs_root.join(STEAM_DESKTOP_REL),
+            &guest_text(STEAM_DESKTOP),
+            0o644,
+        )?;
+        remove_if_portal_managed(&fs_root.join(STEAM_LOCAL_DESKTOP_REL));
+        write_file(&fs_root.join(STEAM_ICON_REL), STEAM_ICON, 0o644)?;
+    }
     let compat = fs_root.join(STEAM_COMPAT_DIR_REL);
     write_file(
         &compat.join("compatibilitytool.vdf"),
@@ -872,7 +931,9 @@ fn sync_steam_files(fs_root: &Path) -> anyhow::Result<()> {
         &guest_text(STEAM_COMPAT_MAPPER),
         0o755,
     )?;
-    write_file(&fs_root.join(PORTAL_LSOF_REL), PORTAL_LSOF, 0o755)?;
+    if usr_sbin_is_separate_dir(fs_root) {
+        write_file(&fs_root.join(PORTAL_LSOF_REL), PORTAL_LSOF, 0o755)?;
+    }
     write_file(&fs_root.join(STEAM_TOUCHDRAG_REL), STEAM_TOUCHDRAG, 0o755)?;
     write_file(&fs_root.join(STEAM_NATIVE_REL), STEAM_NATIVE, 0o755)?;
     write_file(&fs_root.join(STEAM_EXECMOD_REL), STEAM_EXECMOD, 0o755)?;
@@ -888,17 +949,23 @@ fn sync_steam_files(fs_root: &Path) -> anyhow::Result<()> {
 /// it is not. Runs before every session.
 pub fn sync_steam_integration(fs_root: &Path) {
     let _ = fs::remove_file(fs_root.join(STEAM_KGSL_SYNC_RETIRED_REL));
-    if fs_root.join(STEAM_MARKER_REL).is_file() {
+    if steam_present(fs_root) {
         if let Err(error) = sync_steam_files(fs_root) {
             log::warn!("optional-apps: could not sync Steam files: {error:#}");
         }
         return;
     }
+    if crate::core::distro::os_release_is_omarchy(fs_root) {
+        let _ = fs::remove_file(fs_root.join(STEAM_MARKER_REL));
+    }
+    let separate_sbin = usr_sbin_is_separate_dir(fs_root);
+    let has_distro_desktop = fs_root.join(STEAM_DISTRO_DESKTOP_REL).is_file();
     for rel in [
         STEAM_LAUNCHER_REL,
         STEAM_BOOTSTRAP_REL,
         STEAM_COMPAT_MAPPER_REL,
         STEAM_DESKTOP_REL,
+        STEAM_LOCAL_DESKTOP_REL,
         STEAM_ICON_REL,
         PORTAL_LSOF_REL,
         STEAM_TOUCHDRAG_REL,
@@ -906,6 +973,12 @@ pub fn sync_steam_integration(fs_root: &Path) {
         STEAM_EXECMOD_REL,
         STEAM_APPINDICATOR_REL,
     ] {
+        if rel == PORTAL_LSOF_REL && !separate_sbin {
+            continue;
+        }
+        if rel == STEAM_ICON_REL && has_distro_desktop {
+            continue;
+        }
         let path = fs_root.join(rel);
         let ours = match rel {
             STEAM_ICON_REL => fs::read(&path).is_ok_and(|bytes| bytes == STEAM_ICON),

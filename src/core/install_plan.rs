@@ -301,8 +301,15 @@ impl OptionalApp {
     ) -> &'static [&'static str] {
         match distro {
             crate::core::distro::GuestDistro::Debian13 => self.required_packages(),
-            crate::core::distro::GuestDistro::ArchArm
-            | crate::core::distro::GuestDistro::Omarchy => match self {
+            crate::core::distro::GuestDistro::Omarchy => match self {
+                // Omarchy publishes its own signed ARM64 `steam` package
+                // depending on gtk2, libibus, lsof, openal, libnm, nss,
+                // vulkan-icd-loader, sdl2-compat, etc.; add the helper tools
+                // Portal's launcher and Box64 runtime expect.
+                Self::Steam => &["steam", "zenity", "bubblewrap", "lsb-release"],
+                _ => &[],
+            },
+            crate::core::distro::GuestDistro::ArchArm => match self {
                 Self::Chatgpt => &["chatgpt-bin"],
                 Self::Claude => &["claude-desktop-extra"],
                 Self::Gimp => &["gimp"],
@@ -325,6 +332,8 @@ impl OptionalApp {
                     "xdg-utils",
                     "sdl2-compat",
                     "pipewire-alsa",
+                    "libibus",
+                    "bubblewrap",
                 ],
                 Self::Thunderbird => &["thunderbird"],
                 // Arch splits VLC's codecs into plugins; vlc-plugins-all is
@@ -360,6 +369,7 @@ impl OptionalApp {
             (Self::Thunderbird, crate::core::distro::GuestDistro::ArchArm) => {
                 "org.mozilla.Thunderbird.desktop"
             }
+            (Self::Steam, crate::core::distro::GuestDistro::Omarchy) => "steam.desktop",
             _ => self.desktop_file_id(),
         }
     }
@@ -385,6 +395,9 @@ pub fn optional_app_catalog(
 ) -> String {
     OptionalApp::ALL
         .iter()
+        .filter(|&&app| {
+            distro != crate::core::distro::GuestDistro::Omarchy || app == OptionalApp::Steam
+        })
         .map(|&app| {
             let reason = unavailable(app)
                 .unwrap_or_default()
@@ -1252,6 +1265,11 @@ mod tests {
         assert!(catalog.lines().last().unwrap().ends_with("\tNeeds GPU"));
         assert!(catalog.starts_with("claude\tClaude\tCommunity Arch build\t"));
         assert!(catalog.lines().all(|line| line.split('\t').count() == 7));
+        let omarchy = optional_app_catalog(crate::core::distro::GuestDistro::Omarchy, |_| None);
+        let omarchy_lines: Vec<_> = omarchy.lines().collect();
+        assert_eq!(omarchy_lines.len(), 1);
+        assert!(omarchy_lines[0].starts_with("steam\tSteam\t"));
+        assert_eq!(omarchy_lines[0].split('\t').count(), 7);
     }
 
     #[test]

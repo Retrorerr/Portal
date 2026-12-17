@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 LAUNCHER = Path(__file__).resolve().parents[1] / 'assets/steam/portal-steam.sh'
+PROTON_TOOL = LAUNCHER.parent / 'compat/portal-proton.sh'
 BOX64_TOOL = LAUNCHER.parent / 'compat-box64/portal-box64.sh'
 
 
@@ -53,6 +54,70 @@ class SteamLauncherTests(unittest.TestCase):
 
     def test_forwarding_a_url_keeps_steams_pid(self):
         self.assertEqual(self.launch()['legacy_pid'], '1234\n')
+
+    def test_omarchy_gpu_overlay_is_exported_for_steam_proton_and_box64(self):
+        with tempfile.TemporaryDirectory(prefix='portal-steam-gpu-') as tmp:
+            root = Path(tmp)
+            gpu = root / 'gpu'
+            (gpu / 'usr/lib/dri').mkdir(parents=True)
+            (gpu / 'usr/lib/gbm').mkdir(parents=True)
+            (gpu / 'usr/share/glvnd/egl_vendor.d').mkdir(parents=True)
+            icd_dir = gpu / 'usr/share/vulkan/icd.d'
+            icd_dir.mkdir(parents=True)
+            icd = icd_dir / 'freedreno_icd.aarch64.json'
+            icd.write_text('{}\n')
+
+            # 1) portal-steam.sh
+            steam_root = root / 'Steam'
+            runtime = steam_root / 'steamrtarm64'
+            runtime.mkdir(parents=True)
+            client = runtime / 'steam'
+            client.write_text(
+                '#!' + sys.executable + '\nimport os, json\n'
+                'print(json.dumps({k: os.environ.get(k) for k in ("LD_LIBRARY_PATH","VK_DRIVER_FILES","LIBGL_DRIVERS_PATH","GBM_BACKENDS_PATH")}))\n'
+            )
+            client.chmod(0o700)
+            base_env = {k: v for k, v in os.environ.items()
+                        if k not in ('LD_LIBRARY_PATH', 'VK_DRIVER_FILES', 'LIBGL_DRIVERS_PATH', 'GBM_BACKENDS_PATH', 'LD_PRELOAD')}
+            steam_env = dict(base_env, HOME=tmp, PORTAL_STEAM_ROOT=str(steam_root), PORTAL_GPU_OVERLAY=str(gpu))
+            res = subprocess.run(['sh', str(LAUNCHER)], env=steam_env, capture_output=True, text=True, timeout=15, check=True)
+            data = json.loads(res.stdout)
+            self.assertIn(str(gpu / 'usr/lib'), data['LD_LIBRARY_PATH'].split(':'))
+            self.assertEqual(data['VK_DRIVER_FILES'], str(icd))
+            self.assertEqual(data['LIBGL_DRIVERS_PATH'], str(gpu / 'usr/lib/dri'))
+            self.assertEqual(data['GBM_BACKENDS_PATH'], str(gpu / 'usr/lib/gbm'))
+
+            # 2) portal-proton.sh strips steamrtarm64 yet retains GPU overlay
+            proton = root / 'proton'
+            proton.write_text(
+                '#!' + sys.executable + '\nimport os, json\n'
+                'print(json.dumps({k: os.environ.get(k) for k in ("LD_LIBRARY_PATH","VK_DRIVER_FILES","LIBGL_DRIVERS_PATH")}))\n'
+            )
+            proton.chmod(0o700)
+            proton_env = dict(base_env, HOME=tmp, PORTAL_PROTON=str(proton), PORTAL_GPU_OVERLAY=str(gpu),
+                              LD_LIBRARY_PATH=f'{runtime}:{runtime}/libs')
+            res = subprocess.run(['sh', str(PROTON_TOOL), 'run', 'game.exe'], env=proton_env,
+                                 capture_output=True, text=True, timeout=15, check=True)
+            pdata = json.loads(res.stdout)
+            self.assertEqual(pdata['LD_LIBRARY_PATH'], str(gpu / 'usr/lib'))
+            self.assertEqual(pdata['VK_DRIVER_FILES'], str(icd))
+
+            # 3) portal-box64.sh strips steamrtarm64 yet retains GPU overlay
+            game = root / 'x86_game'
+            game.write_bytes(b'\x7fELF' + bytes(14) + (0x3E).to_bytes(2, 'little'))
+            box64 = root / 'box64'
+            box64.write_text(
+                '#!/bin/sh\nprintf "ld=%s\\nvk=%s\\n" "$LD_LIBRARY_PATH" "$VK_DRIVER_FILES"\n'
+            )
+            box64.chmod(0o700)
+            box_env = dict(base_env, HOME=tmp, TMPDIR=tmp, SteamAppId='gpu-test',
+                           PORTAL_BOX64=str(box64), PORTAL_GPU_OVERLAY=str(gpu),
+                           LD_LIBRARY_PATH=f'{runtime}:{runtime}/libs')
+            subprocess.run(['sh', str(BOX64_TOOL), 'run', '--', str(game)], env=box_env,
+                           capture_output=True, text=True, timeout=15, check=True)
+            lines = (root / 'portal-box64-gpu-test.log').read_text().splitlines()
+            self.assertIn(f'ld={gpu / "usr/lib"}', lines)
+            self.assertIn(f'vk={icd}', lines)
 
 
 class SteamBox64OverlayTests(unittest.TestCase):

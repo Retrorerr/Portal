@@ -73,6 +73,27 @@ if [ -n "$LD_LIBRARY_PATH" ]; then
     LD_LIBRARY_PATH=$(printf '%s' "$LD_LIBRARY_PATH" | tr ':' '\n' | grep -v -e '/steamrtarm64' -e '/ubuntu12_32' -e '/linuxarm64' | paste -sd: -)
     [ -n "$LD_LIBRARY_PATH" ] && export LD_LIBRARY_PATH || unset LD_LIBRARY_PATH
 fi
+
+# Keep Portal's private KGSL Mesa/Turnip overlay active on distros that stage
+# graphics outside /usr/lib (Omarchy) even if Steam stripped LD_LIBRARY_PATH.
+portal_gpu="${PORTAL_GPU_OVERLAY:-/usr/local/lib/portal/gpu/current}"
+if [ -d "$portal_gpu/usr/lib" ]; then
+    case ":${LD_LIBRARY_PATH:-}:" in
+        *":$portal_gpu/usr/lib:"*) ;;
+        *) export LD_LIBRARY_PATH="$portal_gpu/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
+    esac
+    : "${LIBGL_DRIVERS_PATH:=$portal_gpu/usr/lib/dri}"
+    : "${GBM_BACKENDS_PATH:=$portal_gpu/usr/lib/gbm}"
+    : "${LIBVA_DRIVERS_PATH:=$portal_gpu/usr/lib/dri}"
+    : "${__EGL_VENDOR_LIBRARY_FILENAMES:=$portal_gpu/usr/share/glvnd/egl_vendor.d/50_mesa.json}"
+    if [ -z "${VK_DRIVER_FILES:-}" ]; then
+        for icd in "$portal_gpu"/usr/share/vulkan/icd.d/freedreno_icd.*.json; do
+            [ -f "$icd" ] && VK_DRIVER_FILES="$icd" && break
+        done
+    fi
+    export LIBGL_DRIVERS_PATH GBM_BACKENDS_PATH LIBVA_DRIVERS_PATH __EGL_VENDOR_LIBRARY_FILENAMES VK_DRIVER_FILES
+fi
+unset portal_gpu icd
 # Games bundle SDL builds that read SDL_VIDEODRIVER as one driver name and
 # fail on Portal's "wayland,x11" list; Xwayland suits every one of them.
 export SDL_VIDEODRIVER="${PORTAL_SDL_VIDEODRIVER:-x11}"
@@ -162,14 +183,21 @@ case "$runtime" in
     sniper|soldier|medic|steamrt[0-9]*)
         if command -v bwrap >/dev/null 2>&1; then
             osr="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/portal-os-release-$runtime"
+            osr_src=/usr/lib/os-release
+            [ -r "$osr_src" ] || osr_src=/etc/os-release
             {
-                grep -v -e '^ID=' -e '^VERSION_CODENAME=' -e '^ID_LIKE=' /usr/lib/os-release
+                grep -v -e '^ID=' -e '^VERSION_CODENAME=' -e '^ID_LIKE=' "$osr_src" 2>/dev/null || true
                 echo "ID=steamrt"
                 echo "ID_LIKE=debian"
                 echo "VERSION_CODENAME=$runtime"
             } > "$osr.tmp" && mv "$osr.tmp" "$osr"
-            set -- bwrap --bind / / --dev-bind /dev /dev --ro-bind "$osr" /usr/lib/os-release -- "$@"
-            index=$((index + 11))
+            if [ ! -L /etc/os-release ] && [ -f /etc/os-release ]; then
+                set -- bwrap --bind / / --dev-bind /dev /dev --ro-bind "$osr" /usr/lib/os-release --ro-bind "$osr" /etc/os-release -- "$@"
+                index=$((index + 14))
+            else
+                set -- bwrap --bind / / --dev-bind /dev /dev --ro-bind "$osr" /usr/lib/os-release -- "$@"
+                index=$((index + 11))
+            fi
         fi
         ;;
 esac

@@ -459,10 +459,12 @@ internal fun AppsCatalogBody(
             }
             item(key = "apps-footer", contentType = "note") {
                 Text(
-                    text = if (activeDistro == app.polarbear.Workspaces.DISTRO_ARCH) {
-                        "Just a few picks. Any app or game built for ARM64 Linux works too, from pacman or the AUR."
-                    } else {
-                        OTHER_APPS_DESKTOP_NOTE
+                    text = when (activeDistro) {
+                        app.polarbear.Workspaces.DISTRO_ARCH ->
+                            "Just a few picks. Any app or game built for ARM64 Linux works too, from pacman or the AUR."
+                        app.polarbear.Workspaces.DISTRO_OMARCHY ->
+                            "Steam uses Portal's ARM64 Proton and Box64 layers. Install other apps from Omarchy's menu (Super + Alt + Space)."
+                        else -> OTHER_APPS_DESKTOP_NOTE
                     },
                     modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 4.dp),
                     fontSize = 11.sp,

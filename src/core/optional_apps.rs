@@ -45,8 +45,11 @@ pub fn unavailable_reason_for(
     caps: DeviceCapabilities,
     distro: GuestDistro,
 ) -> Option<&'static str> {
-    if install_command_for(app, distro).is_none() && app != OptionalApp::Steam {
-        return Some("Not published for this Linux");
+    if install_command_for(app, distro).is_none() {
+        return Some(match distro {
+            GuestDistro::Omarchy => "Install from Omarchy menu",
+            _ => "Not published for this Linux",
+        });
     }
     match app.requirement() {
         AppRequirement::None => None,
@@ -96,9 +99,20 @@ pub fn prepare_package_manager_command(distro: GuestDistro) -> String {
 pub fn install_command_for(app: OptionalApp, distro: GuestDistro) -> Option<String> {
     match distro {
         GuestDistro::Debian13 => Some(install_command(app)),
-        // Omarchy's own installers (Super + Alt + Space > Install) own apps,
-        // like on a native Omarchy machine.
-        GuestDistro::Omarchy => None,
+        // Omarchy's own menu (Super + Alt + Space > Install) owns general apps;
+        // Steam uses Omarchy's signed ARM64 `steam` package alongside Portal's
+        // ARM64 Proton/Box64 runtime layer.
+        GuestDistro::Omarchy => match app {
+            OptionalApp::Steam => {
+                let packages = app.required_packages_for(distro);
+                Some(format!(
+                    "(ls /var/lib/pacman/sync/*.db >/dev/null 2>&1 || pacman -Sy --noconfirm) && \
+                     pacman -S --noconfirm --needed {}",
+                    packages.join(" ")
+                ))
+            }
+            _ => None,
+        },
         GuestDistro::ArchArm => match app {
             OptionalApp::Chatgpt => Some(chatgpt_arch_install_command()),
             OptionalApp::Claude => Some(claude_arch_install_command()),
@@ -280,7 +294,13 @@ pub fn is_installed_for(
     steam_marker: bool,
 ) -> bool {
     if app == OptionalApp::Steam {
-        return steam_marker;
+        return match distro {
+            // Omarchy installs its own `steam` package (either via Portal or
+            // `omarchy install gaming steam`), so pacman's record stays in sync
+            // with both install and removal paths.
+            GuestDistro::Omarchy => installed.contains("steam"),
+            _ => steam_marker,
+        };
     }
     if (app, distro) == (OptionalApp::Claude, GuestDistro::ArchArm)
         && installed.contains("claude-desktop")
@@ -526,11 +546,31 @@ mod tests {
             install_command_for(OptionalApp::Krita, GuestDistro::ArchArm).as_deref(),
             Some("pacman -S --noconfirm --needed krita")
         );
-        assert!(
-            install_command_for(OptionalApp::Steam, GuestDistro::ArchArm)
-                .unwrap()
-                .contains("gtk2 openal")
+        let arch_steam = install_command_for(OptionalApp::Steam, GuestDistro::ArchArm).unwrap();
+        assert!(arch_steam.contains("gtk2 openal"));
+        assert!(arch_steam.contains("libibus"));
+        assert!(arch_steam.contains("bubblewrap"));
+        let omarchy_steam = install_command_for(OptionalApp::Steam, GuestDistro::Omarchy).unwrap();
+        assert!(omarchy_steam.contains("pacman -S --noconfirm --needed steam zenity bubblewrap lsb-release"));
+        assert_eq!(unavailable_reason_for(OptionalApp::Steam, GOOD, GuestDistro::Omarchy), None);
+        assert_eq!(
+            unavailable_reason_for(OptionalApp::Vlc, GOOD, GuestDistro::Omarchy),
+            Some("Install from Omarchy menu")
         );
+        assert_eq!(install_command_for(OptionalApp::Vlc, GuestDistro::Omarchy), None);
+        assert_eq!(remove_command_for(OptionalApp::Steam, GuestDistro::Omarchy), None);
+        assert!(!is_installed_for(
+            OptionalApp::Steam,
+            GuestDistro::Omarchy,
+            &HashSet::new(),
+            true
+        ));
+        assert!(is_installed_for(
+            OptionalApp::Steam,
+            GuestDistro::Omarchy,
+            &HashSet::from(["steam".to_owned()]),
+            false
+        ));
         // OpenAI's own installer, answering every prompt with its default,
         // after Portal's old self-built package is removed.
         let chatgpt = install_command_for(OptionalApp::Chatgpt, GuestDistro::ArchArm).unwrap();

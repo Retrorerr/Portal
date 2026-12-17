@@ -18,6 +18,7 @@ class Unsupported(RuntimeError):
 
 
 PROTON_TOOL = Path('/usr/share/steam/compatibilitytools.d/portal-proton-arm64/portal-proton')
+PORTAL_BOX64 = Path('/usr/share/steam/compatibilitytools.d/portal-box64/box64')
 
 
 def steam_libraries(environment):
@@ -80,6 +81,8 @@ def translator(path, machine=None):
         return []
     if machine == 62:
         box64 = shutil.which('box64')
+        if not box64 and PORTAL_BOX64.is_file() and os.access(PORTAL_BOX64, os.X_OK):
+            box64 = str(PORTAL_BOX64)
         if box64:
             return [box64]
     if machine in (3, 62):
@@ -88,7 +91,7 @@ def translator(path, machine=None):
             return [fex]
         name = '32-bit x86' if machine == 3 else 'x86-64'
         raise Unsupported(f'{name} Linux application: install ' +
-                          ('FEX and configure its x86 RootFS.' if machine == 3 else 'Box64 (sudo apt install box64), or FEX with an x86 RootFS.'))
+                          ('FEX and configure its x86 RootFS.' if machine == 3 else 'Box64 (or Steam via Portal), or FEX with an x86 RootFS.'))
     raise Unsupported(f'ELF machine {machine} is not supported by the installed runtimes on {platform.machine()}.')
 
 
@@ -177,8 +180,11 @@ def main():
     except (Unsupported, OSError) as error:
         message = str(error)
         print('Portal: ' + message, file=sys.stderr)
-        if args.gui and shutil.which('kdialog'):
-            subprocess.run(['kdialog', '--title', 'Open application', '--error', message])
+        if args.gui:
+            if shutil.which('kdialog'):
+                subprocess.run(['kdialog', '--title', 'Open application', '--error', message])
+            elif shutil.which('zenity'):
+                subprocess.run(['zenity', '--error', '--title=Open application', '--width=440', f'--text={message}'])
         return 126
 
 

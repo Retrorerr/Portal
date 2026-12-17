@@ -99,6 +99,27 @@ if [ -n "$LD_LIBRARY_PATH" ]; then
     [ -n "$LD_LIBRARY_PATH" ] && export LD_LIBRARY_PATH || unset LD_LIBRARY_PATH
 fi
 
+# Keep Portal's private KGSL Mesa/Turnip overlay active on distros that stage
+# graphics outside /usr/lib (Omarchy) even if Steam stripped LD_LIBRARY_PATH.
+portal_gpu="${PORTAL_GPU_OVERLAY:-/usr/local/lib/portal/gpu/current}"
+if [ -d "$portal_gpu/usr/lib" ]; then
+    case ":${LD_LIBRARY_PATH:-}:" in
+        *":$portal_gpu/usr/lib:"*) ;;
+        *) export LD_LIBRARY_PATH="$portal_gpu/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
+    esac
+    : "${LIBGL_DRIVERS_PATH:=$portal_gpu/usr/lib/dri}"
+    : "${GBM_BACKENDS_PATH:=$portal_gpu/usr/lib/gbm}"
+    : "${LIBVA_DRIVERS_PATH:=$portal_gpu/usr/lib/dri}"
+    : "${__EGL_VENDOR_LIBRARY_FILENAMES:=$portal_gpu/usr/share/glvnd/egl_vendor.d/50_mesa.json}"
+    if [ -z "${VK_DRIVER_FILES:-}" ]; then
+        for icd in "$portal_gpu"/usr/share/vulkan/icd.d/freedreno_icd.*.json; do
+            [ -f "$icd" ] && VK_DRIVER_FILES="$icd" && break
+        done
+    fi
+    export LIBGL_DRIVERS_PATH GBM_BACKENDS_PATH LIBVA_DRIVERS_PATH __EGL_VENDOR_LIBRARY_FILENAMES VK_DRIVER_FILES
+fi
+unset portal_gpu icd
+
 # Steam prepends its overlay to LD_PRELOAD without a separator, which
 # swallows Portal's drmshim.so (the GPU render-node shim). Split the glued
 # entries and keep only libraries that exist.
