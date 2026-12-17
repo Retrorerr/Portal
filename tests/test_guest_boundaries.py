@@ -50,14 +50,33 @@ class GuestBoundaries(unittest.TestCase):
             self.assertNotEqual(run("--", "/does/not/exist").returncode, 0)
             self.assertNotEqual(run("--uid=0", "--", "true").returncode, 0)
             self.assertNotEqual(run("--scope", "--property=User=root", "--", "true").returncode, 0)
+            self.assertNotEqual(run("--scope", "-p", "User=root", "--", "true").returncode, 0)
+            self.assertNotEqual(run("--property=RuntimeMaxSec=30s", "--", "true").returncode, 0)
             result = run("--scope", "--property=OOMPolicy=continue", "--slice=app-graphical.slice",
                          "--quiet", "--collect", "--same-dir", "--", "printf", "%s", "two words")
             self.assertEqual((result.returncode, result.stdout), (0, "two words"))
-            result = run("--wait", "--working-directory", work, "--setenv=VALUE=hello", "--",
+            result = run("--scope", "--property=StandardOutput=null", "-p", "StandardError=null", "--",
+                         "sh", "-c", "echo out; echo err >&2")
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+            result = run("--wait", "--working-directory", work, "--setenv=VALUE=hello", "--setenv=PATH", "--",
                          "sh", "-c", 'echo "$PWD $VALUE"; exit 7')
             self.assertEqual(result.returncode, 7)
             self.assertEqual(result.stdout.strip(), work + " hello")
             self.assertEqual(run("--unit=desktop", "--", "/bin/true").returncode, 0)
+            log_path = Path(work) / "portal-systemd-run.log"
+            log_path.unlink(missing_ok=True)
+            marker = Path(work) / "detached-ok"
+            result = run("--quiet", "--collect", "--unit=browser",
+                         "--property=StandardOutput=null", "--property=StandardError=null",
+                         "sh", "-c", f"echo noisy; echo noisy >&2; touch '{marker}'")
+            self.assertEqual(result.returncode, 0)
+            import time
+            for _ in range(40):
+                if marker.exists():
+                    break
+                time.sleep(0.05)
+            self.assertTrue(marker.exists())
+            self.assertFalse(log_path.exists())
 
     def test_wayland_private_focus_and_failed_commit_do_not_leak(self):
         bridge = runpy.run_path(str(ASSETS / "portal-ime-bridge.py"))

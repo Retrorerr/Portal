@@ -241,14 +241,28 @@ start_clipboard_bridge() {
     # KWin's wrapper takes the first free wayland-N in the per-user runtime
     # directory (Anland's host socket lives in /tmp), so discover the name.
     (
+        fast_failures=0
         while kill -0 "$session_pid" 2>/dev/null; do
             for inner_socket in "$XDG_RUNTIME_DIR"/wayland-[0-9]*; do
                 [ -S "$inner_socket" ] || continue
                 printf 'stage=clipboard-bridge status=connecting socket=%s\n' "$inner_socket"
+                bridge_start=$(date +%s)
                 WAYLAND_DISPLAY="${inner_socket##*/}" \
                     XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
                     /usr/local/bin/localdesktop-clipboard-sync
-                break 2
+                bridge_rc=$?
+                bridge_elapsed=$(( $(date +%s) - bridge_start ))
+                printf 'stage=clipboard-bridge status=exited rc=%s elapsed=%s\n' "$bridge_rc" "$bridge_elapsed"
+                if [ "$bridge_elapsed" -lt 3 ]; then
+                    fast_failures=$((fast_failures + 1))
+                    if [ "$fast_failures" -ge 5 ]; then
+                        printf 'stage=clipboard-bridge status=stopped reason=repeated-fast-exit\n'
+                        break 2
+                    fi
+                else
+                    fast_failures=0
+                fi
+                break
             done
             sleep 1
         done

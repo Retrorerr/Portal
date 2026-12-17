@@ -17,7 +17,7 @@ log=/var/log/portal-system-services.log
 
 # os-release names the distribution; dpkg alone does not (Arch packages it).
 arch_guest() {
-	grep -qsE '^ID="?(arch|archarm)"?$' /usr/lib/os-release /etc/os-release
+	grep -qsE '^ID="?(arch|archarm|omarchy)"?$' /usr/lib/os-release /etc/os-release
 }
 
 stop() {
@@ -38,7 +38,17 @@ stop() {
 	pkill -f flatpak-system-helper 2>/dev/null
 	pkill -f /usr/local/bin/portal-upower 2>/dev/null
 	pkill -f /usr/local/bin/portal-scheduling 2>/dev/null
-	pkill -f /usr/local/bin/portal-login 2>/dev/null
+	if pkill -f /usr/local/bin/portal-login 2>/dev/null; then
+		# Wait briefly so the previous daemon releases its abstract .sleep
+		# socket before start() launches a replacement.
+		i=0
+		while pgrep -f /usr/local/bin/portal-login >/dev/null 2>&1 && [ $i -lt 20 ]; do
+			sleep 0.05
+			i=$((i + 1))
+		done
+		pgrep -f /usr/local/bin/portal-login >/dev/null 2>&1 &&
+			pkill -KILL -f /usr/local/bin/portal-login 2>/dev/null
+	fi
 	rm -f "$pidfile" "$socket"
 }
 

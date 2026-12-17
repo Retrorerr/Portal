@@ -55,6 +55,34 @@ class StaleBusPidTests(unittest.TestCase):
             result = self.stop(tmp, '-1')
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_arch_guest_matches_omarchy_os_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os_release = Path(tmp) / 'os-release'
+            for distro, expected in (('omarchy', 0), ('arch', 0), ('archarm', 0), ('debian', 1)):
+                os_release.write_text(f'ID={distro}\n')
+                script = FUNCTIONS.replace('/usr/lib/os-release /etc/os-release', str(os_release)) + '\narch_guest'
+                res = subprocess.run(['/bin/sh', '-c', script], capture_output=True, text=True)
+                self.assertEqual(res.returncode, expected, distro)
+
+    def test_stop_waits_for_portal_login_to_exit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            marker = directory / 'exited'
+            # Stub pkill/pgrep to simulate portal-login taking ~150 ms to release its socket.
+            (directory / 'pkill').write_text(
+                f'#!/bin/sh\ncase "$*" in */usr/local/bin/portal-login*) (sleep 0.15; touch "{marker}") & exit 0 ;; esac\nexit 1\n'
+            )
+            (directory / 'pgrep').write_text(
+                f'#!/bin/sh\n[ ! -e "{marker}" ]\n'
+            )
+            (directory / 'pkill').chmod(0o755)
+            (directory / 'pgrep').chmod(0o755)
+            env = dict(os.environ, PATH=str(directory) + os.pathsep + os.environ['PATH'])
+            script = FUNCTIONS + f'\npidfile={directory}/pid\nsocket={directory}/socket\nstop'
+            res = subprocess.run(['/bin/sh', '-c', script], env=env, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertTrue(marker.exists())
+
 
 if __name__ == '__main__':
     unittest.main()

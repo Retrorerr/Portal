@@ -90,3 +90,89 @@ class UserServices(unittest.TestCase):
                 services.run_autostart()
             launch.assert_called_once()
             self.assertEqual(launch.call_args.args[0], ["demo", "b"])
+
+    def test_timespan_and_memory_condition_parsing(self):
+        self.assertAlmostEqual(services.parse_timespan("500ms"), 0.5)
+        self.assertAlmostEqual(services.parse_timespan("250usec"), 0.00025)
+        self.assertAlmostEqual(services.parse_timespan("2s"), 2.0)
+        self.assertAlmostEqual(services.parse_timespan("1min 30s"), 90.0)
+        self.assertAlmostEqual(services.parse_timespan("1.5h"), 5400.0)
+        self.assertAlmostEqual(services.parse_timespan("bad", default=0.25), 0.25)
+
+        gib = 1024 ** 3
+        self.assertTrue(services.memory_condition_holds(">=5G", total=8 * gib))
+        self.assertFalse(services.memory_condition_holds(">=5G", total=4 * gib))
+        self.assertTrue(services.memory_condition_holds("<4G", total=3 * gib))
+        self.assertTrue(services.memory_condition_holds("=2048M", total=2 * gib))
+
+    def test_masked_units_shadow_system_units_and_refuse_start(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            user_dir = root / "user"
+            sys_dir = root / "sys"
+            state_dir = root / "state"
+            sys_dir.mkdir()
+            (sys_dir / "demo.service").write_text(
+                "[Unit]\nDescription=Demo\n[Service]\nType=oneshot\nExecStart=/bin/true\n[Install]\nWantedBy=graphical-session.target\n"
+            )
+            with patch.object(services, "CONFIG", user_dir), \
+                    patch.object(services, "SEARCH", [user_dir, sys_dir]), \
+                    patch.object(services, "STATE", state_dir):
+                self.assertEqual(services.user_main(["mask", "demo.service"]), 0)
+                self.assertTrue(services.is_masked("demo.service"))
+                self.assertIsNone(services.parse_unit("demo.service"))
+                self.assertEqual(services.user_main(["start", "demo.service"]), 1)
+                self.assertEqual(services.user_main(["enable", "demo.service"]), 1)
+                with patch("sys.stdout", new_callable=io.StringIO) as out:
+                    self.assertEqual(services.user_main(["is-enabled", "demo.service"]), 1)
+                    self.assertEqual(out.getvalue().strip(), "masked")
+                with patch("sys.stdout", new_callable=io.StringIO) as out:
+                    self.assertEqual(services.user_main(["show", "-p", "LoadState,UnitFileState", "demo.service"]), 0)
+                    self.assertEqual(out.getvalue(), "LoadState=masked\nUnitFileState=masked\n")
+                self.assertEqual(services.user_main(["unmask", "demo.service"]), 0)
+                self.assertFalse(services.is_masked("demo.service"))
+                self.assertIsNotNone(services.parse_unit("demo.service"))
+
+    def test_stale_pid_reports_failed_and_list_units_matches_substate(self):
+        with tempfile.TemporaryDirectory() as work, patch.object(services, "STATE", Path(work)):
+            # Dead supervisor PID with stale active state -> failed.
+            services.set_status("crashed.service", "active")
+            services.state_path("crashed.service", "pid").write_text("999999999\n")
+            self.assertEqual(services.status_of("crashed.service"), "failed")
+
+            # Active running service (current process PID) matches --state=running.
+            services.set_status("live.service", "active")
+            services.state_path("live.service", "pid").write_text(f"{os.getpid()}\n")
+            # Active target (no PID) has SubState=active, not running.
+            services.set_status("graphical-session.target", "active")
+            self.assertEqual(services.status_of("graphical-session.target"), "active")
+
+            with patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.assertEqual(services.user_main(["list-units", "--state=running"]), 0)
+                self.assertEqual(out.getvalue(), "live.service loaded active\n")
+
+            with patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.assertEqual(services.user_main(["--failed"]), 0)
+                self.assertEqual(out.getvalue(), "crashed.service loaded failed\n")
+
+    def test_supervise_runs_exec_start_post_while_child_runs(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            unit_dir = root / "units"
+            state_dir = root / "state"
+            unit_dir.mkdir()
+            marker = root / "post-saw-live"
+            # Main process stays alive until ExecStartPost creates the marker.
+            (unit_dir / "post.service").write_text(
+                f"[Service]\nType=simple\n"
+                f"ExecStart=/bin/sh -c 'i=0; while [ ! -e {marker} ] && [ $i -lt 50 ]; do sleep 0.05; i=$((i+1)); done; [ -e {marker} ]'\n"
+                f"ExecStartPost=/bin/sh -c 'touch {marker}'\n"
+                f"StandardOutput=null\nStandardError=null\n"
+            )
+            with patch.object(services, "SEARCH", [unit_dir]), \
+                    patch.object(services, "STATE", state_dir), \
+                    patch.object(services, "HOME", root):
+                rc = services.supervise("post.service")
+                self.assertEqual(rc, 0)
+                self.assertTrue(marker.exists())
+                self.assertEqual(services.status_of("post.service"), "inactive")

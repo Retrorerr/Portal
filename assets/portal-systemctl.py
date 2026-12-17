@@ -40,6 +40,13 @@ def unit_name(name):
     return name if "." in name else name + ".service"
 
 
+def is_mask_link(path):
+    try:
+        return path.is_symlink() and os.path.realpath(path) == "/dev/null"
+    except OSError:
+        return False
+
+
 def find_unit(name):
     base = name
     template = None
@@ -48,15 +55,23 @@ def find_unit(name):
         template = m.group(1) + m.group(3)
     for directory in SEARCH:
         for candidate in (base, template):
-            if candidate and (directory / candidate).is_file():
-                return directory / candidate
+            if not candidate:
+                continue
+            path = directory / candidate
+            if is_mask_link(path) or path.is_file():
+                return path
     return None
+
+
+def is_masked(name):
+    path = find_unit(name)
+    return path is not None and is_mask_link(path)
 
 
 def parse_unit(name):
     """Sections of a unit with its drop-ins; values are lists (repeatable)."""
     path = find_unit(name)
-    if path is None:
+    if path is None or is_mask_link(path):
         return None
     files = [path]
     stem = name
@@ -155,9 +170,76 @@ def status_of(name):
     if read_pid(name):
         return "active"
     try:
-        return state_path(name, "state").read_text().strip() or "inactive"
+        state = state_path(name, "state").read_text().strip() or "inactive"
     except OSError:
         return "inactive"
+    if state == "active" and state_path(name, "pid").exists():
+        return "failed"
+    return state
+
+
+def substate_of(name, active):
+    if active == "active":
+        if name.endswith(".target"):
+            return "active"
+        return "running" if read_pid(name) else "exited"
+    if active == "failed":
+        return "failed"
+    return "dead"
+
+
+def parse_timespan(raw, default=0.1):
+    units = {
+        "usec": 1e-6, "us": 1e-6, "\u00b5s": 1e-6,
+        "msec": 1e-3, "ms": 1e-3,
+        "seconds": 1.0, "second": 1.0, "sec": 1.0, "s": 1.0, "": 1.0,
+        "minutes": 60.0, "minute": 60.0, "min": 60.0, "m": 60.0,
+        "hours": 3600.0, "hour": 3600.0, "hr": 3600.0, "h": 3600.0,
+        "days": 86400.0, "day": 86400.0, "d": 86400.0,
+    }
+    text = raw.strip()
+    if not text:
+        return default
+    total = 0.0
+    pos = 0
+    matched = False
+    for match in re.finditer(r"\s*([0-9]+(?:\.[0-9]+)?)\s*([a-zA-Z\u00b5]*)", text):
+        if match.start() != pos:
+            return default
+        pos = match.end()
+        factor = units.get(match.group(2).lower())
+        if factor is None:
+            return default
+        total += float(match.group(1)) * factor
+        matched = True
+    return total if matched and pos == len(text) else default
+
+
+def system_memory_bytes():
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemTotal:"):
+                return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def memory_condition_holds(expr, total=None):
+    m = re.match(r"^\s*(<=|>=|<|>|=)\s*([0-9]+)\s*([KMGT]?)\s*$", expr, re.IGNORECASE)
+    if not m:
+        return True
+    if total is None:
+        total = system_memory_bytes()
+    if total is None:
+        return True
+    op, amount, suffix = m.group(1), int(m.group(2)), m.group(3).upper()
+    scale = {"": 1, "K": 1024, "M": 1024 ** 2, "G": 1024 ** 3, "T": 1024 ** 4}[suffix]
+    target = amount * scale
+    return {
+        "<": total < target, "<=": total <= target, "=": total == target,
+        ">=": total >= target, ">": total > target,
+    }[op]
 
 
 def set_status(name, value):
@@ -182,6 +264,8 @@ def conditions_hold(unit, name, env):
                 result = os.access(value, os.X_OK)
             elif key == "ConditionFileNotEmpty":
                 result = os.path.isfile(value) and os.path.getsize(value) > 0
+            elif key == "ConditionMemory":
+                result = memory_condition_holds(value)
             else:
                 continue
             if result == negate:
@@ -252,16 +336,31 @@ def supervise(name):
     if not os.path.isdir(cwd):
         cwd = str(HOME)
     restart = service.get("Restart", ["no"])[-1]
-    delay = float(re.sub(r"[^0-9.]", "", service.get("RestartSec", ["0.1"])[-1]) or 0.1)
+    delay = parse_timespan(service.get("RestartSec", ["0.1"])[-1], default=0.1)
+    stdout_target = subprocess.DEVNULL if service.get("StandardOutput", [""])[-1] == "null" else None
+    stderr_target = subprocess.DEVNULL if service.get("StandardError", [""])[-1] == "null" else None
+    stdin_target = subprocess.DEVNULL if service.get("StandardInput", [""])[-1] == "null" else None
+
+    def clear_own_pid():
+        p = state_path(name, "pid")
+        try:
+            if p.read_text().strip() == str(os.getpid()):
+                p.unlink()
+        except OSError:
+            pass
+
     if command_lines(unit, "ExecCondition", name) and run_all(command_lines(unit, "ExecCondition", name), env, cwd):
         set_status(name, "inactive")
+        clear_own_pid()
         return 0
     if run_all(command_lines(unit, "ExecStartPre", name), env, cwd):
         set_status(name, "failed")
+        clear_own_pid()
         return 1
     starts = command_lines(unit, "ExecStart", name)
     if not starts:
         set_status(name, "failed")
+        clear_own_pid()
         return 1
     child = None
 
@@ -275,6 +374,7 @@ def supervise(name):
         for argv, _ignore in command_lines(unit, "ExecStop", name):
             subprocess.call(argv, env=env, cwd=cwd)
         set_status(name, "inactive")
+        clear_own_pid()
         os._exit(0)
 
     signal.signal(signal.SIGTERM, stop)
@@ -285,20 +385,34 @@ def supervise(name):
         started = time.monotonic()
         argv, ignore = starts[-1]
         try:
-            child = subprocess.Popen(argv, env=env, cwd=cwd)
-            code = child.wait()
+            child = subprocess.Popen(argv, env=env, cwd=cwd, stdin=stdin_target,
+                                     stdout=stdout_target, stderr=stderr_target)
         except OSError:
+            child = None
             code = 203
-        run_all(command_lines(unit, "ExecStartPost", name), env, cwd)
+        else:
+            post_code = run_all(command_lines(unit, "ExecStartPost", name), env, cwd)
+            if post_code:
+                if child.poll() is None:
+                    child.terminate()
+                    try:
+                        child.wait(5)
+                    except subprocess.TimeoutExpired:
+                        child.kill()
+                code = post_code
+            else:
+                code = child.wait()
         ok = code == 0 or ignore
         if restart == "always" or (restart in ("on-failure", "on-abnormal") and not ok):
             failures = failures + 1 if time.monotonic() - started < 10 else 0
             if failures > 5:
                 set_status(name, "failed")
+                clear_own_pid()
                 return 1
             time.sleep(delay)
             continue
         set_status(name, "inactive" if ok else "failed")
+        clear_own_pid()
         return 0 if ok else 1
 
 
@@ -425,6 +539,9 @@ def start(name, started=None):
         return 0
     if not name.endswith(".service"):
         return 0
+    if is_masked(name):
+        print(f"Failed to start {name}: Unit {name} is masked.", file=sys.stderr)
+        return 1
     unit = parse_unit(name)
     if unit is None:
         print(f"Failed to start {name}: Unit {name} not found.", file=sys.stderr)
@@ -491,6 +608,8 @@ def stop(name):
 
 
 def is_enabled(name):
+    if is_masked(name):
+        return "masked"
     for target in wanted_by_targets(name):
         if (CONFIG / f"{target}.wants" / name).exists():
             return "enabled"
@@ -504,7 +623,31 @@ def is_enabled(name):
     return "disabled" if unit.get("Install") else "static"
 
 
+def mask(name):
+    CONFIG.mkdir(parents=True, exist_ok=True)
+    link = CONFIG / name
+    if link.exists() and not link.is_symlink():
+        print(f"Failed to mask unit: File {link} already exists.", file=sys.stderr)
+        return 1
+    if link.is_symlink():
+        link.unlink()
+    link.symlink_to("/dev/null")
+    print(f"Created symlink '{link}' → '/dev/null'.", file=sys.stderr)
+    return 0
+
+
+def unmask(name):
+    link = CONFIG / name
+    if is_mask_link(link):
+        link.unlink()
+        print(f"Removed '{link}'.", file=sys.stderr)
+    return 0
+
+
 def enable(name):
+    if is_masked(name):
+        print(f"Failed to enable unit: Unit file {name} is masked.", file=sys.stderr)
+        return 1
     unit = parse_unit(name)
     if unit is None:
         print(f"Failed to enable unit: Unit file {name} does not exist.", file=sys.stderr)
@@ -535,12 +678,15 @@ def disable(name):
 
 def show(name, properties):
     active = status_of(name)
-    unit = parse_unit(name)
+    masked = is_masked(name)
+    unit = None if masked else parse_unit(name)
+    load_state = "masked" if masked else ("loaded" if unit else "not-found")
     values = {
-        "Id": name, "Names": name, "LoadState": "loaded" if unit else "not-found",
-        "ActiveState": active, "SubState": {"active": "running", "failed": "failed"}.get(active, "dead"),
+        "Id": name, "Names": name, "LoadState": load_state,
+        "ActiveState": active, "SubState": substate_of(name, active),
         "UnitFileState": is_enabled(name) or "", "MainPID": str(read_pid(name) or 0),
-        "FragmentPath": unit["__path__"][0] if unit else "", "Result": "success" if active != "failed" else "exit-code",
+        "FragmentPath": unit["__path__"][0] if unit else ("/dev/null" if masked else ""),
+        "Result": "success" if active != "failed" else "exit-code",
         "Job": "", "Type": (unit or {}).get("Service", {}).get("Type", ["simple"])[-1],
     }
     keys = properties or list(values)
@@ -645,7 +791,17 @@ def user_main(args):
             for line in show(u, properties):
                 print(line.split("=", 1)[1] if value_only else line)
         return 0
-    if command in ("daemon-reload", "daemon-reexec", "reset-failed", "cancel", "mask", "unmask", "preset", "revert"):
+    if command in ("mask", "unmask"):
+        code = 0
+        for u in units:
+            if command == "mask":
+                code |= mask(u)
+                if now:
+                    stop(u)
+            else:
+                code |= unmask(u)
+        return code
+    if command in ("daemon-reload", "daemon-reexec", "reset-failed", "cancel", "preset", "revert"):
         if command == "reset-failed":
             for u in units:
                 if status_of(u) == "failed":
@@ -682,7 +838,8 @@ def user_main(args):
                 for p in sorted(STATE.glob("*.state")):
                     name = p.name[:-6]
                     state = status_of(name)
-                    if not states or "loaded" in states or state in states:
+                    sub = substate_of(name, state)
+                    if not states or "loaded" in states or state in states or sub in states:
                         print(f"{name} loaded {state}")
         return 0
     print(f"systemctl --user {command}: not available without a systemd user manager", file=sys.stderr)
