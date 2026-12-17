@@ -800,7 +800,7 @@ private fun WorkspaceTile(
                 Row(
                     Modifier
                         .align(Alignment.TopStart)
-                        .padding(start = 7.dp, top = 7.dp, end = if (held.value) 34.dp else 7.dp),
+                        .padding(start = 7.dp, top = 7.dp, end = if (selected) 34.dp else 7.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
