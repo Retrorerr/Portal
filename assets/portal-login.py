@@ -4,6 +4,7 @@
 import os
 import socket
 import struct
+import subprocess
 
 
 NAME = "org.freedesktop.login1"
@@ -24,12 +25,26 @@ INTERFACE = f"""<node>
 </node>"""
 
 
+def android_lock_only():
+    """Only a confirmed passwordless desktop relies on Android for wake."""
+    import pwd
+
+    try:
+        user = pwd.getpwuid(1000).pw_name
+        result = subprocess.run(["/usr/bin/passwd", "-S", user], capture_output=True,
+                                timeout=1, check=True, env={"LC_ALL": "C", "PATH": "/usr/bin"})
+        return result.stdout.split()[1:2] == [b"NP"]
+    except (KeyError, OSError, subprocess.SubprocessError):
+        return False
+
+
 class SleepEvents:
     """Wait for holders present at screen-off, bounded by the broadcast budget."""
 
-    def __init__(self, address, bus, glib):
+    def __init__(self, address, bus, glib, host_lock):
         self.bus = bus
         self.glib = glib
+        self.host_lock = host_lock
         self.pid = int(address.rsplit(".", 1)[1])
         self.sleeping = False
         self.holders = set()
@@ -67,7 +82,13 @@ class SleepEvents:
             peer.close()
             return False
         self.finish()
-        self.sleeping = value == b"\x01"
+        # A display blank is not a Linux suspend. Pair wake signals only
+        # with guest sleep cycles, and recheck after password changes.
+        sleeping = value == b"\x01"
+        if sleeping == self.sleeping or (sleeping and self.host_lock()):
+            peer.close()
+            return False
+        self.sleeping = sleeping
         if self.sleeping and self.holders:
             self.pending = peer
             self.waiting = self.holders.copy()
@@ -114,7 +135,7 @@ def main():
     address = "\0" + os.environ["PORTAL_SCREEN_INHIBIT_SOCKET"]
     bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
     bus.set_exit_on_close(True)
-    events = SleepEvents(address, bus, GLib)
+    events = SleepEvents(address, bus, GLib, android_lock_only)
 
     def get_property(connection, sender, path, interface, name):
         if name == "InhibitDelayMaxUSec":

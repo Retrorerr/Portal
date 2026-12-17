@@ -124,6 +124,24 @@ elif [[ ! -s $scale_file && -r /tmp/localdesktop-output ]]; then
 fi
 export PORTAL_DESKTOP_SCALE=$(cat "$scale_file" 2>/dev/null || true)
 
+# Android handles locking for a blank desktop account. The guest password
+# field requires nonempty input. Change only the distribution's default
+# idle lock, preserving the screensaver, custom timeouts and other settings.
+configure_idle_lock() (
+    local file=$HOME/.config/omarchy/shell.json defaults=$OMARCHY_PATH/config/omarchy/shell.json
+    local temp
+    [[ -f $file && ! -L $file && -r $defaults ]] || return 0
+    LC_ALL=C /usr/bin/passwd -S | awk '$2 == "NP" { blank=1 } END { exit !blank }' || return 0
+    jq -e --slurpfile defaults "$defaults" \
+        '.idle.lock != 0 and (.idle.lock == null or .idle.lock == $defaults[0].idle.lock)' \
+        "$file" >/dev/null || return 0
+    temp=$(mktemp "$file.XXXXXXXX") || return 1
+    trap 'rm -f -- "$temp"' EXIT
+    jq '.idle.lock = 0' "$file" > "$temp" &&
+        chmod --reference="$file" "$temp" && mv -T -- "$temp" "$file"
+)
+configure_idle_lock || echo "Portal could not configure the guest idle lock" >&2
+
 # Start each session with fresh user unit state, as a new user manager would.
 rm -rf "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/portal-systemd"
 

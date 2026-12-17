@@ -20,8 +20,8 @@ class Bus:
         self.signals.append(params.unpack()[0])
 
 
-def until(predicate):
-    deadline = time.monotonic() + 2
+def until(predicate, timeout=2):
+    deadline = time.monotonic() + timeout
     loop = GLib.MainContext.default()
     while not predicate():
         if time.monotonic() >= deadline:
@@ -34,7 +34,24 @@ def main(script):
     event_type = runpy.run_path(str(script))["SleepEvents"]
     address = f"\0portal-test.{os.getpid()}"
     bus = Bus()
-    events = event_type(address, bus, GLib)
+    android_only = True
+    events = event_type(address, bus, GLib, lambda: android_only)
+
+    for value in (1, 0):
+        with socket.socket(socket.AF_UNIX) as host:
+            host.connect(address + ".sleep")
+            host.sendall(bytes([value]))
+            host.setblocking(False)
+
+            def released():
+                try:
+                    return host.recv(1) == b""
+                except BlockingIOError:
+                    return False
+
+            until(released)
+    assert not events.sleeping and not bus.signals
+    android_only = False
 
     def send(sleeping):
         stream = socket.socket(socket.AF_UNIX)
@@ -60,7 +77,8 @@ def main(script):
         assert wake.recv(1) == b""
     with send(True) as host:
         assert events.pending is not None
-        events.expire()
+        until(lambda: events.pending is None, timeout=7)
+        assert events.timer is None and len(events.holders) == 1
         assert host.recv(1) == b""
     late.close()
     until(lambda: not events.holders)
