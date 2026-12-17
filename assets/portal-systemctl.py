@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """`systemctl --user` for desktops running without a systemd user manager.
 
 Android gives an app neither a PID 1 nor a delegated cgroup, so `systemd
@@ -7,7 +7,7 @@ starts its session services as user units (the wallpaper daemon, crash watch,
 notifications, input method) and manages them with `systemctl --user`. This
 runner reads the same unit files from the standard user unit paths and runs
 their services, so those units work unchanged. System-scope calls go to the
-real systemctl.
+real systemctl except for reloading Portal's system service definitions.
 
 Supported: start, stop, restart, try-restart, reload-or-restart, kill,
 enable, disable (with --now), is-active, is-enabled, is-failed, status, show,
@@ -674,13 +674,30 @@ def user_main(args):
     return 1
 
 
+def system_main(args):
+    # Portal has no system manager or delegated cgroups. The system bus
+    # owns service activation and caches the service files. Reload that
+    # cache, leaving Linux-only unit settings on disk for an actual boot.
+    # Never redirect calls targeting another manager or an offline root.
+    verb = [arg for arg in args if arg not in ("--system", "--quiet", "-q", "--no-pager")]
+    if (verb == ["daemon-reload"] and os.geteuid() == 0
+            and not Path("/run/systemd/system").is_dir()
+            and Path("/run/dbus/system_bus_socket").is_socket()):
+        if not any(flag in args for flag in ("--quiet", "-q")):
+            print("Portal: reloading system bus services. Systemd units and cgroups are offline.",
+                  file=sys.stderr)
+        return os.execv("/usr/bin/busctl", ["busctl", "--system", "call", "org.freedesktop.DBus",
+                                           "/org/freedesktop/DBus", "org.freedesktop.DBus", "ReloadConfig"])
+    os.execv(REAL, [REAL] + args)
+
+
 def main():
     args = sys.argv[1:]
     if args[:1] == ["--portal-supervise"]:
         sys.exit(supervise(args[1]))
     if "--user" in args:
         sys.exit(user_main([a for a in args if a != "--user"]))
-    os.execv(REAL, [REAL] + args)
+    system_main(args)
 
 
 if __name__ == "__main__":

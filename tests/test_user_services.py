@@ -14,6 +14,23 @@ with patch.dict(os.environ, XDG_RUNTIME_DIR="/run/user/1000"):
 
 
 class UserServices(unittest.TestCase):
+    @patch.object(services.os, "execv")
+    @patch.object(services.os, "geteuid", create=True, return_value=0)
+    @patch.object(Path, "is_socket", return_value=True)
+    @patch.object(Path, "is_dir", return_value=False)
+    def test_only_local_offline_manager_reload_uses_the_system_bus(self, booted, bus, uid, execute):
+        services.system_main(["--system", "-q", "daemon-reload"])
+        self.assertEqual(execute.call_args.args[0], "/usr/bin/busctl")
+        self.assertEqual(execute.call_args.args[1][-1], "ReloadConfig")
+        for args in (["restart", "demo"], ["--host=remote", "daemon-reload"],
+                     ["--root=/tmp/image", "daemon-reload"], ["daemon-reload", "extra"]):
+            services.system_main(args)
+            execute.assert_called_with(services.REAL, [services.REAL, *args])
+        for booted.return_value, bus.return_value, uid.return_value in (
+                (True, True, 0), (False, False, 0), (False, True, 1000)):
+            services.system_main(["daemon-reload"])
+            execute.assert_called_with(services.REAL, [services.REAL, "daemon-reload"])
+
     def test_manager_is_the_process_that_launches_the_service(self):
         env = services.service_env({}, "example.service", {"MANAGERPID": "1"})
         self.assertEqual(env["MANAGERPID"], str(os.getpid()))

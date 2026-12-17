@@ -99,6 +99,14 @@ start() {
 		i=$((i + 1))
 	done
 	start_upower
+	# Privileged service management uses sudo's system path instead of
+	# the session PATH. Leave any administrator-provided command alone.
+	control=/usr/local/lib/portal/omarchy-bin/systemctl
+	if [ -x "$control" ] && [ -x /usr/bin/busctl ] &&
+		[ ! -e /usr/local/bin/systemctl ] && [ ! -L /usr/local/bin/systemctl ] &&
+		[ ! -e /usr/local/sbin/systemctl ] && [ ! -L /usr/local/sbin/systemctl ]; then
+		ln -s "$control" /usr/local/sbin/systemctl
+	fi
 	# Android owns the display. Start with the per-process socket name
 	# inherited from the launcher and the distribution's login1 policy.
 	if [ -n "${PORTAL_SCREEN_INHIBIT_SOCKET:-}" ] &&
