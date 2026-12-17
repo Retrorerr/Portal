@@ -2476,6 +2476,10 @@ fn sync_system_services(fs_root: &Path) {
         &fs_root.join("usr/local/bin/portal-upower"),
         include_str!("../../../assets/portal-upower.py"),
     );
+    write_executable(
+        &fs_root.join("usr/local/bin/portal-scheduling"),
+        include_str!("../../../assets/portal-scheduling.py"),
+    );
     let flatpak_service = flatpak_system_helper_service(fs_root);
     for (relative, contents) in [
         (

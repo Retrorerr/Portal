@@ -15,6 +15,16 @@ ASSETS = Path(__file__).resolve().parents[1] / "assets"
 
 
 class GuestBoundaries(unittest.TestCase):
+    def test_scheduling_policy_preserves_the_kernel_time_budget(self):
+        resource = Mock(RLIM_INFINITY=-1)
+        with patch.dict("sys.modules", resource=resource):
+            limits = runpy.run_path(str(ASSETS / "portal-scheduling.py"))["scheduling_limits"]
+        unlimited = limits(-1)
+        self.assertEqual(unlimited["MaxRealtimePriority"], ("i", 0))
+        self.assertEqual(unlimited["MinNiceLevel"], ("i", 0))
+        self.assertEqual(unlimited["RTTimeUSecMax"], ("x", (1 << 63) - 1))
+        self.assertEqual(limits(200000)["RTTimeUSecMax"], ("x", 200000))
+
     def test_input_diagnostics_only_accept_static_categories(self):
         for name in ("portal-ibus-engine.py", "portal-ime-bridge.py"):
             source = (ASSETS / name).read_text()

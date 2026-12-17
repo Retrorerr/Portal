@@ -37,6 +37,7 @@ stop() {
 	# Its name is longer than the 15 characters pkill -x compares.
 	pkill -f flatpak-system-helper 2>/dev/null
 	pkill -f /usr/local/bin/portal-upower 2>/dev/null
+	pkill -f /usr/local/bin/portal-scheduling 2>/dev/null
 	rm -f "$pidfile" "$socket"
 }
 
@@ -82,6 +83,7 @@ start() {
 	# /run outlives sessions here; a previous bus left its pid and socket.
 	stop
 	mkdir -p /run/dbus
+	prepare_scheduling
 	dbus-daemon --system --nofork --nopidfile </dev/null >/dev/null 2>&1 &
 	echo $! >"$pidfile"
 	i=0
@@ -101,6 +103,24 @@ start() {
 		[ -e "$app_store_marker" ] || (app_store)
 		flatpak_gl_portal
 	} >/dev/null 2>&1 </dev/null &
+}
+
+# Use the distribution's existing bus policy. Only supply the unprivileged
+# implementation where the host gives us no realtime scheduling rights.
+prepare_scheduling() {
+	service=org.freedesktop.RealtimeKit1.service
+	activation=/usr/local/share/dbus-1/system-services/$service
+	if grep -Eq '^Max realtime priority +0 +0 ' /proc/self/limits &&
+		[ -f "/usr/share/dbus-1/system-services/$service" ] &&
+		[ -x /usr/local/bin/portal-scheduling ]; then
+		[ ! -e "$activation" ] && [ ! -L "$activation" ] || return 0
+		tmp=$(mktemp "$activation.XXXXXX") || return 1
+		printf '%s\n' '[D-BUS Service]' 'Name=org.freedesktop.RealtimeKit1' \
+			'Exec=/usr/local/bin/portal-scheduling' 'User=root' >"$tmp" &&
+			chmod 0644 "$tmp" && mv "$tmp" "$activation" || rm -f "$tmp"
+	elif grep -qsx 'Exec=/usr/local/bin/portal-scheduling' "$activation"; then
+		rm -f "$activation"
+	fi
 }
 
 # The Android battery for Plasma (portal-upower), started before anything
