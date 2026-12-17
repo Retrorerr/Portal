@@ -1,5 +1,5 @@
 #!/bin/bash
-# Portal's Adreno graphics for Omarchy, kept beside Omarchy's own packages.
+# Portal's Android runtime overlay for Omarchy, kept beside its own packages.
 #
 # Android lets apps reach the GPU only through KGSL, which Omarchy's Mesa and
 # Xwayland don't drive. Portal's builds of them (the mesa, vulkan-freedreno
@@ -7,6 +7,8 @@
 # Arch Linux ARM like Omarchy's own base) are unpacked under
 # /usr/local/lib/portal/gpu and chosen by the session environment. Omarchy's
 # pacman database, repositories, channels and updates never see them.
+# The same private prefix provides ArchPortal's TCP package-build IPC
+# for the whole session. Android kernels omit System V message queues.
 #
 #   portal-omarchy-gpu --check    exit 0 when the current overlay loads
 #   portal-omarchy-gpu --install  fetch the newest overlay, keep the old one
@@ -17,7 +19,7 @@ set -euo pipefail
 base=/usr/local/lib/portal/gpu
 work=
 repo=https://github.com/Retrorerr/ArchPortal/releases/download/repo-aarch64
-packages=(mesa vulkan-freedreno xorg-xwayland)
+packages=(mesa vulkan-freedreno xorg-xwayland fakeroot)
 
 loads() {
     local dir=$1 file out
@@ -34,6 +36,10 @@ loads() {
             return 1
         fi
     done
+}
+
+current_overlay() {
+    [[ -f $base/current/.android-ipc ]] && loads "$base/current"
 }
 
 install_overlay() {
@@ -59,7 +65,7 @@ EOF
         --logfile /dev/null --noconfirm --noprogressbar -Sywdd "${packages[@]}" >&2
     version=$(cd "$work/cache" && ls ./*.pkg.tar.* | sed 's|^\./||; s|-aarch64\.pkg\.tar\..*||' | sort | tr '\n' '+' | sed 's/+$//')
     dest=$base/$version
-    if [[ -f $dest/.complete ]] && loads "$dest"; then
+    if [[ -f $dest/.android-ipc ]] && loads "$dest"; then
         ln -sfn "$version" "$base/current.new" && mv -T "$base/current.new" "$base/current"
         return 0
     fi
@@ -69,10 +75,19 @@ EOF
         bsdtar -xf "$file" -C "$dest.partial" --exclude '.PKGINFO' --exclude '.BUILDINFO' \
             --exclude '.MTREE' --exclude '.INSTALL' usr
     done
+    # Relocate the compiled-in installation prefix in shell launchers.
+    # Keep libraries and helper binaries paired within this version even
+    # if another version becomes current while a package build is running.
+    for file in "$dest.partial"/usr/bin/*; do
+        [[ -f $file && ! -L $file ]] || continue
+        if [[ $(head -c 2 "$file") == '#!' ]]; then
+            sed -i "s|=/usr\\>|=$dest/usr|g" "$file"
+        fi
+    done
     # The loader finds the overlay's driver by absolute path.
     sed -i "s|\"/usr/lib/libvulkan_freedreno.so\"|\"$dest/usr/lib/libvulkan_freedreno.so\"|" \
         "$dest.partial"/usr/share/vulkan/icd.d/freedreno_icd.*.json
-    touch "$dest.partial/.complete"
+    touch "$dest.partial/.complete" "$dest.partial/.android-ipc"
     rm -rf -- "$dest"
     mv -T "$dest.partial" "$dest"
     # Switch only to an overlay that loads against this system's libraries.
@@ -95,13 +110,18 @@ EOF
 # Only root may change the overlay; the session runs as the desktop user,
 # whose sudo needs no password.
 if [[ ${1:-} == --install || ${1:-} == --ensure ]] && (( EUID != 0 )); then
-    [[ ${1:-} == --ensure ]] && loads "$base/current" 2>/dev/null && exit 0
+    [[ ${1:-} == --ensure ]] && current_overlay 2>/dev/null && exit 0
     exec sudo -n "$0" "$@"
 fi
 
 case ${1:-} in
-    --check) loads "$base/current" ;;
+    --check) current_overlay ;;
     --install) install_overlay ;;
-    --ensure) loads "$base/current" 2>/dev/null || install_overlay ;;
+    --ensure)
+        current_overlay 2>/dev/null && exit 0
+        # A previous graphics-only installation can still boot offline.
+        # Run the installer in a separate shell so errexit stays effective.
+        "$0" --install || loads "$base/current"
+        ;;
     *) echo "Usage: portal-omarchy-gpu --check | --install | --ensure" >&2; exit 2 ;;
 esac
