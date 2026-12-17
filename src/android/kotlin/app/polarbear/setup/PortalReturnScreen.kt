@@ -883,11 +883,12 @@ internal fun PortalReturnScreen(
 }
 
 /**
- * Name of the desktop the veil returns to: the active Arch shell's name
- * (Caelestia, Noctalia, NextKde) on an Arch workspace, otherwise Plasma.
+ * The active desktop for the return and recovery screens.
  */
 @Composable
-private fun returnDesktopName(): String {
+internal fun returnDesktopName(): String {
+    val workspaces by app.polarbear.Workspaces.state
+    if (workspaces.activeDistro == app.polarbear.Workspaces.DISTRO_OMARCHY) return "Omarchy"
     // Load the shell once before the first read (a few stats of the rootfs),
     // so the title never flips from "Plasma" to the real shell after it shows.
     remember { app.polarbear.ComposeOverlay.refreshArchShellState() }

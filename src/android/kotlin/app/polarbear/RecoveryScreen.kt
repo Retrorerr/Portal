@@ -235,6 +235,7 @@ private fun PortalRecoveryScreen(
 ) {
     val palette = LocalPortalPalette.current
     val runtime = state.kind == RecoveryScreen.KIND_RUNTIME
+    val desktop = if (runtime) app.polarbear.setup.returnDesktopName() else ""
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val compact = maxWidth < PortalDimens.CompactBreakpoint
         val short = maxHeight < 480.dp
@@ -262,7 +263,7 @@ private fun PortalRecoveryScreen(
             )
             Spacer(modifier = Modifier.height(if (short) 12.dp else 20.dp))
             Text(
-                text = if (runtime) "Plasma stopped" else "Portal can't run here",
+                text = if (runtime) "$desktop stopped" else "Portal can't run here",
                 fontSize = if (compact || short) PortalDimens.CompactTitleSize else PortalDimens.TitleSize,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.textPrimary,
@@ -293,7 +294,7 @@ private fun PortalRecoveryScreen(
                     centered = false,
                     onBeginInstall = onRetry,
                     enabled = !state.retrying,
-                    label = if (state.retrying) "Restarting Plasma…" else "Retry Plasma",
+                    label = if (state.retrying) "Restarting $desktop…" else "Retry $desktop",
                     modifier = buttonModifier,
                 )
                 Spacer(modifier = Modifier.height(14.dp))

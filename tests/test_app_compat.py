@@ -62,6 +62,7 @@ class DesktopVisibilityTests(unittest.TestCase):
         self.assertFalse(state['visible'])
         self.assertEqual(state['entry_bounds'], (1541, 2269, 1851, 2303))
         self.assertFalse(desktop_visibility(self.ui('Returning to Plasma'))['visible'])
+        self.assertFalse(desktop_visibility(self.ui('Returning to Omarchy'))['visible'])
 
     def test_only_debug_desktop_without_veil_is_accepted(self):
         self.assertTrue(desktop_visibility(self.ui())['visible'])

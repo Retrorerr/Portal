@@ -69,7 +69,7 @@ def desktop_visibility(raw):
         bounds = tuple(map(int, re.findall(r'\d+', node.get('bounds', ''))))
         if node.get('class') == 'android.view.SurfaceView' and len(bounds) == 4:
             surface = bounds
-        if 'Swipe up to enter Portal' in text or text == 'Returning to Plasma':
+        if 'Swipe up to enter Portal' in text or text.startswith('Returning to '):
             veil = True
         if 'Swipe up to enter Portal' in text and len(bounds) == 4:
             entry = bounds
@@ -401,11 +401,13 @@ def run_suite(args, session, selected, overrides):
         (args.output / 'desktop-before.png').write_bytes(screenshot.stdout)
         if args.record or args.suite in ('visual', 'replay'):
             crop = recording_geometry(screenshot.stdout, visibility['surface_bounds'])
-    arch = session.run(ARCH_GUEST, capture_output=True).returncode == 0
-    inventory = session.run((ARCH_INVENTORY if arch else DEBIAN_INVENTORY) + "; printf '\\n--- graphics/session ---\\n'; kscreen-doctor -o; printf '\\n--- installed Flatpaks ---\\n'; flatpak list --columns=application,arch,branch,runtime", capture_output=True, text=True)
+    omarchy = session.run("grep -qsE '^ID=\"?omarchy\"?$' /etc/os-release /usr/lib/os-release", capture_output=True).returncode == 0
+    arch = omarchy or session.run(ARCH_GUEST, capture_output=True).returncode == 0
+    display = 'hyprctl monitors' if omarchy else 'kscreen-doctor -o'
+    inventory = session.run((ARCH_INVENTORY if arch else DEBIAN_INVENTORY) + f"; printf '\\n--- graphics/session ---\\n'; {display}; printf '\\n--- installed Flatpaks ---\\n'; flatpak list --columns=application,arch,branch,runtime", capture_output=True, text=True)
     (args.output / 'inventory.txt').write_text(inventory.stdout + inventory.stderr, encoding='utf-8')
     report = dict(version=2, serial=session.serial, package=PACKAGE, apk_sha256=installed_apk(session), engine=session.record['engine'],
-                  distro='arch-arm' if arch else 'debian-13',
+                  distro='omarchy' if omarchy else 'arch-arm' if arch else 'debian-13',
                   rootfs=session.record['rootfs'], user=session.environment['USER'],
                   session={k: v for k, v in session.environment.items() if k.startswith(('QT_', 'GTK_', 'GDK_', 'QSG_', 'LIBVA_', 'TERMUX_VA_', 'MESA_', 'GALLIUM_', 'VK_', 'EGL_', 'LIBGL_', 'SDL_', 'BOX64_', 'FEX_', 'FD_', 'TURNIP_', 'FLATPAK_'))
                            or k in ('DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS')},

@@ -261,7 +261,19 @@ start_clipboard_bridge() {
 # LANG is only the default. startplasma-wayland applies the Region & Language
 # settings (plasma-localerc) as per-category LC_* variables, which an exported
 # LC_ALL would override for every program in the session.
-export LANG=en_GB.UTF-8
+# Keep Portal's default where it is installed. Other images may only
+# generate their own system locale. Read LANG as data, never source it.
+installed_locales=$(LC_ALL=C locale -a 2>/dev/null | tr '[:upper:]' '[:lower:]' | tr -d '-')
+system_lang=$(sed -nE 's/^LANG="?([a-zA-Z0-9._@-]+)"?$/\1/p' /etc/locale.conf 2>/dev/null | head -1)
+export LANG=C.UTF-8
+for candidate in en_GB.UTF-8 "$system_lang"; do
+    [[ -n $candidate ]] || continue
+    normalized=${candidate,,}
+    if grep -Fxq -- "${normalized//-/}" <<< "$installed_locales"; then
+        export LANG=$candidate
+        break
+    fi
+done
 
 # The Android audio owner starts asynchronously before this launcher. Wait
 # for its Pulse endpoint before Plasma's startup notification is dispatched.
