@@ -551,6 +551,7 @@ def user_main(args):
     quiet = False
     now = False
     properties = []
+    states = set()
     value_only = False
     rest = []
     i = 0
@@ -560,15 +561,27 @@ def user_main(args):
             quiet = True
         elif a == "--now":
             now = True
-        elif a.startswith("--property=") or a.startswith("-p"):
-            properties += (a.split("=", 1)[1] if "=" in a else a[2:]).split(",")
-        elif a in ("--property", "-p") and i + 1 < len(args):
+        elif a in ("--property", "-p", "-P", "--state"):
+            if i + 1 == len(args):
+                print(f"{a} requires an argument", file=sys.stderr)
+                return 1
             i += 1
-            properties += args[i].split(",")
+            if a == "--state":
+                states.update(args[i].split(","))
+            else:
+                properties += args[i].split(",")
+                value_only |= a == "-P"
+        elif a.startswith(("--property=", "-p", "-P")):
+            properties += (a.split("=", 1)[1] if "=" in a else a[2:]).split(",")
+            value_only |= a.startswith("-P")
+        elif a == "--failed":
+            states.add("failed")
+        elif a.startswith("--state="):
+            states.update(a.split("=", 1)[1].split(","))
         elif a == "--value":
             value_only = True
         elif a.startswith("-"):
-            if a in ("--kill-whom", "--signal", "-s", "--output", "--type", "-t", "--state") and "=" not in a:
+            if a in ("--kill-whom", "--signal", "-s", "--output", "--type", "-t") and "=" not in a:
                 i += 1
         else:
             rest.append(a)
@@ -668,7 +681,9 @@ def user_main(args):
             if STATE.is_dir():
                 for p in sorted(STATE.glob("*.state")):
                     name = p.name[:-6]
-                    print(f"{name} loaded {status_of(name)}")
+                    state = status_of(name)
+                    if not states or "loaded" in states or state in states:
+                        print(f"{name} loaded {state}")
         return 0
     print(f"systemctl --user {command}: not available without a systemd user manager", file=sys.stderr)
     return 1

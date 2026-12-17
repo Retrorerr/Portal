@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import os
 from pathlib import Path
 import tempfile
@@ -14,6 +15,29 @@ with patch.dict(os.environ, XDG_RUNTIME_DIR="/run/user/1000"):
 
 
 class UserServices(unittest.TestCase):
+    def test_show_consumes_separate_property_arguments(self):
+        with patch.object(services, "status_of", return_value="active"), \
+                patch.object(services, "parse_unit", return_value=None), \
+                patch.object(services, "is_enabled", return_value=None), \
+                patch.object(services, "read_pid", return_value=123):
+            for flags in (["-p", "ActiveState", "--value"], ["--property=ActiveState", "--value"],
+                          ["-pActiveState", "--value"], ["-P", "ActiveState"], ["-PActiveState"]):
+                with patch("sys.stdout", new_callable=io.StringIO) as out:
+                    self.assertEqual(services.user_main(["show", *flags, "demo.service"]), 0)
+                    self.assertEqual(out.getvalue(), "active\n")
+            with patch("sys.stdout", new_callable=io.StringIO) as out:
+                services.user_main(["show", "demo", "-p", "Id,MainPID", "--property", "ActiveState"])
+                self.assertEqual(out.getvalue(), "Id=demo.service\nMainPID=123\nActiveState=active\n")
+
+    def test_failed_list_filters_user_units(self):
+        with tempfile.TemporaryDirectory() as work, patch.object(services, "STATE", Path(work)):
+            services.set_status("a.service", "failed")
+            services.set_status("b.service", "inactive")
+            for flags in (["--failed"], ["list-units", "--state", "failed"], ["--state=failed"]):
+                with patch("sys.stdout", new_callable=io.StringIO) as out:
+                    self.assertEqual(services.user_main(flags), 0)
+                    self.assertEqual(out.getvalue(), "a.service loaded failed\n")
+
     @patch.object(services.os, "execv")
     @patch.object(services.os, "geteuid", create=True, return_value=0)
     @patch.object(Path, "is_socket", return_value=True)
