@@ -16,8 +16,8 @@ mod update_net;
 
 use provisioning::{
     begin_installation, InstallOperationState, InstallStart, ProvisioningPhase,
-    ProvisioningSnapshot, RuntimeArtifact, IMAGE_MARKER, IMAGE_READY_MARKER, PARTIAL_ARCHIVE,
-    READY_MARKER,
+    ProvisioningSnapshot, RuntimeArtifact, RuntimeArtifactPart, IMAGE_MARKER, IMAGE_READY_MARKER,
+    PARTIAL_ARCHIVE, READY_MARKER,
 };
 use sha2::{Digest, Sha256};
 use std::{fs, io::Write, path::Path};
@@ -282,6 +282,7 @@ fn fixture(directory: &Path, version: &str) -> (RuntimeArtifact, std::path::Path
             sha256: format!("{:x}", Sha256::digest(&bytes)),
             compressed_bytes: bytes.len() as u64,
             source_commit: None,
+            parts: Vec::new(),
         },
         archive,
     )
@@ -803,6 +804,205 @@ fn runtime_manifest_provenance_is_optional_and_forward_compatible() {
     assert_eq!(
         modern.source_commit.as_deref(),
         Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    );
+    assert!(modern.parts.is_empty());
+    let split: RuntimeArtifact = serde_json::from_str(
+        r#"{"version":"v","url":"u0","sha256":"s","compressed_bytes":3,"parts":[{"url":"u0","sha256":"a","compressed_bytes":2},{"url":"u1","sha256":"b","compressed_bytes":1}]}"#,
+    )
+    .unwrap();
+    assert_eq!(split.parts.len(), 2);
+    assert_eq!(split.parts[0].compressed_bytes, 2);
+    assert_eq!(split.parts[1].url, "u1");
+}
+
+fn zstd_fixture(directory: &Path, version: &str) -> (RuntimeArtifact, Vec<u8>) {
+    let (xz, xz_archive) = fixture(directory, version);
+    let mut tar = Vec::new();
+    std::io::Read::read_to_end(
+        &mut xz2::read::XzDecoder::new(fs::File::open(&xz_archive).unwrap()),
+        &mut tar,
+    )
+    .unwrap();
+    let bytes = zstd::stream::encode_all(&tar[..], 3).unwrap();
+    let artifact = RuntimeArtifact {
+        sha256: format!("{:x}", Sha256::digest(&bytes)),
+        compressed_bytes: bytes.len() as u64,
+        ..xz
+    };
+    (artifact, bytes)
+}
+
+fn split_parts(base_url: &str, bytes: &[u8], cuts: &[usize]) -> (Vec<RuntimeArtifactPart>, Vec<Vec<u8>>) {
+    let mut parts = Vec::new();
+    let mut slices = Vec::new();
+    let mut start = 0;
+    for (idx, &end) in cuts.iter().chain(std::iter::once(&bytes.len())).enumerate() {
+        let slice = bytes[start..end].to_vec();
+        parts.push(RuntimeArtifactPart {
+            url: format!("{base_url}/part{idx:02}"),
+            sha256: format!("{:x}", Sha256::digest(&slice)),
+            compressed_bytes: slice.len() as u64,
+        });
+        slices.push(slice);
+        start = end;
+    }
+    (parts, slices)
+}
+
+#[test]
+fn multipart_zstd_runtime_resumes_across_parts_and_handles_non_ranged_fallback() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    for part1_supports_range in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut artifact, bytes) = zstd_fixture(temp.path(), "split-v1");
+        let cut1 = bytes.len() / 3;
+        let cut2 = (bytes.len() * 2) / 3;
+        let p0_drop = cut1 / 2;
+        let p1_len = cut2 - cut1;
+        let p1_drop = p1_len / 2;
+
+        let part0 = bytes[..cut1].to_vec();
+        let part1 = bytes[cut1..cut2].to_vec();
+        let part2 = bytes[cut2..].to_vec();
+        let p0_hits = AtomicUsize::new(0);
+        let p1_hits = AtomicUsize::new(0);
+
+        let (base_url, requests) = serve(move |stream, request| {
+            let path = request
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .unwrap_or("");
+            let (slice, hits, drop_at, allow_range) = if path.ends_with("/part00") {
+                (&part0, Some(&p0_hits), p0_drop, true)
+            } else if path.ends_with("/part01") {
+                (&part1, Some(&p1_hits), p1_drop, part1_supports_range)
+            } else if path.ends_with("/part02") {
+                (&part2, None, 0, true)
+            } else {
+                let _ = write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                return;
+            };
+            let attempt = hits.map(|h| h.fetch_add(1, Ordering::Relaxed)).unwrap_or(0);
+            if hits.is_some() && attempt == 0 {
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    slice.len()
+                );
+                let _ = stream.write_all(&slice[..drop_at]);
+                return;
+            }
+            let expected_range = format!("range: bytes={drop_at}-");
+            if allow_range && request.contains(&expected_range) {
+                let body = &slice[drop_at..];
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {drop_at}-{}/{}\r\nConnection: close\r\n\r\n",
+                    body.len(),
+                    slice.len() - 1,
+                    slice.len(),
+                );
+                let _ = stream.write_all(body);
+            } else {
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    slice.len()
+                );
+                let _ = stream.write_all(slice);
+            }
+        });
+        let base_root = base_url.trim_end_matches("/runtime");
+        let (parts, _) = split_parts(base_root, &bytes, &[cut1, cut2]);
+        artifact.url = parts[0].url.clone();
+        artifact.parts = parts;
+
+        artifact.provision(temp.path(), |_| {}).unwrap();
+
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 5, "expected p0(drop), p0(resume), p1(drop), p1(retry), p2: {requests:?}");
+        assert!(requests[0].contains("/part00 ") && !requests[0].contains("range:"));
+        assert!(requests[1].contains("/part00 ") && requests[1].contains(&format!("range: bytes={p0_drop}-")));
+        assert!(requests[2].contains("/part01 ") && !requests[2].contains("range:"));
+        assert!(requests[3].contains("/part01 ") && requests[3].contains(&format!("range: bytes={p1_drop}-")));
+        assert!(requests[4].contains("/part02 ") && !requests[4].contains("range:"));
+        let root = temp.path().join("runtime-B");
+        assert!(artifact.is_image_ready(&root));
+        assert!(!temp.path().join(PARTIAL_ARCHIVE).exists());
+    }
+}
+
+#[test]
+fn multipart_corrupt_part_rewinds_only_that_part_and_recovers() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let temp = tempfile::tempdir().unwrap();
+    let (mut artifact, bytes) = zstd_fixture(temp.path(), "split-corrupt-v1");
+    let cut = bytes.len() / 2;
+    let part0 = bytes[..cut].to_vec();
+    let part1 = bytes[cut..].to_vec();
+    let mut bad_part1 = part1.clone();
+    bad_part1[0] ^= 0xff;
+    let p1_hits = AtomicUsize::new(0);
+
+    let (base_url, requests) = serve(move |stream, request| {
+        let path = request
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .unwrap_or("");
+        let body = if path.ends_with("/part00") {
+            &part0
+        } else if path.ends_with("/part01") {
+            if p1_hits.fetch_add(1, Ordering::Relaxed) == 0 {
+                &bad_part1
+            } else {
+                &part1
+            }
+        } else {
+            let _ = write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            return;
+        };
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all(body);
+    });
+    let base_root = base_url.trim_end_matches("/runtime");
+    let (parts, _) = split_parts(base_root, &bytes, &[cut]);
+    artifact.url = parts[0].url.clone();
+    artifact.parts = parts;
+
+    artifact.provision(temp.path(), |_| {}).unwrap();
+
+    let requests = requests.lock().unwrap();
+    // Part 0 must only be downloaded once; corrupt part 1 rewinds to cut and succeeds on retry.
+    assert_eq!(requests.len(), 3, "{requests:?}");
+    assert!(requests[0].contains("/part00 "));
+    assert!(requests[1].contains("/part01 ") && !requests[1].contains("range:"));
+    assert!(requests[2].contains("/part01 ") && !requests[2].contains("range:"));
+    assert!(artifact.is_image_ready(&temp.path().join("runtime-B")));
+}
+
+#[test]
+fn multipart_manifest_rejects_mismatched_part_total_immediately() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut artifact, bytes) = zstd_fixture(temp.path(), "split-bad-sum");
+    artifact.parts = vec![
+        RuntimeArtifactPart {
+            url: "http://127.0.0.1:1/part00".into(),
+            sha256: "a".repeat(64),
+            compressed_bytes: (bytes.len() as u64) - 1,
+        },
+    ];
+    let error = artifact.provision(temp.path(), |_| {}).unwrap_err();
+    assert!(
+        error.to_string().contains("do not match compressed_bytes"),
+        "{error:#}"
     );
 }
 

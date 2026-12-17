@@ -12,7 +12,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -214,6 +214,13 @@ pub fn begin_installation(state: &mut InstallOperationState) -> InstallStart {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct RuntimeArtifactPart {
+    pub url: String,
+    pub sha256: String,
+    pub compressed_bytes: u64,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct RuntimeArtifact {
     pub version: String,
@@ -225,6 +232,17 @@ pub struct RuntimeArtifact {
     /// provenance still parse; unknown future fields are likewise ignored.
     #[serde(default)]
     pub source_commit: Option<String>,
+    /// Optional ordered archive segments whose concatenation equals the full
+    /// archive (`sha256` / `compressed_bytes`). Used when a runtime exceeds a
+    /// release host's per-asset size limit.
+    #[serde(default)]
+    pub parts: Vec<RuntimeArtifactPart>,
+}
+
+struct DownloadSegment<'a> {
+    url: &'a str,
+    sha256: Option<&'a str>,
+    compressed_bytes: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -696,6 +714,10 @@ impl RuntimeArtifact {
             );
         }
 
+        if self.verify(&archive).is_err() {
+            self.download_segments()?;
+        }
+
         let client = reqwest::blocking::Client::builder()
             .connect_timeout(Duration::from_secs(30))
             .timeout(DOWNLOAD_STALL_TIMEOUT)
@@ -1146,6 +1168,42 @@ impl RuntimeArtifact {
         Ok(())
     }
 
+    fn download_segments(&self) -> anyhow::Result<Vec<DownloadSegment<'_>>> {
+        if self.parts.is_empty() {
+            anyhow::ensure!(
+                !self.url.is_empty() && self.compressed_bytes > 0,
+                "Runtime manifest has no download URL"
+            );
+            return Ok(vec![DownloadSegment {
+                url: &self.url,
+                sha256: None,
+                compressed_bytes: self.compressed_bytes,
+            }]);
+        }
+        let mut total = 0u64;
+        let mut segments = Vec::with_capacity(self.parts.len());
+        for part in &self.parts {
+            anyhow::ensure!(
+                !part.url.is_empty() && part.compressed_bytes > 0,
+                "Runtime manifest contains an empty part"
+            );
+            total = total
+                .checked_add(part.compressed_bytes)
+                .ok_or_else(|| anyhow::anyhow!("Runtime manifest part sizes overflow"))?;
+            segments.push(DownloadSegment {
+                url: &part.url,
+                sha256: (!part.sha256.is_empty()).then_some(part.sha256.as_str()),
+                compressed_bytes: part.compressed_bytes,
+            });
+        }
+        anyhow::ensure!(
+            total == self.compressed_bytes,
+            "Runtime manifest parts ({total} bytes) do not match compressed_bytes ({})",
+            self.compressed_bytes
+        );
+        Ok(segments)
+    }
+
     fn download_archive(
         &self,
         client: &reqwest::blocking::Client,
@@ -1154,6 +1212,7 @@ impl RuntimeArtifact {
         checkpoint: &Path,
         report: &impl Fn(ProvisioningSnapshot),
     ) -> anyhow::Result<()> {
+        let segments = self.download_segments()?;
         let distro = self.distro().short_name();
         self.emit(
             report,
@@ -1191,97 +1250,155 @@ impl RuntimeArtifact {
             file.set_len(checkpoint_length)?;
             file.sync_all()?;
         }
-        let offset = checkpoint_length;
-        if offset == self.compressed_bytes {
+        let mut downloaded = checkpoint_length;
+        if downloaded == self.compressed_bytes {
             return self.commit_download(archive, partial, checkpoint, report);
         }
-        if offset == 0 {
-            remove_path_synced(checkpoint)?;
-        }
-        let mut request = client.get(&self.url);
-        if offset > 0 {
-            request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
-        }
-        let response = request.send()?;
-        let status = response.status();
-        anyhow::ensure!(status.is_success(), "Runtime download HTTP {status}");
-        let ranged_end = download_response_end(&response, offset, self.compressed_bytes)?;
-        let resume = ranged_end.is_some();
-        if !resume && offset > 0 {
-            // A full response replaces the old prefix. Its checkpoint must
-            // disappear before truncation, even if the process dies mid-write.
+        if downloaded == 0 {
             remove_path_synced(checkpoint)?;
         }
         if let Some(parent) = partial.parent() {
             fs::create_dir_all(parent)?;
         }
-        let file = fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .append(resume)
-            .truncate(!resume)
-            .open(partial)?;
+
         let mut buffer = vec![0u8; 256 * 1024];
-        let mut downloaded = if resume { offset } else { 0 };
-        let mut checkpointed = if resume { offset } else { 0 };
+        let mut checkpointed = downloaded;
         let mut last = Instant::now();
-        let mut response = response;
-        let end = ranged_end.unwrap_or(self.compressed_bytes);
-        let mut out = &file;
-        let save_checkpoint = |length: u64| -> anyhow::Result<()> {
-            file.sync_all()?;
-            write_atomic(checkpoint, length.to_string().as_bytes())
-        };
-        loop {
-            let count = match response.read(&mut buffer) {
-                Ok(count) => count,
-                Err(error) => {
-                    if downloaded > checkpointed {
-                        save_checkpoint(downloaded)?;
-                    }
-                    return Err(error.into());
+        let mut seg_start = 0u64;
+
+        for segment in segments {
+            let seg_end = seg_start + segment.compressed_bytes;
+            if downloaded >= seg_end {
+                seg_start = seg_end;
+                continue;
+            }
+            let seg_offset = downloaded - seg_start;
+            let mut request = client.get(segment.url);
+            if seg_offset > 0 {
+                request = request.header(reqwest::header::RANGE, format!("bytes={seg_offset}-"));
+            }
+            let mut response = request.send()?;
+            let status = response.status();
+            anyhow::ensure!(status.is_success(), "Runtime download HTTP {status}");
+            let ranged_end =
+                download_response_end(&response, seg_offset, segment.compressed_bytes)?;
+            let resume = ranged_end.is_some();
+            if !resume && seg_offset > 0 {
+                // A full response replaces this segment's old prefix. Its
+                // checkpoint must rewind before truncation, even if the
+                // process dies mid-write.
+                if seg_start == 0 {
+                    remove_path_synced(checkpoint)?;
+                } else {
+                    write_atomic(checkpoint, seg_start.to_string().as_bytes())?;
                 }
+                downloaded = seg_start;
+                checkpointed = seg_start;
+            }
+            let mut file = fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(false)
+                .open(partial)?;
+            if !resume && seg_offset > 0 {
+                file.set_len(seg_start)?;
+                file.sync_all()?;
+            }
+            file.seek(io::SeekFrom::Start(downloaded))?;
+
+            let seg_limit = seg_start + ranged_end.unwrap_or(segment.compressed_bytes);
+            let mut live_hash = if segment.sha256.is_some() && downloaded == seg_start {
+                Some(Sha256::new())
+            } else {
+                None
             };
-            if count == 0 {
-                break;
-            }
-            downloaded = downloaded.saturating_add(count as u64);
-            anyhow::ensure!(
-                downloaded <= end,
-                "Runtime response exceeds the expected byte range"
-            );
-            out.write_all(&buffer[..count])?;
-            // Checkpoint only after the data file is synced. A process death
-            // before the next checkpoint merely loses the current interval;
-            // it can never cause a later Range request to skip unknown bytes.
-            if downloaded.saturating_sub(checkpointed) >= 4 * 1024 * 1024 {
-                save_checkpoint(downloaded)?;
-                checkpointed = downloaded;
-            }
-            if last.elapsed() >= Duration::from_secs(1) {
-                let progress = 5
-                    + ((downloaded.saturating_mul(40) / self.compressed_bytes.max(1)) as u16)
-                        .min(40);
-                self.emit(
-                    report,
-                    ProvisioningPhase::Downloading,
-                    progress,
-                    format!(
-                        "Downloading {distro} runtime: {} / {} MiB",
-                        downloaded / 1048576,
-                        self.compressed_bytes / 1048576
-                    ),
+            let save_checkpoint = |file: &fs::File, length: u64| -> anyhow::Result<()> {
+                file.sync_all()?;
+                write_atomic(checkpoint, length.to_string().as_bytes())
+            };
+            loop {
+                let count = match response.read(&mut buffer) {
+                    Ok(count) => count,
+                    Err(error) => {
+                        if downloaded > checkpointed {
+                            save_checkpoint(&file, downloaded)?;
+                        }
+                        return Err(error.into());
+                    }
+                };
+                if count == 0 {
+                    break;
+                }
+                downloaded = downloaded.saturating_add(count as u64);
+                anyhow::ensure!(
+                    downloaded <= seg_limit,
+                    "Runtime response exceeds the expected byte range"
                 );
-                last = Instant::now();
+                file.write_all(&buffer[..count])?;
+                if let Some(hash) = live_hash.as_mut() {
+                    hash.update(&buffer[..count]);
+                }
+                // Checkpoint only after the data file is synced. A process
+                // death before the next checkpoint merely loses the current
+                // interval; it can never cause a later Range request to skip
+                // unknown bytes.
+                if downloaded.saturating_sub(checkpointed) >= 4 * 1024 * 1024 {
+                    save_checkpoint(&file, downloaded)?;
+                    checkpointed = downloaded;
+                }
+                if last.elapsed() >= Duration::from_secs(1) {
+                    let progress = 5
+                        + ((downloaded.saturating_mul(40) / self.compressed_bytes.max(1)) as u16)
+                            .min(40);
+                    self.emit(
+                        report,
+                        ProvisioningPhase::Downloading,
+                        progress,
+                        format!(
+                            "Downloading {distro} runtime: {} / {} MiB",
+                            downloaded / 1048576,
+                            self.compressed_bytes / 1048576
+                        ),
+                    );
+                    last = Instant::now();
+                }
             }
+            if downloaded < seg_end {
+                save_checkpoint(&file, downloaded)?;
+                // A body that ended cleanly but short (a proxy's
+                // Content-Length, a close-delimited cut) must resume like a
+                // dropped connection: the streaming unpacker is still waiting
+                // for these bytes.
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "Runtime download ended before the archive was complete",
+                )
+                .into());
+            }
+            if let Some(expected_sha256) = segment.sha256 {
+                file.sync_all()?;
+                let actual_sha256 = match live_hash {
+                    Some(hash) => format!("{:x}", hash.finalize()),
+                    None => hash_file_slice(partial, seg_start, segment.compressed_bytes)?,
+                };
+                if actual_sha256 != expected_sha256 {
+                    if seg_start == 0 {
+                        remove_path_synced(checkpoint)?;
+                    } else {
+                        write_atomic(checkpoint, seg_start.to_string().as_bytes())?;
+                    }
+                    file.set_len(seg_start)?;
+                    file.sync_all()?;
+                    anyhow::bail!("Runtime part SHA-256 mismatch");
+                }
+            }
+            save_checkpoint(&file, downloaded)?;
+            checkpointed = downloaded;
+            seg_start = seg_end;
         }
-        save_checkpoint(downloaded)?;
         if downloaded == self.compressed_bytes {
             return self.commit_download(archive, partial, checkpoint, report);
         }
-        // A body that ended cleanly but short (a proxy's Content-Length, a
-        // close-delimited cut) must resume like a dropped connection: the
-        // streaming unpacker is still waiting for these bytes.
         Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
             "Runtime download ended before the archive was complete",
@@ -1354,6 +1471,22 @@ pub(crate) fn download_response_end(
         "Server Content-Length disagrees with Content-Range"
     );
     Ok(Some(end + 1))
+}
+
+fn hash_file_slice(path: &Path, offset: u64, length: u64) -> anyhow::Result<String> {
+    let mut file = fs::File::open(path)?;
+    file.seek(io::SeekFrom::Start(offset))?;
+    let mut hash = Sha256::new();
+    let mut remaining = length;
+    let mut buffer = vec![0u8; 256 * 1024];
+    while remaining > 0 {
+        let want = (remaining as usize).min(buffer.len());
+        let count = file.read(&mut buffer[..want])?;
+        anyhow::ensure!(count > 0, "Unexpected EOF while verifying runtime part");
+        hash.update(&buffer[..count]);
+        remaining -= count as u64;
+    }
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
@@ -1870,6 +2003,7 @@ mod tests {
                 sha256: format!("{:x}", Sha256::digest(&bytes)),
                 compressed_bytes: bytes.len() as u64,
                 source_commit: None,
+                parts: Vec::new(),
             },
             archive,
         )
