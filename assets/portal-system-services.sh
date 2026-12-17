@@ -38,6 +38,7 @@ stop() {
 	pkill -f flatpak-system-helper 2>/dev/null
 	pkill -f /usr/local/bin/portal-upower 2>/dev/null
 	pkill -f /usr/local/bin/portal-scheduling 2>/dev/null
+	pkill -f /usr/local/bin/portal-login 2>/dev/null
 	rm -f "$pidfile" "$socket"
 }
 
@@ -92,6 +93,13 @@ start() {
 		i=$((i + 1))
 	done
 	start_upower
+	# Android owns the display. Start with the per-process socket name
+	# inherited from the launcher and the distribution's login1 policy.
+	if [ -n "${PORTAL_SCREEN_INHIBIT_SOCKET:-}" ] &&
+		[ -f /usr/share/dbus-1/system.d/org.freedesktop.login1.conf ] &&
+		[ -x /usr/local/bin/portal-login ]; then
+		/usr/local/bin/portal-login </dev/null >/dev/null 2>>"$log" &
+	fi
 	probe_bwrap
 	refresh_ld_cache
 	refresh_desktop_cache
