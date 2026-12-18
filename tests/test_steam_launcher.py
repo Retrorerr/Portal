@@ -165,6 +165,88 @@ class SteamRemovalShellSafetyTests(unittest.TestCase):
             self.assertEqual(res.returncode, 1)
             self.assertEqual(res.stderr, '')
 
+    def test_proton_configures_dotnet_wx_steamos_and_clean_preloads(self):
+        with tempfile.TemporaryDirectory(prefix='portal-proton-env-') as tmp:
+            root = Path(tmp)
+            proton = root / 'proton'
+            proton.write_text(
+                '#!' + sys.executable + '\nimport os, json\n'
+                'keys = ("DOTNET_EnableWriteXorExecute", "COMPlus_EnableWriteXorExecute",'
+                ' "DOTNET_ROOT", "DOTNET_BUNDLE_EXTRACT_BASE_DIR", "DOTNET_TOOLS_PATH",'
+                ' "SteamOS", "STEAMOS", "SteamDeck", "LD_PRELOAD")\n'
+                'print(json.dumps({k: os.environ.get(k) for k in keys}))\n'
+            )
+            proton.chmod(0o700)
+            libs = {}
+            for name in ('drmshim.so', 'portal-stackclean.so', 'portal-sdl-touchdrag.so',
+                         'portal-steam-native.so', 'qt-anim-rate.so', 'qt-input-coalesce.so'):
+                path = root / name
+                path.write_bytes(b'\x7fELF')
+                libs[name] = str(path)
+            base_env = {k: v for k, v in os.environ.items()
+                        if k not in ('DOTNET_EnableWriteXorExecute', 'COMPlus_EnableWriteXorExecute',
+                                     'DOTNET_ROOT', 'DOTNET_BUNDLE_EXTRACT_BASE_DIR', 'DOTNET_TOOLS_PATH',
+                                     'SteamOS', 'STEAMOS', 'SteamDeck', 'LD_PRELOAD')}
+
+            # Default launch: W^X off, POSIX host DOTNET_* cleared, SteamOS=1 (no SteamDeck), desktop/client shims stripped
+            env = dict(base_env, HOME=tmp, PORTAL_PROTON=str(proton),
+                       DOTNET_ROOT='/usr/share/dotnet',
+                       DOTNET_BUNDLE_EXTRACT_BASE_DIR='/home/desktop/.cache/dotnet_bundle_extract',
+                       DOTNET_TOOLS_PATH='/home/desktop/.dotnet/tools',
+                       LD_PRELOAD=':'.join(libs.values()))
+            res = subprocess.run(['sh', str(PROTON_TOOL), 'run', 'game.exe'], env=env,
+                                 capture_output=True, text=True, timeout=15, check=True)
+            data = json.loads(res.stdout)
+            self.assertEqual(data['DOTNET_EnableWriteXorExecute'], '0')
+            self.assertEqual(data['COMPlus_EnableWriteXorExecute'], '0')
+            self.assertIsNone(data['DOTNET_ROOT'])
+            self.assertIsNone(data['DOTNET_BUNDLE_EXTRACT_BASE_DIR'])
+            self.assertIsNone(data['DOTNET_TOOLS_PATH'])
+            self.assertEqual(data['SteamOS'], '1')
+            self.assertIsNone(data['SteamDeck'])
+            preload_entries = (data['LD_PRELOAD'] or '').split(':')
+            self.assertIn(libs['drmshim.so'], preload_entries)
+            self.assertIn(libs['portal-stackclean.so'], preload_entries)
+            for stripped in ('portal-sdl-touchdrag.so', 'portal-steam-native.so',
+                             'qt-anim-rate.so', 'qt-input-coalesce.so'):
+                self.assertNotIn(libs[stripped], preload_entries)
+
+            # Explicit user overrides win (including Windows DOTNET_ROOT and STEAMOS=0)
+            override_env = dict(base_env, HOME=tmp, PORTAL_PROTON=str(proton),
+                                DOTNET_EnableWriteXorExecute='1',
+                                COMPlus_EnableWriteXorExecute='1',
+                                DOTNET_ROOT=r'C:\dotnet',
+                                STEAMOS='0')
+            res2 = subprocess.run(['sh', str(PROTON_TOOL), 'run', 'game.exe'], env=override_env,
+                                  capture_output=True, text=True, timeout=15, check=True)
+            data2 = json.loads(res2.stdout)
+            self.assertEqual(data2['DOTNET_EnableWriteXorExecute'], '1')
+            self.assertEqual(data2['COMPlus_EnableWriteXorExecute'], '1')
+            self.assertEqual(data2['DOTNET_ROOT'], r'C:\dotnet')
+            self.assertIsNone(data2['SteamOS'])
+            self.assertEqual(data2['STEAMOS'], '0')
+
+    def test_box64_strips_desktop_and_client_only_preloads(self):
+        with tempfile.TemporaryDirectory(prefix='portal-box64-preload-') as tmp:
+            root = Path(tmp)
+            game = root / 'x86_game'
+            game.write_bytes(b'\x7fELF' + bytes(14) + (0x3E).to_bytes(2, 'little'))
+            keep = root / 'drmshim.so'
+            keep.write_bytes(b'\x7fELF' + bytes(14) + (0xB7).to_bytes(2, 'little'))
+            drop = root / 'portal-sdl-touchdrag.so'
+            drop.write_bytes(b'\x7fELF' + bytes(14) + (0xB7).to_bytes(2, 'little'))
+            qt = root / 'qt-anim-rate.so'
+            qt.write_bytes(b'\x7fELF' + bytes(14) + (0xB7).to_bytes(2, 'little'))
+            box64 = root / 'box64'
+            box64.write_text('#!/bin/sh\nprintf "native=%s\\n" "$LD_PRELOAD"\n')
+            box64.chmod(0o700)
+            env = dict(os.environ, PORTAL_BOX64=str(box64), TMPDIR=tmp, SteamAppId='preload-test',
+                       LD_PRELOAD=f'{keep}:{drop}:{qt}')
+            subprocess.run(['sh', str(BOX64_TOOL), 'run', '--', str(game)], env=env,
+                           capture_output=True, text=True, timeout=15, check=True)
+            output = (root / 'portal-box64-preload-test.log').read_text().splitlines()
+            self.assertIn(f'native={keep}', output)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -127,10 +127,18 @@ unset portal_gpu icd
 
 # Steam prepends its overlay to LD_PRELOAD without a separator, which
 # swallows Portal's drmshim.so (the GPU render-node shim). Split the glued
-# entries and keep only libraries that exist.
+# entries, drop desktop/client-only shims that do not belong inside Wine or
+# anti-cheat processes, and keep only libraries that exist.
 repair_preload() {
     preload=$(printf '%s\n' "$LD_PRELOAD" | sed 's#\.so/#.so:/#g' | tr ' :' '\n\n' |
-        while IFS= read -r lib; do [ -n "$lib" ] && [ -f "$lib" ] && echo "$lib"; done | paste -sd: -)
+        while IFS= read -r lib; do
+            [ -n "$lib" ] && [ -f "$lib" ] || continue
+            case "$lib" in
+                */portal-sdl-touchdrag.so|*/portal-steam-native.so|*/qt-anim-rate.so|*/qt-input-coalesce.so)
+                    continue ;;
+            esac
+            echo "$lib"
+        done | paste -sd: -)
     [ -n "$preload" ] && export LD_PRELOAD="$preload" || unset LD_PRELOAD
 }
 repair_preload
@@ -140,6 +148,29 @@ repair_preload
 # preload moves such pages to anonymous memory first (portal-execmod.c).
 execmod=/usr/local/lib/portal/steam/portal-execmod.so
 [ -f "$execmod" ] && export LD_PRELOAD="$execmod${LD_PRELOAD:+:$LD_PRELOAD}"
+
+# Linux desktop sessions (such as Omarchy) may export POSIX .NET paths; clear
+# them before Wine forwards them into Windows .NET runtimes while keeping any
+# Windows path a user set explicitly.
+for dotnet_var in DOTNET_ROOT DOTNET_BUNDLE_EXTRACT_BASE_DIR DOTNET_TOOLS_PATH; do
+    eval "case \"\${$dotnet_var:-}\" in /*) unset $dotnet_var ;; esac"
+done
+unset dotnet_var
+
+# .NET CoreCLR's default W^X JIT double-maps a shared memfd as separate RX and
+# RW views, which triggers an infinite fault spin under Wine ARM64EC + FEX
+# before any window opens. Single-mapped RWX JIT pages avoid the spin while
+# honoring explicit user overrides.
+export DOTNET_EnableWriteXorExecute="${DOTNET_EnableWriteXorExecute:-0}"
+export COMPlus_EnableWriteXorExecute="${COMPlus_EnableWriteXorExecute:-0}"
+
+# Report a SteamOS environment by default (without setting SteamDeck=1, which
+# locks handheld graphics presets). SteamOS-aware launchers avoid broken
+# Windows layered-transparency chrome under Wine X11, and SteamOS-whitelisted
+# anti-cheats recognize Proton. Explicit SteamOS=0 / STEAMOS=0 overrides win.
+if [ -z "${SteamOS+set}" ] && [ -z "${STEAMOS+set}" ]; then
+    export SteamOS=1
+fi
 
 # Use Wine's ALSA driver when its default device is backed by PipeWire.
 # This keeps both playback and capture in Portal's audio graph. The Wine

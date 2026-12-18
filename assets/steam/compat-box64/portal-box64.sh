@@ -152,6 +152,8 @@ repair_preload() {
     while IFS= read -r lib; do
         [ -n "$lib" ] && [ -f "$lib" ] || continue
         case "$lib" in
+            */portal-sdl-touchdrag.so|*/portal-steam-native.so|*/qt-anim-rate.so|*/qt-input-coalesce.so)
+                continue ;;
             */gameoverlayrenderer.so)
                 case "$(elf_kind "$lib"):$kind" in
                     aarch64:aarch64) ;;
