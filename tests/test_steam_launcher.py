@@ -247,6 +247,105 @@ class SteamRemovalShellSafetyTests(unittest.TestCase):
             output = (root / 'portal-box64-preload-test.log').read_text().splitlines()
             self.assertIn(f'native={keep}', output)
 
+    def test_proton_syncs_wine_dpi_for_unscaled_xwayland_and_respects_overrides(self):
+        with tempfile.TemporaryDirectory(prefix='portal-proton-dpi-') as tmp:
+            root = Path(tmp)
+            proton = root / 'proton'
+            proton.write_text('#!/bin/sh\nexit 0\n')
+            proton.chmod(0o700)
+            bindir = root / 'bin'
+            bindir.mkdir()
+
+            def write_fake_hyprctl(force_zero, width, height, scale, transform):
+                script = bindir / 'hyprctl'
+                script.write_text(
+                    f'#!/bin/sh\n'
+                    f'if [ "$1" = "getoption" ]; then\n'
+                    f'  printf "bool: {"true" if force_zero else "false"}\\nset: true\\n"\n'
+                    f'elif [ "$1" = "monitors" ]; then\n'
+                    f'  printf \'[{{"name":"ANLAND-1","width":{width},"height":{height},"scale":{scale},"transform":{transform},"focused":true,"disabled":false}}]\\n\'\n'
+                    f'fi\n'
+                )
+                script.chmod(0o700)
+
+            def make_prefix(name, initial_dpi=96):
+                compat = root / name
+                pfx = compat / 'pfx'
+                pfx.mkdir(parents=True)
+                (pfx / 'user.reg').write_text(
+                    'WINE REGISTRY Version 2\n\n'
+                    '[Software\\\\Wine\\\\Fonts] 1\n'
+                    f'"LogPixels"=dword:{initial_dpi:08x}\n',
+                    encoding='utf-8',
+                )
+                (pfx / 'system.reg').write_text(
+                    'WINE REGISTRY Version 2\n\n'
+                    '[System\\\\ControlSet001\\\\Hardware Profiles\\\\Current\\\\Software\\\\Fonts] 1\n'
+                    f'"LogPixels"=dword:{initial_dpi:08x}\n',
+                    encoding='utf-8',
+                )
+                return compat, pfx
+
+            base_env = {k: v for k, v in os.environ.items()
+                        if k not in ('PORTAL_WINE_DPI', 'HYPRLAND_INSTANCE_SIGNATURE', 'XDG_CONFIG_HOME')}
+            base_env['HOME'] = tmp
+            base_env['PORTAL_PROTON'] = str(proton)
+            base_env['PATH'] = f'{bindir}:{os.environ.get("PATH", "/usr/bin:/bin")}'
+
+            # 1) Hyprland Portrait (3392x2400 transform=1 -> 2400x3392, scale=3.2) -> 168 DPI (0xa8)
+            compat, pfx = make_prefix('hypr-pfx')
+            write_fake_hyprctl(True, 3392, 2400, 3.2, 1)
+            env = dict(base_env, STEAM_COMPAT_DATA_PATH=str(compat), HYPRLAND_INSTANCE_SIGNATURE='sig')
+            subprocess.run(['sh', str(PROTON_TOOL), 'waitforexitandrun', 'game.exe'],
+                           env=env, capture_output=True, text=True, timeout=15, check=True)
+            self.assertIn('"LogPixels"=dword:000000a8', (pfx / 'user.reg').read_text())
+            self.assertIn('[Control Panel\\\\Desktop]', (pfx / 'user.reg').read_text())
+            self.assertIn('"LogPixels"=dword:000000a8', (pfx / 'system.reg').read_text())
+            self.assertEqual((pfx / '.portal-wine-dpi').read_text().strip(), '168')
+
+            # 2) Rotate to Landscape (3392x2400 transform=0, scale=2.625) -> updates to 216 DPI (0xd8)
+            write_fake_hyprctl(True, 3392, 2400, 2.625, 0)
+            subprocess.run(['sh', str(PROTON_TOOL), 'waitforexitandrun', 'game.exe'],
+                           env=env, capture_output=True, text=True, timeout=15, check=True)
+            self.assertIn('"LogPixels"=dword:000000d8', (pfx / 'user.reg').read_text())
+            self.assertEqual((pfx / '.portal-wine-dpi').read_text().strip(), '216')
+
+            # 3) Compositor-scaled XWayland (force_zero_scaling=false) -> reverts to 96 DPI (0x60)
+            write_fake_hyprctl(False, 3392, 2400, 2.625, 0)
+            subprocess.run(['sh', str(PROTON_TOOL), 'waitforexitandrun', 'game.exe'],
+                           env=env, capture_output=True, text=True, timeout=15, check=True)
+            self.assertIn('"LogPixels"=dword:00000060', (pfx / 'user.reg').read_text())
+
+            # 4) Manual winecfg change (e.g. 144 = 0x90) is preserved across auto sync
+            write_fake_hyprctl(True, 3392, 2400, 2.625, 0)
+            (pfx / 'user.reg').write_text(
+                (pfx / 'user.reg').read_text().replace('dword:00000060', 'dword:00000090')
+            )
+            subprocess.run(['sh', str(PROTON_TOOL), 'waitforexitandrun', 'game.exe'],
+                           env=env, capture_output=True, text=True, timeout=15, check=True)
+            self.assertIn('"LogPixels"=dword:00000090', (pfx / 'user.reg').read_text())
+
+            # 5) Explicit PORTAL_WINE_DPI=192 overrides manual value; PORTAL_WINE_DPI=off leaves alone
+            subprocess.run(['sh', str(PROTON_TOOL), 'waitforexitandrun', 'game.exe'],
+                           env=dict(env, PORTAL_WINE_DPI='192'), capture_output=True, text=True, timeout=15, check=True)
+            self.assertIn('"LogPixels"=dword:000000c0', (pfx / 'user.reg').read_text())
+            subprocess.run(['sh', str(PROTON_TOOL), 'waitforexitandrun', 'game.exe'],
+                           env=dict(env, PORTAL_WINE_DPI='off'), capture_output=True, text=True, timeout=15, check=True)
+            self.assertIn('"LogPixels"=dword:000000c0', (pfx / 'user.reg').read_text())
+
+            # 6) KWin unscaled XWayland ([Xwayland] Scale=2.75 with 3392x2400 xrandr) -> 216 DPI
+            kcompat, kpfx = make_prefix('kwin-pfx')
+            cfg = root / 'kwin-cfg'
+            cfg.mkdir()
+            (cfg / 'kwinrc').write_text('[$Version]\nupdate_info=x\n\n[Xwayland]\nScale=2.75\n')
+            xrandr = bindir / 'xrandr'
+            xrandr.write_text('#!/bin/sh\nprintf "Screen 0: minimum 1 x 1, current 3392 x 2400, maximum 16384 x 16384\\n"\n')
+            xrandr.chmod(0o700)
+            kenv = dict(base_env, STEAM_COMPAT_DATA_PATH=str(kcompat), XDG_CONFIG_HOME=str(cfg))
+            subprocess.run(['sh', str(PROTON_TOOL), 'waitforexitandrun', 'game.exe'],
+                           env=kenv, capture_output=True, text=True, timeout=15, check=True)
+            self.assertIn('"LogPixels"=dword:000000d8', (kpfx / 'user.reg').read_text())
+
 
 if __name__ == '__main__':
     unittest.main()

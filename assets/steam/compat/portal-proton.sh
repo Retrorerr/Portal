@@ -17,6 +17,8 @@
 #                                             WoW64 backend instead of FEX
 #   PORTAL_VRAM_MB=6144 %command%             video memory games are told
 #                                             they have (default 4096)
+#   PORTAL_WINE_DPI=192|off %command%         Windows DPI (LogPixels) for
+#                                             unscaled XWayland (default: auto)
 
 # Settings from Portal's game panel: this game's own file, else the shared
 # one (KEY=value lines). A variable already set, by the game's launch
@@ -239,6 +241,222 @@ ubisoft_overlay_off() {
 }
 [ -n "$STEAM_COMPAT_DATA_PATH" ] && ubisoft_overlay_off "$STEAM_COMPAT_DATA_PATH"
 unset appdata yaml
+
+# Sync Wine's LogPixels DPI to match unscaled HiDPI XWayland displays (such as
+# Hyprland with xwayland:force_zero_scaling=true or KWin with [Xwayland] Scale>1),
+# capped so standard 1360x820 Windows launchers fit cleanly without clipping.
+# Respects explicit PORTAL_WINE_DPI overrides (integer 96..480, or 0/off) and
+# manual winecfg edits, and leaves compositor-scaled XWayland at 96 DPI.
+sync_wine_dpi() {
+    compat_data="$1"
+    proton_bin="$2"
+    proton_verb="$3"
+    case "$proton_verb" in
+        run|waitforexitandrun|runinprefix) ;;
+        *) return 0 ;;
+    esac
+    case "${PORTAL_WINE_DPI:-}" in
+        0|off|OFF|false|FALSE) return 0 ;;
+    esac
+    command -v python3 >/dev/null 2>&1 || return 0
+    pfx="$compat_data/pfx"
+    target_dpi=$(python3 - <<'PY' 2>/dev/null
+import json, os, re, subprocess
+from pathlib import Path
+
+override = os.environ.get("PORTAL_WINE_DPI", "").strip()
+if override:
+    try:
+        dpi = int(override)
+        if 96 <= dpi <= 480:
+            print(f"forced:{dpi}")
+    except ValueError:
+        pass
+    raise SystemExit(0)
+
+def compute_dpi(w, h, scale):
+    if w <= 0 or h <= 0 or scale <= 1.05:
+        return 96
+    fit_scale = min(w / 1360.0, h / 820.0)
+    eff_scale = min(scale, fit_scale)
+    return max(96, min(288, int(eff_scale * 4.0) * 24))
+
+# 1) Hyprland (Omarchy): only scale Wine when xwayland:force_zero_scaling is true.
+if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+    try:
+        opt = subprocess.check_output(
+            ["hyprctl", "getoption", "xwayland:force_zero_scaling"],
+            text=True, stderr=subprocess.DEVNULL, timeout=3,
+        )
+        if re.search(r"\b(?:bool|int):\s*(?:false|0)\b", opt):
+            print("auto:96")
+            raise SystemExit(0)
+        if re.search(r"\b(?:bool|int):\s*(?:true|1)\b", opt):
+            mons = json.loads(subprocess.check_output(
+                ["hyprctl", "monitors", "-j"],
+                text=True, stderr=subprocess.DEVNULL, timeout=3,
+            ))
+            mon = next((m for m in mons if m.get("focused") and not m.get("disabled")), None)
+            if mon is None:
+                mon = next((m for m in mons if not m.get("disabled")), None)
+            if mon:
+                w = float(mon.get("width", 0))
+                h = float(mon.get("height", 0))
+                scale = float(mon.get("scale", 1.0))
+                if int(mon.get("transform", 0)) % 2 == 1:
+                    w, h = h, w
+                print(f"auto:{compute_dpi(w, h, scale)}")
+                raise SystemExit(0)
+    except Exception:
+        pass
+
+# 2) KWin / KDE Plasma: [Xwayland] Scale > 1 means X11 apps scale themselves.
+cfg_home = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+kwinrc = cfg_home / "kwinrc"
+if kwinrc.is_file():
+    xw_scale = 1.0
+    in_xw = False
+    try:
+        for raw in kwinrc.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw.strip()
+            if line.startswith("[") and line.endswith("]"):
+                in_xw = (line == "[Xwayland]")
+            elif in_xw and line.startswith("Scale="):
+                xw_scale = float(line.split("=", 1)[1].strip())
+                break
+    except Exception:
+        xw_scale = 1.0
+    if xw_scale <= 1.05:
+        print("auto:96")
+        raise SystemExit(0)
+    w = h = 0.0
+    try:
+        xr = subprocess.check_output(["xrandr", "--current"], text=True, stderr=subprocess.DEVNULL, timeout=3)
+        m = re.search(r"current\s+(\d+)\s*x\s*(\d+)", xr)
+        if m:
+            w, h = float(m.group(1)), float(m.group(2))
+    except Exception:
+        pass
+    if w <= 0 or h <= 0:
+        try:
+            xd = subprocess.check_output(["xdpyinfo"], text=True, stderr=subprocess.DEVNULL, timeout=3)
+            m = re.search(r"dimensions:\s*(\d+)x(\d+)\s+pixels", xd)
+            if m:
+                w, h = float(m.group(1)), float(m.group(2))
+        except Exception:
+            pass
+    if w > 0 and h > 0:
+        print(f"auto:{compute_dpi(w, h, xw_scale)}")
+PY
+    )
+    [ -n "$target_dpi" ] || return 0
+    dpi_mode="${target_dpi%%:*}"
+    dpi_val="${target_dpi#*:}"
+
+    # On first launch of a brand-new prefix when DPI > 96, initialize the prefix
+    # once so user.reg/system.reg exist before the app reads LogPixels.
+    wineserver_bin="${proton_bin%/*}/files/bin/wineserver"
+    if [ ! -f "$pfx/user.reg" ] && [ "$dpi_val" -gt 96 ] && [ -x "$wineserver_bin" ]; then
+        "$proton_bin" run cmd.exe /c exit >/dev/null 2>&1 || true
+        WINEPREFIX="$pfx" "$wineserver_bin" -w >/dev/null 2>&1 || true
+    fi
+    [ -f "$pfx/user.reg" ] || return 0
+
+    python3 - "$pfx" "$dpi_mode" "$dpi_val" <<'PY' 2>/dev/null || true
+import os, re, sys
+from pathlib import Path
+
+pfx = Path(sys.argv[1])
+mode = sys.argv[2]
+target = int(sys.argv[3])
+forced = (mode == "forced")
+
+# Never rewrite registry files while a wineserver for this prefix is live.
+pfx_resolved = str(pfx.resolve())
+for entry in Path("/proc").iterdir():
+    if not entry.name.isdigit():
+        continue
+    try:
+        if (entry / "comm").read_text(encoding="utf-8", errors="ignore").strip() != "wineserver":
+            continue
+        env_raw = (entry / "environ").read_bytes()
+        for item in env_raw.split(b"\0"):
+            if item.startswith(b"WINEPREFIX="):
+                wp = item[11:].decode("utf-8", errors="ignore")
+                if wp == str(pfx) or str(Path(wp).resolve()) == pfx_resolved:
+                    raise SystemExit(0)
+    except OSError:
+        continue
+
+def get_reg_dword(reg_path: Path, section: str, key: str):
+    if not reg_path.is_file():
+        return None
+    text = reg_path.read_text(encoding="utf-8", errors="surrogateescape")
+    sec_re = re.compile(r"^(\[" + re.escape(section) + r"\][^\n]*\n(?:#[^\n]*\n)*)", re.MULTILINE)
+    m = sec_re.search(text)
+    if not m:
+        return None
+    start = m.end()
+    next_sec = re.search(r"^\[", text[start:], re.MULTILINE)
+    end = start + next_sec.start() if next_sec else len(text)
+    km = re.search(r'^"' + re.escape(key) + r'"=dword:([0-9a-fA-F]+)\s*$', text[start:end], re.MULTILINE)
+    return int(km.group(1), 16) if km else None
+
+def set_reg_dword(reg_path: Path, section: str, key: str, value: int):
+    if not reg_path.is_file():
+        return
+    text = reg_path.read_text(encoding="utf-8", errors="surrogateescape")
+    value_line = f'"{key}"=dword:{value:08x}'
+    sec_re = re.compile(r"^(\[" + re.escape(section) + r"\][^\n]*\n(?:#[^\n]*\n)*)", re.MULTILINE)
+    m = sec_re.search(text)
+    if m:
+        start = m.end()
+        next_sec = re.search(r"^\[", text[start:], re.MULTILINE)
+        end = start + next_sec.start() if next_sec else len(text)
+        body = text[start:end]
+        key_re = re.compile(r'^"' + re.escape(key) + r'"=.*$', re.MULTILINE)
+        if key_re.search(body):
+            new_body = key_re.sub(value_line, body, count=1)
+        else:
+            new_body = value_line + "\n" + body
+        new_text = text[:start] + new_body + text[end:]
+    else:
+        sep = "" if text.endswith("\n") else "\n"
+        new_text = text + f"{sep}\n[{section}]\n{value_line}\n"
+    if new_text != text:
+        tmp = reg_path.with_name(reg_path.name + ".portal-tmp")
+        tmp.write_text(new_text, encoding="utf-8", errors="surrogateescape")
+        os.replace(tmp, reg_path)
+
+user_reg = pfx / "user.reg"
+system_reg = pfx / "system.reg"
+marker = pfx / ".portal-wine-dpi"
+
+last_portal = None
+if marker.is_file():
+    try:
+        last_portal = int(marker.read_text(encoding="utf-8").strip())
+    except ValueError:
+        last_portal = None
+
+cur_desktop = get_reg_dword(user_reg, r"Control Panel\\Desktop", "LogPixels")
+cur_fonts = get_reg_dword(user_reg, r"Software\\Wine\\Fonts", "LogPixels")
+current = cur_desktop if cur_desktop is not None else cur_fonts
+
+if not forced and last_portal is None and target == 96 and (current is None or current == 96):
+    raise SystemExit(0)
+
+if not forced and current is not None and current != 96 and current != last_portal:
+    raise SystemExit(0)
+
+set_reg_dword(user_reg, r"Control Panel\\Desktop", "LogPixels", target)
+set_reg_dword(user_reg, r"Software\\Wine\\Fonts", "LogPixels", target)
+set_reg_dword(system_reg, r"System\\ControlSet001\\Hardware Profiles\\Current\\Software\\Fonts", "LogPixels", target)
+marker.write_text(f"{target}\n", encoding="utf-8")
+PY
+}
+[ -n "$STEAM_COMPAT_DATA_PATH" ] && sync_wine_dpi "$STEAM_COMPAT_DATA_PATH" "$proton" "$verb"
+unset compat_data proton_bin proton_verb pfx target_dpi dpi_mode dpi_val wineserver_bin
 
 if [ "$PORTAL_WOW64" = box64 ]; then
     if [ -f /opt/box64/wowbox64.dll ]; then

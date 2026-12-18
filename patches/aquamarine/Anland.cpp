@@ -6,6 +6,7 @@
 #include <aquamarine/output/Output.hpp>
 #include <aquamarine/input/Input.hpp>
 #include <hyprutils/memory/UniquePtr.hpp>
+#include <hyprutils/math/Box.hpp>
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
@@ -55,8 +56,8 @@ enum : uint32_t {
     TOOL_IN_PROXIMITY = 1 << 0, TOOL_TIP_DOWN = 1 << 1, TOOL_ERASER = 1 << 2,
     TOOL_BUTTON1 = 1 << 3, TOOL_BUTTON2 = 1 << 4,
 };
-// evdev codes for the stylus barrel buttons, as libinput reports them.
-constexpr uint32_t BTN_STYLUS_CODE = 0x14b, BTN_STYLUS2_CODE = 0x14c;
+// evdev codes for the left mouse button and stylus barrel buttons.
+constexpr uint32_t BTN_LEFT_CODE = 0x110, BTN_STYLUS_CODE = 0x14b, BTN_STYLUS2_CODE = 0x14c;
 
 struct Fd {
     int fd = -1;
@@ -240,6 +241,135 @@ struct PointerLockProbe {
         if (!mgr) return false;
         void* ctrl = constraintsFn(mgr);
         return ctrl ? lockedFn(ctrl) : false;
+    }
+};
+
+// Optional runtime probe into Hyprland for touch window dragging and resizing
+// without hardcoding compositor struct offsets.
+//  - Floating window decorations (titlebars and resize borders outside the
+//    client surface) are routed as pointer BTN_LEFT so omarchy-hyprland-titlebars
+//    runs its floating mouse path instead of its tiled touch path (which pins
+//    and unfloats on release), and Hyprland's resize_on_border works by touch.
+//  - Client-initiated drags (Wayland xdg_toplevel.move/resize and XWayland
+//    _NET_WM_MOVERESIZE) anchor at and follow the pointer in CDragStateController,
+//    so Anland syncs the pointer on primary touch down and while a drag is active,
+//    then ends the drag on touch up.
+struct TouchDragProbe {
+    using LayoutDragCtrlFn  = const CUniquePointer<char>* (*)(void*);
+    using DragModeFn        = int8_t (*)(const void*);
+    using EndDragFn         = bool (*)(void*);
+    using ViewStateFn       = const CUniquePointer<char>* (*)();
+    using FocusStateFn      = CSharedPointer<char> (*)();
+    using FocusMonitorFn    = CSharedPointer<char> (*)(void*);
+    using MonitorBoxFn      = CBox (*)(const void*);
+    using HitTesterCtorFn   = void (*)(void*, const void*);
+    using WindowAtFn        = CSharedPointer<char> (*)(const void*, const Vector2D&, uint16_t, CSharedPointer<char>);
+    using IsFloatingFn      = bool (*)(const void*);
+    using WindowBoxFn       = CBox (*)(void*, uint64_t);
+    using SessionLockedFn   = bool (*)(void*);
+    using SetCursorHiddenFn = void (*)(void*, bool);
+
+    static constexpr int8_t   MBIND_INVALID     = -1;
+    static constexpr uint16_t PROP_WINDOW_ONLY  = 0;
+    static constexpr uint16_t PROP_RESERVED_EXT = 1 << 0;
+    static constexpr uint16_t PROP_INPUT_EXT    = 1 << 1;
+    static constexpr uint16_t PROP_ALLOW_FLOAT  = 1 << 4;
+
+    bool resolved = false;
+    const CUniquePointer<char>* layoutMgr = nullptr;
+    LayoutDragCtrlFn dragCtrlFn = nullptr;
+    DragModeFn dragModeFn = nullptr;
+    EndDragFn endDragFn = nullptr;
+
+    ViewStateFn viewStateFn = nullptr;
+    FocusStateFn focusStateFn = nullptr;
+    FocusMonitorFn focusMonitorFn = nullptr;
+    MonitorBoxFn monLogicalBoxFn = nullptr;
+    MonitorBoxFn monUsableBoxFn = nullptr;
+    HitTesterCtorFn hitTesterCtorFn = nullptr;
+    WindowAtFn windowAtFn = nullptr;
+    IsFloatingFn isFloatingFn = nullptr;
+    WindowBoxFn windowBoxFn = nullptr;
+
+    const CUniquePointer<char>* sessionLockMgr = nullptr;
+    SessionLockedFn sessionLockedFn = nullptr;
+    const CUniquePointer<char>* renderer = nullptr;
+    SetCursorHiddenFn setCursorHiddenFn = nullptr;
+
+    void resolve() {
+        if (resolved) return;
+        resolved = true;
+        layoutMgr         = reinterpret_cast<const CUniquePointer<char>*>(dlsym(RTLD_DEFAULT, "g_layoutManager"));
+        dragCtrlFn        = reinterpret_cast<LayoutDragCtrlFn>(dlsym(RTLD_DEFAULT, "_ZN6Layout14CLayoutManager14dragControllerEv"));
+        dragModeFn        = reinterpret_cast<DragModeFn>(dlsym(RTLD_DEFAULT, "_ZNK6Layout13Supplementary20CDragStateController4modeEv"));
+        endDragFn         = reinterpret_cast<EndDragFn>(dlsym(RTLD_DEFAULT, "_ZN6Layout14CLayoutManager13endDragTargetEv"));
+        viewStateFn       = reinterpret_cast<ViewStateFn>(dlsym(RTLD_DEFAULT, "_ZN7Desktop9viewStateEv"));
+        focusStateFn      = reinterpret_cast<FocusStateFn>(dlsym(RTLD_DEFAULT, "_ZN7Desktop10focusStateEv"));
+        focusMonitorFn    = reinterpret_cast<FocusMonitorFn>(dlsym(RTLD_DEFAULT, "_ZN7Desktop11CFocusState7monitorEv"));
+        monLogicalBoxFn   = reinterpret_cast<MonitorBoxFn>(dlsym(RTLD_DEFAULT, "_ZNK7Monitor8CMonitor10logicalBoxEv"));
+        monUsableBoxFn    = reinterpret_cast<MonitorBoxFn>(dlsym(RTLD_DEFAULT, "_ZNK7Monitor8CMonitor23logicalBoxMinusReservedEv"));
+        hitTesterCtorFn   = reinterpret_cast<HitTesterCtorFn>(dlsym(RTLD_DEFAULT, "_ZN7Desktop14CViewHitTesterC1ERKNS_17IViewStateTrackerE"));
+        windowAtFn        = reinterpret_cast<WindowAtFn>(dlsym(RTLD_DEFAULT, "_ZNK7Desktop14CViewHitTester8windowAtERKN9Hyprutils4Math8Vector2DEtNS1_6Memory14CSharedPointerINS_4View7CWindowEEE"));
+        isFloatingFn      = reinterpret_cast<IsFloatingFn>(dlsym(RTLD_DEFAULT, "_ZNK7Desktop4View7CWindow10isFloatingEv"));
+        windowBoxFn       = reinterpret_cast<WindowBoxFn>(dlsym(RTLD_DEFAULT, "_ZN7Desktop4View7CWindow19getWindowBoxUnifiedEm"));
+        sessionLockMgr    = reinterpret_cast<const CUniquePointer<char>*>(dlsym(RTLD_DEFAULT, "g_pSessionLockManager"));
+        sessionLockedFn   = reinterpret_cast<SessionLockedFn>(dlsym(RTLD_DEFAULT, "_ZN19CSessionLockManager15isSessionLockedEv"));
+        renderer          = reinterpret_cast<const CUniquePointer<char>*>(dlsym(RTLD_DEFAULT, "g_pHyprRenderer"));
+        setCursorHiddenFn = reinterpret_cast<SetCursorHiddenFn>(dlsym(RTLD_DEFAULT, "_ZN6Render13IHyprRenderer15setCursorHiddenEb"));
+    }
+
+    bool isDragging() {
+        resolve();
+        if (!layoutMgr || !dragCtrlFn || !dragModeFn) return false;
+        void* mgr = layoutMgr->get();
+        if (!mgr) return false;
+        const auto* ctrlUp = dragCtrlFn(mgr);
+        void* ctrl = ctrlUp ? ctrlUp->get() : nullptr;
+        return ctrl && dragModeFn(ctrl) != MBIND_INVALID;
+    }
+
+    void endDrag() {
+        resolve();
+        if (!layoutMgr || !endDragFn) return;
+        if (void* mgr = layoutMgr->get())
+            endDragFn(mgr);
+    }
+
+    void setCursorHidden(bool hidden) {
+        resolve();
+        if (!renderer || !setCursorHiddenFn) return;
+        if (void* r = renderer->get())
+            setCursorHiddenFn(r, hidden);
+    }
+
+    bool isFloatingWindowDecoration(const Vector2D& normPos) {
+        resolve();
+        if (!viewStateFn || !focusStateFn || !focusMonitorFn || !monLogicalBoxFn ||
+            !monUsableBoxFn || !hitTesterCtorFn || !windowAtFn || !isFloatingFn || !windowBoxFn)
+            return false;
+        if (sessionLockMgr && sessionLockedFn) {
+            if (void* lock = sessionLockMgr->get(); lock && sessionLockedFn(lock))
+                return false;
+        }
+        auto focus = focusStateFn();
+        if (!focus) return false;
+        auto mon = focusMonitorFn(focus.get());
+        if (!mon) return false;
+        const CBox monBox = monLogicalBoxFn(mon.get());
+        if (monBox.w <= 0 || monBox.h <= 0) return false;
+        const Vector2D globalPos{monBox.x + normPos.x * monBox.w, monBox.y + normPos.y * monBox.h};
+        const CBox usable = monUsableBoxFn(mon.get());
+        if (!usable.containsPoint(globalPos)) return false;
+        const auto* viewUp = viewStateFn();
+        const void* tracker = viewUp ? viewUp->get() : nullptr;
+        if (!tracker) return false;
+        alignas(16) unsigned char hitTesterBuf[64]{};
+        hitTesterCtorFn(hitTesterBuf, tracker);
+        const uint16_t props = PROP_RESERVED_EXT | PROP_INPUT_EXT | PROP_ALLOW_FLOAT;
+        auto win = windowAtFn(hitTesterBuf, globalPos, props, CSharedPointer<char>{});
+        if (!win || !isFloatingFn(win.get())) return false;
+        const CBox clientBox = windowBoxFn(win.get(), PROP_WINDOW_ONLY);
+        return clientBox.w > 0 && clientBox.h > 0 && !clientBox.containsPoint(globalPos);
     }
 };
 
@@ -449,6 +579,8 @@ struct Backend final : IBackendImplementation {
     // Logical px per buffer px for finger scrolling (the session's scale).
     double scrollScale = 1;
     std::set<uint32_t> keys, buttons, contacts;
+    std::optional<int> decoTouchId, clientDragTouchId;
+    bool touchFramePending = false;
     Vector2D size;
     uint32_t displayTransform = 0;
     bool connected = false, announced = false, drawn = false;
@@ -456,6 +588,7 @@ struct Backend final : IBackendImplementation {
     Vector2D lastPointer;
     TransformWorker transformWorker;
     PointerLockProbe pointerLock;
+    TouchDragProbe touchDrag;
     Backend(Ref<CBackend> p) : parent(p) {}
     ~Backend() override { if (index) munmap(index, sizeof(uint32_t)); }
     Vector2D uprightSize() const {
@@ -618,12 +751,23 @@ struct Backend final : IBackendImplementation {
     void detach() {
         const auto time = nowMs();
         stylus.leave(time);
+        if (decoTouchId) {
+            decoTouchId.reset();
+            pointer->events.button.emit(IPointer::SButtonEvent{time, BTN_LEFT_CODE, false});
+            pointer->events.frame.emit();
+            touchDrag.setCursorHidden(true);
+        }
+        if (clientDragTouchId) {
+            clientDragTouchId.reset();
+            if (touchDrag.isDragging()) touchDrag.endDrag();
+        }
         for (auto id : contacts) touch->events.cancel.emit(ITouch::SCancelEvent{time,int(id)});
         for (auto key : keys) keyboard->events.key.emit(IKeyboard::SKeyEvent{time,key,false});
         for (auto b : buttons) pointer->events.button.emit(IPointer::SButtonEvent{time,b,false});
         if (!contacts.empty()) touch->events.frame.emit();
         if (!buttons.empty()) pointer->events.frame.emit();
         contacts.clear(); keys.clear(); buttons.clear();
+        touchFramePending = false;
         eventTime.reset();
         pointerCaptured = false;
         hasLastPointer = false;
@@ -655,17 +799,74 @@ struct Backend final : IBackendImplementation {
                     break;
                 case INPUT_TOUCH: {
                     const auto now = takeTime();
+                    const int id = int(d);
                     Vector2D pos = Vector2D{f(b),f(c)}/uprightSize();
                     if (!a) {
+                        if (decoTouchId) break;
+                        if (contacts.empty() && !pointerCaptured && buttons.empty()) {
+                            if (touchDrag.isFloatingWindowDecoration(pos)) {
+                                decoTouchId = id;
+                                pointer->events.warp.emit(IPointer::SWarpEvent{now, pos, {}});
+                                pointer->events.frame.emit();
+                                pointer->events.button.emit(IPointer::SButtonEvent{now, BTN_LEFT_CODE, true});
+                                pointer->events.frame.emit();
+                                touchDrag.setCursorHidden(true);
+                                break;
+                            }
+                            pointer->events.warp.emit(IPointer::SWarpEvent{now, pos, {}});
+                            pointer->events.frame.emit();
+                        }
                         contacts.insert(d);
-                        touch->events.down.emit(ITouch::SDownEvent{now,int(d),pos});
+                        touchFramePending = true;
+                        touch->events.down.emit(ITouch::SDownEvent{now, id, pos});
+                        if (!pointerCaptured && buttons.empty() && !clientDragTouchId && touchDrag.isDragging())
+                            clientDragTouchId = id;
                     } else if (a == 1) {
+                        if (decoTouchId) {
+                            if (id == *decoTouchId) {
+                                decoTouchId.reset();
+                                pointer->events.button.emit(IPointer::SButtonEvent{now, BTN_LEFT_CODE, false});
+                                pointer->events.frame.emit();
+                                touchDrag.setCursorHidden(true);
+                            }
+                            break;
+                        }
                         contacts.erase(d);
-                        touch->events.up.emit(ITouch::SUpEvent{now,int(d)});
-                    } else touch->events.move.emit(ITouch::SMotionEvent{now,int(d),pos});
+                        touchFramePending = true;
+                        touch->events.up.emit(ITouch::SUpEvent{now, id});
+                        if (clientDragTouchId && id == *clientDragTouchId) {
+                            clientDragTouchId.reset();
+                            if (touchDrag.isDragging()) touchDrag.endDrag();
+                            touchDrag.setCursorHidden(true);
+                        }
+                    } else {
+                        if (decoTouchId) {
+                            if (id == *decoTouchId) {
+                                pointer->events.warp.emit(IPointer::SWarpEvent{now, pos, {}});
+                                pointer->events.frame.emit();
+                                touchDrag.setCursorHidden(true);
+                            }
+                            break;
+                        }
+                        touchFramePending = true;
+                        touch->events.move.emit(ITouch::SMotionEvent{now, id, pos});
+                        if (!pointerCaptured && buttons.empty() && touchDrag.isDragging()) {
+                            if (!clientDragTouchId) clientDragTouchId = id;
+                            if (*clientDragTouchId == id) {
+                                pointer->events.warp.emit(IPointer::SWarpEvent{now, pos, {}});
+                                pointer->events.frame.emit();
+                                touchDrag.setCursorHidden(true);
+                            }
+                        }
+                    }
                     break;
                 }
-                case INPUT_TOUCH_FRAME: touch->events.frame.emit(); break;
+                case INPUT_TOUCH_FRAME:
+                    if (touchFramePending) {
+                        touchFramePending = false;
+                        touch->events.frame.emit();
+                    }
+                    break;
                 case INPUT_KEY: {
                     const auto now = takeTime();
                     if (a == 0) keys.insert(b); else keys.erase(b);
@@ -680,7 +881,10 @@ struct Backend final : IBackendImplementation {
                     } else {
                         lastPointer = pos;
                         hasLastPointer = true;
-                        pointer->events.warp.emit(IPointer::SWarpEvent{now, pos / uprightSize(), output});
+                        // Coordinates from Android are already in upright
+                        // output space; pass an empty output so Hyprland does
+                        // not apply monitor->transform a second time.
+                        pointer->events.warp.emit(IPointer::SWarpEvent{now, pos / uprightSize(), {}});
                     }
                     pointer->events.frame.emit();
                     break;
