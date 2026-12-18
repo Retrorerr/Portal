@@ -14,13 +14,13 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/portal-in-motion.webp" width="820" alt="Portal on a phone beside a tablet cycling through Omarchy’s tiled terminals, KDE Plasma’s desktop overview and Noctalia’s music visualiser" /><br />
-  <sub><a href="docs/user-guide.md#omarchy-workspaces">Omarchy + Hyprland</a> · <a href="docs/user-guide.md#first-launch">KDE Plasma</a> · <a href="docs/user-guide.md#arch-linux-workspaces">Noctalia</a></sub>
+  <a href="docs/screenshots/portal-showcase.mp4?raw=true"><img src="docs/screenshots/portal-in-motion.webp" width="820" alt="Watch Portal on Android, from tiled terminals and LibreOffice to a live graphics demo" /></a><br />
+  <a href="docs/screenshots/portal-showcase.mp4?raw=true"><strong>▶ Watch the demo</strong></a> · 34 seconds
 </p>
 
-- **Take a photo on Android.** Drag it into Linux, edit it in GIMP and [send it back](docs/user-guide.md#transferring-files).
-- **Build on your tablet.** Paste a link from Android into a terminal, clone the repo and install tools with `apt` or `pacman`.
-- **Make it yours.** Keep Debian 13 with KDE Plasma 6 for work. Try Omarchy or Arch Linux ARM in a separate [workspace](docs/user-guide.md#workspaces).
+- **[Drag a photo](docs/user-guide.md#transferring-files) from Android into Linux** and use it in a LibreOffice slide.
+- **Build on your tablet.** Install tools with `apt` or `pacman`, then compile and run your code.
+- **Keep Debian 13 and KDE Plasma for work.** Try [Omarchy with Hyprland](docs/user-guide.md#omarchy-workspaces) or [Arch Linux ARM](docs/user-guide.md#arch-linux-workspaces) in a separate [workspace](docs/user-guide.md#workspaces).
 
 ## Steam on the TV. Your phone is the controller.
 
