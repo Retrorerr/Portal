@@ -123,7 +123,7 @@ private fun ArchDesktopShell.showcaseAssetPath(): String? = when (this) {
     ArchDesktopShell.Caelestia -> "shell-showcase/caelestia.mp4"
     ArchDesktopShell.Noctalia -> "shell-showcase/noctalia.mp4"
     ArchDesktopShell.NextKde -> "shell-showcase/nextkde.mp4"
-    ArchDesktopShell.Vanilla,
+    ArchDesktopShell.Vanilla -> "shell-showcase/vanilla.mp4"
     ArchDesktopShell.Dms,
     ArchDesktopShell.IllogicalImpulse,
     ArchDesktopShell.Ambxst,
@@ -145,6 +145,7 @@ internal fun ArchShellSelector(
     icons: Map<String, ImageBitmap>,
     palette: PortalPalette,
     modifier: Modifier = Modifier,
+    inlinePreview: Boolean = true,
     previewPlaying: () -> Boolean = { true },
 ) {
     val context = LocalContext.current
@@ -186,30 +187,10 @@ internal fun ArchShellSelector(
         )
         ShellTabs(shellsForCompositor, selected, onSelect, palette)
         Spacer(Modifier.height(10.dp))
-        AnimatedContent(
-            targetState = selected,
-            transitionSpec = {
-                (fadeIn(tween(340, delayMillis = 50, easing = PortalEmphasizedDecelerate)) +
-                    scaleIn(tween(380, easing = PortalEmphasizedDecelerate), initialScale = 0.965f))
-                    .togetherWith(
-                        fadeOut(tween(150, easing = PortalEmphasizedAccelerate)) +
-                            scaleOut(tween(180, easing = PortalEmphasizedAccelerate), targetScale = 1.015f),
-                    )
-                    .using(SizeTransform(clip = false))
-            },
-            label = "arch shell preview",
-        ) { shell ->
-            ShellShowcaseVideoPreview(
-                shell = shell,
-                dark = previewDark,
-                interfaceScale = interfaceScale,
-                icons = icons,
-                palette = palette,
-                playing = previewPlaying,
-                modifier = Modifier.fillMaxWidth(),
-            )
+        if (inlinePreview) {
+            ArchShellPreview(selected, previewDark, interfaceScale, icons, palette, previewPlaying)
+            Spacer(Modifier.height(12.dp))
         }
-        Spacer(Modifier.height(12.dp))
         AnimatedContent(
             targetState = selected,
             transitionSpec = {
@@ -251,6 +232,40 @@ internal fun ArchShellSelector(
     }
 }
 
+@Composable
+internal fun ArchShellPreview(
+    selected: ArchDesktopShell,
+    previewDark: Boolean,
+    interfaceScale: Float,
+    icons: Map<String, ImageBitmap>,
+    palette: PortalPalette,
+    previewPlaying: () -> Boolean = { true },
+) {
+    AnimatedContent(
+        targetState = selected,
+        transitionSpec = {
+            (fadeIn(tween(340, delayMillis = 50, easing = PortalEmphasizedDecelerate)) +
+                scaleIn(tween(380, easing = PortalEmphasizedDecelerate), initialScale = 0.965f))
+                .togetherWith(
+                    fadeOut(tween(150, easing = PortalEmphasizedAccelerate)) +
+                        scaleOut(tween(180, easing = PortalEmphasizedAccelerate), targetScale = 1.015f),
+                )
+                .using(SizeTransform(clip = false))
+        },
+        label = "arch shell preview",
+    ) { shell ->
+        ShellShowcaseVideoPreview(
+            shell = shell,
+            dark = previewDark,
+            interfaceScale = interfaceScale,
+            icons = icons,
+            palette = palette,
+            playing = previewPlaying,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
 /** Wrap on phones and at larger text sizes instead of shrinking the labels. */
 @Composable
 private fun ShellTabs(
@@ -260,7 +275,7 @@ private fun ShellTabs(
     palette: PortalPalette,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup()) {
-        val minWidth = 82.dp * LocalDensity.current.fontScale
+        val minWidth = 76.dp * LocalDensity.current.fontScale
         val capacity = (maxWidth / minWidth).toInt().coerceAtLeast(1)
         val columns = if (capacity >= shells.size) shells.size else minOf(capacity, (shells.size + 1) / 2)
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {

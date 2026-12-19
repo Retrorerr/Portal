@@ -67,6 +67,9 @@ hl.bind("SUPER + F", hl.dsp.window.fullscreen({ mode = "fullscreen", action = "t
 hl.bind("SUPER + SHIFT + E", hl.dsp.exit())
 hl.bind("SUPER + mouse:272", hl.dsp.window.drag(), { mouse = true })
 hl.bind("SUPER + mouse:273", hl.dsp.window.resize(), { mouse = true })
+for _, direction in ipairs({ "left", "right", "up", "down" }) do
+  hl.bind("SUPER + " .. direction, hl.dsp.focus({ direction = direction }))
+end
 for i = 1, 10 do
   local key = tostring(i % 10)
   hl.bind("SUPER + " .. key, hl.dsp.focus({ workspace = tostring(i) }))
@@ -130,6 +133,20 @@ window#waybar { background: rgba(12, 21, 30, 0.94); color: #ecf6ff; }
 #pulseaudio.muted { color: #ffaf96; }
 CSS
 
+seed drawer.css 644 <<'CSS'
+window { background-color: rgba(10, 20, 29, 0.96); color: #ecf6ff; }
+entry {
+  min-height: 44px; padding: 0 16px; border-radius: 16px;
+  background: #182935; color: #ecf6ff; border: 1px solid #405562;
+}
+entry:focus { border-color: #72f2d1; box-shadow: none; }
+button, image { background: none; border: none; box-shadow: none; color: #ecf6ff; }
+button { min-height: 44px; min-width: 44px; border-radius: 14px; }
+button:hover, button:focus { background: rgba(105, 217, 255, 0.12); }
+button:active { background: rgba(109, 245, 187, 0.22); }
+#pinned-box { padding-bottom: 10px; border-bottom: 1px solid #314653; }
+CSS
+
 seed launcher 755 <<'SH'
 #!/bin/sh
 # Recalculate the grid on each open, including after a display rotation.
@@ -138,7 +155,8 @@ import json, sys
 m = next(m for m in json.load(sys.stdin) if m["name"] == "ANLAND-1")
 width = m["height" if m["transform"] % 2 else "width"] / m["scale"]
 print(max(2, min(7, int(width // 165))))' 2>/dev/null) || columns=3
-exec nwg-drawer -ovl -closebtn right -nocats -nofs -fm dolphin -term konsole \
+exec nwg-drawer -s "$HOME/.config/portal-hypr/vanilla/drawer.css" \
+    -ovl -closebtn right -nocats -nofs -fm dolphin -term konsole \
     -c "$columns" -is 56 -spacing 16
 SH
 

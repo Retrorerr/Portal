@@ -110,6 +110,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import app.polarbear.Workspaces
 import app.polarbear.setup.components.ARCH_INCLUDED_APPS
+import app.polarbear.setup.components.ArchShellPreview
 import app.polarbear.setup.components.ArchShellSelector
 import app.polarbear.setup.components.AppSelectionRow
 import app.polarbear.setup.components.CategoryLabel
@@ -453,8 +454,12 @@ internal fun StageScope.AppsStage(
             StageMark()
             Spacer(Modifier.height(if (metrics.short) 12.dp else 18.dp))
             StageTitle(
-                title = if (isArch) "Choose your desktop" else workspace?.let { "Apps for ${it.name}" } ?: "Choose your apps",
-                body = if (metrics.short) {
+                title = when {
+                    isArch -> "Choose your desktop"
+                    workspace != null -> "Apps for ${workspace.name}"
+                    else -> "Choose your apps"
+                },
+                body = if (metrics.short || (metrics.split && isArch)) {
                     null
                 } else if (isOmarchy) {
                     "Omarchy as it ships for ARM laptops: Hyprland, its themes, menus, keybindings and apps. It updates itself with omarchy update."
@@ -469,6 +474,10 @@ internal fun StageScope.AppsStage(
             // Omarchy brings its own apps; Portal's icons are Plasma's.
             if (metrics.split && !isOmarchy) {
                 Spacer(Modifier.height(if (metrics.short) 14.dp else metrics.sectionGap))
+                if (isArch) {
+                    ArchShellPreview(setupArchShell, previewDark, interfaceScale, icons, palette)
+                    Spacer(Modifier.height(12.dp))
+                }
                 IncludedApps(palette, icons, arch = isArch)
             }
         },
@@ -509,6 +518,7 @@ internal fun StageScope.AppsStage(
                         ArchShellSelector(
                             selected = setupArchShell,
                             onSelect = onSelectArchShell,
+                            inlinePreview = !metrics.split,
                             previewDark = previewDark,
                             interfaceScale = interfaceScale,
                             icons = icons,

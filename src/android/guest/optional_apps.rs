@@ -1520,9 +1520,16 @@ impl ArchDesktopShell {
                 has_hyprland
                     && fs_root.join("usr/bin/waybar").is_file()
                     && fs_root.join("usr/bin/nwg-drawer").is_file()
-                    && ["hyprland.lua", "waybar.json", "style.css", "launcher"]
-                        .iter()
-                        .all(|name| config.join(name).is_file())
+                    && fs_root.join("usr/bin/mako").is_file()
+                    && [
+                        "hyprland.lua",
+                        "waybar.json",
+                        "style.css",
+                        "launcher",
+                        "drawer.css",
+                    ]
+                    .iter()
+                    .all(|name| config.join(name).is_file())
             }
             Self::Dms => {
                 let home = user_home(fs_root);
