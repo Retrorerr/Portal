@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/screenshots/portal-showcase.mp4?raw=true"><img src="docs/screenshots/portal-in-motion.webp" width="820" alt="Watch Portal on Android, from KDE Plasma’s virtual desktops to a live graphics demo" /></a><br />
+  <a href="docs/screenshots/portal-showcase.mp4?raw=true"><img src="docs/screenshots/portal-in-motion.webp" width="820" alt="Drag a file from Android into KDE Plasma, explore Caelestia, then switch Hyprland workspaces from tiled terminals to a live graphics demo" /></a><br />
   <a href="docs/screenshots/portal-showcase.mp4?raw=true"><strong>▶ Watch the demo</strong></a> · 30 seconds at 60 fps
 </p>
 
