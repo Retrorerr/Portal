@@ -98,7 +98,6 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
@@ -745,7 +744,7 @@ private fun WorkspaceTile(
                     scaleY = scale
                 }
                 .clip(shape)
-                .background(Brush.verticalGradient(listOf(palette.surfaceTop, palette.surfaceBottom)))
+                .background(palette.rememberSurfaceBrush())
                 .drawWithContent {
                     drawContent()
                     val stroke = ringWidth.value.dp.toPx()
@@ -1291,7 +1290,7 @@ private fun DeleteStrip(state: Workspaces.State, selection: WorkspaceSelection, 
                 Modifier
                     .fillMaxWidth()
                     .clip(shape)
-                    .background(Brush.verticalGradient(listOf(palette.surfaceTop, palette.surfaceBottom)))
+                    .background(palette.rememberSurfaceBrush())
                     .border(1.dp, palette.accent.copy(alpha = 0.45f), shape)
                     .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
             ) {

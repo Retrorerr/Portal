@@ -75,7 +75,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -244,7 +243,6 @@ internal fun ReturnUpdatePanel(
         animationSpec = tween(420, easing = PortalEmphasized),
         label = "update surface corner",
     )
-    val shape = RoundedCornerShape(corner)
     val cardMaxHeight = veilPanelRoom(480.dp)
     val cardScroll = rememberScrollState()
 
@@ -264,6 +262,7 @@ internal fun ReturnUpdatePanel(
                 .dissolveBlur(this, radius = 10.dp)
                 .padding(top = 20.dp),
         ) {
+            val shape = RoundedCornerShape(corner)
             AnimatedContent(
                 targetState = phase,
                 modifier = Modifier
@@ -287,7 +286,7 @@ internal fun ReturnUpdatePanel(
                         }
                     }
                     .clip(shape)
-                    .background(Brush.verticalGradient(listOf(palette.surfaceTop, palette.surfaceBottom)))
+                    .background(palette.rememberSurfaceBrush())
                     .border(1.dp, palette.surfaceBorder, shape)
                     .then(if (isCard) Modifier.veilScrollRegion(cardScroll).verticalScroll(cardScroll) else Modifier),
                 transitionSpec = {
@@ -604,7 +603,8 @@ private fun PackagePreview(
     firstIndex: Int,
 ) {
     val shown = minOf(state.packages.size, rows)
-    state.packages.take(rows).forEachIndexed { index, pending ->
+    for (index in 0 until shown) {
+        val pending = state.packages[index]
         StaggeredRow(firstIndex + index) { PackageRow(pending, palette) }
     }
     val more = (state.total - shown).coerceAtLeast(0)

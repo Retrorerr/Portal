@@ -65,7 +65,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -104,6 +103,7 @@ import app.polarbear.TouchControls
 import app.polarbear.deviceNoun
 import app.polarbear.setup.PortalColors
 import app.polarbear.setup.PortalPalette
+import app.polarbear.setup.rememberSurfaceBrush
 import app.polarbear.setup.components.PortalEmphasized
 import app.polarbear.setup.components.PortalEmphasizedAccelerate
 import app.polarbear.setup.components.PortalEmphasizedDecelerate
@@ -119,11 +119,12 @@ private val CardCorner = 24.dp
 private val GamePalette: PortalPalette = PortalColors.dark()
 
 /** Charcoal glass that stays legible over any game frame. */
+@Composable
 private fun Modifier.gameCard(palette: PortalPalette, shape: RoundedCornerShape): Modifier = this
     .shadow(18.dp, shape, ambientColor = Color(0x99000000), spotColor = Color(0x99000000))
     .clip(shape)
     .background(Color(0xF0191B1C))
-    .background(Brush.verticalGradient(listOf(palette.surfaceTop, palette.surfaceBottom)))
+    .background(palette.rememberSurfaceBrush())
     .border(1.dp, palette.surfaceBorder, shape)
 
 @Composable

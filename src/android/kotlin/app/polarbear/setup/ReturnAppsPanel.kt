@@ -62,7 +62,6 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -113,11 +112,7 @@ internal fun ReturnAppsPanel(
     immediate: Boolean = false,
 ) {
     // Workspaces sits in this row once there is a second one to switch to.
-    LaunchedEffect(Unit) {
-        app.polarbear.Workspaces.refresh()
-        ComposeOverlay.refreshArchShellState()
-        ComposeOverlay.refreshWorkspaceSettingsState()
-    }
+    LaunchedEffect(Unit) { app.polarbear.Workspaces.refresh() }
     val workspaces by app.polarbear.Workspaces.state
     val activeDistro = workspaces.activeDistro
     LaunchedEffect(workspaces.active, workspaces.switching) {
@@ -254,12 +249,12 @@ internal fun ReturnAppsPanel(
                 // throughout a morph. Re-constraining against a retreating
                 // peer restarts its size spring every frame and feels sticky.
                 val relaxed = constraints.copy(minWidth = 0, minHeight = 0)
-                val row = children.subList(0, 3).map { it.measure(relaxed) }
+                val row = Array(3) { children[it].measure(relaxed) }
                 val report = children[3].measure(relaxed)
-                val shown = row.filter { it.width > 0 }
+                val shown = row.count { it.width > 0 }
                 val spacing = gap.roundToPx()
-                val rowWidth = shown.sumOf { it.width } + spacing * (shown.size - 1).coerceAtLeast(0)
-                val maxPillHeight = row.maxOfOrNull { it.height } ?: 0
+                val rowWidth = row.sumOf { it.width } + spacing * (shown - 1).coerceAtLeast(0)
+                val maxPillHeight = row.maxOf { it.height }
                 val rowHeight = (maxPillHeight * capsuleRow).roundToInt()
                 val width = constraints.constrainWidth(maxOf(rowWidth, report.width))
                 layout(width, constraints.constrainHeight(rowHeight + report.height)) {
@@ -319,9 +314,7 @@ internal fun SessionActionSurface(
     // composition recomposed the whole surface on every frame of the morph.
     val corner = animateDpAsState(if (expanded) AppsCardCorner else collapsedCorner,
         tween(420, easing = PortalEmphasized), label = "$label corner")
-    val fill = remember(palette.surfaceTop, palette.surfaceBottom) {
-        Brush.verticalGradient(listOf(palette.surfaceTop, palette.surfaceBottom))
-    }
+    val fill = palette.rememberSurfaceBrush()
     val edge = palette.surfaceBorder
     AnimatedContent(targetState = expanded,
         modifier = Modifier
@@ -552,13 +545,14 @@ private fun ManagedAppRow(
                 )
             }
         }
-        if (!busy) Spacer(Modifier.width(8.dp))
-        when {
-            busy -> Unit
-            failed -> AppActionPill("Retry", primary = true, palette = palette, onClick = if (retryInstall) onInstall else onRemove)
-            installed -> AppActionPill(if (confirming) "Remove?" else "Remove", primary = confirming, palette = palette, onClick = onRemove)
-            app.available -> AppActionPill("Get", primary = true, palette = palette, onClick = onInstall)
-            else -> Spacer(Modifier.width(1.dp))
+        if (!busy) {
+            Spacer(Modifier.width(8.dp))
+            when {
+                failed -> AppActionPill("Retry", primary = true, palette = palette, onClick = if (retryInstall) onInstall else onRemove)
+                installed -> AppActionPill(if (confirming) "Remove?" else "Remove", primary = confirming, palette = palette, onClick = onRemove)
+                app.available -> AppActionPill("Get", primary = true, palette = palette, onClick = onInstall)
+                else -> Spacer(Modifier.width(1.dp))
+            }
         }
     }
 }

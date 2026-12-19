@@ -90,6 +90,7 @@ import app.polarbear.setup.components.PortalProgressRest
 import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
@@ -99,7 +100,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.animation.expandIn
 import androidx.compose.animation.shrinkOut
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -401,55 +402,22 @@ private fun ReturnRepairProgress(
  * can scroll it keeps upward swipes, which would otherwise lift the veil.
  */
 @Composable
-internal fun Modifier.veilScrollRegion(state: ScrollState): Modifier {
+internal fun Modifier.veilScrollRegion(state: ScrollState): Modifier = veilScroller(state)
+
+@Composable
+internal fun Modifier.veilLazyScrollRegion(state: LazyListState): Modifier = veilScroller(state)
+
+@Composable
+private fun Modifier.veilScroller(state: ScrollableState): Modifier {
     val veil = LocalPortalVeil.current
     val key = remember { Any() }
     val bounds = remember { arrayOfNulls<Rect>(1) }
     // Derived: the limit moves every frame while a panel or card resizes.
-    val scrollable by remember(state) { derivedStateOf { state.maxValue in 1 until Int.MAX_VALUE } }
-    DisposableEffect(veil) { onDispose { veil.gestureExclusions.remove(key) } }
-    LaunchedEffect(scrollable) {
-        val known = bounds[0]
-        if (scrollable && known != null) veil.gestureExclusions[key] = known
-        else veil.gestureExclusions.remove(key)
-    }
-    return quietSemanticsWhileScrolling(state).onGloballyPositioned {
-        val inRoot = it.boundsInRoot()
-        bounds[0] = inRoot
-        if (scrollable) veil.gestureExclusions[key] = inRoot
-    }
-        .graphicsLayer {
-            compositingStrategy = if (scrollable) CompositingStrategy.Offscreen else CompositingStrategy.Auto
-        }
-        .drawWithContent {
-            drawContent()
-            if (!scrollable) return@drawWithContent
-            val edge = minOf(SCROLL_FADE.toPx(), size.height * 0.35f)
-            if (edge <= 1f || size.height <= edge * 2.1f) return@drawWithContent
-            val top = (state.value / edge).coerceIn(0f, 1f)
-            val bottom = ((state.maxValue - state.value) / edge).coerceIn(0f, 1f)
-            if (top <= 0.001f && bottom <= 0.001f) return@drawWithContent
-            val stop = (edge / size.height).coerceIn(0.001f, 0.49f)
-            drawRect(
-                brush = Brush.verticalGradient(
-                    0f to Color.Black.copy(alpha = 1f - top),
-                    stop to Color.Black,
-                    1f - stop to Color.Black,
-                    1f to Color.Black.copy(alpha = 1f - bottom),
-                ),
-                blendMode = BlendMode.DstIn,
-            )
-        }
-}
-
-/** LazyColumn counterpart to [veilScrollRegion]. */
-@Composable
-internal fun Modifier.veilLazyScrollRegion(state: LazyListState): Modifier {
-    val veil = LocalPortalVeil.current
-    val key = remember { Any() }
-    val bounds = remember { arrayOfNulls<Rect>(1) }
     val scrollable by remember(state) {
-        derivedStateOf { state.canScrollForward || state.canScrollBackward }
+        derivedStateOf {
+            if (state is ScrollState) state.maxValue in 1 until Int.MAX_VALUE
+            else state.canScrollForward || state.canScrollBackward
+        }
     }
     DisposableEffect(veil) { onDispose { veil.gestureExclusions.remove(key) } }
     LaunchedEffect(scrollable) {
@@ -465,24 +433,41 @@ internal fun Modifier.veilLazyScrollRegion(state: LazyListState): Modifier {
         .graphicsLayer {
             compositingStrategy = if (scrollable) CompositingStrategy.Offscreen else CompositingStrategy.Auto
         }
-        .drawWithContent {
-            drawContent()
-            if (!scrollable) return@drawWithContent
+        .drawWithCache {
             val edge = minOf(SCROLL_FADE.toPx(), size.height * 0.35f)
-            if (edge <= 1f || size.height <= edge * 2.1f) return@drawWithContent
-            val top = if (state.canScrollBackward) 1f else 0f
-            val bottom = if (state.canScrollForward) 1f else 0f
-            if (top <= 0.001f && bottom <= 0.001f) return@drawWithContent
+            if (!scrollable || edge <= 1f || size.height <= edge * 2.1f) {
+                return@drawWithCache onDrawWithContent { drawContent() }
+            }
             val stop = (edge / size.height).coerceIn(0.001f, 0.49f)
-            drawRect(
-                brush = Brush.verticalGradient(
-                    0f to Color.Black.copy(alpha = 1f - top),
-                    stop to Color.Black,
-                    1f - stop to Color.Black,
-                    1f to Color.Black.copy(alpha = 1f - bottom),
-                ),
-                blendMode = BlendMode.DstIn,
-            )
+            // Most of a fling uses exactly the same mask. Keep the shader until
+            // an edge actually fades or the viewport changes size.
+            var lastTop = -1f
+            var lastBottom = -1f
+            var mask: Brush? = null
+            onDrawWithContent {
+                drawContent()
+                val top: Float
+                val bottom: Float
+                if (state is ScrollState) {
+                    top = (state.value / edge).coerceIn(0f, 1f)
+                    bottom = ((state.maxValue - state.value) / edge).coerceIn(0f, 1f)
+                } else {
+                    top = if (state.canScrollBackward) 1f else 0f
+                    bottom = if (state.canScrollForward) 1f else 0f
+                }
+                if (top <= 0.001f && bottom <= 0.001f) return@onDrawWithContent
+                if (top != lastTop || bottom != lastBottom) {
+                    mask = Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = 1f - top),
+                        stop to Color.Black,
+                        1f - stop to Color.Black,
+                        1f to Color.Black.copy(alpha = 1f - bottom),
+                    )
+                    lastTop = top
+                    lastBottom = bottom
+                }
+                drawRect(brush = checkNotNull(mask), blendMode = BlendMode.DstIn)
+            }
         }
 }
 

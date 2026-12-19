@@ -69,7 +69,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.lerp
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
@@ -109,6 +108,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.polarbear.setup.LocalPortalPalette
 import app.polarbear.setup.PortalColors
 import app.polarbear.setup.PortalPalette
+import app.polarbear.setup.rememberSurfaceBrush
 import app.polarbear.setup.PortalTheme
 import app.polarbear.setup.components.PortalEmphasized
 import app.polarbear.setup.components.PortalEmphasizedAccelerate
@@ -481,6 +481,7 @@ internal class DisplaySetupView(
     /** The card's surface, from the monitor's row to its own size and back. */
     @Composable
     private fun Shell(palette: PortalPalette, open: Animatable<Float, *>, fromRow: () -> Boolean) {
+        val fill = palette.rememberSurfaceBrush()
         Box(
             Modifier
                 .graphicsLayer {
@@ -495,7 +496,7 @@ internal class DisplaySetupView(
                 }
                 .drawBehind {
                     drawRect(palette.background)
-                    drawRect(Brush.verticalGradient(listOf(palette.surfaceTop, palette.surfaceBottom)))
+                    drawRect(fill)
                     val edge = 0.5.dp.toPx()
                     drawRoundRect(
                         palette.surfaceBorder, Offset(edge, edge), Size(size.width - 2 * edge, size.height - 2 * edge),

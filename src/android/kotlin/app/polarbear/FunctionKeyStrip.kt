@@ -45,7 +45,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -64,6 +63,7 @@ import androidx.savedstate.findViewTreeSavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import app.polarbear.setup.LocalPortalPalette
 import app.polarbear.setup.PortalPalette
+import app.polarbear.setup.rememberSurfaceBrush
 import app.polarbear.setup.PortalTheme
 import app.polarbear.setup.components.PortalEmphasized
 import app.polarbear.setup.components.PortalEmphasizedAccelerate
@@ -186,9 +186,7 @@ internal object FunctionKeyStrip {
             palette.background.copy(alpha = if (hasFrost) PortalFrostStyle.tint(palette.isDark) else 0.96f),
             tween(320, easing = PortalEmphasized), label = "key strip glass tint",
         )
-        val sheen = remember(palette.surfaceTop, palette.surfaceBottom) {
-            Brush.verticalGradient(listOf(palette.surfaceTop, palette.surfaceBottom))
-        }
+        val sheen = palette.rememberSurfaceBrush()
         if (!visible) return
         BoxWithConstraints(
             Modifier

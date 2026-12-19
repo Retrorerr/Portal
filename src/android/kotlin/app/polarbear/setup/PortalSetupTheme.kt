@@ -22,6 +22,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
@@ -64,6 +65,12 @@ data class PortalPalette(
     val pillShadow: Color,
     val isDark: Boolean,
 )
+
+/** Each surface keeps its own size-dependent shader across recompositions. */
+@Composable
+internal fun PortalPalette.rememberSurfaceBrush(): Brush = remember(surfaceTop, surfaceBottom) {
+    Brush.verticalGradient(listOf(surfaceTop, surfaceBottom))
+}
 
 object PortalColors {
     val Charcoal = Color(0xFF191B1C)
