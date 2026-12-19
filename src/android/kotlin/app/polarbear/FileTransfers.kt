@@ -28,11 +28,13 @@ import java.util.concurrent.atomic.AtomicInteger
 
 enum class TransferKind { Import, Save }
 enum class TransferPhase { Queued, Running, Canceling, Done, Failed, Canceled, Interrupted }
-private val TransferPhase.inProgress: Boolean
+internal val TransferPhase.inProgress: Boolean
     get() = this == TransferPhase.Queued || this == TransferPhase.Running || this == TransferPhase.Canceling
 
+internal val TransferPhase.failed: Boolean
+    get() = this == TransferPhase.Failed || this == TransferPhase.Interrupted
+
 private const val MAIN_WORKSPACE = "main"
-private val FAILED_PHASES = setOf(TransferPhase.Failed, TransferPhase.Interrupted)
 
 data class TransferItem(
     val id: String = UUID.randomUUID().toString(), val name: String,
@@ -49,6 +51,17 @@ data class TransferItem(
     val expectedModified: Long? = null,
     val expectedIdentity: String? = null,
 )
+
+/** A retry supersedes a failure, but canceled attempts and parallel copies stay visible. */
+internal fun List<TransferItem>.visibleAttempts(): List<TransferItem> {
+    if (none { it.phase.failed }) return this
+    val latest = HashMap<Pair<TransferKind, String>, Int>()
+    forEachIndexed { index, item ->
+        if (item.phase != TransferPhase.Canceled) latest[item.kind to item.source] = index
+    }
+    return filterIndexed { index, item -> !item.phase.failed || latest[item.kind to item.source] == index }
+}
+
 data class GuestFile(val id: String, val name: String, val directory: Boolean, val size: Long, val modified: Long, val identity: String)
 data class GuestFolder(
     val id: String = "", val parent: String = "", val name: String = "Downloads",
@@ -75,14 +88,10 @@ object FileTransfers {
     /** Copies queued or running now. */
     private val activeCountState = derivedStateOf { itemsState.value.count { it.phase.inProgress } }
     val activeCount: Int get() = activeCountState.value
-    /** Files whose latest attempt failed or was cut off; a retry that worked clears them. */
-    private val failedCountState = derivedStateOf {
-        itemsState.value.asReversed()
-            .filter { it.phase != TransferPhase.Canceled }
-            .distinctBy { it.kind to it.source }
-            .count { it.phase in FAILED_PHASES }
-    }
-    val failedCount: Int get() = failedCountState.value
+    // The Files capsule and details share retry filtering. Cleanup still uses the full history.
+    internal val hasItems by derivedStateOf { items.isNotEmpty() }
+    internal val visibleItems by derivedStateOf { items.visibleAttempts() }
+    val failedCount by derivedStateOf { visibleItems.count { it.phase.failed } }
     var folder by mutableStateOf(GuestFolder()); private set
     var importDirectory by mutableStateOf(""); private set
     var importLabel by mutableStateOf("Downloads"); private set
@@ -472,7 +481,7 @@ object FileTransfers {
     fun dismiss(item: TransferItem) {
         val same = { other: TransferItem ->
             other.workspace == item.workspace && other.workspaceCreated == item.workspaceCreated && other.kind == item.kind &&
-                other.source == item.source && other.phase in FAILED_PHASES
+                other.source == item.source && other.phase.failed
         }
         records = records.mapNotNull { when {
             !same(it) -> it

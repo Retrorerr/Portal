@@ -18,7 +18,6 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -40,7 +39,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -62,11 +60,11 @@ import app.polarbear.FileTransfers
 import app.polarbear.GuestFile
 import app.polarbear.TransferKind
 import app.polarbear.TransferPhase
+import app.polarbear.failed
+import app.polarbear.inProgress
 import app.polarbear.setup.components.*
 import java.util.Locale
 
-private val ACTIVE_TRANSFER_PHASES = setOf(TransferPhase.Queued, TransferPhase.Running, TransferPhase.Canceling)
-private val FAILED_TRANSFER_PHASES = setOf(TransferPhase.Failed, TransferPhase.Interrupted)
 private val FolderGlyphPath = Path().apply {
     moveTo(1f, 4f); lineTo(7f, 4f); lineTo(9f, 6f); lineTo(17f, 6f); lineTo(17f, 15f); lineTo(1f, 15f); close()
 }
@@ -85,7 +83,7 @@ internal fun FilesCapsule(palette: PortalPalette, onClick: () -> Unit) {
             onClickLabel = "Transfer files", onClick = onClick)
         .padding(horizontal = 14.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        FileGlyph(palette.textPrimary, folder = true)
+        FileGlyph(folder = true) { palette.textPrimary }
         Text("Files", color = palette.textPrimary,
             fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
         // What the panel would say first: a copy running, or one to retry.
@@ -171,7 +169,7 @@ internal fun ReturnFilesPanel(palette: PortalPalette, onClose: () -> Unit) {
                     exit = shrinkVertically(tween(420, easing = PortalEmphasized)) + fadeOut(tween(140))) {
                     Text("Opening desktop files…", Modifier.padding(4.dp), color = palette.textMuted, fontSize = 11.sp)
                 }
-                AnimatedVisibility(FileTransfers.items.isNotEmpty(),
+                AnimatedVisibility(FileTransfers.hasItems,
                     enter = expandVertically(tween(420, easing = PortalEmphasized)) + fadeIn(tween(300, delayMillis = 80)),
                     exit = shrinkVertically(tween(420, easing = PortalEmphasized)) + fadeOut(tween(140))) {
                     Column(Modifier.dissolveBlur(this, radius = 6.dp)) { TransferStatus(palette) }
@@ -280,7 +278,7 @@ private fun SaveFileChooser(palette: PortalPalette, maxHeight: androidx.compose.
 
 @Composable
 private fun GuestFileRow(entry: GuestFile, palette: PortalPalette, enabled: Boolean) {
-    val selected = entry.id in FileTransfers.selected
+    val selected by remember(entry.id) { derivedStateOf { entry.id in FileTransfers.selected } }
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val tint = animateColorAsState(if (selected) palette.accent else palette.textMuted, tween(200, easing = PortalEmphasized), label = "file selection ink")
@@ -293,15 +291,7 @@ private fun GuestFileRow(entry: GuestFile, palette: PortalPalette, enabled: Bool
         tween(180, easing = PortalEmphasized),
         label = "file selection fill",
     )
-    val check = animateFloatAsState(
-        if (selected) 1f else 0f,
-        if (selected) tween(300, easing = PortalEmphasized) else tween(180, easing = PortalEmphasizedAccelerate),
-        label = "file check",
-    )
     val rowShape = remember { RoundedCornerShape(12.dp) }
-    val tickPath = remember { Path() }
-    val drawnPath = remember { Path() }
-    val measure = remember { PathMeasure() }
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
         .clip(rowShape)
         .drawBehind {
@@ -312,51 +302,27 @@ private fun GuestFileRow(entry: GuestFile, palette: PortalPalette, enabled: Bool
             else Modifier.toggleable(value = selected, interactionSource = interaction, indication = null, enabled = enabled, role = Role.Checkbox) { FileTransfers.toggle(entry) })
         .padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        FileGlyph(tint.value, entry.directory)
+        FileGlyph(entry.directory) { tint.value }
         Column(Modifier.weight(1f)) {
             Text(entry.name, color = palette.textPrimary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (!entry.directory) Text(formatBytes(entry.size), color = palette.textMuted, fontSize = 10.sp)
         }
         if (entry.directory) Text("›", color = palette.textMuted, fontSize = 16.sp)
-        else Canvas(Modifier.size(20.dp)) {
-            val c = check.value
-            val corner = CornerRadius(6.dp.toPx())
-            drawRoundRect(palette.textSecondary.copy(alpha = 0.45f), cornerRadius = corner, style = Stroke(1.dp.toPx()))
-            val boxFill = (c * 1.8f).coerceIn(0f, 1f)
-            if (boxFill > 0.001f) drawRoundRect(palette.accent, cornerRadius = corner, alpha = boxFill)
-            val tick = ((c - 0.2f) / 0.8f).coerceIn(0f, 1f)
-            if (tick > 0f) {
-                tickPath.rewind()
-                tickPath.moveTo(size.width * 0.25f, size.height * 0.52f)
-                tickPath.lineTo(size.width * 0.44f, size.height * 0.70f)
-                tickPath.lineTo(size.width * 0.76f, size.height * 0.31f)
-                measure.setPath(tickPath, false)
-                drawnPath.rewind()
-                measure.getSegment(0f, measure.length * tick, drawnPath, true)
-                drawPath(drawnPath, PortalColors.Charcoal, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
-            }
-        }
+        else SelectionCheck(selected, palette, enterMillis = 300, exitMillis = 180)
     }
 }
 
 @Composable
 private fun TransferStatus(palette: PortalPalette) {
-    // A successful retry replaces the old failure in this presentation. Keep
-    // simultaneous active copies distinct, including intentional duplicates.
-    val history = FileTransfers.items
-    val latestAttempt = history.withIndex().filter { it.value.phase != TransferPhase.Canceled }
-        .associate { (it.value.kind to it.value.source) to it.index }
-    val items = history.filterIndexed { index, item ->
-        item.phase !in FAILED_TRANSFER_PHASES || latestAttempt[item.kind to item.source] == index
-    }
+    val items = FileTransfers.visibleItems
     if (items.isEmpty()) return
     var details by remember { mutableStateOf(false) }
-    val active = items.filter { it.phase in ACTIVE_TRANSFER_PHASES }
-    val failed = items.filter { it.phase in FAILED_TRANSFER_PHASES }
+    val active = FileTransfers.activeCount
+    val failed = FileTransfers.failedCount
     val latest = items.last()
     val status = when {
-        active.isNotEmpty() -> "Copying ${active.size} ${if (active.size == 1) "file" else "files"}…"
-        failed.isNotEmpty() -> "${failed.size} ${if (failed.size == 1) "file needs" else "files need"} attention"
+        active > 0 -> "Copying $active ${if (active == 1) "file" else "files"}…"
+        failed > 0 -> "$failed ${if (failed == 1) "file needs" else "files need"} attention"
         latest.phase == TransferPhase.Done -> if (latest.kind == TransferKind.Import) "Added to Downloads" else "Saved to Android"
         else -> "Transfer canceled"
     }
@@ -366,15 +332,15 @@ private fun TransferStatus(palette: PortalPalette) {
         }
         PanelButton(if (details) "Hide" else "Details", false, palette) { details = !details }
     }
-    AnimatedVisibility(active.isNotEmpty(), enter = expandVertically(tween(260)) + fadeIn(tween(220)), exit = shrinkVertically(tween(300)) + fadeOut(tween(140))) {
-        val running = active.firstOrNull { it.phase == TransferPhase.Running }
+    AnimatedVisibility(active > 0, enter = expandVertically(tween(260)) + fadeIn(tween(220)), exit = shrinkVertically(tween(300)) + fadeOut(tween(140))) {
+        val running = items.firstOrNull { it.phase == TransferPhase.Running }
         val determinate = running != null && running.total > 0
         val progress = animateFloatAsState(
             if (determinate) (running!!.bytes.toDouble() / running.total).toFloat().coerceIn(0f, 1f) else 0f,
             spring(dampingRatio = 1f, stiffness = 180f, visibilityThreshold = PortalProgressRest),
             label = "file copy progress",
         )
-        val sweep = if (!determinate && active.isNotEmpty()) {
+        val sweep = if (!determinate && active > 0) {
             rememberInfiniteTransition(label = "file copy indeterminate").animateFloat(
                 initialValue = -0.35f,
                 targetValue = 1.0f,
@@ -406,8 +372,15 @@ private fun TransferStatus(palette: PortalPalette) {
     AnimatedVisibility(details,
         enter = expandVertically(tween(420, easing = PortalEmphasized)) + fadeIn(tween(300, delayMillis = 110)),
         exit = shrinkVertically(tween(420, easing = PortalEmphasized)) + fadeOut(tween(140))) {
+        val rows = remember(items) {
+            buildList {
+                items.filterTo(this) { it.phase.inProgress }
+                items.filterTo(this) { it.phase.failed }
+                addAll(items.takeLast(5))
+            }.distinctBy { it.id }
+        }
         LazyColumn(Modifier.dissolveBlur(this, radius = 8.dp).fillMaxWidth().heightIn(max = 180.dp)) {
-            this.items((active + failed + items.takeLast(5)).distinctBy { it.id }, key = { it.id }) { item ->
+            this.items(rows, key = { it.id }) { item ->
                 Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                     Text(item.name, color = palette.textPrimary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -436,10 +409,10 @@ private fun TransferStatus(palette: PortalPalette) {
 }
 
 @Composable
-private fun FileGlyph(color: Color, folder: Boolean) {
+private fun FileGlyph(folder: Boolean, color: () -> Color) {
     Canvas(Modifier.size(16.dp)) {
         scale(size.width / 18f, size.height / 18f, pivot = Offset.Zero) {
-            drawPath(if (folder) FolderGlyphPath else DocumentGlyphPath, color = color, style = FileGlyphStroke)
+            drawPath(if (folder) FolderGlyphPath else DocumentGlyphPath, color = color(), style = FileGlyphStroke)
         }
     }
 }

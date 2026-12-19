@@ -7,10 +7,7 @@ package app.polarbear.setup.components
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
@@ -18,7 +15,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.ImageBitmap
@@ -42,7 +39,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -90,15 +86,7 @@ internal fun AppSelectionRow(
         tween(200),
         label = "selected row",
     )
-    val check = animateFloatAsState(
-        if (checked) 1f else 0f,
-        if (checked) tween(360, easing = PortalEmphasized) else tween(200, easing = PortalEmphasizedAccelerate),
-        label = "check",
-    )
     val rowShape = remember { RoundedCornerShape(18.dp) }
-    val tickPath = remember { Path() }
-    val drawnPath = remember { Path() }
-    val measure = remember { PathMeasure() }
     Row(
         modifier
             .fillMaxWidth()
@@ -157,28 +145,42 @@ internal fun AppSelectionRow(
             )
         }
         Spacer(Modifier.width(8.dp))
-        Canvas(Modifier.size(20.dp)) {
+        SelectionCheck(checked, palette, enterMillis = 360, exitMillis = 200)
+    }
+}
+
+/** The app and file pickers share the same check geometry, with different timings. */
+@Composable
+internal fun SelectionCheck(checked: Boolean, palette: PortalPalette, enterMillis: Int, exitMillis: Int) {
+    val check = animateFloatAsState(
+        if (checked) 1f else 0f,
+        if (checked) tween(enterMillis, easing = PortalEmphasized) else tween(exitMillis, easing = PortalEmphasizedAccelerate),
+        label = "check",
+    )
+    Spacer(Modifier.size(20.dp).drawWithCache {
+        val corner = CornerRadius(6.dp.toPx())
+        val outline = Stroke(1.dp.toPx())
+        val ink = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val path = Path().apply {
+            moveTo(size.width * 0.25f, size.height * 0.52f)
+            lineTo(size.width * 0.44f, size.height * 0.70f)
+            lineTo(size.width * 0.76f, size.height * 0.31f)
+        }
+        val measure = PathMeasure().apply { setPath(path, false) }
+        val drawn = Path()
+        onDrawBehind {
             val c = check.value
-            val corner = CornerRadius(6.dp.toPx())
-            drawRoundRect(palette.textSecondary.copy(alpha = 0.45f), cornerRadius = corner, style = Stroke(1.dp.toPx()))
-            // The box fills first, then the tick draws itself stroke by stroke.
+            drawRoundRect(palette.textSecondary.copy(alpha = 0.45f), cornerRadius = corner, style = outline)
             val boxFill = (c * 1.8f).coerceIn(0f, 1f)
-            if (boxFill > 0.001f) {
-                drawRoundRect(palette.accent, cornerRadius = corner, alpha = boxFill)
-            }
+            if (boxFill > 0.001f) drawRoundRect(palette.accent, cornerRadius = corner, alpha = boxFill)
             val tick = ((c - 0.2f) / 0.8f).coerceIn(0f, 1f)
             if (tick > 0f) {
-                tickPath.rewind()
-                tickPath.moveTo(size.width * 0.25f, size.height * 0.52f)
-                tickPath.lineTo(size.width * 0.44f, size.height * 0.70f)
-                tickPath.lineTo(size.width * 0.76f, size.height * 0.31f)
-                measure.setPath(tickPath, false)
-                drawnPath.rewind()
-                measure.getSegment(0f, measure.length * tick, drawnPath, true)
-                drawPath(drawnPath, PortalColors.Charcoal, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                drawn.rewind()
+                measure.getSegment(0f, measure.length * tick, drawn, true)
+                drawPath(drawn, PortalColors.Charcoal, style = ink)
             }
         }
-    }
+    })
 }
 
 internal fun formatInstalledSize(mb: Int): String =
