@@ -67,6 +67,7 @@ pub const APT_OPTIONS: &str = "-o Acquire::Retries=3 \
 /// still resolve every library it links.
 pub const CRITICAL_BINARIES: &[&str] = &[
     "/usr/bin/kwin_wayland",
+    "/usr/bin/Hyprland",
     "/usr/bin/Xwayland",
     "/usr/bin/plasmashell",
     "/usr/bin/startplasma-wayland",

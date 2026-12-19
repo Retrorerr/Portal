@@ -1098,6 +1098,8 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
                     log::warn!(
                         "Arch extras setup did not finish (aur={want_aur}, shell={shell:?}); leaving stock Plasma intact: {error:#}"
                     );
+                } else if shell.uses_hyprland() {
+                    super::optional_apps::finish_arch_hyprland_setup(shell)?;
                 }
                 if want_aur {
                     let _ = fs::remove_file(&aur_marker);
@@ -1549,6 +1551,20 @@ fn supervise_plasmashell_autostart(original: &str) -> anyhow::Result<String> {
     Ok(original.replacen(STOCK, SUPERVISED, 1))
 }
 
+pub(super) fn sync_kwin_wrapper(fs_root: &Path) {
+    let wrapper = fs_root.join("usr/local/bin/kwin_wayland");
+    if crate::core::config::active_distro() == crate::core::distro::GuestDistro::ArchArm
+        && !fs_root.join("usr/bin/kwin_wayland").is_file()
+    {
+        // Keep command discovery accurate when Plasma isn't installed.
+        if fs::read_to_string(&wrapper).is_ok_and(|s| s == normalize_guest_text(KWIN_WRAPPER)) {
+            let _ = fs::remove_file(wrapper);
+        }
+    } else {
+        write_executable(&wrapper, KWIN_WRAPPER);
+    }
+}
+
 /// Refresh only Portal-owned files needed by the running session. This is
 /// shared by normal launch repair and the explicit Anland migration. It never
 /// installs or removes Debian packages and never touches user home
@@ -1613,7 +1629,7 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
             log::warn!("Plasma shell left unsupervised: {error:#}");
         }
     }
-    write_executable(&fs_root.join("usr/local/bin/kwin_wayland"), KWIN_WRAPPER);
+    sync_kwin_wrapper(fs_root);
     sync_screen_inhibition(fs_root);
     retire_portal_menu_app(fs_root);
     sync_bwrap_shim(fs_root);
@@ -4388,6 +4404,33 @@ fn setup_desktop_login(_: &SetupOptions) -> StageOutput {
 
 fn validate_required_session_files(fs_root: &Path) -> anyhow::Result<()> {
     let distro = crate::core::config::active_distro();
+    if distro == crate::core::distro::GuestDistro::ArchArm
+        && super::optional_apps::arch_hyprland_selected(fs_root)
+    {
+        for relative in [
+            "tmp/.X11-unix",
+            "var/tmp",
+            "usr/local/bin/portal-session",
+            "usr/local/bin/portal-ime-bridge",
+            "usr/local/lib/portal/portal-hyprland-session",
+            "usr/local/lib/portal/portal-hyprland.lua",
+            "usr/local/lib/portal/hypr-bin/systemctl",
+            "usr/local/lib/portal/anland/libaquamarine.so.15",
+            "usr/bin/Hyprland",
+            "usr/bin/start-hyprland",
+            "usr/bin/Xwayland",
+            "usr/bin/wl-copy",
+            "usr/bin/wl-paste",
+            PIPEWIRE_CLIENT_NO_RT_PATHS[0],
+            PIPEWIRE_CLIENT_NO_RT_PATHS[1],
+        ] {
+            anyhow::ensure!(
+                fs_root.join(relative).exists(),
+                "Required Arch Hyprland session path is missing: {relative}"
+            );
+        }
+        return Ok(());
+    }
     if distro == crate::core::distro::GuestDistro::Omarchy {
         for relative in [
             "tmp/.X11-unix",

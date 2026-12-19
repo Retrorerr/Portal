@@ -70,7 +70,7 @@ aquamarine_abi_ok() (
 
 hyprland_can_run() {
     local ldd_out
-    if [ -z "${ANLAND_SOCKET:-}" ]; then
+    if [ "${1:-}" != --check-libraries ] && [ -z "${ANLAND_SOCKET:-}" ]; then
         echo 'hyprland-check: ANLAND_SOCKET is unset (GPU mode required)' >&2
         return 1
     fi
@@ -97,8 +97,9 @@ hyprland_can_run() {
     fi
 }
 
-if [ "${1:-}" = "--check" ]; then
-    hyprland_can_run
+# First setup verifies the ABI before the Android display socket exists.
+if [ "${1:-}" = "--check" ] || [ "${1:-}" = "--check-libraries" ]; then
+    hyprland_can_run "$1"
     exit $?
 fi
 
@@ -128,8 +129,10 @@ export PORTAL_DESKTOP_SHELL="$shell_choice"
 # No systemd user manager in the guest.
 export HYPRLAND_NO_SD_VARS=1 HYPRLAND_NO_SD_NOTIFY=1 HYPRLAND_NO_SD_TARGET=1
 export QT_AUTO_SCREEN_SCALE_FACTOR=1 QT_SCALE_FACTOR_ROUNDING_POLICY=PassThrough
-export QT_QPA_PLATFORMTHEME="${QT_QPA_PLATFORMTHEME:-kde}"
-export XDG_MENU_PREFIX="${XDG_MENU_PREFIX:-plasma-}"
+if [ -x /usr/bin/startplasma-wayland ]; then
+    export QT_QPA_PLATFORMTHEME="${QT_QPA_PLATFORMTHEME:-kde}"
+    export XDG_MENU_PREFIX="${XDG_MENU_PREFIX:-plasma-}"
+fi
 export GDK_BACKEND="wayland,x11,*"
 export SDL_VIDEODRIVER="wayland"
 export CLUTTER_BACKEND="wayland"

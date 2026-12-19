@@ -1600,10 +1600,13 @@ fn run_arch(step: &Arc<Step>, fs_root: &Path) -> anyhow::Result<()> {
     )?;
 
     step.report(96, "Checking Portal's desktop…".to_owned());
-    anyhow::ensure!(
-        fs_root.join("usr/bin/kwin_wayland").is_file(),
-        "kwin_wayland is missing after the update"
-    );
+    crate::core::config::active_distro().validate_layout(fs_root)?;
+    if super::optional_apps::arch_hyprland_selected(fs_root) {
+        anyhow::ensure!(
+            crate::core::distro::arch_has_hyprland(fs_root),
+            "Hyprland is missing after the update"
+        );
+    }
     let _ = fs::remove_file(fs_root.join(INTERRUPTED_REL));
     let broken: Vec<String> = unresolved_libraries(fs_root)?
         .into_iter()

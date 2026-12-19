@@ -159,6 +159,10 @@ elif [ -x /usr/local/lib/portal/portal-hyprland-session ] \
         export XDG_SESSION_DESKTOP=Hyprland XDG_CURRENT_DESKTOP=Hyprland DESKTOP_SESSION=hyprland
         printf 'stage=backend compositor=Hyprland session=arch-hyprland shell=%s launcher=%s\n' "$arch_shell_choice" "$launcher" >> "$session_log"
     else
+        if [ ! -x "$launcher" ]; then
+            printf 'stage=hyprland-failed reason=hyprland-check\n' >> "$session_log"
+            exit 1
+        fi
         printf 'stage=hyprland-fallback shell=%s reason=hyprland-check\n' "$arch_shell_choice" >> "$session_log"
         printf 'stage=backend compositor=kwin_wayland session=plasma-wayland launcher=%s\n' "$launcher" >> "$session_log"
     fi

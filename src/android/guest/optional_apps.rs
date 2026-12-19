@@ -1495,8 +1495,18 @@ impl ArchDesktopShell {
         }
     }
 
+    pub const fn uses_hyprland(self) -> bool {
+        matches!(
+            self,
+            Self::Vanilla | Self::Dms | Self::IllogicalImpulse | Self::Ambxst | Self::NoctaliaHypr
+        )
+    }
+
     pub fn is_installed(self, fs_root: &Path) -> bool {
-        let has_hyprland = fs_root.join("usr/bin/Hyprland").is_file();
+        if !self.uses_hyprland() && !crate::core::distro::arch_has_plasma(fs_root) {
+            return false;
+        }
+        let has_hyprland = crate::core::distro::arch_has_hyprland(fs_root);
         let has_quickshell =
             fs_root.join("usr/bin/quickshell").is_file() || fs_root.join("usr/bin/qs").is_file();
         match self {
@@ -1569,11 +1579,22 @@ impl ArchDesktopShell {
     }
 }
 
+fn configured_arch_shell(fs_root: &Path) -> Option<ArchDesktopShell> {
+    let raw = fs::read_to_string(fs_root.join("var/lib/localdesktop/desktop-shell")).ok()?;
+    ArchDesktopShell::from_id(&raw)
+}
+
+pub(super) fn arch_hyprland_selected(fs_root: &Path) -> bool {
+    configured_arch_shell(fs_root).is_some_and(ArchDesktopShell::uses_hyprland)
+}
+
 fn active_arch_shell(fs_root: &Path) -> ArchDesktopShell {
-    let raw =
-        fs::read_to_string(fs_root.join("var/lib/localdesktop/desktop-shell")).unwrap_or_default();
-    match ArchDesktopShell::from_id(&raw) {
-        Some(shell) if shell.is_installed(fs_root) => shell,
+    match configured_arch_shell(fs_root) {
+        Some(shell)
+            if shell.is_installed(fs_root) || !crate::core::distro::arch_has_plasma(fs_root) =>
+        {
+            shell
+        }
         _ => ArchDesktopShell::Plasma,
     }
 }
@@ -1751,7 +1772,7 @@ fn run_arch_shell_switch(target: ArchDesktopShell) {
         let _apt = crate::android::guest::system_updates::apt_lock();
         let fs_root = root();
         crate::android::guest::setup::sync_arch_shell_setup_scripts(&fs_root);
-        let needs_install = target != ArchDesktopShell::Plasma && !target.is_installed(&fs_root);
+        let needs_install = !target.is_installed(&fs_root);
         if needs_install {
             let progress: SetupAppsProgress = Arc::new(|frac, msg| {
                 let pct = (4.0 + frac.clamp(0.0, 1.0) * 84.0).round() as u16;
@@ -2113,15 +2134,68 @@ fn parse_ninja_step_progress(line: &str) -> Option<(u32, u32)> {
     (total > 0).then_some((done.min(total), total))
 }
 
-/// Install optional Arch first-run extras (`base-devel`/`git`/`yay` for AUR
-/// and/or an alternate desktop shell: Caelestia, Noctalia, or NextKde) in one
-/// pacman transaction, then configure/build the selected shell.
+// Desktop packages in the original Arch image. Keep everyday applications,
+// Breeze, the GTK file portal and shared graphics/input services independent.
+const ARCH_PLASMA_PACKAGES: &[&str] = &[
+    "kwin",
+    "plasma-desktop",
+    "plasma-workspace",
+    "plasma-pa",
+    "plasma-systemmonitor",
+    "kscreen",
+    "kde-gtk-config",
+    "xdg-desktop-portal-kde",
+];
+
+/// Only a new, uncommitted Arch image with an explicit Hyprland selection may
+/// shed the bundled Plasma session. Never run during a switch, repair or update.
+/// Pacman checks reverse dependencies and retains libraries still in use.
+pub(super) fn finish_arch_hyprland_setup(shell: ArchDesktopShell) -> anyhow::Result<()> {
+    use crate::core::provisioning::{IMAGE_READY_MARKER, READY_MARKER};
+    let fs_root = root();
+    if crate::core::config::active_distro() != crate::core::distro::GuestDistro::ArchArm
+        || !shell.uses_hyprland()
+        || configured_arch_shell(&fs_root) != Some(shell)
+        || !fs_root.join(IMAGE_READY_MARKER).is_file()
+        || fs_root.join(READY_MARKER).try_exists()?
+        || !shell.setup_marker().is_some_and(|marker| {
+            crate::core::config::workspace_dir().join(marker).is_file()
+        })
+    {
+        return Ok(());
+    }
+    anyhow::ensure!(shell.is_installed(&fs_root), "Incomplete Hyprland shell");
+    let installed = installed_pacman_packages(&fs_root.join("var/lib/pacman/local"));
+    let targets: Vec<_> = ARCH_PLASMA_PACKAGES
+        .iter()
+        .copied()
+        .filter(|pkg| installed.contains(*pkg))
+        .collect();
+    if !targets.is_empty() {
+        run_pacman_lines(
+            &format!(
+                "/usr/local/lib/portal/portal-hyprland-session --check-libraries && pacman -Rs --noconfirm {}",
+                targets.join(" ")
+            ),
+            |_| {},
+        )?;
+    }
+    super::setup::sync_kwin_wrapper(&fs_root);
+    Ok(())
+}
+
+/// Install Arch extras in one transaction, then configure the selected shell.
 pub fn install_arch_extras_for_setup(
     install_aur: bool,
     shell: ArchDesktopShell,
     report: SetupAppsProgress,
 ) -> anyhow::Result<()> {
-    if !install_aur && shell == ArchDesktopShell::Plasma {
+    // The AUR-only action passes Plasma as a sentinel. It must never pull in
+    // a second compositor or change the active desktop.
+    let need_plasma = !shell.uses_hyprland()
+        && !(install_aur && shell == ArchDesktopShell::Plasma)
+        && !crate::core::distro::arch_has_plasma(&root());
+    if !install_aur && shell == ArchDesktopShell::Plasma && !need_plasma {
         return Ok(());
     }
     let label = match (install_aur, shell) {
@@ -2142,7 +2216,7 @@ pub fn install_arch_extras_for_setup(
         (false, ArchDesktopShell::IllogicalImpulse) => "Setting up Illogical Impulse",
         (false, ArchDesktopShell::Ambxst) => "Setting up Ambxst",
         (false, ArchDesktopShell::NoctaliaHypr) => "Setting up Noctalia (Hyprland)",
-        (false, ArchDesktopShell::Plasma) => unreachable!(),
+        (false, ArchDesktopShell::Plasma) => "Setting up KDE Plasma",
     };
     report(0.02, format!("{label} (selecting fastest mirror)"));
     rank_arch_mirrors_if_default(&root());
@@ -2153,6 +2227,11 @@ pub fn install_arch_extras_for_setup(
             packages.push(pkg);
         }
     };
+    if need_plasma {
+        for &pkg in ARCH_PLASMA_PACKAGES {
+            push_pkg(pkg);
+        }
+    }
     if install_aur {
         for pkg in ["base-devel", "git", "yay"] {
             push_pkg(pkg);
@@ -2476,6 +2555,12 @@ pub fn install_arch_extras_for_setup(
     let _ = poller.join();
     pacman_result?;
     let installed = installed_pacman_packages(&root().join("var/lib/pacman/local"));
+    if need_plasma {
+        anyhow::ensure!(
+            crate::core::distro::arch_has_plasma(&root()),
+            "KWin or Plasma is missing after the install"
+        );
+    }
     if install_aur {
         for required in ["base-devel", "fakeroot", "git", "yay"] {
             anyhow::ensure!(
@@ -2596,6 +2681,9 @@ pub fn install_arch_extras_for_setup(
                 output.status,
                 String::from_utf8_lossy(&output.stderr)
             );
+        }
+        ArchDesktopShell::Plasma if need_plasma => {
+            run_pacman_lines(shell.setup_script(), |_| {})?;
         }
         ArchDesktopShell::Vanilla | ArchDesktopShell::Dms => {
             let required_packages = if shell == ArchDesktopShell::Vanilla {
@@ -2757,7 +2845,7 @@ pub fn install_arch_extras_for_setup(
         (false, ArchDesktopShell::IllogicalImpulse) => "Illogical Impulse ready",
         (false, ArchDesktopShell::Ambxst) => "Ambxst ready",
         (false, ArchDesktopShell::NoctaliaHypr) => "Noctalia (Hyprland) ready",
-        (false, ArchDesktopShell::Plasma) => unreachable!(),
+        (false, ArchDesktopShell::Plasma) => "KDE Plasma ready",
     };
     report(1.0, ready.to_owned());
     Ok(())

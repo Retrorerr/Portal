@@ -2,7 +2,7 @@
 //!
 //! Portal defaults to Debian 13 (`GuestDistro::Debian13`) for every existing
 //! install and standard workspace. Users can also create experimental Arch
-//! Linux ARM (`GuestDistro::ArchArm`) workspaces that run KDE Plasma 6 with
+//! Linux ARM (`GuestDistro::ArchArm`) workspaces that run KWin or Hyprland with
 //! Portal's Anland GPU backend, Mesa KGSL/Turnip/VA-API, and XWayland KGSL
 //! supplied as native pacman packages from the `[portal]` repository, and
 //! Omarchy (`GuestDistro::Omarchy`) workspaces: the upstream Omarchy ARM
@@ -254,14 +254,30 @@ fn validate_omarchy_layout(root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub fn arch_has_plasma(root: &Path) -> bool {
+    root.join("usr/bin/kwin_wayland").is_file() && root.join("usr/bin/plasmashell").is_file()
+}
+
+pub fn arch_has_hyprland(root: &Path) -> bool {
+    root.join("usr/bin/Hyprland").is_file() && root.join("usr/bin/start-hyprland").is_file()
+}
+
 fn validate_arch_layout(root: &Path) -> anyhow::Result<()> {
     let os = read_os_release(root)?;
     anyhow::ensure!(is_arch_os_release(&os), "Expected Arch Linux ARM");
+    // Omarchy retains Arch's vendor os-release. A partially extracted image
+    // with its own /etc/os-release still missing isn't an Arch workspace.
+    anyhow::ensure!(
+        !root.join("usr/share/omarchy/version").is_file(),
+        "Unexpected Omarchy runtime"
+    );
+    anyhow::ensure!(
+        arch_has_plasma(root) || arch_has_hyprland(root),
+        "Arch requires a complete KWin or Hyprland session"
+    );
     for path in [
         "usr/bin/pacman",
         "usr/bin/bash",
-        "usr/bin/kwin_wayland",
-        "usr/bin/plasmashell",
         "usr/bin/python3",
         "etc/pacman.conf",
     ] {
@@ -399,6 +415,15 @@ mod tests {
         // and still Arch, because os-release names the distribution.
         fs::write(arch.join("usr/bin/dpkg"), b"").unwrap();
         assert!(GuestDistro::ArchArm.validate_layout(arch).is_ok());
+        assert_eq!(GuestDistro::detect_rootfs(arch), Some(GuestDistro::ArchArm));
+
+        // Hyprland-only installs must survive reclassification and updates.
+        fs::remove_file(arch.join("usr/bin/kwin_wayland")).unwrap();
+        fs::remove_file(arch.join("usr/bin/plasmashell")).unwrap();
+        assert!(GuestDistro::ArchArm.validate_layout(arch).is_err());
+        fs::write(arch.join("usr/bin/Hyprland"), b"").unwrap();
+        assert!(GuestDistro::ArchArm.validate_layout(arch).is_err());
+        fs::write(arch.join("usr/bin/start-hyprland"), b"").unwrap();
         assert_eq!(GuestDistro::detect_rootfs(arch), Some(GuestDistro::ArchArm));
 
         // Likewise Debian's pacman-package-manager on a Debian runtime.

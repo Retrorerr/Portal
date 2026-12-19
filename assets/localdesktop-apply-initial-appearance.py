@@ -785,8 +785,14 @@ def apply():
             # light/dark appearance immediately on Hyprland sessions too.
             kde_scheme = "BreezeDark" if plan["appearance"] == "dark" else "BreezeLight"
             gtk_scheme = "prefer-dark" if plan["appearance"] == "dark" else "default"
+            qt_theme = (
+                ["plasma-apply-colorscheme", kde_scheme]
+                if os.access("/usr/bin/plasma-apply-colorscheme", os.X_OK)
+                else ["kwriteconfig6", "--file", "kdeglobals", "--group", "General",
+                      "--key", "ColorScheme", kde_scheme]
+            )
             for cmd in (
-                ["plasma-apply-colorscheme", kde_scheme],
+                qt_theme,
                 ["gsettings", "set", "org.gnome.desktop.interface", "color-scheme", gtk_scheme],
             ):
                 try:
