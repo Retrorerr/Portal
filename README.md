@@ -15,8 +15,8 @@
 
 <p align="center">
   <a href="docs/screenshots/portal-showcase.mp4?raw=true"><img src="docs/screenshots/portal-in-motion.webp" width="820" alt="Open Portal, drag an image from Android into Linux, then see it in Impress. Switch desktops and orbit a city in Blender." /></a><br />
-  <a href="docs/screenshots/portal-showcase.mp4?raw=true"><strong>▶ Watch at full size</strong></a> · 35 seconds · 60 fps<br />
-  <sub>Blender on a OnePlus Pad 3 at 0:28, shown at real speed.</sub>
+  <a href="docs/screenshots/portal-showcase.mp4?raw=true"><strong>▶ Watch at full size</strong></a> · 33 seconds · 60 fps<br />
+  <sub>Blender on a OnePlus Pad 3 at 0:27, shown at real speed.</sub>
 </p>
 
 [Drag a photo](docs/user-guide.md#transferring-files) from Android into Linux and put it in a slide. Install your dev tools with `apt` or `pacman`.
