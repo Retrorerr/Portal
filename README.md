@@ -14,11 +14,11 @@
 </p>
 
 <p align="center">
-  <a href="docs/screenshots/portal-showcase.mp4?raw=true"><img src="docs/screenshots/portal-in-motion.webp" width="820" alt="Watch Portal on Android, from tiled terminals and LibreOffice to a live graphics demo" /></a><br />
-  <a href="docs/screenshots/portal-showcase.mp4?raw=true"><strong>▶ Watch the demo</strong></a> · 34 seconds
+  <a href="docs/screenshots/portal-showcase.mp4?raw=true"><img src="docs/screenshots/portal-in-motion.webp" width="820" alt="Watch Portal on Android, from KDE Plasma’s virtual desktops to a live graphics demo" /></a><br />
+  <a href="docs/screenshots/portal-showcase.mp4?raw=true"><strong>▶ Watch the demo</strong></a> · 30 seconds at 60 fps
 </p>
 
-- **[Drag a photo](docs/user-guide.md#transferring-files) from Android into Linux** and use it in a LibreOffice slide.
+- **[Drag a photo](docs/user-guide.md#transferring-files) from Android into Linux.** It lands in Downloads.
 - **Build on your tablet.** Install tools with `apt` or `pacman`, then compile and run your code.
 - **Keep Debian 13 and KDE Plasma for work.** Try [Omarchy with Hyprland](docs/user-guide.md#omarchy-workspaces) or [Arch Linux ARM](docs/user-guide.md#arch-linux-workspaces) in a separate [workspace](docs/user-guide.md#workspaces).
 
