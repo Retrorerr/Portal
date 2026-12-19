@@ -2380,6 +2380,10 @@ pub(crate) fn sync_arch_shell_setup_scripts(fs_root: &Path) {
         PORTAL_SETUP_NEXTKDE,
     );
     write_executable(
+        &fs_root.join("usr/local/lib/portal/portal-setup-vanilla"),
+        include_str!("../../../assets/portal-setup-vanilla.sh"),
+    );
+    write_executable(
         &fs_root.join("usr/local/lib/portal/portal-setup-dms"),
         PORTAL_SETUP_DMS,
     );

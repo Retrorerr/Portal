@@ -1403,6 +1403,7 @@ pub enum ArchDesktopShell {
     Caelestia,
     Noctalia,
     NextKde,
+    Vanilla,
     Dms,
     IllogicalImpulse,
     Ambxst,
@@ -1410,11 +1411,12 @@ pub enum ArchDesktopShell {
 }
 
 impl ArchDesktopShell {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Plasma,
         Self::Caelestia,
         Self::Noctalia,
         Self::NextKde,
+        Self::Vanilla,
         Self::Dms,
         Self::IllogicalImpulse,
         Self::Ambxst,
@@ -1428,6 +1430,7 @@ impl ArchDesktopShell {
             Self::Caelestia => Some(ARCH_CAELESTIA_SETUP_FILE),
             Self::Noctalia => Some(ARCH_NOCTALIA_SETUP_FILE),
             Self::NextKde => Some(ARCH_NEXTKDE_SETUP_FILE),
+            Self::Vanilla => Some(ARCH_VANILLA_SETUP_FILE),
             Self::Dms => Some(ARCH_DMS_SETUP_FILE),
             Self::IllogicalImpulse => Some(ARCH_ILLOGICAL_IMPULSE_SETUP_FILE),
             Self::Ambxst => Some(ARCH_AMBXST_SETUP_FILE),
@@ -1441,6 +1444,7 @@ impl ArchDesktopShell {
             Self::Caelestia => "caelestia",
             Self::Noctalia => "noctalia",
             Self::NextKde => "nextkde",
+            Self::Vanilla => "vanilla",
             Self::Dms => "dms",
             Self::IllogicalImpulse => "illogical-impulse",
             Self::Ambxst => "ambxst",
@@ -1454,6 +1458,7 @@ impl ArchDesktopShell {
             "caelestia" => Some(Self::Caelestia),
             "noctalia" => Some(Self::Noctalia),
             "nextkde" => Some(Self::NextKde),
+            "vanilla" => Some(Self::Vanilla),
             "dms" => Some(Self::Dms),
             "illogical-impulse" => Some(Self::IllogicalImpulse),
             "ambxst" => Some(Self::Ambxst),
@@ -1468,6 +1473,7 @@ impl ArchDesktopShell {
             Self::Caelestia => "Caelestia Shell",
             Self::Noctalia => "Noctalia Shell",
             Self::NextKde => "NextKde Shell",
+            Self::Vanilla => "Vanilla Hyprland",
             Self::Dms => "Dux Modular Shell",
             Self::IllogicalImpulse => "Illogical Impulse",
             Self::Ambxst => "Ambxst",
@@ -1481,6 +1487,7 @@ impl ArchDesktopShell {
             Self::Caelestia => "/usr/local/lib/portal/portal-setup-caelestia",
             Self::Noctalia => "/usr/local/lib/portal/portal-setup-noctalia",
             Self::NextKde => "/usr/local/lib/portal/portal-setup-nextkde",
+            Self::Vanilla => "/usr/local/lib/portal/portal-setup-vanilla",
             Self::Dms => "/usr/local/lib/portal/portal-setup-dms",
             Self::IllogicalImpulse => "/usr/local/lib/portal/portal-setup-illogical-impulse",
             Self::Ambxst => "/usr/local/lib/portal/portal-setup-ambxst",
@@ -1507,6 +1514,15 @@ impl ArchDesktopShell {
                     && home.join(".local/libexec/kos-platform").is_file()
                     && home.join(".local/libexec/kos-data-service").is_file()
                     && home.join(".config/quickshell/kos/shell.qml").is_file()
+            }
+            Self::Vanilla => {
+                let config = user_home(fs_root).join(".config/portal-hypr/vanilla");
+                has_hyprland
+                    && fs_root.join("usr/bin/waybar").is_file()
+                    && fs_root.join("usr/bin/nwg-drawer").is_file()
+                    && ["hyprland.lua", "waybar.json", "style.css", "launcher"]
+                        .iter()
+                        .all(|name| config.join(name).is_file())
             }
             Self::Dms => {
                 let home = user_home(fs_root);
@@ -2105,6 +2121,7 @@ pub fn install_arch_extras_for_setup(
         (true, ArchDesktopShell::Caelestia) => "Setting up AUR and Caelestia Shell",
         (true, ArchDesktopShell::Noctalia) => "Setting up AUR and Noctalia Shell",
         (true, ArchDesktopShell::NextKde) => "Setting up AUR and NextKde Shell",
+        (true, ArchDesktopShell::Vanilla) => "Setting up AUR and Vanilla Hyprland",
         (true, ArchDesktopShell::Dms) => "Setting up AUR and Dux Modular Shell",
         (true, ArchDesktopShell::IllogicalImpulse) => "Setting up AUR and Illogical Impulse",
         (true, ArchDesktopShell::Ambxst) => "Setting up AUR and Ambxst",
@@ -2113,6 +2130,7 @@ pub fn install_arch_extras_for_setup(
         (false, ArchDesktopShell::Caelestia) => "Setting up Caelestia Shell",
         (false, ArchDesktopShell::Noctalia) => "Setting up Noctalia Shell",
         (false, ArchDesktopShell::NextKde) => "Setting up NextKde Shell",
+        (false, ArchDesktopShell::Vanilla) => "Setting up Vanilla Hyprland",
         (false, ArchDesktopShell::Dms) => "Setting up Dux Modular Shell",
         (false, ArchDesktopShell::IllogicalImpulse) => "Setting up Illogical Impulse",
         (false, ArchDesktopShell::Ambxst) => "Setting up Ambxst",
@@ -2156,6 +2174,20 @@ pub fn install_arch_extras_for_setup(
                 "git",
                 "cliphist",
                 "wl-clipboard",
+            ] {
+                push_pkg(pkg);
+            }
+        }
+        ArchDesktopShell::Vanilla => {
+            for pkg in [
+                "hyprland",
+                "xdg-desktop-portal-hyprland",
+                "waybar",
+                "nwg-drawer",
+                "mako",
+                "wl-clipboard",
+                "binutils",
+                "gawk",
             ] {
                 push_pkg(pkg);
             }
@@ -2558,16 +2590,22 @@ pub fn install_arch_extras_for_setup(
                 String::from_utf8_lossy(&output.stderr)
             );
         }
-        ArchDesktopShell::Dms => {
-            for required in ["hyprland", "dux-shell", "quickshell"] {
+        ArchDesktopShell::Vanilla | ArchDesktopShell::Dms => {
+            let required_packages = if shell == ArchDesktopShell::Vanilla {
+                ["hyprland", "waybar", "nwg-drawer"]
+            } else {
+                ["hyprland", "dux-shell", "quickshell"]
+            };
+            for required in required_packages {
                 anyhow::ensure!(
                     installed.contains(required),
-                    "Dux Modular Shell package {required} is not installed after pacman completed"
+                    "{} package {required} is not installed after pacman completed",
+                    shell.display_name()
                 );
             }
-            report(0.92, "Configuring Dux Modular Shell".to_owned());
+            report(0.92, format!("Configuring {}", shell.display_name()));
             let output = GuestRuntime::active().execute(
-                ProcessSpec::new("/usr/local/lib/portal/portal-setup-dms")
+                ProcessSpec::new(shell.setup_script())
                     .with_env("HOME", "/root")
                     .with_env(
                         "PATH",
@@ -2578,7 +2616,8 @@ pub fn install_arch_extras_for_setup(
             );
             anyhow::ensure!(
                 output.status.success(),
-                "portal-setup-dms exited with {}: {}",
+                "{} exited with {}: {}",
+                shell.setup_script(),
                 output.status,
                 String::from_utf8_lossy(&output.stderr)
             );
@@ -2697,6 +2736,7 @@ pub fn install_arch_extras_for_setup(
         (true, ArchDesktopShell::Caelestia) => "AUR and Caelestia Shell ready",
         (true, ArchDesktopShell::Noctalia) => "AUR and Noctalia Shell ready",
         (true, ArchDesktopShell::NextKde) => "AUR and NextKde Shell ready",
+        (true, ArchDesktopShell::Vanilla) => "AUR and Vanilla Hyprland ready",
         (true, ArchDesktopShell::Dms) => "AUR and Dux Modular Shell ready",
         (true, ArchDesktopShell::IllogicalImpulse) => "AUR and Illogical Impulse ready",
         (true, ArchDesktopShell::Ambxst) => "AUR and Ambxst ready",
@@ -2705,6 +2745,7 @@ pub fn install_arch_extras_for_setup(
         (false, ArchDesktopShell::Caelestia) => "Caelestia Shell ready",
         (false, ArchDesktopShell::Noctalia) => "Noctalia Shell ready",
         (false, ArchDesktopShell::NextKde) => "NextKde Shell ready",
+        (false, ArchDesktopShell::Vanilla) => "Vanilla Hyprland ready",
         (false, ArchDesktopShell::Dms) => "Dux Modular Shell ready",
         (false, ArchDesktopShell::IllogicalImpulse) => "Illogical Impulse ready",
         (false, ArchDesktopShell::Ambxst) => "Ambxst ready",

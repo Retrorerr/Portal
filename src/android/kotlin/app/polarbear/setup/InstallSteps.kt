@@ -27,10 +27,12 @@ private val EXTRACTED = Regex("""Extracting (.+?) runtime: (\d+) entries""")
 private val STAGE = Regex("""(?:Configuring Portal \(|Portal setup stage complete: )([a-z0-9-]+)""")
 private val APP = Regex("""Installing optional app (\d+) of (\d+): (.+) \((downloading|installing)\)""")
 private val STEAM_CLIENT = Regex("""Downloading Steam client(?:: (\d+) / (\d+) MB)?""")
-private val ARCH_EXTRAS_DL = Regex("""Setting up (AUR and (?:Caelestia|Noctalia|NextKde) Shell|(?:Caelestia|Noctalia|NextKde) Shell|AUR): downloading (\d+) / (\d+) MB""")
-private val ARCH_EXTRAS_DL_OPEN = Regex("""Setting up (AUR and (?:Caelestia|Noctalia|NextKde) Shell|(?:Caelestia|Noctalia|NextKde) Shell|AUR): downloading \((\d+) MB\)""")
-private val ARCH_EXTRAS_INSTALL = Regex("""Setting up (AUR and (?:Caelestia|Noctalia|NextKde) Shell|(?:Caelestia|Noctalia|NextKde) Shell|AUR): installing (\d+) of (\d+)""")
-private val ARCH_EXTRAS_PHASE = Regex("""Setting up (AUR and (?:Caelestia|Noctalia|NextKde) Shell|(?:Caelestia|Noctalia|NextKde) Shell|AUR)(?: \(([^)]+)\))?""")
+// Match the display names reported by the Arch installer, including AUR combinations.
+private const val ARCH_TARGET = """((?:AUR and )?(?:[^:()]+?)(?: \(Hyprland\))?)"""
+private val ARCH_EXTRAS_DL = Regex("""Setting up $ARCH_TARGET: downloading (\d+) / (\d+) MB""")
+private val ARCH_EXTRAS_DL_OPEN = Regex("""Setting up $ARCH_TARGET: downloading \((\d+) MB\)""")
+private val ARCH_EXTRAS_INSTALL = Regex("""Setting up $ARCH_TARGET: installing (\d+) of (\d+)""")
+private val ARCH_EXTRAS_PHASE = Regex("""Setting up $ARCH_TARGET(?: \(([^)]+)\))?$""")
 private val NEXTKDE_BUILD_STEP = Regex("""Building NextKde Shell: (\d+) of (\d+)""")
 
 fun installStep(progress: Int, message: String, distroLabel: String = "Debian"): InstallStep {
@@ -122,6 +124,8 @@ fun installStep(progress: Int, message: String, distroLabel: String = "Debian"):
                 "Setting up graphics"
             } else if (distroLabel == "Omarchy") {
                 "Setting up Omarchy"
+            } else if (distroLabel.startsWith("Arch")) {
+                "Setting up your desktop"
             } else {
                 "Setting up KDE Plasma"
             }
@@ -131,6 +135,7 @@ fun installStep(progress: Int, message: String, distroLabel: String = "Debian"):
             message.contains("compatibility graphics", ignoreCase = true) ->
                 "Starting with compatibility graphics"
             message.contains("appearance", ignoreCase = true) -> "Applying your appearance and size"
+            distroLabel.startsWith("Arch") -> "Starting your desktop"
             else -> if (distroLabel == "Omarchy") "Starting Omarchy" else "Starting Plasma"
         }
     }

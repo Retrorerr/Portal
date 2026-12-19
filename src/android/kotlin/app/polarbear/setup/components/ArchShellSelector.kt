@@ -45,6 +45,11 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -111,7 +116,6 @@ private val ShowcasePlayerThread = Executors.newSingleThreadExecutor { task ->
 }
 // Matches the recorded 1696x1200 showcase clips cleanly with zero letterboxing.
 private val SHELL_PREVIEW_ASPECT = 1696f / 1200f
-private val ShowcaseShape = RoundedCornerShape(22.dp)
 private val PreviewShape = RoundedCornerShape(14.dp)
 
 private fun ArchDesktopShell.showcaseAssetPath(): String? = when (this) {
@@ -119,6 +123,7 @@ private fun ArchDesktopShell.showcaseAssetPath(): String? = when (this) {
     ArchDesktopShell.Caelestia -> "shell-showcase/caelestia.mp4"
     ArchDesktopShell.Noctalia -> "shell-showcase/noctalia.mp4"
     ArchDesktopShell.NextKde -> "shell-showcase/nextkde.mp4"
+    ArchDesktopShell.Vanilla,
     ArchDesktopShell.Dms,
     ArchDesktopShell.IllogicalImpulse,
     ArchDesktopShell.Ambxst,
@@ -147,37 +152,40 @@ internal fun ArchShellSelector(
     val shellsForCompositor = remember(activeCompositor) {
         ArchDesktopShell.forCompositor(activeCompositor)
     }
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(ShowcaseShape)
-            .background(palette.trackFill)
-            .border(1.dp, palette.surfaceBorder, ShowcaseShape)
-            .padding(12.dp),
-    ) {
+    // Remember each desktop while comparing compositors, including across rotation.
+    var kwin by rememberSaveable { mutableStateOf(ArchDesktopShell.Plasma) }
+    var hyprland by rememberSaveable { mutableStateOf(ArchDesktopShell.Vanilla) }
+    Column(modifier.fillMaxWidth()) {
         SlidingSegmentedControl(
             options = ArchCompositor.entries,
             selected = activeCompositor,
-            onSelect = { nextCompositor ->
-                if (nextCompositor != activeCompositor) {
-                    val first = ArchDesktopShell.forCompositor(nextCompositor).firstOrNull()
-                    if (first != null) onSelect(first)
+            onSelect = { next ->
+                if (next != activeCompositor) {
+                    if (activeCompositor == ArchCompositor.KWin) {
+                        kwin = selected
+                        onSelect(hyprland)
+                    } else {
+                        hyprland = selected
+                        onSelect(kwin)
+                    }
                 }
             },
             label = { it.label },
             palette = palette,
-            height = 36.dp,
+            height = 48.dp,
         )
-        Spacer(Modifier.height(8.dp))
-        SlidingSegmentedControl(
-            options = shellsForCompositor,
-            selected = selected,
-            onSelect = onSelect,
-            label = { it.label },
-            palette = palette,
-            height = 42.dp,
+        Text(
+            text = when (activeCompositor) {
+                ArchCompositor.KWin -> "Move and resize windows freely."
+                ArchCompositor.Hyprland -> "New windows tile automatically to share the screen."
+            },
+            color = palette.textMuted,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
         )
-        Spacer(Modifier.height(12.dp))
+        ShellTabs(shellsForCompositor, selected, onSelect, palette)
+        Spacer(Modifier.height(10.dp))
         AnimatedContent(
             targetState = selected,
             transitionSpec = {
@@ -216,26 +224,69 @@ internal fun ArchShellSelector(
             label = "arch shell metadata",
         ) { shell ->
             Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
-                Text(
-                    text = shell.displayTitle,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.textPrimary,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = shell.displayTitle,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    RepoLinkPill(
+                        label = if (shell.repoLabel.startsWith("github.com")) "GitHub" else "Website",
+                        url = shell.repoUrl,
+                        palette = palette,
+                        onClick = { openExternalUrl(context, shell.repoUrl) },
+                    )
+                }
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = shell.description,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
                     color = palette.textMuted,
                 )
-                Spacer(Modifier.height(10.dp))
-                RepoLinkPill(
-                    label = shell.repoLabel,
-                    url = shell.repoUrl,
-                    palette = palette,
-                    onClick = { openExternalUrl(context, shell.repoUrl) },
-                )
+            }
+        }
+    }
+}
+
+/** Wrap on phones and at larger text sizes instead of shrinking the labels. */
+@Composable
+private fun ShellTabs(
+    shells: List<ArchDesktopShell>,
+    selected: ArchDesktopShell,
+    onSelect: (ArchDesktopShell) -> Unit,
+    palette: PortalPalette,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup()) {
+        val minWidth = 82.dp * LocalDensity.current.fontScale
+        val capacity = (maxWidth / minWidth).toInt().coerceAtLeast(1)
+        val columns = if (capacity >= shells.size) shells.size else minOf(capacity, (shells.size + 1) / 2)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            shells.chunked(columns).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    row.forEach { shell ->
+                        val active = shell == selected
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(PreviewShape)
+                                .background(if (active) palette.selectionPill else palette.trackFill)
+                                .selectable(active, role = Role.RadioButton) { onSelect(shell) }
+                                .padding(vertical = 13.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = shell.label,
+                                color = if (active) palette.selectionText else palette.optionText,
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -675,12 +726,38 @@ private fun ShellLivePreview(
             ArchDesktopShell.Caelestia -> drawCaelestiaPreview(d, t, pulse, u, icons, mark, threshold)
             ArchDesktopShell.Noctalia -> drawNoctaliaPreview(d, t, pulse, u, icons)
             ArchDesktopShell.NextKde -> drawNextKdePreview(d, t, pulse, u, icons)
+            ArchDesktopShell.Vanilla -> drawVanillaPreview(t, pulse, u)
             ArchDesktopShell.Dms -> drawDmsPreview(d, t, pulse, u, icons)
             ArchDesktopShell.IllogicalImpulse -> drawIllogicalImpulsePreview(d, t, pulse, u, icons)
             ArchDesktopShell.Ambxst -> drawAmbxstPreview(d, t, pulse, u, icons)
             ArchDesktopShell.NoctaliaHypr -> drawNoctaliaPreview(d, t, pulse, u, icons)
             ArchDesktopShell.Plasma -> Unit
         }
+    }
+}
+
+private fun DrawScope.drawVanillaPreview(t: Float, pulse: Float, u: Float) {
+    val cyan = Color(0xFF55D8FF)
+    val mint = Color(0xFF65F4BC)
+    val bar = Color(0xFF101D28)
+    val gradient = Brush.linearGradient(listOf(cyan, mint))
+    drawRect(Brush.linearGradient(listOf(Color(0xFF12455D), Color(0xFF0D242F))))
+    drawRect(bar, size = Size(size.width, 4.5f * u))
+    drawRoundRect(gradient, Offset(u, 0.6f * u), Size(7f * u, 3.3f * u), CornerRadius(u))
+    repeat(3) { drawCircle(if (it == 0) mint else Color.Gray, 0.55f * u, Offset((11 + 4 * it) * u, 2.2f * u)) }
+    drawPillBar(47f * u, 2.2f * u, 6f * u, 0.8f * u, Color.White)
+    val split = (48f + 5f * pulse) * u
+    val top = (7f + 3f * (1f - t)) * u
+    val height = size.height - top - 2.5f * u
+    drawRoundRect(gradient, Offset(2f * u, top), Size(split - 2f * u, height), CornerRadius(u))
+    drawRoundRect(bar, Offset(2.3f * u, top + 0.3f * u), Size(split - 2.6f * u, height - 0.6f * u), CornerRadius(0.8f * u))
+    repeat(9) {
+        drawPillBar(5f * u, top + (4 + 2 * it) * u, (9 + it * 11 % 23) * u, 0.7f * u, if (it % 3 == 0) mint else cyan.copy(alpha = 0.42f))
+    }
+    repeat(2) {
+        val y = top + it * (height / 2 + u)
+        drawRoundRect(Color(0xFF263948), Offset(split + 2 * u, y), Size(size.width - split - 4 * u, height / 2 - u), CornerRadius(u))
+        drawPillBar(split + 4 * u, y + 2 * u, 10 * u, 0.8f * u, Color.LightGray)
     }
 }
 

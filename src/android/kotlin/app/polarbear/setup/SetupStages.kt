@@ -453,7 +453,7 @@ internal fun StageScope.AppsStage(
             StageMark()
             Spacer(Modifier.height(if (metrics.short) 12.dp else 18.dp))
             StageTitle(
-                title = workspace?.let { "Apps for ${it.name}" } ?: "Choose your apps",
+                title = if (isArch) "Choose your desktop" else workspace?.let { "Apps for ${it.name}" } ?: "Choose your apps",
                 body = if (metrics.short) {
                     null
                 } else if (isOmarchy) {
@@ -504,7 +504,7 @@ internal fun StageScope.AppsStage(
                             color = palette.textMuted,
                         )
                     } else if (distroChoices == Workspaces.DISTRO_ARCH) {
-                        SetupSectionLabel(text = "Desktop shell", palette = palette)
+                        SetupSectionLabel(text = "Desktop", palette = palette)
                         Spacer(Modifier.height(9.dp))
                         ArchShellSelector(
                             selected = setupArchShell,

@@ -29,7 +29,7 @@ CAELESTIA_SHELL_QML = Path("/etc/xdg/quickshell/caelestia/shell.qml")
 NOCTALIA_SHELL_BIN = Path("/usr/bin/noctalia")
 NEXTKDE_SHELL_QML = Path.home() / ".config/quickshell/kos/shell.qml"
 NEXTKDE_PLATFORM_BIN = Path.home() / ".local/libexec/kos-platform"
-ARCH_HYPRLAND_SHELLS = ("dms", "illogical-impulse", "ambxst", "noctalia-hypr")
+ARCH_HYPRLAND_SHELLS = ("vanilla", "dms", "illogical-impulse", "ambxst", "noctalia-hypr")
 RUNTIME_COMPLETE_MARKER = Path("/.portal-runtime-complete")
 INSTALLATION_MARKER_KIND = "portal-installation-v1"
 PANEL_RESULT_GROUP = "PortalInitialSetup"
@@ -793,7 +793,9 @@ def apply():
                     run_checked(cmd, timeout=15)
                 except ApplyError as error:
                     log(f"hypr-theme-warning cmd={cmd[0]} error={str(error)[:200]}")
-            if hypr_shell == "noctalia-hypr":
+            if hypr_shell == "vanilla":
+                wait_for_process("waybar", "Waybar")
+            elif hypr_shell == "noctalia-hypr":
                 wait_for_noctalia()
                 apply_noctalia_theme(plan["appearance"])
             elif hypr_shell == "dms":
