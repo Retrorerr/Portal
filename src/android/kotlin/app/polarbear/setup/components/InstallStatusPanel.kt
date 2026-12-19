@@ -61,11 +61,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathMeasure
@@ -88,7 +86,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.polarbear.setup.INSTALL_STEP_TITLES
-import app.polarbear.setup.PortalColors
 import app.polarbear.setup.PortalPalette
 import app.polarbear.setup.SetupPhase
 import app.polarbear.setup.installStep
@@ -232,7 +229,7 @@ internal fun InstallStatusPanel(
                 }
             }
             Spacer(Modifier.height(12.dp))
-            ProgressTrack(
+            InstallProgressTrack(
                 progressState = progressState,
                 moving = working && !step.waiting,
                 failed = failed,
@@ -701,59 +698,6 @@ private fun DrawScope.drawStepGlyph(
             if (drawn > 0f && measure.getSegment(0f, measure.length * drawn, partialPath, true)) {
                 drawPath(partialPath, ink.copy(alpha = fade), style = stroke)
             }
-        }
-    }
-}
-
-@Composable
-private fun ProgressTrack(
-    progressState: State<Float>,
-    moving: Boolean,
-    failed: Boolean,
-    palette: PortalPalette,
-) {
-    // Only keep the glint transition running while actively progressing.
-    val glintState: State<Float> = if (moving) {
-        rememberInfiniteTransition(label = "progress glint").animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(1_700, delayMillis = 900, easing = PortalEmphasized), RepeatMode.Restart),
-            label = "glint position",
-        )
-    } else {
-        remember { mutableFloatStateOf(0f) }
-    }
-    val fillState = animateFloatAsState(if (failed) 0.45f else 1f, tween(420), label = "progress fill strength")
-    Canvas(
-        Modifier
-            .fillMaxWidth()
-            .height(10.dp),
-    ) {
-        val progress = progressState.value.coerceIn(0f, 1f)
-        val radius = CornerRadius(size.height / 2f)
-        drawRoundRect(color = palette.textPrimary.copy(alpha = 0.075f), cornerRadius = radius)
-        val width = size.width * progress
-        if (width <= 0f) return@Canvas
-        val fillRadius = CornerRadius(minOf(size.height / 2f, width / 2f))
-        drawRoundRect(
-            color = palette.accent.copy(alpha = fillState.value),
-            size = Size(width, size.height),
-            cornerRadius = fillRadius,
-        )
-        if (moving && progress < 1f) {
-            val band = 120.dp.toPx()
-            val centre = -band + (size.width + band * 2f) * glintState.value
-            drawRoundRect(
-                brush = Brush.horizontalGradient(
-                    0f to Color.Transparent,
-                    0.5f to PortalColors.Ivory.copy(alpha = 0.34f),
-                    1f to Color.Transparent,
-                    startX = centre - band / 2f,
-                    endX = centre + band / 2f,
-                ),
-                size = Size(width, size.height),
-                cornerRadius = fillRadius,
-            )
         }
     }
 }

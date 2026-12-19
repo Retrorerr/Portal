@@ -24,7 +24,6 @@ import androidx.compose.animation.shrinkOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -65,7 +64,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
@@ -85,6 +83,7 @@ import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.sp
 import app.polarbear.ComposeOverlay
 import app.polarbear.setup.components.CategoryLabel
+import app.polarbear.setup.components.InstallProgressTrack
 import app.polarbear.setup.components.PortalEmphasized
 import app.polarbear.setup.components.PortalEmphasizedAccelerate
 import app.polarbear.setup.components.PortalEmphasizedDecelerate
@@ -521,7 +520,20 @@ private fun ManagedAppRow(
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(app.name, color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(app.name, Modifier.weight(1f), color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                if (busy) {
+                    Text(
+                        text = "${state.progress.coerceIn(0, 100)}%",
+                        modifier = Modifier.padding(start = 8.dp),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.accentText,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
             Text(
                 subtitle,
                 color = if (failed) palette.accentText else palette.textSecondary,
@@ -529,10 +541,20 @@ private fun ManagedAppRow(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (busy) {
+                val progress = state.progress.coerceIn(0, 100)
+                val shown = animateFloatAsState(progress / 100f, tween(300, easing = PortalEmphasized), label = "app progress")
+                InstallProgressTrack(
+                    shown,
+                    palette,
+                    moving = state.state != ComposeOverlay.APP_QUEUED && progress < 100,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
         }
-        Spacer(Modifier.width(8.dp))
+        if (!busy) Spacer(Modifier.width(8.dp))
         when {
-            busy -> ProgressRing(progress = state!!.progress, palette = palette)
+            busy -> Unit
             failed -> AppActionPill("Retry", primary = true, palette = palette, onClick = if (retryInstall) onInstall else onRemove)
             installed -> AppActionPill(if (confirming) "Remove?" else "Remove", primary = confirming, palette = palette, onClick = onRemove)
             app.available -> AppActionPill("Get", primary = true, palette = palette, onClick = onInstall)
@@ -593,44 +615,5 @@ private fun AppActionPill(text: String, primary: Boolean, palette: PortalPalette
                 softWrap = false,
             )
         }
-    }
-}
-
-/** Determinate ring for the app's native progress. */
-@Composable
-private fun ProgressRing(progress: Int, palette: PortalPalette) {
-    val shown = animateFloatAsState(progress.coerceIn(0, 100) / 100f, tween(300, easing = PortalEmphasized), label = "app progress")
-    Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.size(26.dp)) {
-            val stroke = 2.2.dp.toPx()
-            val inset = stroke / 2f
-            val arcSize = Size(size.width - stroke, size.height - stroke)
-            drawArc(
-                color = palette.surfaceBorder,
-                startAngle = 0f,
-                sweepAngle = 360f,
-                useCenter = false,
-                topLeft = Offset(inset, inset),
-                size = arcSize,
-                style = Stroke(stroke),
-            )
-            drawArc(
-                color = palette.accent,
-                startAngle = -90f,
-                sweepAngle = 360f * shown.value.coerceIn(0.02f, 1f),
-                useCenter = false,
-                topLeft = Offset(inset, inset),
-                size = arcSize,
-                style = Stroke(stroke, cap = StrokeCap.Round),
-            )
-        }
-        Text(
-            "${progress.coerceIn(0, 100)}",
-            fontSize = 7.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = palette.textMuted,
-            maxLines = 1,
-            softWrap = false,
-        )
     }
 }

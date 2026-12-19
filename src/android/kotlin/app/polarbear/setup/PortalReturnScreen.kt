@@ -37,7 +37,6 @@ import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -47,6 +46,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -67,7 +67,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -115,6 +114,7 @@ import app.polarbear.setup.components.SetupChecklist
 import app.polarbear.setup.components.UsageTips
 import app.polarbear.setup.components.usageTipsPending
 import app.polarbear.setup.components.setupChecklistPending
+import app.polarbear.setup.components.InstallProgressTrack
 import app.polarbear.setup.components.PortalEmphasized
 import app.polarbear.setup.components.PortalPanelSizeSpring
 import app.polarbear.setup.components.PortalEmphasizedAccelerate
@@ -219,17 +219,6 @@ private fun ReturnAnlandAffordance(
     ) { target ->
         if (target == ReturnRepairPhase.Available) 0.dp else (-1).dp
     }
-    val glowAlpha = phaseTransition.animateFloat(
-        transitionSpec = { tween(380, easing = FastOutSlowInEasing) },
-        label = "return graphics glow",
-    ) { target ->
-        when (target) {
-            ReturnRepairPhase.Available -> 0.14f
-            ReturnRepairPhase.Running -> 0.42f
-            ReturnRepairPhase.Failed -> 0.08f
-            else -> 0f
-        }
-    }
     val tap = remember { MutableInteractionSource() }
     val pressed by tap.collectIsPressedAsState()
     val interactive = phase == ReturnRepairPhase.Available || phase == ReturnRepairPhase.Failed
@@ -330,7 +319,6 @@ private fun ReturnAnlandAffordance(
                         ReturnRepairProgress(
                             progress = progress,
                             palette = palette,
-                            glowAlpha = { glowAlpha.value },
                         )
                     }
 
@@ -393,7 +381,6 @@ private fun ReturnAnlandAffordance(
 private fun ReturnRepairProgress(
     progress: Int,
     palette: PortalPalette,
-    glowAlpha: () -> Float,
 ) {
     val target = (progress.coerceIn(0, 99) / 100f).coerceIn(0f, 0.99f)
     val animatedProgress = animateFloatAsState(
@@ -401,33 +388,12 @@ private fun ReturnRepairProgress(
         animationSpec = tween(360, easing = FastOutSlowInEasing),
         label = "native graphics progress",
     )
-    Canvas(
-        modifier = Modifier
-            .padding(top = 14.dp)
-            .size(width = 112.dp, height = 4.dp),
-    ) {
-        val radius = size.height / 2f
-        drawRoundRect(
-            color = palette.textPrimary.copy(alpha = 0.12f),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius),
-        )
-        val progressWidth = size.width * animatedProgress.value
-        if (progressWidth > 0f) {
-            drawRoundRect(
-                color = palette.accent.copy(alpha = glowAlpha()),
-                topLeft = androidx.compose.ui.geometry.Offset.Zero,
-                size = androidx.compose.ui.geometry.Size(progressWidth, size.height),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius),
-                style = Stroke(width = 3.dp.toPx()),
-            )
-            drawRoundRect(
-                color = palette.accent.copy(alpha = 0.84f),
-                topLeft = androidx.compose.ui.geometry.Offset.Zero,
-                size = androidx.compose.ui.geometry.Size(progressWidth, size.height),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius),
-            )
-        }
-    }
+    InstallProgressTrack(
+        animatedProgress,
+        palette,
+        moving = true,
+        modifier = Modifier.padding(top = 14.dp).width(112.dp),
+    )
 }
 
 /**

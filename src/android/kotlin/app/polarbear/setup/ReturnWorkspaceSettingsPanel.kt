@@ -89,6 +89,7 @@ import app.polarbear.FileTransfers
 import app.polarbear.Workspaces
 import app.polarbear.setup.components.ArchShellSelector
 import app.polarbear.setup.components.LocalPortalVeil
+import app.polarbear.setup.components.InstallProgressTrack
 import app.polarbear.setup.components.PortalEmphasized
 import app.polarbear.setup.components.PortalEmphasizedAccelerate
 import app.polarbear.setup.components.PortalEmphasizedDecelerate
@@ -560,6 +561,7 @@ private fun LinuxUserSection(
                 WorkspaceProgressBar(
                     message = settings.userRenameMessage.ifBlank { "Renaming Linux user…" },
                     progress = settings.userRenameProgress,
+                    installing = false,
                     palette = palette,
                 )
             }
@@ -759,9 +761,10 @@ private fun WorkspaceProgressBar(
     message: String,
     progress: Int,
     palette: PortalPalette,
+    installing: Boolean = true,
 ) {
     val animatedProgress = animateFloatAsState(
-        targetValue = (progress / 100f).coerceIn(0.02f, 1f),
+        targetValue = (progress / 100f).coerceIn(if (installing) 0f else 0.02f, 1f),
         animationSpec = tween(320, easing = PortalEmphasized),
         label = "workspace settings progress",
     )
@@ -788,22 +791,14 @@ private fun WorkspaceProgressBar(
             )
         }
         Spacer(Modifier.height(8.dp))
-        // Track and fill drawn in one pass; the fill's width is read only
-        // while drawing, so progress updates never re-measure the card.
-        val track = palette.surfaceBorder
-        val fill = palette.accent
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(5.dp),
-        ) {
-            val radius = CornerRadius(size.height / 2f)
-            drawRoundRect(track, cornerRadius = radius)
-            drawRoundRect(
-                fill,
-                size = Size(size.width * animatedProgress.value, size.height),
-                cornerRadius = radius,
-            )
+        if (installing) {
+            InstallProgressTrack(animatedProgress, palette, moving = progress < 100)
+        } else {
+            Canvas(Modifier.fillMaxWidth().height(5.dp)) {
+                val radius = CornerRadius(size.height / 2f)
+                drawRoundRect(palette.surfaceBorder, cornerRadius = radius)
+                drawRoundRect(palette.accent, size = Size(size.width * animatedProgress.value, size.height), cornerRadius = radius)
+            }
         }
     }
 }

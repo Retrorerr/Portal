@@ -100,6 +100,7 @@ import app.polarbear.AndroidBattery
 import app.polarbear.AppUpdateInstaller
 import app.polarbear.ComposeOverlay
 import app.polarbear.setup.components.LocalPortalVeil
+import app.polarbear.setup.components.InstallProgressTrack
 import app.polarbear.setup.components.PortalEmphasized
 import app.polarbear.setup.components.PortalEmphasizedAccelerate
 import app.polarbear.setup.components.PortalEmphasizedDecelerate
@@ -1150,39 +1151,7 @@ private fun UpdateProgressBar(progress: Int, palette: PortalPalette) {
         animationSpec = tween(360, easing = FastOutSlowInEasing),
         label = "update progress",
     )
-    val glow = if (progress < 100) {
-        rememberInfiniteTransition(label = "update progress sheen").animateFloat(
-            initialValue = 0.22f,
-            targetValue = 0.48f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(1100, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "update progress glow",
-        )
-    } else null
-    Canvas(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(4.dp),
-    ) {
-        val radius = CornerRadius(size.height / 2f, size.height / 2f)
-        drawRoundRect(color = palette.textPrimary.copy(alpha = 0.10f), cornerRadius = radius)
-        val width = size.width * animated.value
-        if (width > 0f) {
-            drawRoundRect(
-                color = palette.accent.copy(alpha = glow?.value ?: 0.22f),
-                topLeft = Offset(0f, -2.dp.toPx()),
-                size = Size(width, size.height + 4.dp.toPx()),
-                cornerRadius = CornerRadius(size.height, size.height),
-            )
-            drawRoundRect(
-                color = palette.accent,
-                size = Size(width, size.height),
-                cornerRadius = radius,
-            )
-        }
-    }
+    InstallProgressTrack(animated, palette, moving = progress < 100)
 }
 
 @Composable
