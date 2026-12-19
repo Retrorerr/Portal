@@ -359,10 +359,6 @@ internal fun SetupSectionLabel(text: String, palette: PortalPalette, modifier: M
     )
 }
 
-/** Holds the space between two blocks of a stage. */
-@Composable
-internal fun Gap(height: Dp) = Spacer(Modifier.height(height))
-
 /** A dissolve for whatever enters with a stage, bound to that stage's transition. */
 @Composable
 internal fun Modifier.stageDissolve(scope: androidx.compose.animation.AnimatedVisibilityScope): Modifier =
