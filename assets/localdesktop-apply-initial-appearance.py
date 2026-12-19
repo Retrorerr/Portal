@@ -29,6 +29,7 @@ CAELESTIA_SHELL_QML = Path("/etc/xdg/quickshell/caelestia/shell.qml")
 NOCTALIA_SHELL_BIN = Path("/usr/bin/noctalia")
 NEXTKDE_SHELL_QML = Path.home() / ".config/quickshell/kos/shell.qml"
 NEXTKDE_PLATFORM_BIN = Path.home() / ".local/libexec/kos-platform"
+ARCH_HYPRLAND_SHELLS = ("dms", "illogical-impulse", "ambxst", "noctalia-hypr")
 RUNTIME_COMPLETE_MARKER = Path("/.portal-runtime-complete")
 INSTALLATION_MARKER_KIND = "portal-installation-v1"
 PANEL_RESULT_GROUP = "PortalInitialSetup"
@@ -595,8 +596,24 @@ def using_omarchy_shell():
     return False
 
 
+def arch_hyprland_shell():
+    try:
+        choice = DESKTOP_SHELL_PATH.read_text(encoding="ascii").strip()
+    except OSError:
+        return None
+    if choice in ARCH_HYPRLAND_SHELLS:
+        return choice
+    return None
+
+
 def using_alternate_shell():
-    return using_caelestia_shell() or using_noctalia_shell() or using_nextkde_shell() or using_omarchy_shell()
+    return (
+        using_caelestia_shell()
+        or using_noctalia_shell()
+        or using_nextkde_shell()
+        or using_omarchy_shell()
+        or arch_hyprland_shell() is not None
+    )
 
 
 def wait_for_process(proc_name, label):
@@ -621,7 +638,7 @@ def wait_for_noctalia():
     wait_for_process("noctalia", "Noctalia shell")
 
 
-def wait_for_nextkde():
+def wait_for_quickshell_any(label="Quickshell"):
     deadline = time.monotonic() + MAX_PANEL_WAIT_SECONDS
     while time.monotonic() < deadline:
         for proc in ("qs", "quickshell"):
@@ -633,7 +650,11 @@ def wait_for_nextkde():
             if result.returncode == 0 and result.stdout.strip():
                 return
         time.sleep(0.5)
-    raise ApplyError("NextKde shell (quickshell) did not start within deadline")
+    raise ApplyError(f"{label} (quickshell) did not start within deadline")
+
+
+def wait_for_nextkde():
+    wait_for_quickshell_any("NextKde shell")
 
 
 def apply_caelestia_scheme(appearance):
@@ -753,6 +774,48 @@ def apply():
             output = next((m for m in outputs if isinstance(m, dict) and m.get("name") == "ANLAND-1"), None)
             if not output or not scale_matches(output.get("scale"), quantized_scale(requested_scale)):
                 raise ApplyError("Omarchy did not apply the requested display scale")
+            if type(output.get("id")) is not int or output["id"] < 0:
+                raise ApplyError("Hyprland did not report a valid monitor ID")
+            write_proof(proof_path, plan, output["id"] + 1, output["scale"], "")
+            return
+        hypr_shell = arch_hyprland_shell()
+        if hypr_shell is not None and os.environ.get("XDG_CURRENT_DESKTOP") == "Hyprland":
+            wait_for_process("Hyprland", "Hyprland compositor")
+            # Sync KDE/Qt and GTK color schemes so native apps match the chosen
+            # light/dark appearance immediately on Hyprland sessions too.
+            kde_scheme = "BreezeDark" if plan["appearance"] == "dark" else "BreezeLight"
+            gtk_scheme = "prefer-dark" if plan["appearance"] == "dark" else "default"
+            for cmd in (
+                ["plasma-apply-colorscheme", kde_scheme],
+                ["gsettings", "set", "org.gnome.desktop.interface", "color-scheme", gtk_scheme],
+            ):
+                try:
+                    run_checked(cmd, timeout=15)
+                except ApplyError as error:
+                    log(f"hypr-theme-warning cmd={cmd[0]} error={str(error)[:200]}")
+            if hypr_shell == "noctalia-hypr":
+                wait_for_noctalia()
+                apply_noctalia_theme(plan["appearance"])
+            elif hypr_shell == "dms":
+                wait_for_quickshell_any("Dux Modular Shell")
+                if os.access("/usr/bin/dms", os.X_OK):
+                    try:
+                        run_checked(["dms", "ipc", "call", "theme", plan["appearance"]], timeout=10)
+                    except ApplyError as error:
+                        log(f"dms-theme-warning mode={plan['appearance']} error={str(error)[:200]}")
+            elif hypr_shell == "ambxst":
+                wait_for_quickshell_any("Ambxst shell")
+            else:
+                wait_for_quickshell_any("Illogical Impulse shell")
+            try:
+                outputs = json.loads(run_checked(["hyprctl", "-j", "monitors"]))
+            except json.JSONDecodeError as error:
+                raise ApplyError("hyprctl returned invalid monitor data") from error
+            if not isinstance(outputs, list):
+                raise ApplyError("hyprctl returned no monitor list")
+            output = next((m for m in outputs if isinstance(m, dict) and m.get("name") == "ANLAND-1"), None)
+            if not output or not scale_matches(output.get("scale"), quantized_scale(requested_scale)):
+                raise ApplyError("Hyprland did not apply the requested display scale")
             if type(output.get("id")) is not int or output["id"] < 0:
                 raise ApplyError("Hyprland did not report a valid monitor ID")
             write_proof(proof_path, plan, output["id"] + 1, output["scale"], "")

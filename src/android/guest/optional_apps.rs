@@ -836,8 +836,7 @@ fn guest_text(text: &str) -> Vec<u8> {
 /// `/usr/bin/lsof` (which works natively via tawcroot's `/proc/net/tcp`)
 /// and cause `portal-lsof` to re-exec itself on non-TCP queries.
 fn usr_sbin_is_separate_dir(fs_root: &Path) -> bool {
-    fs::symlink_metadata(fs_root.join("usr/sbin"))
-        .is_ok_and(|meta| meta.file_type().is_dir())
+    fs::symlink_metadata(fs_root.join("usr/sbin")).is_ok_and(|meta| meta.file_type().is_dir())
 }
 
 /// Whether Steam is installed in `fs_root`. On Omarchy, the signed `steam`
@@ -1404,10 +1403,23 @@ pub enum ArchDesktopShell {
     Caelestia,
     Noctalia,
     NextKde,
+    Dms,
+    IllogicalImpulse,
+    Ambxst,
+    NoctaliaHypr,
 }
 
 impl ArchDesktopShell {
-    pub const ALL: [Self; 4] = [Self::Plasma, Self::Caelestia, Self::Noctalia, Self::NextKde];
+    pub const ALL: [Self; 8] = [
+        Self::Plasma,
+        Self::Caelestia,
+        Self::Noctalia,
+        Self::NextKde,
+        Self::Dms,
+        Self::IllogicalImpulse,
+        Self::Ambxst,
+        Self::NoctaliaHypr,
+    ];
 
     pub fn setup_marker(self) -> Option<&'static str> {
         use crate::core::workspaces::*;
@@ -1416,6 +1428,10 @@ impl ArchDesktopShell {
             Self::Caelestia => Some(ARCH_CAELESTIA_SETUP_FILE),
             Self::Noctalia => Some(ARCH_NOCTALIA_SETUP_FILE),
             Self::NextKde => Some(ARCH_NEXTKDE_SETUP_FILE),
+            Self::Dms => Some(ARCH_DMS_SETUP_FILE),
+            Self::IllogicalImpulse => Some(ARCH_ILLOGICAL_IMPULSE_SETUP_FILE),
+            Self::Ambxst => Some(ARCH_AMBXST_SETUP_FILE),
+            Self::NoctaliaHypr => Some(ARCH_NOCTALIA_HYPR_SETUP_FILE),
         }
     }
 
@@ -1425,6 +1441,10 @@ impl ArchDesktopShell {
             Self::Caelestia => "caelestia",
             Self::Noctalia => "noctalia",
             Self::NextKde => "nextkde",
+            Self::Dms => "dms",
+            Self::IllogicalImpulse => "illogical-impulse",
+            Self::Ambxst => "ambxst",
+            Self::NoctaliaHypr => "noctalia-hypr",
         }
     }
 
@@ -1434,6 +1454,10 @@ impl ArchDesktopShell {
             "caelestia" => Some(Self::Caelestia),
             "noctalia" => Some(Self::Noctalia),
             "nextkde" => Some(Self::NextKde),
+            "dms" => Some(Self::Dms),
+            "illogical-impulse" => Some(Self::IllogicalImpulse),
+            "ambxst" => Some(Self::Ambxst),
+            "noctalia-hypr" => Some(Self::NoctaliaHypr),
             _ => None,
         }
     }
@@ -1444,6 +1468,10 @@ impl ArchDesktopShell {
             Self::Caelestia => "Caelestia Shell",
             Self::Noctalia => "Noctalia Shell",
             Self::NextKde => "NextKde Shell",
+            Self::Dms => "Dux Modular Shell",
+            Self::IllogicalImpulse => "Illogical Impulse",
+            Self::Ambxst => "Ambxst",
+            Self::NoctaliaHypr => "Noctalia (Hyprland)",
         }
     }
 
@@ -1453,10 +1481,17 @@ impl ArchDesktopShell {
             Self::Caelestia => "/usr/local/lib/portal/portal-setup-caelestia",
             Self::Noctalia => "/usr/local/lib/portal/portal-setup-noctalia",
             Self::NextKde => "/usr/local/lib/portal/portal-setup-nextkde",
+            Self::Dms => "/usr/local/lib/portal/portal-setup-dms",
+            Self::IllogicalImpulse => "/usr/local/lib/portal/portal-setup-illogical-impulse",
+            Self::Ambxst => "/usr/local/lib/portal/portal-setup-ambxst",
+            Self::NoctaliaHypr => "/usr/local/lib/portal/portal-setup-noctalia-hypr",
         }
     }
 
     pub fn is_installed(self, fs_root: &Path) -> bool {
+        let has_hyprland = fs_root.join("usr/bin/Hyprland").is_file();
+        let has_quickshell =
+            fs_root.join("usr/bin/quickshell").is_file() || fs_root.join("usr/bin/qs").is_file();
         match self {
             Self::Plasma => true,
             Self::Caelestia => {
@@ -1468,11 +1503,44 @@ impl ArchDesktopShell {
             Self::Noctalia => fs_root.join("usr/bin/noctalia").is_file(),
             Self::NextKde => {
                 let home = user_home(fs_root);
-                (fs_root.join("usr/bin/quickshell").is_file()
-                    || fs_root.join("usr/bin/qs").is_file())
+                has_quickshell
                     && home.join(".local/libexec/kos-platform").is_file()
                     && home.join(".local/libexec/kos-data-service").is_file()
                     && home.join(".config/quickshell/kos/shell.qml").is_file()
+            }
+            Self::Dms => {
+                let home = user_home(fs_root);
+                has_hyprland
+                    && has_quickshell
+                    && fs_root.join("usr/bin/dms").is_file()
+                    && home.join(".config/portal-hypr/dms/hyprland.lua").is_file()
+            }
+            Self::IllogicalImpulse => {
+                let home = user_home(fs_root);
+                has_hyprland
+                    && has_quickshell
+                    && home.join(".config/quickshell/ii/shell.qml").is_file()
+                    && home
+                        .join(".config/portal-hypr/illogical-impulse/hyprland.lua")
+                        .is_file()
+            }
+            Self::Ambxst => {
+                let home = user_home(fs_root);
+                has_hyprland
+                    && has_quickshell
+                    && fs_root.join("usr/local/bin/ambxst").is_file()
+                    && home.join(".local/src/ambxst/shell.qml").is_file()
+                    && home
+                        .join(".config/portal-hypr/ambxst/hyprland.lua")
+                        .is_file()
+            }
+            Self::NoctaliaHypr => {
+                let home = user_home(fs_root);
+                has_hyprland
+                    && fs_root.join("usr/bin/noctalia").is_file()
+                    && home
+                        .join(".config/portal-hypr/noctalia-hypr/hyprland.lua")
+                        .is_file()
             }
         }
     }
@@ -2037,10 +2105,18 @@ pub fn install_arch_extras_for_setup(
         (true, ArchDesktopShell::Caelestia) => "Setting up AUR and Caelestia Shell",
         (true, ArchDesktopShell::Noctalia) => "Setting up AUR and Noctalia Shell",
         (true, ArchDesktopShell::NextKde) => "Setting up AUR and NextKde Shell",
+        (true, ArchDesktopShell::Dms) => "Setting up AUR and Dux Modular Shell",
+        (true, ArchDesktopShell::IllogicalImpulse) => "Setting up AUR and Illogical Impulse",
+        (true, ArchDesktopShell::Ambxst) => "Setting up AUR and Ambxst",
+        (true, ArchDesktopShell::NoctaliaHypr) => "Setting up AUR and Noctalia (Hyprland)",
         (true, ArchDesktopShell::Plasma) => "Setting up AUR",
         (false, ArchDesktopShell::Caelestia) => "Setting up Caelestia Shell",
         (false, ArchDesktopShell::Noctalia) => "Setting up Noctalia Shell",
         (false, ArchDesktopShell::NextKde) => "Setting up NextKde Shell",
+        (false, ArchDesktopShell::Dms) => "Setting up Dux Modular Shell",
+        (false, ArchDesktopShell::IllogicalImpulse) => "Setting up Illogical Impulse",
+        (false, ArchDesktopShell::Ambxst) => "Setting up Ambxst",
+        (false, ArchDesktopShell::NoctaliaHypr) => "Setting up Noctalia (Hyprland)",
         (false, ArchDesktopShell::Plasma) => unreachable!(),
     };
     report(0.02, format!("{label} (selecting fastest mirror)"));
@@ -2084,14 +2160,139 @@ pub fn install_arch_extras_for_setup(
                 push_pkg(pkg);
             }
         }
+        ArchDesktopShell::Dms => {
+            for pkg in [
+                "hyprland",
+                "xdg-desktop-portal-hyprland",
+                "quickshell",
+                "dux-shell",
+                "dux-gop",
+                "matugen",
+                "cava",
+                "cliphist",
+                "wl-clipboard",
+                "qt6ct",
+                "qt6-multimedia",
+                "adw-gtk-theme",
+                "ttf-jetbrains-mono-nerd",
+                "grim",
+                "slurp",
+                "wtype",
+            ] {
+                push_pkg(pkg);
+            }
+        }
+        ArchDesktopShell::IllogicalImpulse => {
+            for pkg in [
+                "hyprland",
+                "xdg-desktop-portal-hyprland",
+                "quickshell",
+                "qt6-5compat",
+                "qt6-imageformats",
+                "qt6-multimedia",
+                "qt6-positioning",
+                "qt6-quicktimeline",
+                "qt6-sensors",
+                "qt6-svg",
+                "qt6-tools",
+                "qt6-translations",
+                "qt6-virtualkeyboard",
+                "kirigami",
+                "kdialog",
+                "syntax-highlighting",
+                "matugen",
+                "cliphist",
+                "wl-clipboard",
+                "cava",
+                "fuzzel",
+                "jq",
+                "bc",
+                "ripgrep",
+                "imagemagick",
+                "libqalculate",
+                "wtype",
+                "grim",
+                "slurp",
+                "adw-gtk-theme",
+                "ttf-jetbrains-mono-nerd",
+                "fish",
+                "starship",
+                "foot",
+                "git",
+                "curl",
+                "uv",
+                "python",
+                "python-pillow",
+                "python-psutil",
+                "python-requests",
+                "python-pywayland",
+                "python-gobject",
+                "python-cairo",
+            ] {
+                push_pkg(pkg);
+            }
+        }
+        ArchDesktopShell::Ambxst => {
+            for pkg in [
+                "hyprland",
+                "xdg-desktop-portal-hyprland",
+                "quickshell",
+                "qt6-svg",
+                "qt6-tools",
+                "qt6-imageformats",
+                "qt6-multimedia",
+                "qt6-shadertools",
+                "syntax-highlighting",
+                "breeze-icons",
+                "hicolor-icon-theme",
+                "matugen",
+                "fuzzel",
+                "playerctl",
+                "jq",
+                "sqlite",
+                "inetutils",
+                "wtype",
+                "zenity",
+                "libnotify",
+                "adw-gtk-theme",
+                "ttf-roboto",
+                "ttf-roboto-mono",
+                "ttf-nerd-fonts-symbols",
+                "cliphist",
+                "wl-clipboard",
+                "grim",
+                "slurp",
+                "git",
+                "unzip",
+                "curl",
+            ] {
+                push_pkg(pkg);
+            }
+        }
+        ArchDesktopShell::NoctaliaHypr => {
+            for pkg in [
+                "hyprland",
+                "xdg-desktop-portal-hyprland",
+                "noctalia",
+                "cliphist",
+                "wl-clipboard",
+                "grim",
+                "slurp",
+                "adw-gtk-theme",
+            ] {
+                push_pkg(pkg);
+            }
+        }
         ArchDesktopShell::Plasma => {}
     }
-    // Reserve the second half of the progress bar for NextKde's source build so
-    // the bar advances steadily instead of jumping to 88% during pacman.
-    let (dl_start, dl_span, inst_start, inst_span) = if shell == ArchDesktopShell::NextKde {
-        (0.10_f32, 0.20_f32, 0.32_f32, 0.12_f32)
-    } else {
-        (0.12_f32, 0.48_f32, 0.62_f32, 0.26_f32)
+    // Reserve extra progress room for shells that fetch external assets or build
+    // from source so the bar advances steadily after pacman completes.
+    let (dl_start, dl_span, inst_start, inst_span) = match shell {
+        ArchDesktopShell::NextKde => (0.10_f32, 0.20_f32, 0.32_f32, 0.12_f32),
+        ArchDesktopShell::IllogicalImpulse | ArchDesktopShell::Ambxst => {
+            (0.10_f32, 0.36_f32, 0.48_f32, 0.24_f32)
+        }
+        _ => (0.12_f32, 0.48_f32, 0.62_f32, 0.26_f32),
     };
     let cmd = format!("pacman -Syu --noconfirm --needed {}", packages.join(" "));
     report(0.06, format!("{label} (refreshing package lists)"));
@@ -2357,16 +2558,157 @@ pub fn install_arch_extras_for_setup(
                 String::from_utf8_lossy(&output.stderr)
             );
         }
+        ArchDesktopShell::Dms => {
+            for required in ["hyprland", "dux-shell", "quickshell"] {
+                anyhow::ensure!(
+                    installed.contains(required),
+                    "Dux Modular Shell package {required} is not installed after pacman completed"
+                );
+            }
+            report(0.92, "Configuring Dux Modular Shell".to_owned());
+            let output = GuestRuntime::active().execute(
+                ProcessSpec::new("/usr/local/lib/portal/portal-setup-dms")
+                    .with_env("HOME", "/root")
+                    .with_env(
+                        "PATH",
+                        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                    ),
+                None,
+                None,
+            );
+            anyhow::ensure!(
+                output.status.success(),
+                "portal-setup-dms exited with {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        ArchDesktopShell::IllogicalImpulse => {
+            for required in ["hyprland", "quickshell", "git"] {
+                anyhow::ensure!(
+                    installed.contains(required),
+                    "Illogical Impulse package {required} is not installed after pacman completed"
+                );
+            }
+            report(0.74, "Downloading Illogical Impulse".to_owned());
+            let stage_report = report.clone();
+            let output = GuestRuntime::active().execute(
+                ProcessSpec::new("/usr/local/lib/portal/portal-setup-illogical-impulse")
+                    .with_env("HOME", "/root")
+                    .with_env(
+                        "PATH",
+                        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                    ),
+                Some(Arc::new(move |line: String| match line.trim() {
+                    "PORTAL_SHELL_STAGE=cloning" => {
+                        stage_report(0.76, "Downloading Illogical Impulse".to_owned())
+                    }
+                    "PORTAL_SHELL_STAGE=deploying" => {
+                        stage_report(0.82, "Installing Illogical Impulse files".to_owned())
+                    }
+                    "PORTAL_SHELL_STAGE=fonts" => {
+                        stage_report(0.86, "Installing Material Symbols fonts".to_owned())
+                    }
+                    "PORTAL_SHELL_STAGE=python" => {
+                        stage_report(0.90, "Setting up dynamic color theming".to_owned())
+                    }
+                    "PORTAL_SHELL_STAGE=configuring" => {
+                        stage_report(0.95, "Configuring Illogical Impulse".to_owned())
+                    }
+                    _ => {}
+                })),
+                None,
+            );
+            anyhow::ensure!(
+                output.status.success(),
+                "portal-setup-illogical-impulse exited with {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        ArchDesktopShell::Ambxst => {
+            for required in ["hyprland", "quickshell", "git", "curl", "unzip"] {
+                anyhow::ensure!(
+                    installed.contains(required),
+                    "Ambxst package {required} is not installed after pacman completed"
+                );
+            }
+            report(0.74, "Downloading Ambxst".to_owned());
+            let stage_report = report.clone();
+            let output = GuestRuntime::active().execute(
+                ProcessSpec::new("/usr/local/lib/portal/portal-setup-ambxst")
+                    .with_env("HOME", "/root")
+                    .with_env(
+                        "PATH",
+                        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                    ),
+                Some(Arc::new(move |line: String| match line.trim() {
+                    "PORTAL_SHELL_STAGE=cloning" => {
+                        stage_report(0.76, "Downloading Ambxst shell".to_owned())
+                    }
+                    "PORTAL_SHELL_STAGE=binaries" => {
+                        stage_report(0.83, "Downloading Ambxst ARM64 binaries".to_owned())
+                    }
+                    "PORTAL_SHELL_STAGE=fonts" => {
+                        stage_report(0.90, "Installing Phosphor Icons fonts".to_owned())
+                    }
+                    "PORTAL_SHELL_STAGE=configuring" => {
+                        stage_report(0.95, "Configuring Ambxst".to_owned())
+                    }
+                    _ => {}
+                })),
+                None,
+            );
+            anyhow::ensure!(
+                output.status.success(),
+                "portal-setup-ambxst exited with {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        ArchDesktopShell::NoctaliaHypr => {
+            for required in ["hyprland", "noctalia"] {
+                anyhow::ensure!(
+                    installed.contains(required),
+                    "Noctalia (Hyprland) package {required} is not installed after pacman completed"
+                );
+            }
+            report(0.92, "Configuring Noctalia (Hyprland)".to_owned());
+            let output = GuestRuntime::active().execute(
+                ProcessSpec::new("/usr/local/lib/portal/portal-setup-noctalia-hypr")
+                    .with_env("HOME", "/root")
+                    .with_env(
+                        "PATH",
+                        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                    ),
+                None,
+                None,
+            );
+            anyhow::ensure!(
+                output.status.success(),
+                "portal-setup-noctalia-hypr exited with {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
         ArchDesktopShell::Plasma => {}
     }
     let ready = match (install_aur, shell) {
         (true, ArchDesktopShell::Caelestia) => "AUR and Caelestia Shell ready",
         (true, ArchDesktopShell::Noctalia) => "AUR and Noctalia Shell ready",
         (true, ArchDesktopShell::NextKde) => "AUR and NextKde Shell ready",
+        (true, ArchDesktopShell::Dms) => "AUR and Dux Modular Shell ready",
+        (true, ArchDesktopShell::IllogicalImpulse) => "AUR and Illogical Impulse ready",
+        (true, ArchDesktopShell::Ambxst) => "AUR and Ambxst ready",
+        (true, ArchDesktopShell::NoctaliaHypr) => "AUR and Noctalia (Hyprland) ready",
         (true, ArchDesktopShell::Plasma) => "AUR ready",
         (false, ArchDesktopShell::Caelestia) => "Caelestia Shell ready",
         (false, ArchDesktopShell::Noctalia) => "Noctalia Shell ready",
         (false, ArchDesktopShell::NextKde) => "NextKde Shell ready",
+        (false, ArchDesktopShell::Dms) => "Dux Modular Shell ready",
+        (false, ArchDesktopShell::IllogicalImpulse) => "Illogical Impulse ready",
+        (false, ArchDesktopShell::Ambxst) => "Ambxst ready",
+        (false, ArchDesktopShell::NoctaliaHypr) => "Noctalia (Hyprland) ready",
         (false, ArchDesktopShell::Plasma) => unreachable!(),
     };
     report(1.0, ready.to_owned());

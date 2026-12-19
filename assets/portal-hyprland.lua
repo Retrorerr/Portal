@@ -1,0 +1,157 @@
+-- Portal's shared entry config for direct-Anland Hyprland on Arch Linux ARM.
+--
+-- Wires Android's ANLAND-1 output scale/pre-rotation, Portal's Wayland IME
+-- bridge, D-Bus activation environment, and user service manager before
+-- delegating to the active desktop shell's isolated Hyprland Lua config under
+-- ~/.config/portal-hypr/<shell>/hyprland.lua (or ~/.config/hypr/hyprland.lua).
+
+local home = os.getenv("HOME") or "/home/desktop"
+local shell = os.getenv("PORTAL_DESKTOP_SHELL") or ""
+
+local function file_exists(path)
+  local f = io.open(path, "r")
+  if f then
+    f:close()
+    return true
+  end
+  return false
+end
+
+local function read_transform()
+  local runtime = os.getenv("XDG_RUNTIME_DIR")
+  if not runtime or runtime == "" then return 0 end
+  local f = io.open(runtime .. "/portal-anland-transform", "r")
+  if not f then return 0 end
+  local t = tonumber(f:read("*l")) or 0
+  f:close()
+  if t < 0 or t > 3 then return 0 end
+  return math.floor(t)
+end
+
+local scale = tonumber(os.getenv("PORTAL_DESKTOP_SCALE")) or 1
+if scale < 0.5 or scale > 5 then scale = 1 end
+_G.portal_scale = scale
+
+-- Android's screen: Portal's scale for its density and the current rotation
+-- (Anland renders pre-rotated buffers so SurfaceFlinger composes on HWC).
+hl.monitor({
+  output = "ANLAND-1",
+  mode = "preferred",
+  position = "auto",
+  scale = scale,
+  transform = read_transform(),
+})
+
+local function current_monitor()
+  if not hl.get_monitors then return nil end
+  for _, monitor in ipairs(hl.get_monitors()) do
+    if monitor.name == "ANLAND-1" then return monitor end
+  end
+  return nil
+end
+
+local function current_scale()
+  local monitor = current_monitor()
+  if monitor and monitor.scale and monitor.scale >= 0.5 and monitor.scale <= 5 then
+    return monitor.scale
+  end
+  return _G.portal_scale
+end
+
+-- Called over Hyprland's IPC when Android rotates the display.
+function _G.portal_set_transform(t)
+  t = tonumber(t) or 0
+  if t < 0 or t > 3 then t = 0 end
+  hl.monitor({
+    output = "ANLAND-1",
+    mode = "preferred",
+    position = "auto",
+    scale = current_scale(),
+    transform = math.floor(t),
+  })
+end
+
+-- Start Portal's IME bridge, D-Bus activation env, user units and first-run
+-- proof helper ahead of shell services so Android's keyboard owns the seat's
+-- exclusive input-method-v2 slot.
+hl.on("hyprland.start", function()
+  local wanted = read_transform()
+  local monitor = current_monitor()
+  if monitor and monitor.transform ~= wanted then
+    _G.portal_set_transform(wanted)
+  end
+  hl.exec_cmd([[
+    echo "$HYPRLAND_INSTANCE_SIGNATURE" > "$XDG_RUNTIME_DIR/portal-hyprland"
+    ime_ready="$XDG_RUNTIME_DIR/portal-ime-ready"
+    rm -f "$ime_ready"
+    PORTAL_IME_READY_FILE="$ime_ready" /usr/local/bin/portal-ime-bridge &
+    ime_pid=$!
+    for _ in $(seq 1 40); do
+      [ -f "$ime_ready" ] && break
+      kill -0 "$ime_pid" 2>/dev/null || break
+      sleep 0.05
+    done
+    dbus-update-activation-environment --all
+    systemctl --user import-environment
+    systemctl --user start graphical-session.target xdg-desktop-autostart.target
+    /usr/local/bin/localdesktop-apply-initial-appearance &
+    wait "$ime_pid"
+  ]])
+end)
+
+-- Add shell-specific and ~/.config/hypr Lua module paths so upstream shell
+-- configs using require(...) resolve cleanly despite -c pointing here.
+local extra_paths = {}
+local shell_dir = ""
+local shell_cfg = ""
+if shell ~= "" then
+  shell_dir = home .. "/.config/portal-hypr/" .. shell
+  shell_cfg = shell_dir .. "/hyprland.lua"
+  table.insert(extra_paths, shell_dir .. "/?.lua")
+  table.insert(extra_paths, shell_dir .. "/?/init.lua")
+end
+table.insert(extra_paths, home .. "/.config/hypr/?.lua")
+table.insert(extra_paths, home .. "/.config/hypr/?/init.lua")
+package.path = table.concat(extra_paths, ";") .. ";" .. package.path
+
+local function safe_dofile(path)
+  local ok, err = pcall(dofile, path)
+  if not ok then
+    io.stderr:write("portal-hyprland: error loading " .. path .. ": " .. tostring(err) .. "\n")
+  end
+end
+
+if shell_cfg ~= "" and file_exists(shell_cfg) then
+  safe_dofile(shell_cfg)
+elseif file_exists(home .. "/.config/hypr/hyprland.lua") then
+  safe_dofile(home .. "/.config/hypr/hyprland.lua")
+end
+
+-- Re-assert Portal's hardware invariants after upstream shell defaults so
+-- Android fractional scales and software cursor compositing stay intact.
+hl.monitor({
+  output = "ANLAND-1",
+  mode = "preferred",
+  position = "auto",
+  scale = scale,
+  transform = read_transform(),
+})
+hl.config({
+  -- Android's density gives scales such as 2.23333 that don't divide the mode.
+  debug = { disable_scale_checks = true },
+  -- Anland composites the cursor into the frame; it has no cursor plane.
+  cursor = { no_hardware_cursors = true },
+  -- Disable Hyprland's default update/donation popups on first run.
+  ecosystem = {
+    no_update_news = true,
+    no_donation_nag = true,
+  },
+})
+
+-- Per-shell user overrides load last so custom ANLAND-1 scales or binds win.
+if shell_dir ~= "" then
+  local user_override = shell_dir .. "/user.lua"
+  if file_exists(user_override) then
+    safe_dofile(user_override)
+  end
+end

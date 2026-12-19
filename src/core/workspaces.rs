@@ -185,6 +185,10 @@ const MAIN_INSTALL_ENTRIES: &[&str] = &[
     ARCH_CAELESTIA_SETUP_FILE,
     ARCH_NOCTALIA_SETUP_FILE,
     ARCH_NEXTKDE_SETUP_FILE,
+    ARCH_DMS_SETUP_FILE,
+    ARCH_ILLOGICAL_IMPULSE_SETUP_FILE,
+    ARCH_AMBXST_SETUP_FILE,
+    ARCH_NOCTALIA_HYPR_SETUP_FILE,
     ARCH_OMARCHY_SETUP_FILE,
 ];
 /// Deferred jobs may outlive a display and wait behind a foreground
@@ -298,6 +302,18 @@ pub const ARCH_NOCTALIA_SETUP_FILE: &str = "arch-setup-noctalia-v1";
 /// One-shot opt-in marker set during Arch setup to build and enable
 /// NextKde (`KOS` desktop shell + KWin glass effects) before the desktop opens.
 pub const ARCH_NEXTKDE_SETUP_FILE: &str = "arch-setup-nextkde-v1";
+/// One-shot opt-in marker set during Arch setup to install and enable
+/// Dux / DankMaterialShell (`dux-shell` on Hyprland) before the desktop opens.
+pub const ARCH_DMS_SETUP_FILE: &str = "arch-setup-dms-v1";
+/// One-shot opt-in marker set during Arch setup to install and enable
+/// End-4 Illogical Impulse (`ii` Quickshell on Hyprland) before the desktop opens.
+pub const ARCH_ILLOGICAL_IMPULSE_SETUP_FILE: &str = "arch-setup-illogical-impulse-v1";
+/// One-shot opt-in marker set during Arch setup to install and enable
+/// Ambxst (`Axenide/Ambxst` on Hyprland) before the desktop opens.
+pub const ARCH_AMBXST_SETUP_FILE: &str = "arch-setup-ambxst-v1";
+/// One-shot opt-in marker set during Arch setup to install and enable
+/// Noctalia Shell on direct-Anland Hyprland before the desktop opens.
+pub const ARCH_NOCTALIA_HYPR_SETUP_FILE: &str = "arch-setup-noctalia-hypr-v1";
 pub const ARCH_OMARCHY_SETUP_FILE: &str = "arch-setup-omarchy-v1";
 /// Where Main's files go while they are deleted, so an interrupted delete
 /// leaves nothing that reads as an install.

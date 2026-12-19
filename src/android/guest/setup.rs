@@ -199,6 +199,12 @@ const PORTAL_SETUP_PLASMA: &str = include_str!("../../../assets/portal-setup-pla
 const PORTAL_SETUP_CAELESTIA: &str = include_str!("../../../assets/portal-setup-caelestia.sh");
 const PORTAL_SETUP_NOCTALIA: &str = include_str!("../../../assets/portal-setup-noctalia.sh");
 const PORTAL_SETUP_NEXTKDE: &str = include_str!("../../../assets/portal-setup-nextkde.sh");
+const PORTAL_SETUP_DMS: &str = include_str!("../../../assets/portal-setup-dms.sh");
+const PORTAL_SETUP_ILLOGICAL_IMPULSE: &str =
+    include_str!("../../../assets/portal-setup-illogical-impulse.sh");
+const PORTAL_SETUP_AMBXST: &str = include_str!("../../../assets/portal-setup-ambxst.sh");
+const PORTAL_SETUP_NOCTALIA_HYPR: &str =
+    include_str!("../../../assets/portal-setup-noctalia-hypr.sh");
 const PLASMASHELL_SUPERVISOR: &str =
     include_str!("../../../assets/localdesktop-plasmashell-supervisor.sh");
 const RECOVERY_LAUNCHER: &str = include_str!("../../../assets/localdesktop-recovery.sh");
@@ -2347,12 +2353,15 @@ fn setup_system_services(_: &SetupOptions) -> StageOutput {
     None
 }
 
-/// Stage Portal's Arch desktop shell setup scripts into the guest rootfs so
-/// both first-run setup and live veil shell switches always run the latest
-/// version.
+/// Stage Portal's Arch desktop shell setup scripts and direct-Anland Hyprland
+/// runtime files into the guest rootfs so both first-run setup and live veil
+/// shell switches always run the latest version.
 pub(crate) fn sync_arch_shell_setup_scripts(fs_root: &Path) {
-    if crate::core::config::active_distro() == crate::core::distro::GuestDistro::Omarchy {
+    let distro = crate::core::config::active_distro();
+    if distro == crate::core::distro::GuestDistro::Omarchy {
         sync_omarchy_session_files(fs_root);
+    } else if distro == crate::core::distro::GuestDistro::ArchArm {
+        sync_arch_hyprland_session_files(fs_root);
     }
     write_executable(
         &fs_root.join("usr/local/lib/portal/portal-setup-plasma"),
@@ -2370,6 +2379,59 @@ pub(crate) fn sync_arch_shell_setup_scripts(fs_root: &Path) {
         &fs_root.join("usr/local/lib/portal/portal-setup-nextkde"),
         PORTAL_SETUP_NEXTKDE,
     );
+    write_executable(
+        &fs_root.join("usr/local/lib/portal/portal-setup-dms"),
+        PORTAL_SETUP_DMS,
+    );
+    write_executable(
+        &fs_root.join("usr/local/lib/portal/portal-setup-illogical-impulse"),
+        PORTAL_SETUP_ILLOGICAL_IMPULSE,
+    );
+    write_executable(
+        &fs_root.join("usr/local/lib/portal/portal-setup-ambxst"),
+        PORTAL_SETUP_AMBXST,
+    );
+    write_executable(
+        &fs_root.join("usr/local/lib/portal/portal-setup-noctalia-hypr"),
+        PORTAL_SETUP_NOCTALIA_HYPR,
+    );
+}
+
+/// Shared direct-Anland Hyprland runtime files for Arch Linux ARM workspaces:
+/// Portal's private Aquamarine Anland backend, `systemctl --user` stand-in,
+/// and the thin Hyprland session launcher + Lua entry config.
+fn sync_arch_hyprland_session_files(fs_root: &Path) {
+    let base = fs_root.join("usr/local/lib/portal");
+    for (name, script) in [
+        (
+            "portal-hyprland-session",
+            include_str!("../../../assets/portal-hyprland-session.sh"),
+        ),
+        (
+            "hypr-bin/systemctl",
+            include_str!("../../../assets/portal-systemctl.py"),
+        ),
+    ] {
+        write_executable(&base.join(name), script);
+    }
+    sync_guest_asset(
+        &base.join("portal-hyprland.lua"),
+        normalize_guest_text(include_str!("../../../assets/portal-hyprland.lua")).as_bytes(),
+        0o644,
+    )
+    .expect("Failed to install the Arch Hyprland session configuration");
+    sync_guest_asset(
+        &base.join("anland/libaquamarine.so.15"),
+        include_bytes!("../../../assets/guest-arm64/portal-aquamarine.so"),
+        0o755,
+    )
+    .expect("Failed to install the Anland backend");
+    sync_guest_asset(
+        &base.join("anland/LICENSE"),
+        include_bytes!("../../../patches/aquamarine/LICENSE"),
+        0o644,
+    )
+    .expect("Failed to install the Anland backend license");
 }
 
 /// What an Omarchy workspace needs from Portal on every launch: the Anland
@@ -6061,19 +6123,8 @@ fn is_alternate_desktop_shell(root: &Path) -> bool {
     let choice = fs::read_to_string(root.join("var/lib/localdesktop/desktop-shell"))
         .map(|s| s.trim().to_owned())
         .unwrap_or_default();
-    match choice.as_str() {
-        "caelestia" => root
-            .join("etc/xdg/quickshell/caelestia/shell.qml")
-            .is_file(),
-        "noctalia" => root.join("usr/bin/noctalia").is_file(),
-        "nextkde" => chroot_home_dir(
-            root,
-            &crate::core::desktop_account::active_desktop_user(root),
-        )
-        .join(".local/libexec/kos-platform")
-        .is_file(),
-        _ => false,
-    }
+    super::optional_apps::ArchDesktopShell::from_id(&choice)
+        .is_some_and(|shell| shell != super::optional_apps::ArchDesktopShell::Plasma && shell.is_installed(root))
 }
 
 fn verify_initial_preferences_proof(

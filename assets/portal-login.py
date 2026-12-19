@@ -15,6 +15,8 @@ INTERFACE = f"""<node>
   <interface name="{MANAGER}">
     <property name="InhibitDelayMaxUSec" type="t" access="read"/>
     <property name="PreparingForSleep" type="b" access="read"/>
+    <property name="BlockInhibited" type="s" access="read"/>
+    <property name="DelayInhibited" type="s" access="read"/>
     <signal name="PrepareForSleep"><arg type="b"/></signal>
     <method name="Inhibit">
       <arg type="s" direction="in"/><arg type="s" direction="in"/>
@@ -140,6 +142,10 @@ def main():
     def get_property(connection, sender, path, interface, name):
         if name == "InhibitDelayMaxUSec":
             return GLib.Variant("t", DELAY_MS * 1000)
+        if name == "BlockInhibited":
+            return GLib.Variant("s", "")
+        if name == "DelayInhibited":
+            return GLib.Variant("s", "sleep" if events.holders else "")
         return GLib.Variant("b", events.sleeping)
 
     def request(connection, sender, path, interface, method, parameters, invocation):

@@ -125,12 +125,19 @@ private const val PREVIEW_TAG = "PortalComposeSetup"
 private const val READY_BACKGROUND_ALPHA = 0.83f
 internal enum class SetupPhase { Configure, Installing, Failed, Ready }
 
+/** Wayland compositor family offered for Arch Linux ARM workspaces. */
+internal enum class ArchCompositor(val label: String) {
+    KWin("KDE · KWin"),
+    Hyprland("Hyprland"),
+}
+
 /** Desktop shell offered during Arch Linux ARM setup and live veil switching. */
 internal enum class ArchDesktopShell(
     val id: String,
     val label: String,
     val displayTitle: String,
     val summaryLabel: String?,
+    val compositor: ArchCompositor,
     val description: String,
     val repoLabel: String,
     val repoUrl: String,
@@ -140,6 +147,7 @@ internal enum class ArchDesktopShell(
         label = "Plasma",
         displayTitle = "KDE Plasma 6",
         summaryLabel = null,
+        compositor = ArchCompositor.KWin,
         description = "Classic KDE desktop panel, application launcher, system tray and widgets.",
         repoLabel = "kde.org/plasma-desktop",
         repoUrl = "https://kde.org/plasma-desktop/",
@@ -149,6 +157,7 @@ internal enum class ArchDesktopShell(
         label = "Caelestia",
         displayTitle = "Caelestia Shell",
         summaryLabel = "Caelestia Shell",
+        compositor = ArchCompositor.KWin,
         description = "Material You desktop with curved vertical rail, KWin blur, Overview and Matugen theming.",
         repoLabel = "github.com/caelestia-kde/caelestia",
         repoUrl = "https://github.com/caelestia-kde/caelestia",
@@ -158,6 +167,7 @@ internal enum class ArchDesktopShell(
         label = "Noctalia",
         displayTitle = "Noctalia Shell",
         summaryLabel = "Noctalia Shell",
+        compositor = ArchCompositor.KWin,
         description = "Fast native C++/OpenGL ES shell with blurred bar, dock, launcher, clipboard and app themes.",
         repoLabel = "github.com/noctalia-dev/noctalia",
         repoUrl = "https://github.com/noctalia-dev/noctalia",
@@ -167,15 +177,59 @@ internal enum class ArchDesktopShell(
         label = "NextKde",
         displayTitle = "NextKde (KOS)",
         summaryLabel = "NextKde Shell",
+        compositor = ArchCompositor.KWin,
         description = "Liquid Glass desktop with KWin refraction effects, macOS-style dock and window controls. Built from source in about 3 minutes.",
         repoLabel = "github.com/NextKde/NextKde",
         repoUrl = "https://github.com/NextKde/NextKde",
+    ),
+    Dms(
+        id = "dms",
+        label = "DMS",
+        displayTitle = "Dux Modular Shell",
+        summaryLabel = "Dux Modular Shell",
+        compositor = ArchCompositor.Hyprland,
+        description = "Material Design 3 shell for Hyprland with floating bar, dock, Dux Dash, Spotlight search, GUI Settings and Matugen theming.",
+        repoLabel = "github.com/duxlabs-dev/dux-shell",
+        repoUrl = "https://github.com/duxlabs-dev/dux-shell",
+    ),
+    IllogicalImpulse(
+        id = "illogical-impulse",
+        label = "Illogical",
+        displayTitle = "Illogical Impulse",
+        summaryLabel = "Illogical Impulse",
+        compositor = ArchCompositor.Hyprland,
+        description = "End-4's flagship Quickshell desktop for Hyprland with Workspace Overview, sliding sidebars, dock, visualizer and Material You colors.",
+        repoLabel = "github.com/end-4/dots-hyprland",
+        repoUrl = "https://github.com/end-4/dots-hyprland",
+    ),
+    Ambxst(
+        id = "ambxst",
+        label = "Ambxst",
+        displayTitle = "Ambxst Shell",
+        summaryLabel = "Ambxst",
+        compositor = ArchCompositor.Hyprland,
+        description = "Sculpted Dynamic Island & notch shell for Hyprland with customizable presets, audio visualizer, dashboard and Matugen palettes.",
+        repoLabel = "github.com/Axenide/Ambxst",
+        repoUrl = "https://github.com/Axenide/Ambxst",
+    ),
+    NoctaliaHypr(
+        id = "noctalia-hypr",
+        label = "Noctalia",
+        displayTitle = "Noctalia (Hyprland)",
+        summaryLabel = "Noctalia (Hyprland)",
+        compositor = ArchCompositor.Hyprland,
+        description = "Noctalia's native C++/OpenGL ES bar, dock and Control Center paired with Hyprland's 144 Hz tiling animations and blur.",
+        repoLabel = "github.com/noctalia-dev/noctalia",
+        repoUrl = "https://github.com/noctalia-dev/noctalia",
     ),
     ;
 
     companion object {
         fun fromId(id: String): ArchDesktopShell =
             entries.firstOrNull { it.id.equals(id.trim(), ignoreCase = true) } ?: Plasma
+
+        fun forCompositor(compositor: ArchCompositor): List<ArchDesktopShell> =
+            entries.filter { it.compositor == compositor }
     }
 }
 

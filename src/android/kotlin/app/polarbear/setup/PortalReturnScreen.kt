@@ -895,5 +895,7 @@ internal fun returnDesktopName(): String {
     val shell by app.polarbear.ComposeOverlay.archShellState()
     // `available` is only set while the active workspace is a bootable Arch one.
     if (!shell.available) return "Plasma"
-    return ArchDesktopShell.entries.firstOrNull { it.id == shell.active }?.label ?: "Plasma"
+    return ArchDesktopShell.entries.firstOrNull { it.id == shell.active }?.displayTitle?.takeIf { shell.active != "plasma" }
+        ?: ArchDesktopShell.entries.firstOrNull { it.id == shell.active }?.label
+        ?: "Plasma"
 }

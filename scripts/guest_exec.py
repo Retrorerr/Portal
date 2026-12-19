@@ -96,7 +96,7 @@ class Session:
         table = {row[0]: row for line in ps.splitlines()[1:] if len(row := line.split()) == 3}
         pid = None
         # Stable may also have plasmashell/quickshell/qs/noctalia. Accept only descendants of Debug.
-        shell_names = ('plasmashell', 'quickshell', 'qs', 'noctalia', 'plasma_session')
+        shell_names = ('plasmashell', 'quickshell', 'qs', 'noctalia', 'plasma_session', 'Hyprland')
         for shell_name in shell_names:
             for candidate, row in table.items():
                 if row[2] != shell_name:

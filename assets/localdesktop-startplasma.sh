@@ -134,6 +134,10 @@ printf 'stage=launch timestamp=%s attempt=%s mode=classic-dbus-run-session\n' \
 printf 'stage=environment timestamp=%s wayland_debug=%s gdb_backtrace=%s\n' \
     "$(date +%s)" "$WAYLAND_DEBUG" "$LOCALDESKTOP_GDB_BACKTRACE" >> "$session_log"
 launcher=/usr/bin/startplasma-wayland
+arch_shell_choice=''
+if [ -r /var/lib/localdesktop/desktop-shell ]; then
+    arch_shell_choice=$(tr -d ' \t\r\n' < /var/lib/localdesktop/desktop-shell 2>/dev/null || true)
+fi
 # An Omarchy workspace is Omarchy's own root filesystem with no Plasma to fall
 # back to: a failed check goes to recovery, which shows the reason.
 if grep -qsE '^ID="?omarchy"?$' /etc/os-release /usr/lib/os-release; then
@@ -147,6 +151,17 @@ if grep -qsE '^ID="?omarchy"?$' /etc/os-release /usr/lib/os-release; then
         exit 1
     fi
     printf 'stage=backend compositor=Hyprland session=omarchy launcher=%s\n' "$launcher" >> "$session_log"
+elif [ -x /usr/local/lib/portal/portal-hyprland-session ] \
+    && case "$arch_shell_choice" in dms|illogical-impulse|ambxst|noctalia-hypr) true ;; *) false ;; esac; then
+    if /usr/local/lib/portal/portal-hyprland-session --check >> "$session_log" 2>&1; then
+        launcher=/usr/local/lib/portal/portal-hyprland-session
+        unset WAYLAND_DISPLAY XDG_MENU_PREFIX KDE_FULL_SESSION KDE_SESSION_VERSION KDE_USE_SYSTEMD PLASMA_USE_SYSTEMD
+        export XDG_SESSION_DESKTOP=Hyprland XDG_CURRENT_DESKTOP=Hyprland DESKTOP_SESSION=hyprland
+        printf 'stage=backend compositor=Hyprland session=arch-hyprland shell=%s launcher=%s\n' "$arch_shell_choice" "$launcher" >> "$session_log"
+    else
+        printf 'stage=hyprland-fallback shell=%s reason=hyprland-check\n' "$arch_shell_choice" >> "$session_log"
+        printf 'stage=backend compositor=kwin_wayland session=plasma-wayland launcher=%s\n' "$launcher" >> "$session_log"
+    fi
 else
     printf 'stage=backend compositor=kwin_wayland session=plasma-wayland launcher=%s\n' "$launcher" >> "$session_log"
 fi

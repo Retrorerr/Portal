@@ -93,6 +93,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.polarbear.setup.APERTURE_PATH
+import app.polarbear.setup.ArchCompositor
 import app.polarbear.setup.ArchDesktopShell
 import app.polarbear.setup.PortalPalette
 import app.polarbear.setup.THRESHOLD_PATH
@@ -118,11 +119,16 @@ private fun ArchDesktopShell.showcaseAssetPath(): String? = when (this) {
     ArchDesktopShell.Caelestia -> "shell-showcase/caelestia.mp4"
     ArchDesktopShell.Noctalia -> "shell-showcase/noctalia.mp4"
     ArchDesktopShell.NextKde -> "shell-showcase/nextkde.mp4"
+    ArchDesktopShell.Dms,
+    ArchDesktopShell.IllogicalImpulse,
+    ArchDesktopShell.Ambxst,
+    ArchDesktopShell.NoctaliaHypr -> null
 }
 
 /**
- * Complete Arch Linux ARM desktop shell chooser: a segmented selector,
- * a live animated preview of how the selected shell looks once set up, a short
+ * Complete Arch Linux ARM desktop shell chooser: a compositor family switcher
+ * (KDE/KWin vs direct-Anland Hyprland), a segmented shell selector, a live
+ * animated preview of how the selected shell looks once set up, a short
  * summary, and a direct link to the shell's upstream repository.
  */
 @Composable
@@ -137,6 +143,10 @@ internal fun ArchShellSelector(
     previewPlaying: () -> Boolean = { true },
 ) {
     val context = LocalContext.current
+    val activeCompositor = selected.compositor
+    val shellsForCompositor = remember(activeCompositor) {
+        ArchDesktopShell.forCompositor(activeCompositor)
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -146,7 +156,21 @@ internal fun ArchShellSelector(
             .padding(12.dp),
     ) {
         SlidingSegmentedControl(
-            options = ArchDesktopShell.entries,
+            options = ArchCompositor.entries,
+            selected = activeCompositor,
+            onSelect = { nextCompositor ->
+                if (nextCompositor != activeCompositor) {
+                    val first = ArchDesktopShell.forCompositor(nextCompositor).firstOrNull()
+                    if (first != null) onSelect(first)
+                }
+            },
+            label = { it.label },
+            palette = palette,
+            height = 36.dp,
+        )
+        Spacer(Modifier.height(8.dp))
+        SlidingSegmentedControl(
+            options = shellsForCompositor,
             selected = selected,
             onSelect = onSelect,
             label = { it.label },
@@ -651,6 +675,10 @@ private fun ShellLivePreview(
             ArchDesktopShell.Caelestia -> drawCaelestiaPreview(d, t, pulse, u, icons, mark, threshold)
             ArchDesktopShell.Noctalia -> drawNoctaliaPreview(d, t, pulse, u, icons)
             ArchDesktopShell.NextKde -> drawNextKdePreview(d, t, pulse, u, icons)
+            ArchDesktopShell.Dms -> drawDmsPreview(d, t, pulse, u, icons)
+            ArchDesktopShell.IllogicalImpulse -> drawIllogicalImpulsePreview(d, t, pulse, u, icons)
+            ArchDesktopShell.Ambxst -> drawAmbxstPreview(d, t, pulse, u, icons)
+            ArchDesktopShell.NoctaliaHypr -> drawNoctaliaPreview(d, t, pulse, u, icons)
             ArchDesktopShell.Plasma -> Unit
         }
     }
@@ -1183,4 +1211,353 @@ private fun DrawScope.drawLiquidGlassPill(
         cr,
         style = Stroke(0.22f * u),
     )
+}
+
+/**
+ * Dux / DankMaterialShell (DMS) on Hyprland: Material Design 3 floating top bar,
+ * twin tiled Hyprland windows with Matugen accent borders, Dux Dash quick card,
+ * and floating bottom dock.
+ */
+private fun DrawScope.drawDmsPreview(
+    d: Float,
+    t: Float,
+    pulse: Float,
+    u: Float,
+    icons: Map<String, ImageBitmap>,
+) {
+    fun mix(light: Long, dark: Long) = lerp(Color(light), Color(dark), d)
+    val bgTop = mix(0xFFE7F0EC, 0xFF0E1618)
+    val bgBottom = mix(0xFFD5E6E1, 0xFF162228)
+    val accent = mix(0xFF1F7A6E, 0xFF6AD4C0)
+    val accentAlt = mix(0xFF4F6FA8, 0xFF8AB4F8)
+    val surface = mix(0xFFFAFCFB, 0xFF1A2226).copy(alpha = 0.92f)
+    val card = mix(0xFFECF3F0, 0xFF232E33).copy(alpha = 0.94f)
+    val ink = mix(0xFF141D1B, 0xFFEFF6F4)
+
+    drawRect(Brush.linearGradient(listOf(bgTop, bgBottom), Offset.Zero, Offset(size.width, size.height)))
+    val bloomA = Offset(size.width * (0.24f + 0.04f * pulse), size.height * 0.28f)
+    drawCircle(
+        Brush.radialGradient(listOf(accent.copy(alpha = 0.34f), Color.Transparent), bloomA, size.width * 0.52f),
+        radius = size.width * 0.52f,
+        center = bloomA,
+    )
+    val bloomB = Offset(size.width * (0.80f - 0.03f * pulse), size.height * 0.78f)
+    drawCircle(
+        Brush.radialGradient(listOf(accentAlt.copy(alpha = 0.28f), Color.Transparent), bloomB, size.width * 0.46f),
+        radius = size.width * 0.46f,
+        center = bloomB,
+    )
+
+    // Floating M3 top bar
+    val barSlide = (1f - t) * (-5f * u)
+    val barRect = Rect(Offset(2.4f * u, 2.0f * u + barSlide), Size(size.width - 4.8f * u, 4.4f * u))
+    drawRoundRect(surface, barRect.topLeft, barRect.size, CornerRadius(2.2f * u))
+    drawRoundRect(accent.copy(alpha = 0.28f), barRect.topLeft, barRect.size, CornerRadius(2.2f * u), style = Stroke(0.18f * u))
+    for (i in 0..3) {
+        val active = i == 0
+        val pw = if (active) (3.4f + 0.4f * pulse) * u else 1.4f * u
+        drawRoundRect(
+            if (active) accent else ink.copy(alpha = 0.28f),
+            Offset(barRect.left + 2.4f * u + i * 2.6f * u + (if (i > 0) 1.8f * u else 0f), barRect.center.y - 0.65f * u),
+            Size(pw, 1.3f * u),
+            CornerRadius(0.65f * u),
+        )
+    }
+    drawPillBar(size.width / 2f - 4.2f * u, barRect.center.y, 8.4f * u, 0.85f * u, ink.copy(alpha = 0.84f))
+    drawCircle(accent, 0.8f * u, Offset(barRect.right - 3.0f * u, barRect.center.y))
+    drawPillBar(barRect.right - 12.0f * u, barRect.center.y, 6.8f * u, 0.65f * u, ink.copy(alpha = 0.56f))
+
+    // Hyprland tiled left window + right Dux Dash / stacked tile
+    val lift = (1f - t) * 4.2f * u
+    val leftTile = Rect(Offset(3.0f * u, 8.6f * u + lift), Size(54.0f * u, 48.0f * u))
+    drawRoundRect(surface, leftTile.topLeft, leftTile.size, CornerRadius(2.4f * u))
+    drawRoundRect(accent.copy(alpha = 0.72f), leftTile.topLeft, leftTile.size, CornerRadius(2.4f * u), style = Stroke(0.28f * u))
+    drawRoundRect(card, leftTile.topLeft + Offset(2.0f * u, 2.2f * u), Size(leftTile.width - 4.0f * u, 13.0f * u), CornerRadius(1.6f * u))
+    drawPillBar(leftTile.left + 4.0f * u, leftTile.top + 6.4f * u, 22f * u, 1.0f * u, accent)
+    drawPillBar(leftTile.left + 4.0f * u, leftTile.top + 9.6f * u, 30f * u, 0.65f * u, ink.copy(alpha = 0.52f))
+    for (row in 0..3) {
+        drawPillBar(leftTile.left + 3.2f * u, leftTile.top + 19.5f * u + row * 5.8f * u, (26f + (row % 2) * 14f) * u, 0.72f * u, ink.copy(alpha = 0.34f))
+    }
+
+    val dashX = 59.6f * u + (1f - t) * 4.5f * u
+    val dashTop = Rect(Offset(dashX, 8.6f * u), Size(37.4f * u, 25.0f * u))
+    drawRoundRect(surface, dashTop.topLeft, dashTop.size, CornerRadius(2.4f * u))
+    drawRoundRect(accent.copy(alpha = 0.24f), dashTop.topLeft, dashTop.size, CornerRadius(2.4f * u), style = Stroke(0.18f * u))
+    // CPU / RAM telemetry rings inside Dux Dash
+    for (k in 0..1) {
+        val cx = dashTop.left + 9.4f * u + k * 18.0f * u
+        val cy = dashTop.top + 10.0f * u
+        drawCircle(ink.copy(alpha = 0.14f), 4.6f * u, Offset(cx, cy), style = Stroke(1.1f * u))
+        drawArc(
+            if (k == 0) accent else accentAlt,
+            startAngle = -90f,
+            sweepAngle = if (k == 0) 210f + 24f * pulse else 155f + 18f * pulse,
+            useCenter = false,
+            topLeft = Offset(cx - 4.6f * u, cy - 4.6f * u),
+            size = Size(9.2f * u, 9.2f * u),
+            style = Stroke(1.1f * u, cap = StrokeCap.Round),
+        )
+    }
+    drawRoundRect(card, Offset(dashTop.left + 2.4f * u, dashTop.bottom - 7.4f * u), Size(dashTop.width - 4.8f * u, 5.0f * u), CornerRadius(1.4f * u))
+    drawPillBar(dashTop.left + 4.4f * u, dashTop.bottom - 4.9f * u, 16f * u, 0.75f * u, ink.copy(alpha = 0.72f))
+
+    val dashBot = Rect(Offset(dashX, 36.0f * u), Size(37.4f * u, 20.6f * u))
+    drawRoundRect(surface, dashBot.topLeft, dashBot.size, CornerRadius(2.4f * u))
+    drawRoundRect(accentAlt.copy(alpha = 0.24f), dashBot.topLeft, dashBot.size, CornerRadius(2.4f * u), style = Stroke(0.18f * u))
+    for (c in 0..2) {
+        val bx = dashBot.left + 2.4f * u + c * 11.2f * u
+        drawRoundRect(
+            if (c == 0) accent.copy(alpha = 0.85f) else card,
+            Offset(bx, dashBot.top + 2.8f * u),
+            Size(9.8f * u, 6.2f * u),
+            CornerRadius(1.6f * u),
+        )
+    }
+    drawRoundRect(ink.copy(alpha = 0.14f), Offset(dashBot.left + 2.6f * u, dashBot.bottom - 5.6f * u), Size(dashBot.width - 5.2f * u, 1.8f * u), CornerRadius(0.9f * u))
+    drawRoundRect(accent, Offset(dashBot.left + 2.6f * u, dashBot.bottom - 5.6f * u), Size((dashBot.width - 5.2f * u) * (0.64f + 0.08f * pulse), 1.8f * u), CornerRadius(0.9f * u))
+
+    // Floating bottom dock
+    val dockW = 34f * u
+    val dockH = 6.2f * u
+    val dockRect = Rect(Offset(size.width / 2f - dockW / 2f, size.height - dockH - 1.8f * u + (1f - t) * 8f * u), Size(dockW, dockH))
+    drawRoundRect(surface, dockRect.topLeft, dockRect.size, CornerRadius(dockH / 2f))
+    drawRoundRect(accent.copy(alpha = 0.26f), dockRect.topLeft, dockRect.size, CornerRadius(dockH / 2f), style = Stroke(0.16f * u))
+    listOf("konsole", "dolphin", "firefox").forEachIndexed { idx, id ->
+        drawAppIcon(icons, id, Offset(dockRect.left + 7.2f * u + idx * 9.8f * u, dockRect.center.y), 3.8f * u, accent)
+    }
+}
+
+/**
+ * End-4 Illogical Impulse (ii) on Hyprland: iconic translucent Material 3 pill
+ * top bar, glowing workspace overview grid, sliding right quick-settings
+ * sidebar, and smooth Hyprland tiled surfaces.
+ */
+private fun DrawScope.drawIllogicalImpulsePreview(
+    d: Float,
+    t: Float,
+    pulse: Float,
+    u: Float,
+    icons: Map<String, ImageBitmap>,
+) {
+    fun mix(light: Long, dark: Long) = lerp(Color(light), Color(dark), d)
+    val bgTop = mix(0xFFEBE4F7, 0xFF13111E)
+    val bgBottom = mix(0xFFDAE6F8, 0xFF1C172B)
+    val accent = mix(0xFF6750A4, 0xFFCBB2FF)
+    val accentPink = mix(0xFFB33B72, 0xFFF5A9D0)
+    val surface = mix(0xFFFAF8FF, 0xFF1E1B2A).copy(alpha = 0.90f)
+    val card = mix(0xFFEFEAF8, 0xFF2A253A).copy(alpha = 0.92f)
+    val ink = mix(0xFF1C1826, 0xFFF5F1FF)
+
+    drawRect(Brush.linearGradient(listOf(bgTop, bgBottom), Offset.Zero, Offset(size.width, size.height)))
+    val bloomA = Offset(size.width * (0.30f + 0.04f * pulse), size.height * 0.25f)
+    drawCircle(
+        Brush.radialGradient(listOf(accent.copy(alpha = 0.36f), Color.Transparent), bloomA, size.width * 0.56f),
+        radius = size.width * 0.56f,
+        center = bloomA,
+    )
+    val bloomB = Offset(size.width * 0.76f, size.height * (0.76f - 0.04f * pulse))
+    drawCircle(
+        Brush.radialGradient(listOf(accentPink.copy(alpha = 0.28f), Color.Transparent), bloomB, size.width * 0.48f),
+        radius = size.width * 0.48f,
+        center = bloomB,
+    )
+
+    // Signature Illogical Impulse top pill bar with curved side clusters
+    val barY = 1.6f * u + (1f - t) * (-5f * u)
+    val centerPill = Rect(Offset(size.width / 2f - 17f * u, barY), Size(34f * u, 4.2f * u))
+    drawRoundRect(surface, centerPill.topLeft, centerPill.size, CornerRadius(2.1f * u))
+    drawRoundRect(accent.copy(alpha = 0.30f), centerPill.topLeft, centerPill.size, CornerRadius(2.1f * u), style = Stroke(0.18f * u))
+    for (i in 0..4) {
+        val active = i == 1
+        drawCircle(
+            if (active) accent else ink.copy(alpha = 0.28f),
+            if (active) (1.1f + 0.15f * pulse) * u else 0.72f * u,
+            Offset(centerPill.left + 5.5f * u + i * 5.75f * u, centerPill.center.y),
+        )
+    }
+    val leftPill = Rect(Offset(2.0f * u, barY), Size(20f * u, 4.2f * u))
+    drawRoundRect(surface, leftPill.topLeft, leftPill.size, CornerRadius(2.1f * u))
+    drawPillBar(leftPill.left + 2.8f * u, leftPill.center.y, 12.0f * u, 0.72f * u, ink.copy(alpha = 0.72f))
+    val rightPill = Rect(Offset(size.width - 22.0f * u, barY), Size(20f * u, 4.2f * u))
+    drawRoundRect(surface, rightPill.topLeft, rightPill.size, CornerRadius(2.1f * u))
+    drawPillBar(rightPill.left + 3.0f * u, rightPill.center.y, 9.0f * u, 0.78f * u, ink.copy(alpha = 0.80f))
+    drawCircle(accentPink, 0.78f * u, Offset(rightPill.right - 3.4f * u, rightPill.center.y))
+
+    // Central Workspace Overview modal
+    val ovLift = (1f - t) * 4.0f * u
+    val ovRect = Rect(Offset(4.0f * u, 9.2f * u + ovLift), Size(61.0f * u, 47.0f * u))
+    drawRoundRect(surface, ovRect.topLeft, ovRect.size, CornerRadius(2.8f * u))
+    drawRoundRect(accent.copy(alpha = 0.32f), ovRect.topLeft, ovRect.size, CornerRadius(2.8f * u), style = Stroke(0.20f * u))
+    // Search bar inside overview
+    drawRoundRect(card, Offset(ovRect.left + 8.0f * u, ovRect.top + 2.8f * u), Size(ovRect.width - 16.0f * u, 4.2f * u), CornerRadius(2.1f * u))
+    drawPillBar(ovRect.left + 11.4f * u, ovRect.top + 4.9f * u, 16.0f * u, 0.72f * u, ink.copy(alpha = 0.45f))
+    // 2x2 workspace thumbnails
+    val cellW = 26.0f * u
+    val cellH = 16.5f * u
+    for (r in 0..1) {
+        for (c in 0..1) {
+            val cx = ovRect.left + 3.2f * u + c * (cellW + 2.6f * u)
+            val cy = ovRect.top + 9.4f * u + r * (cellH + 2.6f * u)
+            val active = r == 0 && c == 1
+            drawRoundRect(card, Offset(cx, cy), Size(cellW, cellH), CornerRadius(1.6f * u))
+            if (active) {
+                drawRoundRect(accent, Offset(cx, cy), Size(cellW, cellH), CornerRadius(1.6f * u), style = Stroke(0.32f * u))
+            }
+            drawRoundRect(
+                if (active) accent.copy(alpha = 0.30f) else ink.copy(alpha = 0.12f),
+                Offset(cx + 1.8f * u, cy + 2.0f * u),
+                Size(cellW * 0.48f, cellH - 4.0f * u),
+                CornerRadius(1.0f * u),
+            )
+            drawRoundRect(
+                if (active) accentPink.copy(alpha = 0.28f) else ink.copy(alpha = 0.08f),
+                Offset(cx + cellW * 0.56f, cy + 2.0f * u),
+                Size(cellW * 0.36f, cellH - 4.0f * u),
+                CornerRadius(1.0f * u),
+            )
+        }
+    }
+
+    // Sliding right control/notification sidebar
+    val sbX = 68.0f * u + (1f - t) * 7.0f * u
+    val sbRect = Rect(Offset(sbX, 8.2f * u), Size(29.6f * u, size.height - 10.6f * u))
+    drawRoundRect(surface, sbRect.topLeft, sbRect.size, CornerRadius(2.6f * u))
+    drawRoundRect(accent.copy(alpha = 0.26f), sbRect.topLeft, sbRect.size, CornerRadius(2.6f * u), style = Stroke(0.18f * u))
+    for (r in 0..1) {
+        for (c in 0..1) {
+            val tx = sbRect.left + 2.2f * u + c * 13.0f * u
+            val ty = sbRect.top + 2.6f * u + r * 7.4f * u
+            drawRoundRect(
+                if (r == 0 && c == 0) accent else card,
+                Offset(tx, ty),
+                Size(12.0f * u, 6.0f * u),
+                CornerRadius(1.8f * u),
+            )
+        }
+    }
+    // Audio visualizer bars inside sidebar
+    for (b in 0..8) {
+        val h = (2.4f + (1.8f * sin(b * 0.9f + pulse * 4f).toFloat() + 1.8f)) * u
+        drawRoundRect(
+            accentPink.copy(alpha = 0.78f),
+            Offset(sbRect.left + 3.0f * u + b * 2.7f * u, sbRect.top + 25.5f * u - h),
+            Size(1.5f * u, h),
+            CornerRadius(0.75f * u),
+        )
+    }
+    for (n in 0..2) {
+        val ny = sbRect.top + 28.5f * u + n * 8.4f * u
+        drawRoundRect(card, Offset(sbRect.left + 2.2f * u, ny), Size(sbRect.width - 4.4f * u, 7.0f * u), CornerRadius(1.6f * u))
+        drawPillBar(sbRect.left + 4.2f * u, ny + 2.6f * u, 13.0f * u, 0.70f * u, ink.copy(alpha = 0.72f))
+        drawPillBar(sbRect.left + 4.2f * u, ny + 4.8f * u, 17.5f * u, 0.50f * u, ink.copy(alpha = 0.36f))
+    }
+
+    // Bottom icon dock
+    val dockW = 30f * u
+    val dockH = 5.6f * u
+    val dockRect = Rect(Offset(20f * u, size.height - dockH - 1.6f * u + (1f - t) * 7f * u), Size(dockW, dockH))
+    drawRoundRect(surface, dockRect.topLeft, dockRect.size, CornerRadius(dockH / 2f))
+    listOf("konsole", "dolphin", "firefox").forEachIndexed { idx, id ->
+        drawAppIcon(icons, id, Offset(dockRect.left + 6.4f * u + idx * 8.6f * u, dockRect.center.y), 3.4f * u, accent)
+    }
+}
+
+/**
+ * Ambxst on Hyprland: signature sculpted top-center Dynamic Island / Notch
+ * with live visualizer, crisp high-contrast tiled windows, and modular bottom
+ * launcher bar.
+ */
+private fun DrawScope.drawAmbxstPreview(
+    d: Float,
+    t: Float,
+    pulse: Float,
+    u: Float,
+    icons: Map<String, ImageBitmap>,
+) {
+    fun mix(light: Long, dark: Long) = lerp(Color(light), Color(dark), d)
+    val bgTop = mix(0xFFEBEFF5, 0xFF0B0C10)
+    val bgBottom = mix(0xFFDCE3EE, 0xFF14161F)
+    val accent = mix(0xFFD94626, 0xFFFF6B4A)
+    val accentSoft = mix(0xFF2563EB, 0xFF56CCF2)
+    val notch = Color(0xFF0E1016)
+    val surface = mix(0xFFFFFFFF, 0xFF161922).copy(alpha = 0.94f)
+    val card = mix(0xFFF1F4F9, 0xFF1F2330).copy(alpha = 0.95f)
+    val ink = mix(0xFF14171F, 0xFFF4F6FA)
+
+    drawRect(Brush.linearGradient(listOf(bgTop, bgBottom), Offset.Zero, Offset(size.width, size.height)))
+    val glow = Offset(size.width * 0.50f, size.height * 0.14f)
+    drawCircle(
+        Brush.radialGradient(listOf(accent.copy(alpha = 0.30f + 0.08f * pulse), Color.Transparent), glow, size.width * 0.44f),
+        radius = size.width * 0.44f,
+        center = glow,
+    )
+    val glow2 = Offset(size.width * 0.82f, size.height * 0.84f)
+    drawCircle(
+        Brush.radialGradient(listOf(accentSoft.copy(alpha = 0.24f), Color.Transparent), glow2, size.width * 0.42f),
+        radius = size.width * 0.42f,
+        center = glow2,
+    )
+
+    // Signature sculpted top-center Ambxst Notch / Dynamic Island
+    val notchW = (38f + 3.0f * pulse) * u
+    val notchH = 8.4f * u
+    val notchY = (1f - t) * (-notchH)
+    val notchRect = Rect(Offset(size.width / 2f - notchW / 2f, notchY), Size(notchW, notchH))
+    drawRoundRect(notch, Offset(notchRect.left, notchRect.top - 2.6f * u), Size(notchRect.width, notchRect.height + 2.6f * u), CornerRadius(3.2f * u))
+    drawRoundRect(accent.copy(alpha = 0.45f), Offset(notchRect.left, notchRect.top - 2.6f * u), Size(notchRect.width, notchRect.height + 2.6f * u), CornerRadius(3.2f * u), style = Stroke(0.20f * u))
+    // Album art + visualizer bars inside the Dynamic Island
+    drawRoundRect(
+        Brush.linearGradient(listOf(accent, accentSoft)),
+        Offset(notchRect.left + 2.4f * u, notchRect.top + 1.8f * u),
+        Size(4.6f * u, 4.6f * u),
+        CornerRadius(1.2f * u),
+    )
+    drawPillBar(notchRect.left + 8.6f * u, notchRect.top + 3.2f * u, 11.0f * u, 0.75f * u, Color.White.copy(alpha = 0.90f))
+    drawPillBar(notchRect.left + 8.6f * u, notchRect.top + 5.2f * u, 7.6f * u, 0.52f * u, Color.White.copy(alpha = 0.55f))
+    for (b in 0..4) {
+        val bh = (1.6f + 1.8f * (0.5f + 0.5f * sin(b * 1.1f + pulse * 5f).toFloat())) * u
+        drawRoundRect(
+            accent,
+            Offset(notchRect.right - 11.4f * u + b * 1.9f * u, notchRect.center.y - bh / 2f),
+            Size(1.0f * u, bh),
+            CornerRadius(0.5f * u),
+        )
+    }
+
+    // Two sharp high-contrast Hyprland tiled windows
+    val lift = (1f - t) * 4.5f * u
+    val winA = Rect(Offset(3.2f * u, 12.2f * u + lift), Size(58.0f * u, 47.0f * u))
+    drawRoundRect(surface, winA.topLeft, winA.size, CornerRadius(2.4f * u))
+    drawRoundRect(accent.copy(alpha = 0.65f), winA.topLeft, winA.size, CornerRadius(2.4f * u), style = Stroke(0.28f * u))
+    drawPillBar(winA.left + 3.2f * u, winA.top + 3.8f * u, 18f * u, 0.85f * u, accent)
+    for (r in 0..5) {
+        drawPillBar(
+            winA.left + 3.2f * u,
+            winA.top + 9.2f * u + r * 5.6f * u,
+            (22f + (r * 7 % 26)) * u,
+            0.70f * u,
+            if (r == 2) accentSoft.copy(alpha = 0.85f) else ink.copy(alpha = 0.36f),
+        )
+    }
+
+    val winB = Rect(Offset(63.8f * u, 12.2f * u + lift * 1.15f), Size(33.0f * u, 47.0f * u))
+    drawRoundRect(surface, winB.topLeft, winB.size, CornerRadius(2.4f * u))
+    drawRoundRect(ink.copy(alpha = 0.14f), winB.topLeft, winB.size, CornerRadius(2.4f * u), style = Stroke(0.18f * u))
+    for (k in 0..2) {
+        val cy = winB.top + 3.2f * u + k * 14.2f * u
+        drawRoundRect(card, Offset(winB.left + 2.4f * u, cy), Size(winB.width - 4.8f * u, 11.8f * u), CornerRadius(1.8f * u))
+        drawCircle(if (k == 0) accent else accentSoft, 1.5f * u, Offset(winB.left + 5.8f * u, cy + 5.9f * u))
+        drawPillBar(winB.left + 9.4f * u, cy + 4.8f * u, 14f * u, 0.72f * u, ink.copy(alpha = 0.74f))
+        drawPillBar(winB.left + 9.4f * u, cy + 7.2f * u, 10f * u, 0.50f * u, ink.copy(alpha = 0.38f))
+    }
+
+    // Floating bottom quick-launch capsule
+    val dockW = 32f * u
+    val dockH = 5.8f * u
+    val dockRect = Rect(Offset(size.width / 2f - dockW / 2f, size.height - dockH - 1.6f * u + (1f - t) * 7f * u), Size(dockW, dockH))
+    drawRoundRect(notch.copy(alpha = 0.90f), dockRect.topLeft, dockRect.size, CornerRadius(dockH / 2f))
+    drawRoundRect(Color.White.copy(alpha = 0.16f), dockRect.topLeft, dockRect.size, CornerRadius(dockH / 2f), style = Stroke(0.16f * u))
+    listOf("konsole", "dolphin", "firefox").forEachIndexed { idx, id ->
+        drawAppIcon(icons, id, Offset(dockRect.left + 6.8f * u + idx * 9.2f * u, dockRect.center.y), 3.6f * u, accent)
+    }
 }
