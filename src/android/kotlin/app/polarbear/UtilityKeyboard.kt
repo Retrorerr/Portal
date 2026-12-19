@@ -65,13 +65,13 @@ internal fun UtilityKeyboard(
     var expanded by remember { mutableStateOf(false) }
     var page by remember { mutableStateOf(KeyboardPage.Letters) }
     val keyboard = SessionControls.desktopKeyboard
-    val shift by remember {
+    val shift = remember {
         derivedStateOf {
             SessionControls.desktopKeyboardRevision
             keyboard.level(42) > 0 || keyboard.level(54) > 0
         }
     }
-    val caps by remember { derivedStateOf { SessionControls.desktopKeyboardRevision; keyboard.capsLock } }
+    val caps = remember { derivedStateOf { SessionControls.desktopKeyboardRevision; keyboard.capsLock } }
     val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     val keyHeight = minOf(48.dp * fontScale.coerceAtMost(1.4f), (height - 88.dp) / 5).coerceAtLeast(32.dp)
     val keyText = (if (width < 440.dp) 12f else 14f).sp
@@ -225,8 +225,8 @@ private fun KeyboardHeader(
 private fun KeyboardExtraTray(
     palette: PortalPalette,
     keyboard: DesktopKeyboardState,
-    shift: Boolean,
-    caps: Boolean,
+    shift: State<Boolean>,
+    caps: State<Boolean>,
     activeState: State<Boolean>,
     expanded: Boolean,
     width: Dp,
@@ -299,8 +299,8 @@ private fun KeyboardRow(
     keys: List<DesktopKey>,
     palette: PortalPalette,
     state: DesktopKeyboardState,
-    shift: Boolean,
-    caps: Boolean,
+    shift: State<Boolean>,
+    caps: State<Boolean>,
     active: () -> Boolean,
     width: Dp,
     height: Dp,
@@ -332,8 +332,8 @@ private fun DesktopKeyboardKey(
     key: DesktopKey,
     palette: PortalPalette,
     state: DesktopKeyboardState,
-    shift: Boolean,
-    caps: Boolean,
+    shift: State<Boolean>,
+    caps: State<Boolean>,
     active: () -> Boolean,
     modifier: Modifier,
     keyWidth: Dp,
@@ -341,10 +341,20 @@ private fun DesktopKeyboardKey(
     prefix: String,
     deferPress: Boolean,
 ) {
-    // Ordinary strokes invalidate just their own key, rather than every key on the surface.
-    val level by remember(state, key.code) { derivedStateOf { SessionControls.desktopKeyboardRevision; state.level(key.code) } }
+    val modifierKey = key.code in DesktopKeyboardLayout.modifiers
+    val canLock = modifierKey || key.code in DesktopKeyboardLayout.lockKeys
+    val level = if (canLock) {
+        remember(state, key.code) {
+            derivedStateOf { SessionControls.desktopKeyboardRevision; state.level(key.code) }
+        }.value
+    } else 0
     val pressed by remember(state, key.code) { derivedStateOf { SessionControls.desktopKeyboardRevision; state.isPressed(key.code) } }
-    val uppercase = if (key.label.length == 1 && key.label[0] in 'a'..'z') shift.xor(caps) else shift
+    // Observe Shift and Caps only on keys whose labels can change.
+    val uppercase = when {
+        key.shifted == key.label -> false
+        key.label.length == 1 && key.label[0] in 'a'..'z' -> shift.value.xor(caps.value)
+        else -> shift.value
+    }
     val label = if (uppercase) key.shifted else key.label
     val description = prefix + when (key.code) {
         14 -> "Backspace"; 58 -> "Caps lock"; 105 -> "Left arrow"; 103 -> "Up arrow"; 108 -> "Down arrow"; 106 -> "Right arrow"
@@ -359,7 +369,7 @@ private fun DesktopKeyboardKey(
     ).coerceAtLeast(8.5f).sp
     KeyboardKey(
         label, description, palette, pressed, level, modifier, fittingSize, active,
-        key.code in DesktopKeyboardLayout.modifiers, deferPress,
+        modifierKey, canLock, deferPress,
         { state.press(key.code) }, { state.release(key.code, it) }, { state.tap(key.code) },
     )
 }
@@ -375,6 +385,7 @@ private fun KeyboardKey(
     textSize: TextUnit,
     active: () -> Boolean,
     modifierKey: Boolean,
+    canLock: Boolean,
     deferPress: Boolean,
     onDown: () -> Unit,
     onUp: (Boolean) -> Unit,
@@ -440,17 +451,19 @@ private fun KeyboardKey(
             maxLines = 1,
             softWrap = false,
         )
-        // Keep the lock marker mounted so unlocking also has an exit animation.
-        val marker = animateFloatAsState(if (level == 2) 1f else 0f, tween(140), label = "key lock")
-        Box(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 4.dp)
-                .size(4.dp)
-                .graphicsLayer { alpha = marker.value }
-                .clip(KeyLockShape)
-                .background(palette.accent),
-        )
+        // A lockable key keeps its marker through the unlock animation.
+        if (canLock) {
+            val marker = animateFloatAsState(if (level == 2) 1f else 0f, tween(140), label = "key lock")
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 4.dp)
+                    .size(4.dp)
+                    .graphicsLayer { alpha = marker.value }
+                    .clip(KeyLockShape)
+                    .background(palette.accent),
+            )
+        }
     }
 }
 
