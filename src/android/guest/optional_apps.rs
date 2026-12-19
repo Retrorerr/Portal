@@ -2151,12 +2151,12 @@ const ARCH_PLASMA_PACKAGES: &[&str] = &[
 /// shed the bundled Plasma session. Never run during a switch, repair or update.
 /// Pacman checks reverse dependencies and retains libraries still in use.
 pub(super) fn finish_arch_hyprland_setup(shell: ArchDesktopShell) -> anyhow::Result<()> {
-    use crate::core::provisioning::{IMAGE_READY_MARKER, READY_MARKER};
+    use crate::core::provisioning::{RuntimeArtifact, READY_MARKER};
     let fs_root = root();
     if crate::core::config::active_distro() != crate::core::distro::GuestDistro::ArchArm
         || !shell.uses_hyprland()
         || configured_arch_shell(&fs_root) != Some(shell)
-        || !fs_root.join(IMAGE_READY_MARKER).is_file()
+        || !RuntimeArtifact::for_active_workspace().is_image_ready(&fs_root)
         || fs_root.join(READY_MARKER).try_exists()?
         || !shell.setup_marker().is_some_and(|marker| {
             crate::core::config::workspace_dir().join(marker).is_file()

@@ -1606,6 +1606,11 @@ fn run_arch(step: &Arc<Step>, fs_root: &Path) -> anyhow::Result<()> {
             crate::core::distro::arch_has_hyprland(fs_root),
             "Hyprland is missing after the update"
         );
+    } else {
+        anyhow::ensure!(
+            crate::core::distro::arch_has_plasma(fs_root),
+            "KWin or Plasma is missing after the update"
+        );
     }
     let _ = fs::remove_file(fs_root.join(INTERRUPTED_REL));
     let broken: Vec<String> = unresolved_libraries(fs_root)?

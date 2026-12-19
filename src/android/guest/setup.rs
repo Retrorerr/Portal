@@ -1094,12 +1094,15 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
                         extras_report,
                     );
                 }
-                if let Err(error) = result {
+                if shell.uses_hyprland() {
+                    // Keep the selection for Retry. A different compositor
+                    // cannot satisfy a request for a Hyprland-only desktop.
+                    result?;
+                    super::optional_apps::finish_arch_hyprland_setup(shell)?;
+                } else if let Err(error) = result {
                     log::warn!(
                         "Arch extras setup did not finish (aur={want_aur}, shell={shell:?}); leaving stock Plasma intact: {error:#}"
                     );
-                } else if shell.uses_hyprland() {
-                    super::optional_apps::finish_arch_hyprland_setup(shell)?;
                 }
                 if want_aur {
                     let _ = fs::remove_file(&aur_marker);
