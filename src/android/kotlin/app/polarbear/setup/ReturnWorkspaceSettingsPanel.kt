@@ -6,8 +6,7 @@ package app.polarbear.setup
 // lives:
 //  - General: rename the Linux user account (login, display name and /home)
 //    and, on Arch Linux ARM, set up AUR (base-devel, git, yay) on demand.
-//  - Shell (Arch): switch between KDE Plasma 6, Caelestia, Noctalia and
-//    NextKde with looping showcase video previews.
+//  - Shell (Arch): preview and switch desktops.
 //  - Apps: install or remove featured apps alongside the running desktop.
 
 import androidx.compose.animation.AnimatedContent
@@ -688,7 +687,6 @@ private fun WorkspaceShellTab(
                 interfaceScale = 1f,
                 icons = icons,
                 palette = palette,
-                previewPlaying = { ComposeOverlay.activePanel == WORKSPACE_SETTINGS_PANEL },
             )
         }
 

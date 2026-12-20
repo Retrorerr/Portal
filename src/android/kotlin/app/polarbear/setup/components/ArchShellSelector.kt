@@ -1,34 +1,21 @@
 package app.polarbear.setup.components
 
-// Arch Linux ARM desktop shell selector with live animated vector previews
-// and direct links to each shell's upstream repository. Every preview is drawn
-// procedurally in Compose Canvas so it stays crisp at any display density and
-// smoothly follows Portal's chosen dark/light appearance.
-
-import android.animation.ValueAnimator
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.IOException
 import android.content.Context
 import android.content.Intent
-import android.graphics.Matrix
-import android.graphics.SurfaceTexture
-import android.media.MediaPlayer
 import android.net.Uri
 import android.util.Log
-import android.view.Surface
-import android.view.TextureView
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.viewinterop.AndroidView
-import java.io.File
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -62,8 +49,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -103,29 +88,22 @@ import app.polarbear.setup.ArchDesktopShell
 import app.polarbear.setup.PortalPalette
 import app.polarbear.setup.THRESHOLD_PATH
 import kotlin.math.PI
-import java.util.concurrent.Executors
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private const val TAG = "PortalShellSelector"
-// MediaPlayer stop/release block on the media server for tens of milliseconds:
-// run them here, in order, never on the main thread mid-animation.
-private val ShowcasePlayerThread = Executors.newSingleThreadExecutor { task ->
-    Thread(task, "shell-showcase-player").apply { isDaemon = true }
-}
-// Matches the recorded 1696x1200 showcase clips cleanly with zero letterboxing.
 private val SHELL_PREVIEW_ASPECT = 1696f / 1200f
 private val PreviewShape = RoundedCornerShape(14.dp)
 
 private fun ArchDesktopShell.showcaseAssetPath(): String? = when (this) {
-    ArchDesktopShell.Plasma -> "shell-showcase/plasma.mp4"
-    ArchDesktopShell.Caelestia -> "shell-showcase/caelestia.mp4"
-    ArchDesktopShell.Noctalia -> "shell-showcase/noctalia.mp4"
-    ArchDesktopShell.NextKde -> "shell-showcase/nextkde.mp4"
-    ArchDesktopShell.Vanilla -> "shell-showcase/vanilla.mp4"
+    ArchDesktopShell.Plasma -> "shell-showcase/plasma.webp"
+    ArchDesktopShell.Caelestia -> "shell-showcase/caelestia.webp"
+    ArchDesktopShell.Noctalia -> "shell-showcase/noctalia.webp"
+    ArchDesktopShell.NextKde -> "shell-showcase/nextkde.webp"
+    ArchDesktopShell.Vanilla -> "shell-showcase/vanilla.webp"
+    ArchDesktopShell.CaelestiaHypr -> "shell-showcase/caelestia-hypr.webp"
     ArchDesktopShell.Console,
-    ArchDesktopShell.CaelestiaHypr,
     ArchDesktopShell.Dms,
     ArchDesktopShell.IllogicalImpulse,
     ArchDesktopShell.Ambxst,
@@ -133,10 +111,7 @@ private fun ArchDesktopShell.showcaseAssetPath(): String? = when (this) {
 }
 
 /**
- * Complete Arch Linux ARM desktop shell chooser: a compositor family switcher
- * (KDE/KWin vs direct-Anland Hyprland), a segmented shell selector, a live
- * animated preview of how the selected shell looks once set up, a short
- * summary, and a direct link to the shell's upstream repository.
+ * Choose a compositor and shell, preview the desktop, or open its upstream repository.
  */
 @Composable
 internal fun ArchShellSelector(
@@ -148,7 +123,6 @@ internal fun ArchShellSelector(
     palette: PortalPalette,
     modifier: Modifier = Modifier,
     inlinePreview: Boolean = true,
-    previewPlaying: () -> Boolean = { true },
 ) {
     val context = LocalContext.current
     val activeCompositor = selected.compositor
@@ -191,7 +165,7 @@ internal fun ArchShellSelector(
         if (shellsForCompositor.size > 1) ShellTabs(shellsForCompositor, selected, onSelect, palette)
         Spacer(Modifier.height(10.dp))
         if (inlinePreview) {
-            ArchShellPreview(selected, previewDark, interfaceScale, icons, palette, previewPlaying)
+            ArchShellPreview(selected, previewDark, interfaceScale, icons, palette)
             Spacer(Modifier.height(12.dp))
         }
         AnimatedContent(
@@ -242,7 +216,6 @@ internal fun ArchShellPreview(
     interfaceScale: Float,
     icons: Map<String, ImageBitmap>,
     palette: PortalPalette,
-    previewPlaying: () -> Boolean = { true },
 ) {
     AnimatedContent(
         targetState = selected,
@@ -270,13 +243,12 @@ internal fun ArchShellPreview(
                     color = if (previewDark) Color(0xFFBBECCF) else Color(0xFF125B4B),
                 )
             }
-        } else ShellShowcaseVideoPreview(
+        } else ShellScreenshot(
             shell = shell,
             dark = previewDark,
             interfaceScale = interfaceScale,
             icons = icons,
             palette = palette,
-            playing = previewPlaying,
             modifier = Modifier.fillMaxWidth(),
         )
     }
@@ -406,274 +378,8 @@ private fun openExternalUrl(context: Context, url: String) {
         .onFailure { Log.w(TAG, "could not open shell repo URL $url", it) }
 }
 
-/**
- * Looping hardware-decoded video preview for [shell] from `assets/shell-showcase/`.
- * Uses a TextureView so Compose clipping, scroll fades, and veil dismissal compose
- * seamlessly. Falls back to the procedural [ShellLivePreview] if the asset or decoder
- * is unavailable.
- */
 @Composable
-private fun ShellShowcaseVideoPreview(
-    shell: ArchDesktopShell,
-    dark: Boolean,
-    interfaceScale: Float,
-    icons: Map<String, ImageBitmap>,
-    palette: PortalPalette,
-    playing: () -> Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val context = LocalContext.current
-    val assetPath = remember(shell) { shell.showcaseAssetPath() }
-    var videoReady by remember(assetPath) { mutableStateOf(false) }
-    var videoFailed by remember(assetPath) { mutableStateOf(false) }
-
-    if (videoFailed || assetPath == null) {
-        ShellLivePreview(
-            shell = shell,
-            dark = dark,
-            interfaceScale = interfaceScale,
-            icons = icons,
-            palette = palette,
-            modifier = modifier,
-        )
-        return
-    }
-
-    val coverAlpha = animateFloatAsState(
-        targetValue = if (videoReady) 0f else 1f,
-        animationSpec = tween(240, easing = PortalEmphasizedDecelerate),
-        label = "shell video cover",
-    )
-
-    val handle = remember(assetPath) { ShellVideoHandle(context.applicationContext, assetPath) }
-    DisposableEffect(handle) {
-        onDispose { handle.release() }
-    }
-    // Paused the moment its card starts to close: decoding into a surface
-    // that is fading away only competes with the morph.
-    LaunchedEffect(handle) {
-        snapshotFlow { playing() }.collect { handle.setPlaying(it) }
-    }
-
-    Box(
-        modifier = modifier
-            .aspectRatio(SHELL_PREVIEW_ASPECT)
-            .clip(PreviewShape)
-            .background(if (palette.isDark) Color(0xFF101214) else Color(0xFFE7E2D8))
-            .border(1.dp, palette.surfaceBorder, PreviewShape)
-            .semantics {
-                contentDescription = "Video preview of ${shell.displayTitle}"
-            },
-    ) {
-        AndroidView(
-            modifier = Modifier.matchParentSize(),
-            factory = { ctx ->
-                TextureView(ctx).apply {
-                    isOpaque = true
-                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-                            handle.attach(
-                                view = this@apply,
-                                surfaceTexture = st,
-                                viewWidth = w,
-                                viewHeight = h,
-                                onFirstFrame = { videoReady = true },
-                                onError = { videoFailed = true },
-                            )
-                        }
-
-                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
-                            handle.updateTransform(this@apply, w, h)
-                        }
-
-                        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                            // The view can come back (Home and back, a scroll or
-                            // panel re-layout): keep the handle reusable.
-                            videoReady = false
-                            handle.detach()
-                            return true
-                        }
-
-                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
-                    }
-                }
-            },
-        )
-        // Keeps the surface smooth until MediaCodec delivers the first decoded
-        // frame. Its alpha is read only while drawing, so the fade never
-        // recomposes the preview.
-        val coverColor = if (palette.isDark) Color(0xFF141618) else Color(0xFFEAE4D9)
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .drawBehind {
-                    val a = coverAlpha.value
-                    if (a > 0.005f) drawRect(coverColor, alpha = a)
-                },
-        )
-    }
-}
-
-private class ShellVideoHandle(
-    private val appContext: Context,
-    private val assetPath: String,
-) {
-    private var mediaPlayer: MediaPlayer? = null
-    private var surface: Surface? = null
-    private var videoWidth = 0
-    private var videoHeight = 0
-    private var released = false
-    private var prepared = false
-    private var wantPlaying = true
-
-    fun setPlaying(play: Boolean) {
-        if (play == wantPlaying) return
-        wantPlaying = play
-        val mp = mediaPlayer ?: return
-        if (!prepared) return
-        ShowcasePlayerThread.execute {
-            runCatching { if (play) mp.start() else mp.pause() }
-        }
-    }
-
-    fun attach(
-        view: TextureView,
-        surfaceTexture: SurfaceTexture,
-        viewWidth: Int,
-        viewHeight: Int,
-        onFirstFrame: () -> Unit,
-        onError: () -> Unit,
-    ) {
-        if (released) return
-        releasePlayerOnly()
-        val s = Surface(surfaceTexture)
-        surface = s
-        val mp = MediaPlayer()
-        mediaPlayer = mp
-        try {
-            if (!setAssetDataSource(mp)) {
-                release()
-                onError()
-                return
-            }
-            mp.isLooping = true
-            mp.setVolume(0f, 0f)
-            mp.setSurface(s)
-            mp.setOnVideoSizeChangedListener { _, vw, vh ->
-                videoWidth = vw
-                videoHeight = vh
-                updateTransform(view, view.width.takeIf { it > 0 } ?: viewWidth, view.height.takeIf { it > 0 } ?: viewHeight)
-            }
-            mp.setOnInfoListener { _, what, _ ->
-                if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
-                    onFirstFrame()
-                }
-                false
-            }
-            mp.setOnPreparedListener { player ->
-                if (released || player !== mediaPlayer) return@setOnPreparedListener
-                prepared = true
-                videoWidth = player.videoWidth
-                videoHeight = player.videoHeight
-                updateTransform(view, view.width.takeIf { it > 0 } ?: viewWidth, view.height.takeIf { it > 0 } ?: viewHeight)
-                if (!wantPlaying) return@setOnPreparedListener
-                runCatching { player.start() }
-                    .onFailure {
-                        Log.w(TAG, "could not start showcase video $assetPath", it)
-                        onError()
-                    }
-            }
-            mp.setOnErrorListener { _, what, extra ->
-                Log.w(TAG, "showcase video error for $assetPath (what=$what extra=$extra)")
-                release()
-                onError()
-                true
-            }
-            mp.prepareAsync()
-        } catch (e: Exception) {
-            Log.w(TAG, "could not prepare showcase video $assetPath", e)
-            release()
-            onError()
-        }
-    }
-
-    private fun setAssetDataSource(mp: MediaPlayer): Boolean {
-        val opened = runCatching {
-            appContext.assets.openFd(assetPath).use { afd ->
-                mp.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
-            }
-        }
-        if (opened.isSuccess) return true
-        // Fallback when an APK build compressed the asset: extract once to cacheDir.
-        return runCatching {
-            val dir = File(appContext.cacheDir, "shell-showcase").apply { mkdirs() }
-            val outFile = File(dir, assetPath.substringAfterLast('/'))
-            if (!outFile.isFile || outFile.length() == 0L) {
-                val tmp = File(dir, "${outFile.name}.tmp")
-                appContext.assets.open(assetPath).use { input ->
-                    tmp.outputStream().use { output -> input.copyTo(output) }
-                }
-                if (!tmp.renameTo(outFile)) tmp.delete()
-            }
-            mp.setDataSource(outFile.absolutePath)
-        }.isSuccess
-    }
-
-    fun updateTransform(view: TextureView, viewWidth: Int, viewHeight: Int) {
-        if (viewWidth <= 0 || viewHeight <= 0 || videoWidth <= 0 || videoHeight <= 0) return
-        val viewAspect = viewWidth.toFloat() / viewHeight.toFloat()
-        val videoAspect = videoWidth.toFloat() / videoHeight.toFloat()
-        var scaleX = 1f
-        var scaleY = 1f
-        if (videoAspect > viewAspect) {
-            scaleX = videoAspect / viewAspect
-        } else {
-            scaleY = viewAspect / videoAspect
-        }
-        val matrix = Matrix().apply {
-            setScale(scaleX, scaleY, viewWidth / 2f, viewHeight / 2f)
-        }
-        view.setTransform(matrix)
-    }
-
-    private fun releasePlayerOnly() {
-        val mp = mediaPlayer
-        val s = surface
-        mediaPlayer = null
-        surface = null
-        prepared = false
-        if (mp == null && s == null) return
-        mp?.apply {
-            setOnPreparedListener(null)
-            setOnInfoListener(null)
-            setOnErrorListener(null)
-            setOnVideoSizeChangedListener(null)
-        }
-        // release() stops playback itself; on the player thread it no longer
-        // stalls the frame that removes the card (about 35 ms on a phone).
-        ShowcasePlayerThread.execute {
-            mp?.let { runCatching { it.release() } }
-            s?.let { runCatching { it.release() } }
-        }
-    }
-
-    /** The surface went away; [attach] starts again on the next one. */
-    fun detach() {
-        releasePlayerOnly()
-    }
-
-    fun release() {
-        released = true
-        releasePlayerOnly()
-    }
-}
-
-/**
- * Animated desktop preview for [shell]. Used as a fallback when a showcase
- * video asset or hardware decoder is unavailable.
- */
-@Composable
-private fun ShellLivePreview(
+private fun ShellScreenshot(
     shell: ArchDesktopShell,
     dark: Boolean,
     interfaceScale: Float,
@@ -681,51 +387,46 @@ private fun ShellLivePreview(
     palette: PortalPalette,
     modifier: Modifier = Modifier,
 ) {
-    val animatorsEnabled = remember { ValueAnimator.areAnimatorsEnabled() }
-    val arrival = remember(shell) { Animatable(if (animatorsEnabled) 0f else 1f) }
-    LaunchedEffect(shell) {
-        if (animatorsEnabled) {
-            arrival.snapTo(0f)
-            arrival.animateTo(1f, tween(620, easing = PortalEmphasizedDecelerate))
-        } else {
-            arrival.snapTo(1f)
+    val assets = LocalContext.current.assets
+    val path = shell.showcaseAssetPath()
+    val screenshot by produceState<ImageBitmap?>(null, path, assets) {
+        if (path != null) {
+            value = withContext(Dispatchers.IO) {
+                try {
+                    assets.open(path).use { BitmapFactory.decodeStream(it)?.asImageBitmap() }
+                } catch (e: IOException) {
+                    Log.w(TAG, "Could not read $path", e)
+                    null
+                }
+            }
         }
     }
-    // Theme and ambient pulse are read only while drawing: the preview never
-    // recomposes per frame, and Plasma (which uses neither) runs no pulse.
-    val darkness = animateFloatAsState(
-        targetValue = if (dark) 1f else 0f,
-        animationSpec = tween(480, easing = PortalEmphasized),
-        label = "shell preview theme",
-    )
-    val ambientPhase = if (animatorsEnabled && shell != ArchDesktopShell.Plasma) {
-        val infinite = rememberInfiniteTransition(label = "shell preview ambient")
-        infinite.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(4200, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "shell ambient pulse",
-        )
+    val bitmap = screenshot
+    if (bitmap == null) {
+        ShellIllustration(shell, dark, interfaceScale, icons, palette, modifier)
     } else {
-        null
-    }
-
-    if (shell == ArchDesktopShell.Plasma) {
-        // Reuse Portal's native Plasma preview with a gentle arrival lift so
-        // Plasma matches the Look stage identically.
-        Box(
-            modifier = modifier
-                .aspectRatio(SHELL_PREVIEW_ASPECT)
+        Image(
+            bitmap = bitmap,
+            contentDescription = "Screenshot of ${shell.displayTitle}",
+            modifier = modifier.aspectRatio(SHELL_PREVIEW_ASPECT)
                 .clip(PreviewShape)
-                .graphicsLayer {
-                    val t = arrival.value
-                    translationY = (1f - t) * 8f
-                    alpha = 0.72f + 0.28f * t
-                },
-        ) {
+                .border(1.dp, palette.surfaceBorder, PreviewShape),
+        )
+    }
+}
+
+// Keep a still fallback for shells without a verified capture.
+@Composable
+private fun ShellIllustration(
+    shell: ArchDesktopShell,
+    dark: Boolean,
+    interfaceScale: Float,
+    icons: Map<String, ImageBitmap>,
+    palette: PortalPalette,
+    modifier: Modifier = Modifier,
+) {
+    if (shell == ArchDesktopShell.Plasma) {
+        Box(modifier.aspectRatio(SHELL_PREVIEW_ASPECT).clip(PreviewShape)) {
             DesktopPreview(
                 dark = dark,
                 interfaceScale = interfaceScale,
@@ -749,9 +450,9 @@ private fun ShellLivePreview(
                 contentDescription = "Preview of ${shell.displayTitle} in ${if (dark) "dark" else "light"} mode"
             },
     ) {
-        val t = arrival.value
-        val d = darkness.value
-        val pulse = ambientPhase?.value ?: 0.5f
+        val t = 1f
+        val d = if (dark) 1f else 0f
+        val pulse = 0.5f
         val u = size.width / 100f
         when (shell) {
             ArchDesktopShell.Console -> Unit

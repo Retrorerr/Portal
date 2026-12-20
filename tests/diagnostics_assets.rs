@@ -506,9 +506,20 @@ fn alternate_arch_shells_are_supervised_and_configured_cleanly() {
     assert!(!NEXTKDE_SETUP.contains("patch_glass"));
     assert!(PLASMASHELL_SUPERVISOR.contains("export KOS_SKIP_SYSTEMD=1 KOS_BUILD_SPATIAL=OFF"));
 
-    // Setup shell selector provides showcase video previews, fallback vector previews, and upstream repo links.
-    assert!(ARCH_SHELL_SELECTOR.contains("ShellShowcaseVideoPreview"));
-    assert!(ARCH_SHELL_SELECTOR.contains("ShellLivePreview"));
+    // Switching previews should never spin up a decoder or need a network request.
+    assert!(ARCH_SHELL_SELECTOR.contains("ShellScreenshot"));
+    assert!(ARCH_SHELL_SELECTOR.contains("ShellIllustration"));
+    assert!(!ARCH_SHELL_SELECTOR.contains("MediaPlayer"));
+    let mut total = 0;
+    for entry in std::fs::read_dir("assets/shell-showcase").unwrap() {
+        let path = entry.unwrap().path();
+        assert_eq!(path.extension().unwrap(), "webp");
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[8..12], b"WEBP");
+        assert!(ARCH_SHELL_SELECTOR.contains(path.file_name().unwrap().to_str().unwrap()));
+        total += bytes.len();
+    }
+    assert!((1..1_048_576).contains(&total));
     assert!(ARCH_SHELL_SELECTOR.contains("RepoLinkPill"));
     assert!(SETUP_SCREEN.contains("https://kde.org/plasma-desktop/"));
     assert!(SETUP_SCREEN.contains("https://github.com/caelestia-kde/caelestia"));
