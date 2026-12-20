@@ -242,10 +242,12 @@ cd "$repo_root"
 
 if [ "$debug_only" = 0 ]; then
     echo 'Building optimized Stable Portal (app.polarbear.portal)...'
+    stable_unsigned="${stable[gradle_root]}/app/build/outputs/apk/release/app-release-unsigned.apk"
+    # Repack without holes left by incremental native library and asset updates.
+    rm -f -- "$stable_unsigned"
     run_xbuild stable build --release --platform android --arch arm64 --format apk
 
     assert_generated_variant stable
-    stable_unsigned="${stable[gradle_root]}/app/build/outputs/apk/release/app-release-unsigned.apk"
     [ -f "$stable_unsigned" ] || die "Stable unsigned APK is missing: $stable_unsigned"
     cp -f "$stable_unsigned" "${stable[apk]}"
     assert_apk_variant stable "$aapt"
@@ -254,10 +256,12 @@ fi
 echo 'Building DEBUG Portal (app.polarbear)...'
 cp -f "$debug_manifest_path" "$manifest_path"
 assert_manifest_variant debug
+debug_gradle_apk="${debug[gradle_root]}/app/build/outputs/apk/debug/app-debug.apk"
+# Repack without holes left by incremental native library and asset updates.
+rm -f -- "$debug_gradle_apk"
 run_xbuild debug build --debug --features portal-debug --platform android --arch arm64 --format apk
 
 assert_generated_variant debug
-debug_gradle_apk="${debug[gradle_root]}/app/build/outputs/apk/debug/app-debug.apk"
 [ -f "$debug_gradle_apk" ] || die "DEBUG APK is missing: $debug_gradle_apk"
 cp -f "$debug_gradle_apk" "${debug[apk]}"
 assert_apk_variant debug "$aapt"

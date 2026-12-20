@@ -274,10 +274,12 @@ Push-Location $repoRoot
 try {
     if (-not $DebugOnly) {
         Write-Host 'Building optimized Stable Portal (app.polarbear.portal)...'
+        $stableUnsigned = Join-Path $stable.GradleRoot 'app\build\outputs\apk\release\app-release-unsigned.apk'
+        # Repack the archive without holes left by incremental native library and asset updates.
+        if (Test-Path -LiteralPath $stableUnsigned -PathType Leaf) { Remove-Item -LiteralPath $stableUnsigned }
         Invoke-XBuild -Variant $stable -XBuildArgs @('build', '--release', '--platform', 'android', '--arch', 'arm64', '--format', 'apk')
 
         Assert-GeneratedVariant -Variant $stable
-        $stableUnsigned = Join-Path $stable.GradleRoot 'app\build\outputs\apk\release\app-release-unsigned.apk'
         if (-not (Test-Path -LiteralPath $stableUnsigned -PathType Leaf)) {
             throw "Stable unsigned APK is missing: $stableUnsigned"
         }
@@ -288,10 +290,12 @@ try {
     Write-Host 'Building DEBUG Portal (app.polarbear)...'
     Copy-Item -LiteralPath $debugManifestPath -Destination $manifestPath -Force
     Assert-ManifestVariant -Variant $debug
+    $debugGradleApk = Join-Path $debug.GradleRoot 'app\build\outputs\apk\debug\app-debug.apk'
+    # Repack the archive without holes left by incremental native library and asset updates.
+    if (Test-Path -LiteralPath $debugGradleApk -PathType Leaf) { Remove-Item -LiteralPath $debugGradleApk }
     Invoke-XBuild -Variant $debug -XBuildArgs @('build', '--debug', '--features', 'portal-debug', '--platform', 'android', '--arch', 'arm64', '--format', 'apk')
 
     Assert-GeneratedVariant -Variant $debug
-    $debugGradleApk = Join-Path $debug.GradleRoot 'app\build\outputs\apk\debug\app-debug.apk'
     if (-not (Test-Path -LiteralPath $debugGradleApk -PathType Leaf)) {
         throw "DEBUG APK is missing: $debugGradleApk"
     }
