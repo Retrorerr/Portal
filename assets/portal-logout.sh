@@ -29,6 +29,12 @@ cancel_logout() {
     call --dest=org.kde.ksmserver /KSMServer org.kde.KSMServerInterface.resetLogout >/dev/null 2>&1 || true
 }
 request_logout() (
+    if [ "$XDG_CURRENT_DESKTOP" = PortalConsole ]; then
+        read -r console < "$XDG_RUNTIME_DIR/portal-console.pid" || exit 2
+        case "$console" in ""|*[!0-9]*|0|1) exit 2 ;; esac
+        kill -TERM "$console" || exit 2
+        exit 0
+    fi
     if [ "$XDG_CURRENT_DESKTOP" = Hyprland ]; then
         read -r HYPRLAND_INSTANCE_SIGNATURE < "$XDG_RUNTIME_DIR/portal-hyprland" || exit 2
         export HYPRLAND_INSTANCE_SIGNATURE

@@ -500,9 +500,9 @@ object Workspaces {
         }
     }
 
-    fun setArchShellSetup(shellId: String) {
+    fun setArchShellSetup(shellId: String, apps: Int) {
         try {
-            ComposeOverlay.nativeSetArchShellSetup(shellId)
+            ComposeOverlay.nativeSetArchShellSetup(shellId, apps)
         } catch (_: UnsatisfiedLinkError) {
             Log.e(TAG, "nativeSetArchShellSetup unavailable")
         }

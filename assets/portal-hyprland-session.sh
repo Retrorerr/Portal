@@ -146,6 +146,13 @@ unset SESSION_MANAGER WAYLAND_SOCKET WAYLAND_DISPLAY
 export AQ_ANLAND=1
 export LD_LIBRARY_PATH="$anland_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export PATH="$portal/hypr-bin:$PATH"
+if [[ $shell_choice == caelestia-hypr ]]; then
+    prefix=/opt/caelestia-hypr
+    export PATH="$prefix/bin:$PATH"
+    export QML_IMPORT_PATH="$prefix/qml${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"
+    export CAELESTIA_LIB_DIR="$prefix/lib/caelestia"
+    export XDG_CONFIG_DIRS="$prefix:${XDG_CONFIG_DIRS:-/etc/xdg}"
+fi
 
 # Resolve and persist display scale:
 # 1. During first-run setup, honor the install plan's requested scale.

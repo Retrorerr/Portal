@@ -262,6 +262,19 @@ pub fn arch_has_hyprland(root: &Path) -> bool {
     root.join("usr/bin/Hyprland").is_file() && root.join("usr/bin/start-hyprland").is_file()
 }
 
+pub fn arch_has_console(root: &Path) -> bool {
+    root.join("usr/bin/foot").is_file()
+}
+
+pub fn arch_is_base(root: &Path) -> bool {
+    root.join("usr/share/portal/arch-base").is_file()
+}
+
+pub fn arch_console_selected(root: &Path) -> bool {
+    std::fs::read_to_string(root.join("var/lib/localdesktop/desktop-shell"))
+        .is_ok_and(|s| s.trim() == "console")
+}
+
 fn validate_arch_layout(root: &Path) -> anyhow::Result<()> {
     let os = read_os_release(root)?;
     anyhow::ensure!(is_arch_os_release(&os), "Expected Arch Linux ARM");
@@ -272,8 +285,10 @@ fn validate_arch_layout(root: &Path) -> anyhow::Result<()> {
         "Unexpected Omarchy runtime"
     );
     anyhow::ensure!(
-        arch_has_plasma(root) || arch_has_hyprland(root),
-        "Arch requires a complete KWin or Hyprland session"
+        arch_has_plasma(root)
+            || arch_has_hyprland(root)
+            || (arch_is_base(root) && arch_has_console(root)),
+        "Arch requires the base console or a complete desktop session"
     );
     for path in [
         "usr/bin/pacman",
@@ -424,6 +439,14 @@ mod tests {
         fs::write(arch.join("usr/bin/Hyprland"), b"").unwrap();
         assert!(GuestDistro::ArchArm.validate_layout(arch).is_err());
         fs::write(arch.join("usr/bin/start-hyprland"), b"").unwrap();
+        assert_eq!(GuestDistro::detect_rootfs(arch), Some(GuestDistro::ArchArm));
+
+        // The base marker alone never makes an incomplete image bootable.
+        fs::remove_file(arch.join("usr/bin/Hyprland")).unwrap();
+        fs::create_dir_all(arch.join("usr/share/portal")).unwrap();
+        fs::write(arch.join("usr/share/portal/arch-base"), b"1").unwrap();
+        assert!(GuestDistro::detect_rootfs(arch).is_none());
+        fs::write(arch.join("usr/bin/foot"), b"").unwrap();
         assert_eq!(GuestDistro::detect_rootfs(arch), Some(GuestDistro::ArchArm));
 
         // Likewise Debian's pacman-package-manager on a Debian runtime.

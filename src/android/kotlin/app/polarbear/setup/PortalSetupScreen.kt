@@ -129,6 +129,19 @@ internal enum class SetupPhase { Configure, Installing, Failed, Ready }
 internal enum class ArchCompositor(val label: String) {
     KWin("KDE · KWin"),
     Hyprland("Hyprland"),
+    Console("Terminal"),
+}
+
+// Stable on-disk flags shared with ARCH_APPS. A console always uses zero.
+internal enum class ArchApp(val bit: Int, val title: String, val icon: String = "") {
+    Firefox(1, "Firefox", "firefox"),
+    Dolphin(2, "Dolphin", "dolphin"),
+    Konsole(4, "Konsole", "konsole"),
+    Kate(8, "Kate", "kate"),
+    Ark(16, "Ark", "ark"),
+    Spectacle(32, "Spectacle", "spectacle"),
+    Flatpak(64, "Flatpak"),
+    Cjk(128, "CJK fonts"),
 }
 
 /** Desktop shell offered during Arch Linux ARM setup and live veil switching. */
@@ -182,6 +195,16 @@ internal enum class ArchDesktopShell(
         repoLabel = "github.com/NextKde/NextKde",
         repoUrl = "https://github.com/NextKde/NextKde",
     ),
+    Console(
+        id = "console",
+        label = "Terminal",
+        displayTitle = "Arch terminal",
+        summaryLabel = "Terminal only",
+        compositor = ArchCompositor.Console,
+        description = "Boot into Bash with pacman and sudo. Add a desktop later from Workspace settings.",
+        repoLabel = "archlinuxarm.org",
+        repoUrl = "https://archlinuxarm.org/",
+    ),
     Vanilla(
         id = "vanilla",
         label = "Vanilla",
@@ -191,6 +214,16 @@ internal enum class ArchDesktopShell(
         description = "Classic gradient borders and a slim Waybar. Tap Apps to open the searchable app grid.",
         repoLabel = "hyprland.org",
         repoUrl = "https://hyprland.org/",
+    ),
+    CaelestiaHypr(
+        id = "caelestia-hypr",
+        label = "Caelestia",
+        displayTitle = "Caelestia for Hyprland",
+        summaryLabel = "Caelestia (Hyprland)",
+        compositor = ArchCompositor.Hyprland,
+        description = "The upstream Quickshell desktop with a side panel, app drawer and wallpaper colors.",
+        repoLabel = "github.com/caelestia-dots/shell",
+        repoUrl = "https://github.com/caelestia-dots/shell",
     ),
     Dms(
         id = "dms",
@@ -380,6 +413,7 @@ fun PortalSetupScreen(
     // and it can be given up for the workspace Portal came from.
     val workspaces by Workspaces.state
     var previewDistro by rememberSaveable { mutableStateOf(Workspaces.DISTRO_DEBIAN) }
+    var setupArchApps by rememberSaveable { mutableIntStateOf(63) }
     var setupArchAur by rememberSaveable { mutableStateOf(false) }
     var setupArchShell by rememberSaveable { mutableStateOf(ArchDesktopShell.Plasma) }
     val selectedDistro = if (previewOnly) previewDistro else workspaces.activeDistro
@@ -471,7 +505,10 @@ fun PortalSetupScreen(
         } else if (phase == SetupPhase.Configure && !beginAccepted) {
             installSubmissionError = null
             Workspaces.setArchAurSetup(isArch && setupArchAur)
-            Workspaces.setArchShellSetup(if (isArch) setupArchShell.id else ArchDesktopShell.Plasma.id)
+            Workspaces.setArchShellSetup(
+                if (isArch) setupArchShell.id else ArchDesktopShell.Plasma.id,
+                if (isArch && setupArchShell != ArchDesktopShell.Console) setupArchApps else 0,
+            )
             val chosenApps = if (isArch || isOmarchy) emptySet() else optionalAppIds
             val planResult = runCatching {
                 InstallPlan.fromSelections(
@@ -642,6 +679,8 @@ fun PortalSetupScreen(
                             SetupStage.Apps -> stageScope.AppsStage(
                                 selectedDistro = selectedDistro,
                                 onSelectDistro = selectDistro,
+                                setupArchApps = setupArchApps,
+                                onToggleArchApp = { setupArchApps = setupArchApps xor it.bit },
                                 setupArchAur = setupArchAur,
                                 onToggleArchAur = { setupArchAur = !setupArchAur },
                                 setupArchShell = setupArchShell,

@@ -1601,7 +1601,12 @@ fn run_arch(step: &Arc<Step>, fs_root: &Path) -> anyhow::Result<()> {
 
     step.report(96, "Checking Portal's desktop…".to_owned());
     crate::core::config::active_distro().validate_layout(fs_root)?;
-    if super::optional_apps::arch_hyprland_selected(fs_root) {
+    if crate::core::distro::arch_console_selected(fs_root) {
+        anyhow::ensure!(
+            crate::core::distro::arch_has_console(fs_root),
+            "Terminal is missing after the update"
+        );
+    } else if super::optional_apps::arch_hyprland_selected(fs_root) {
         anyhow::ensure!(
             crate::core::distro::arch_has_hyprland(fs_root),
             "Hyprland is missing after the update"

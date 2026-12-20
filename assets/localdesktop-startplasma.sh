@@ -151,8 +151,13 @@ if grep -qsE '^ID="?omarchy"?$' /etc/os-release /usr/lib/os-release; then
         exit 1
     fi
     printf 'stage=backend compositor=Hyprland session=omarchy launcher=%s\n' "$launcher" >> "$session_log"
+elif [ "$arch_shell_choice" = console ]; then
+    launcher=/usr/local/lib/portal/portal-console
+    unset XDG_MENU_PREFIX KDE_FULL_SESSION KDE_SESSION_VERSION KDE_USE_SYSTEMD PLASMA_USE_SYSTEMD
+    export XDG_SESSION_DESKTOP=PortalConsole XDG_CURRENT_DESKTOP=PortalConsole DESKTOP_SESSION=console
+    printf 'stage=backend session=arch-console launcher=%s\n' "$launcher" >> "$session_log"
 elif [ -x /usr/local/lib/portal/portal-hyprland-session ] \
-    && case "$arch_shell_choice" in vanilla|dms|illogical-impulse|ambxst|noctalia-hypr) true ;; *) false ;; esac; then
+    && case "$arch_shell_choice" in vanilla|caelestia-hypr|dms|illogical-impulse|ambxst|noctalia-hypr) true ;; *) false ;; esac; then
     if /usr/local/lib/portal/portal-hyprland-session --check >> "$session_log" 2>&1; then
         launcher=/usr/local/lib/portal/portal-hyprland-session
         unset WAYLAND_DISPLAY XDG_MENU_PREFIX KDE_FULL_SESSION KDE_SESSION_VERSION KDE_USE_SYSTEMD PLASMA_USE_SYSTEMD
@@ -405,7 +410,7 @@ fi
 # execs a second under PRoot, so wait on ksmserver's PID with tail instead,
 # which only wakes in-process, and look again once it is gone.
 (
-    [ "$XDG_CURRENT_DESKTOP" = Hyprland ] && exit 0
+    [ "$XDG_CURRENT_DESKTOP" = KDE ] || exit 0
     seen=0
     while kill -0 "$session_pid" 2>/dev/null; do
         ksmserver_pid=$(pgrep -o -x ksmserver 2>/dev/null)
@@ -431,7 +436,7 @@ runtime=$(( $(date +%s) - started ))
 printf 'stage=exit status=%s runtime=%s timestamp=%s\n' "$status" "$runtime" "$(date +%s)" >> "$session_log"
 trim_log "$session_log"
 
-if [ "$XDG_CURRENT_DESKTOP" = Hyprland ] && [ "$status" -eq 0 ]; then
+if { [ "$XDG_CURRENT_DESKTOP" = Hyprland ] || [ "$XDG_CURRENT_DESKTOP" = PortalConsole ]; } && [ "$status" -eq 0 ]; then
     printf '%s\n' "$attempt_id" > "$logout_marker"
 fi
 

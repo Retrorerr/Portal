@@ -1403,6 +1403,8 @@ pub enum ArchDesktopShell {
     Caelestia,
     Noctalia,
     NextKde,
+    Console,
+    CaelestiaHypr,
     Vanilla,
     Dms,
     IllogicalImpulse,
@@ -1411,11 +1413,13 @@ pub enum ArchDesktopShell {
 }
 
 impl ArchDesktopShell {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::Plasma,
         Self::Caelestia,
         Self::Noctalia,
         Self::NextKde,
+        Self::Console,
+        Self::CaelestiaHypr,
         Self::Vanilla,
         Self::Dms,
         Self::IllogicalImpulse,
@@ -1430,6 +1434,8 @@ impl ArchDesktopShell {
             Self::Caelestia => Some(ARCH_CAELESTIA_SETUP_FILE),
             Self::Noctalia => Some(ARCH_NOCTALIA_SETUP_FILE),
             Self::NextKde => Some(ARCH_NEXTKDE_SETUP_FILE),
+            Self::Console => Some(ARCH_CONSOLE_SETUP_FILE),
+            Self::CaelestiaHypr => Some(ARCH_CAELESTIA_HYPR_SETUP_FILE),
             Self::Vanilla => Some(ARCH_VANILLA_SETUP_FILE),
             Self::Dms => Some(ARCH_DMS_SETUP_FILE),
             Self::IllogicalImpulse => Some(ARCH_ILLOGICAL_IMPULSE_SETUP_FILE),
@@ -1444,6 +1450,8 @@ impl ArchDesktopShell {
             Self::Caelestia => "caelestia",
             Self::Noctalia => "noctalia",
             Self::NextKde => "nextkde",
+            Self::Console => "console",
+            Self::CaelestiaHypr => "caelestia-hypr",
             Self::Vanilla => "vanilla",
             Self::Dms => "dms",
             Self::IllogicalImpulse => "illogical-impulse",
@@ -1458,6 +1466,8 @@ impl ArchDesktopShell {
             "caelestia" => Some(Self::Caelestia),
             "noctalia" => Some(Self::Noctalia),
             "nextkde" => Some(Self::NextKde),
+            "console" => Some(Self::Console),
+            "caelestia-hypr" => Some(Self::CaelestiaHypr),
             "vanilla" => Some(Self::Vanilla),
             "dms" => Some(Self::Dms),
             "illogical-impulse" => Some(Self::IllogicalImpulse),
@@ -1473,6 +1483,8 @@ impl ArchDesktopShell {
             Self::Caelestia => "Caelestia Shell",
             Self::Noctalia => "Noctalia Shell",
             Self::NextKde => "NextKde Shell",
+            Self::Console => "Arch terminal",
+            Self::CaelestiaHypr => "Caelestia (Hyprland)",
             Self::Vanilla => "Vanilla Hyprland",
             Self::Dms => "Dux Modular Shell",
             Self::IllogicalImpulse => "Illogical Impulse",
@@ -1487,6 +1499,8 @@ impl ArchDesktopShell {
             Self::Caelestia => "/usr/local/lib/portal/portal-setup-caelestia",
             Self::Noctalia => "/usr/local/lib/portal/portal-setup-noctalia",
             Self::NextKde => "/usr/local/lib/portal/portal-setup-nextkde",
+            Self::Console => "/usr/local/lib/portal/portal-setup-console",
+            Self::CaelestiaHypr => "/usr/local/lib/portal/portal-setup-caelestia-hypr",
             Self::Vanilla => "/usr/local/lib/portal/portal-setup-vanilla",
             Self::Dms => "/usr/local/lib/portal/portal-setup-dms",
             Self::IllogicalImpulse => "/usr/local/lib/portal/portal-setup-illogical-impulse",
@@ -1498,18 +1512,37 @@ impl ArchDesktopShell {
     pub const fn uses_hyprland(self) -> bool {
         matches!(
             self,
-            Self::Vanilla | Self::Dms | Self::IllogicalImpulse | Self::Ambxst | Self::NoctaliaHypr
+            Self::CaelestiaHypr
+                | Self::Vanilla
+                | Self::Dms
+                | Self::IllogicalImpulse
+                | Self::Ambxst
+                | Self::NoctaliaHypr
         )
     }
 
     pub fn is_installed(self, fs_root: &Path) -> bool {
-        if !self.uses_hyprland() && !crate::core::distro::arch_has_plasma(fs_root) {
+        if self != Self::Console
+            && !self.uses_hyprland()
+            && !crate::core::distro::arch_has_plasma(fs_root)
+        {
             return false;
         }
         let has_hyprland = crate::core::distro::arch_has_hyprland(fs_root);
         let has_quickshell =
             fs_root.join("usr/bin/quickshell").is_file() || fs_root.join("usr/bin/qs").is_file();
         match self {
+            Self::Console => crate::core::distro::arch_has_console(fs_root),
+            Self::CaelestiaHypr => {
+                has_hyprland
+                    && has_quickshell
+                    && fs_root
+                        .join("opt/caelestia-hypr/quickshell/caelestia/shell.qml")
+                        .is_file()
+                    && user_home(fs_root)
+                        .join(".config/portal-hypr/caelestia-hypr/hyprland.lua")
+                        .is_file()
+            }
             Self::Plasma => true,
             Self::Caelestia => {
                 fs_root.join("usr/bin/quickshell").is_file()
@@ -1778,7 +1811,7 @@ fn run_arch_shell_switch(target: ArchDesktopShell) {
                 let pct = (4.0 + frac.clamp(0.0, 1.0) * 84.0).round() as u16;
                 update_arch_shell_progress(pct, msg);
             });
-            install_arch_extras_for_setup(false, target, progress)?;
+            install_arch_modules(false, Some(target), 0, progress)?;
         } else {
             update_arch_shell_progress(35, format!("Configuring {}…", target.display_name()));
             let output = GuestRuntime::active().execute(
@@ -2008,7 +2041,7 @@ fn run_arch_aur_setup() {
             let pct = (3.0 + frac.clamp(0.0, 1.0) * 96.0).round() as u16;
             update_arch_aur_progress(pct, msg);
         });
-        install_arch_extras_for_setup(true, ArchDesktopShell::Plasma, progress)?;
+        install_arch_modules(true, None, 0, progress)?;
         Ok(())
     })
     .unwrap_or_else(|_| Err(anyhow::anyhow!("the AUR setup worker panicked")));
@@ -2134,8 +2167,43 @@ fn parse_ninja_step_progress(line: &str) -> Option<(u32, u32)> {
     (total > 0).then_some((done.min(total), total))
 }
 
-// Desktop packages in the original Arch image. Keep everyday applications,
-// Breeze, the GTK file portal and shared graphics/input services independent.
+// The console is part of the base. Graphics are installed only for a desktop.
+const ARCH_GRAPHICS: &[&str] = &[
+    "mesa",
+    "vulkan-freedreno",
+    "vulkan-mesa-implicit-layers",
+    "xorg-xwayland",
+    "xorg-xauth",
+    "xorg-xrdb",
+    "xorg-xinput",
+    "wl-clipboard",
+    "xdg-user-dirs",
+    "xdg-utils",
+    "desktop-file-utils",
+    "shared-mime-info",
+    "xdg-desktop-portal",
+    "xdg-desktop-portal-gtk",
+    "pipewire",
+    "pipewire-pulse",
+    "pipewire-alsa",
+    "pipewire-jack",
+    "pipewire-v4l2",
+    "gst-plugin-pipewire",
+    "wireplumber",
+    "libcanberra",
+    "sound-theme-freedesktop",
+    "ibus",
+    "ffmpeg",
+    "gst-libav",
+    "gst-plugins-base",
+    "gst-plugins-good",
+    "noto-fonts",
+    "noto-fonts-emoji",
+    "ttf-liberation",
+    "inter-font",
+    "gsettings-desktop-schemas",
+];
+
 const ARCH_PLASMA_PACKAGES: &[&str] = &[
     "kwin",
     "plasma-desktop",
@@ -2145,78 +2213,43 @@ const ARCH_PLASMA_PACKAGES: &[&str] = &[
     "kscreen",
     "kde-gtk-config",
     "xdg-desktop-portal-kde",
+    "breeze",
+    "breeze-gtk",
+    "breeze-icons",
+    "polkit-kde-agent",
+    "kdialog",
+    "qt6-tools",
+    "kio-extras",
 ];
 
-/// Only a new, uncommitted Arch image with an explicit Hyprland selection may
-/// shed the bundled Plasma session. Never run during a switch, repair or update.
-/// Pacman checks reverse dependencies and retains libraries still in use.
-pub(super) fn finish_arch_hyprland_setup(shell: ArchDesktopShell) -> anyhow::Result<()> {
-    use crate::core::provisioning::{RuntimeArtifact, READY_MARKER};
-    let fs_root = root();
-    if crate::core::config::active_distro() != crate::core::distro::GuestDistro::ArchArm
-        || !shell.uses_hyprland()
-        || configured_arch_shell(&fs_root) != Some(shell)
-        || !RuntimeArtifact::for_active_workspace().is_image_ready(&fs_root)
-        || fs_root.join(READY_MARKER).try_exists()?
-        || !shell.setup_marker().is_some_and(|marker| {
-            crate::core::config::workspace_dir().join(marker).is_file()
-        })
-    {
-        return Ok(());
-    }
-    anyhow::ensure!(shell.is_installed(&fs_root), "Incomplete Hyprland shell");
-    let installed = installed_pacman_packages(&fs_root.join("var/lib/pacman/local"));
-    let targets: Vec<_> = ARCH_PLASMA_PACKAGES
-        .iter()
-        .copied()
-        .filter(|pkg| installed.contains(*pkg))
-        .collect();
-    if !targets.is_empty() {
-        run_pacman_lines(
-            &format!(
-                "/usr/local/lib/portal/portal-hyprland-session --check-libraries && pacman -Rs --noconfirm {}",
-                targets.join(" ")
-            ),
-            |_| {},
-        )?;
-    }
-    super::setup::sync_kwin_wrapper(&fs_root);
-    Ok(())
-}
+// Stable bit assignments shared with ArchApp in PortalSetupScreen.kt.
+// Only these package names can enter the command from the setup preferences.
+const ARCH_APPS: &[(u32, &str)] = &[
+    (1, "firefox"),
+    (2, "dolphin"),
+    (4, "konsole"),
+    (8, "kate"),
+    (16, "ark"),
+    (32, "spectacle"),
+    (64, "flatpak"),
+    (128, "noto-fonts-cjk"),
+];
 
-/// Install Arch extras in one transaction, then configure the selected shell.
-pub fn install_arch_extras_for_setup(
+/// None means only AUR tools were requested from the running workspace.
+pub fn install_arch_modules(
     install_aur: bool,
-    shell: ArchDesktopShell,
+    desktop: Option<ArchDesktopShell>,
+    apps: u32,
     report: SetupAppsProgress,
 ) -> anyhow::Result<()> {
-    // The AUR-only action passes Plasma as a sentinel. It must never pull in
-    // a second compositor or change the active desktop.
-    let need_plasma = !shell.uses_hyprland()
-        && !(install_aur && shell == ArchDesktopShell::Plasma)
-        && !crate::core::distro::arch_has_plasma(&root());
-    if !install_aur && shell == ArchDesktopShell::Plasma && !need_plasma {
-        return Ok(());
-    }
-    let label = match (install_aur, shell) {
-        (true, ArchDesktopShell::Caelestia) => "Setting up AUR and Caelestia Shell",
-        (true, ArchDesktopShell::Noctalia) => "Setting up AUR and Noctalia Shell",
-        (true, ArchDesktopShell::NextKde) => "Setting up AUR and NextKde Shell",
-        (true, ArchDesktopShell::Vanilla) => "Setting up AUR and Vanilla Hyprland",
-        (true, ArchDesktopShell::Dms) => "Setting up AUR and Dux Modular Shell",
-        (true, ArchDesktopShell::IllogicalImpulse) => "Setting up AUR and Illogical Impulse",
-        (true, ArchDesktopShell::Ambxst) => "Setting up AUR and Ambxst",
-        (true, ArchDesktopShell::NoctaliaHypr) => "Setting up AUR and Noctalia (Hyprland)",
-        (true, ArchDesktopShell::Plasma) => "Setting up AUR",
-        (false, ArchDesktopShell::Caelestia) => "Setting up Caelestia Shell",
-        (false, ArchDesktopShell::Noctalia) => "Setting up Noctalia Shell",
-        (false, ArchDesktopShell::NextKde) => "Setting up NextKde Shell",
-        (false, ArchDesktopShell::Vanilla) => "Setting up Vanilla Hyprland",
-        (false, ArchDesktopShell::Dms) => "Setting up Dux Modular Shell",
-        (false, ArchDesktopShell::IllogicalImpulse) => "Setting up Illogical Impulse",
-        (false, ArchDesktopShell::Ambxst) => "Setting up Ambxst",
-        (false, ArchDesktopShell::NoctaliaHypr) => "Setting up Noctalia (Hyprland)",
-        (false, ArchDesktopShell::Plasma) => "Setting up KDE Plasma",
+    let shell = desktop.unwrap_or(ArchDesktopShell::Console);
+    let graphics = shell != ArchDesktopShell::Console;
+    let need_plasma =
+        graphics && !shell.uses_hyprland() && !crate::core::distro::arch_has_plasma(&root());
+    let label = match (install_aur, desktop) {
+        (_, None) => "Setting up AUR".to_owned(),
+        (true, Some(s)) => format!("Setting up AUR and {}", s.display_name()),
+        (false, Some(s)) => format!("Setting up {}", s.display_name()),
     };
     report(0.02, format!("{label} (selecting fastest mirror)"));
     rank_arch_mirrors_if_default(&root());
@@ -2227,6 +2260,19 @@ pub fn install_arch_extras_for_setup(
             packages.push(pkg);
         }
     };
+    if graphics {
+        for &pkg in ARCH_GRAPHICS {
+            push_pkg(pkg);
+        }
+        for &(flag, name) in ARCH_APPS {
+            if apps & flag != 0 {
+                push_pkg(name);
+            }
+        }
+    } else if desktop.is_some() && !crate::core::distro::arch_has_console(&root()) {
+        push_pkg("foot");
+        push_pkg("ttf-dejavu");
+    }
     if need_plasma {
         for &pkg in ARCH_PLASMA_PACKAGES {
             push_pkg(pkg);
@@ -2264,11 +2310,25 @@ pub fn install_arch_extras_for_setup(
                 push_pkg(pkg);
             }
         }
+        ArchDesktopShell::CaelestiaHypr => {
+            for pkg in [
+                "hyprland",
+                "xdg-desktop-portal-hyprland",
+                "quickshell",
+                "caelestia-hypr",
+                "foot",
+                "binutils",
+            ] {
+                push_pkg(pkg);
+            }
+        }
+        ArchDesktopShell::Console => {}
         ArchDesktopShell::Vanilla => {
             for pkg in [
                 "hyprland",
                 "xdg-desktop-portal-hyprland",
                 "waybar",
+                "foot",
                 "nwg-drawer",
                 "mako",
                 "wl-clipboard",
@@ -2402,6 +2462,12 @@ pub fn install_arch_extras_for_setup(
             }
         }
         ArchDesktopShell::Plasma => {}
+    }
+    if packages.is_empty() {
+        if desktop.is_some() {
+            run_pacman_lines(shell.setup_script(), |_| {})?;
+        }
+        return Ok(());
     }
     // Reserve extra progress room for shells that fetch external assets or build
     // from source so the bar advances steadily after pacman completes.
@@ -2556,6 +2622,7 @@ pub fn install_arch_extras_for_setup(
     pacman_result?;
     let installed = installed_pacman_packages(&root().join("var/lib/pacman/local"));
     if need_plasma {
+        super::setup::sync_kwin_wrapper(&root());
         anyhow::ensure!(
             crate::core::distro::arch_has_plasma(&root()),
             "KWin or Plasma is missing after the install"
@@ -2682,7 +2749,8 @@ pub fn install_arch_extras_for_setup(
                 String::from_utf8_lossy(&output.stderr)
             );
         }
-        ArchDesktopShell::Plasma if need_plasma => {
+        ArchDesktopShell::Console if desktop.is_none() => {}
+        ArchDesktopShell::Console | ArchDesktopShell::CaelestiaHypr | ArchDesktopShell::Plasma => {
             run_pacman_lines(shell.setup_script(), |_| {})?;
         }
         ArchDesktopShell::Vanilla | ArchDesktopShell::Dms => {
@@ -2825,28 +2893,20 @@ pub fn install_arch_extras_for_setup(
                 String::from_utf8_lossy(&output.stderr)
             );
         }
-        ArchDesktopShell::Plasma => {}
     }
-    let ready = match (install_aur, shell) {
-        (true, ArchDesktopShell::Caelestia) => "AUR and Caelestia Shell ready",
-        (true, ArchDesktopShell::Noctalia) => "AUR and Noctalia Shell ready",
-        (true, ArchDesktopShell::NextKde) => "AUR and NextKde Shell ready",
-        (true, ArchDesktopShell::Vanilla) => "AUR and Vanilla Hyprland ready",
-        (true, ArchDesktopShell::Dms) => "AUR and Dux Modular Shell ready",
-        (true, ArchDesktopShell::IllogicalImpulse) => "AUR and Illogical Impulse ready",
-        (true, ArchDesktopShell::Ambxst) => "AUR and Ambxst ready",
-        (true, ArchDesktopShell::NoctaliaHypr) => "AUR and Noctalia (Hyprland) ready",
-        (true, ArchDesktopShell::Plasma) => "AUR ready",
-        (false, ArchDesktopShell::Caelestia) => "Caelestia Shell ready",
-        (false, ArchDesktopShell::Noctalia) => "Noctalia Shell ready",
-        (false, ArchDesktopShell::NextKde) => "NextKde Shell ready",
-        (false, ArchDesktopShell::Vanilla) => "Vanilla Hyprland ready",
-        (false, ArchDesktopShell::Dms) => "Dux Modular Shell ready",
-        (false, ArchDesktopShell::IllogicalImpulse) => "Illogical Impulse ready",
-        (false, ArchDesktopShell::Ambxst) => "Ambxst ready",
-        (false, ArchDesktopShell::NoctaliaHypr) => "Noctalia (Hyprland) ready",
-        (false, ArchDesktopShell::Plasma) => "KDE Plasma ready",
-    };
-    report(1.0, ready.to_owned());
+    if let Some(target) = desktop {
+        anyhow::ensure!(
+            target.is_installed(&root()),
+            "{} is incomplete",
+            target.display_name()
+        );
+    }
+    report(
+        1.0,
+        format!(
+            "{} ready",
+            desktop.map_or("AUR", ArchDesktopShell::display_name)
+        ),
+    );
     Ok(())
 }

@@ -77,6 +77,13 @@ fn without_kgsl(kind: RendererKind) -> RendererKind {
 /// Anland can run. The stored choice is left as it is, as with
 /// [`without_kgsl`].
 fn for_distro(kind: RendererKind) -> RendererKind {
+    // A console is a single client of Portal's outer Wayland server. Do
+    // not change the stored graphics preference for later desktop installs.
+    if crate::core::config::active_distro() == crate::core::distro::GuestDistro::ArchArm
+        && crate::core::distro::arch_console_selected(&crate::core::config::rootfs())
+    {
+        return RendererKind::Smithay;
+    }
     let distro = crate::core::config::active_distro();
     if kind == RendererKind::Smithay && !distro.has_qpainter_compositor() && kgsl_available() {
         log::info!(

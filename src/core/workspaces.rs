@@ -305,6 +305,9 @@ pub const ARCH_NOCTALIA_SETUP_FILE: &str = "arch-setup-noctalia-v1";
 pub const ARCH_NEXTKDE_SETUP_FILE: &str = "arch-setup-nextkde-v1";
 /// Install the minimal Hyprland desktop during Arch setup.
 pub const ARCH_VANILLA_SETUP_FILE: &str = "arch-setup-vanilla-v1";
+pub const ARCH_CONSOLE_SETUP_FILE: &str = "arch-setup-console-v1";
+pub const ARCH_CAELESTIA_HYPR_SETUP_FILE: &str = "arch-setup-caelestia-hypr-v1";
+pub const ARCH_APPS_SETUP_FILE: &str = "arch-setup-apps-v1";
 /// One-shot opt-in marker set during Arch setup to install and enable
 /// Dux / DankMaterialShell (`dux-shell` on Hyprland) before the desktop opens.
 pub const ARCH_DMS_SETUP_FILE: &str = "arch-setup-dms-v1";

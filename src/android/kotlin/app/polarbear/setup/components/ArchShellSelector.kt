@@ -124,6 +124,8 @@ private fun ArchDesktopShell.showcaseAssetPath(): String? = when (this) {
     ArchDesktopShell.Noctalia -> "shell-showcase/noctalia.mp4"
     ArchDesktopShell.NextKde -> "shell-showcase/nextkde.mp4"
     ArchDesktopShell.Vanilla -> "shell-showcase/vanilla.mp4"
+    ArchDesktopShell.Console,
+    ArchDesktopShell.CaelestiaHypr,
     ArchDesktopShell.Dms,
     ArchDesktopShell.IllogicalImpulse,
     ArchDesktopShell.Ambxst,
@@ -162,13 +164,13 @@ internal fun ArchShellSelector(
             selected = activeCompositor,
             onSelect = { next ->
                 if (next != activeCompositor) {
-                    if (activeCompositor == ArchCompositor.KWin) {
-                        kwin = selected
-                        onSelect(hyprland)
-                    } else {
-                        hyprland = selected
-                        onSelect(kwin)
-                    }
+                    if (activeCompositor == ArchCompositor.KWin) kwin = selected
+                    if (activeCompositor == ArchCompositor.Hyprland) hyprland = selected
+                    onSelect(when (next) {
+                        ArchCompositor.KWin -> kwin
+                        ArchCompositor.Hyprland -> hyprland
+                        ArchCompositor.Console -> ArchDesktopShell.Console
+                    })
                 }
             },
             label = { it.label },
@@ -177,6 +179,7 @@ internal fun ArchShellSelector(
         )
         Text(
             text = when (activeCompositor) {
+                ArchCompositor.Console -> "Minimal Arch Linux ARM without a desktop or compositor."
                 ArchCompositor.KWin -> "Move and resize windows freely."
                 ArchCompositor.Hyprland -> "New windows tile automatically to share the screen."
             },
@@ -185,7 +188,7 @@ internal fun ArchShellSelector(
             lineHeight = 16.sp,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
         )
-        ShellTabs(shellsForCompositor, selected, onSelect, palette)
+        if (shellsForCompositor.size > 1) ShellTabs(shellsForCompositor, selected, onSelect, palette)
         Spacer(Modifier.height(10.dp))
         if (inlinePreview) {
             ArchShellPreview(selected, previewDark, interfaceScale, icons, palette, previewPlaying)
@@ -254,7 +257,20 @@ internal fun ArchShellPreview(
         },
         label = "arch shell preview",
     ) { shell ->
-        ShellShowcaseVideoPreview(
+        if (shell == ArchDesktopShell.Console) {
+            Column(
+                modifier = Modifier.fillMaxWidth().aspectRatio(SHELL_PREVIEW_ASPECT)
+                    .clip(PreviewShape).background(if (previewDark) Color(0xFF101519) else Color(0xFFF8F9FC))
+                    .padding(18.dp),
+            ) {
+                Text(
+                    "[desktop@portal ~]$ uname -m\naarch64\n[desktop@portal ~]$ ▋",
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    color = if (previewDark) Color(0xFFBBECCF) else Color(0xFF125B4B),
+                )
+            }
+        } else ShellShowcaseVideoPreview(
             shell = shell,
             dark = previewDark,
             interfaceScale = interfaceScale,
@@ -738,7 +754,8 @@ private fun ShellLivePreview(
         val pulse = ambientPhase?.value ?: 0.5f
         val u = size.width / 100f
         when (shell) {
-            ArchDesktopShell.Caelestia -> drawCaelestiaPreview(d, t, pulse, u, icons, mark, threshold)
+            ArchDesktopShell.Console -> Unit
+            ArchDesktopShell.CaelestiaHypr, ArchDesktopShell.Caelestia -> drawCaelestiaPreview(d, t, pulse, u, icons, mark, threshold)
             ArchDesktopShell.Noctalia -> drawNoctaliaPreview(d, t, pulse, u, icons)
             ArchDesktopShell.NextKde -> drawNextKdePreview(d, t, pulse, u, icons)
             ArchDesktopShell.Vanilla -> drawVanillaPreview(t, pulse, u)

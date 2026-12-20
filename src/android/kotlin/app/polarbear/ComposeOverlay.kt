@@ -106,7 +106,7 @@ object ComposeOverlay {
     /** Record whether Arch setup should install AUR tooling (base-devel, git, yay). */
     @JvmStatic external fun nativeSetArchAurSetup(enabled: Boolean)
     /** Record the mutually exclusive desktop choice for Arch first-run setup. */
-    @JvmStatic external fun nativeSetArchShellSetup(shellId: String)
+    @JvmStatic external fun nativeSetArchShellSetup(shellId: String, apps: Int)
     /** Current Arch desktop shell state as JSON (active, installed, progress). */
     @JvmStatic external fun nativeArchShellState(): String?
     /** Switch (installing if needed) the active Arch workspace's desktop shell. */

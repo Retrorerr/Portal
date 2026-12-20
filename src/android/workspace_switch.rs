@@ -864,6 +864,7 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetArchShellSetup
     mut env: JNIEnv,
     _class: JObject,
     id: JString,
+    apps: jni::sys::jint,
 ) {
     use crate::android::guest::optional_apps::ArchDesktopShell;
     let Some(selected) = read_string(&mut env, &id).and_then(|id| ArchDesktopShell::from_id(&id))
@@ -871,6 +872,10 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetArchShellSetup
         return;
     };
     let dir = config::workspace_dir();
+    if config::active_distro() == crate::core::distro::GuestDistro::ArchArm {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join(workspaces::ARCH_APPS_SETUP_FILE), apps.to_string());
+    }
     for shell in ArchDesktopShell::ALL {
         let Some(marker) = shell.setup_marker() else {
             continue;

@@ -434,6 +434,8 @@ internal fun StageScope.AppsStage(
     onSelectDistro: (String) -> Unit,
     setupArchAur: Boolean,
     onToggleArchAur: () -> Unit,
+    setupArchApps: Int,
+    onToggleArchApp: (ArchApp) -> Unit,
     setupArchShell: ArchDesktopShell,
     onSelectArchShell: (ArchDesktopShell) -> Unit,
     previewDark: Boolean,
@@ -464,7 +466,7 @@ internal fun StageScope.AppsStage(
                 } else if (isOmarchy) {
                     "Omarchy as it ships for ARM laptops: Hyprland, its themes, menus, keybindings and apps. It updates itself with omarchy update."
                 } else if (isArch) {
-                    "Minimal Arch Linux ARM with Konsole, Dolphin, Ark, Kate, Spectacle and Firefox. Install anything else with pacman or the AUR."
+                    "Start with the Arch base. Choose a terminal or a desktop and the apps you want."
                 } else {
                     "Every desktop comes with Firefox, Files, a terminal and more. Pick any extras you’d like."
                 },
@@ -478,12 +480,15 @@ internal fun StageScope.AppsStage(
                     ArchShellPreview(setupArchShell, previewDark, interfaceScale, icons, palette)
                     Spacer(Modifier.height(12.dp))
                 }
-                IncludedApps(palette, icons, arch = isArch)
+                if (!isArch) IncludedApps(palette, icons)
+                else if (setupArchShell != ArchDesktopShell.Console) {
+                    ArchAppPicker(setupArchApps, onToggleArchApp, icons, palette)
+                }
             }
         },
         choices = {
-            if (!metrics.split && !isOmarchy) {
-                IncludedApps(palette, icons, arch = isArch)
+            if (!metrics.split && !isOmarchy && !isArch) {
+                IncludedApps(palette, icons)
                 Spacer(Modifier.height(18.dp))
             }
             SetupSectionLabel(text = "System", palette = palette)
@@ -525,6 +530,10 @@ internal fun StageScope.AppsStage(
                             palette = palette,
                         )
                         Spacer(Modifier.height(14.dp))
+                        if (!metrics.split && setupArchShell != ArchDesktopShell.Console) {
+                            ArchAppPicker(setupArchApps, onToggleArchApp, icons, palette)
+                            Spacer(Modifier.height(14.dp))
+                        }
                         SetupSectionLabel(text = "AUR", palette = palette)
                         Spacer(Modifier.height(9.dp))
                         ArchOptionCard(
@@ -536,7 +545,7 @@ internal fun StageScope.AppsStage(
                         )
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            text = "Install any ARM64 Linux app anytime from Konsole with pacman or yay.",
+                            text = "Install ARM64 packages from a terminal with pacman or yay.",
                             modifier = Modifier.padding(horizontal = 4.dp),
                             fontSize = 11.sp,
                             lineHeight = 15.sp,
@@ -1076,6 +1085,39 @@ private fun StageScope.LeaveSetup(workspace: WorkspaceSetup, preview: Boolean, o
                             refusal = it
                             going = false
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArchAppPicker(
+    selected: Int,
+    toggle: (ArchApp) -> Unit,
+    icons: Map<String, ImageBitmap>,
+    palette: PortalPalette,
+) {
+    SetupSectionLabel(text = "Optional apps & fonts", palette = palette)
+    Spacer(Modifier.height(8.dp))
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        ArchApp.entries.chunked(2).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                row.forEach { app ->
+                    val active = selected and app.bit != 0
+                    Row(
+                        Modifier.weight(1f).height(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (active) palette.selectionPill else palette.trackFill)
+                            .toggleable(value = active, onValueChange = { toggle(app) })
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        icons[app.icon]?.let { Image(it, null, Modifier.size(20.dp)) }
+                        Text(app.title, Modifier.weight(1f), fontSize = 13.sp, color = palette.textPrimary)
+                        Text(if (active) "✓" else "+", fontSize = 15.sp, color = palette.textPrimary)
                     }
                 }
             }

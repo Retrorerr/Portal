@@ -922,6 +922,7 @@ pub fn anland_repair_ui_snapshot() -> (AnlandRepairAvailability, ProvisioningSna
             let artifact = crate::core::provisioning::RuntimeArtifact::for_active_workspace();
             let root = &rootfs();
             let eligible = crate::android::anland::kgsl_available()
+                && !crate::core::distro::arch_console_selected(root)
                 && artifact.classify_runtime(root).is_trusted_recovery()
                 && matches!(
                     crate::android::anland::active_renderer(),
@@ -979,6 +980,22 @@ fn setup_debian_runtime(options: &SetupOptions) -> StageOutput {
     let report = options.progress.clone();
     let base = crate::core::config::workspace_dir();
     Some(thread::spawn(move || {
+        // An offline image staged in app-private storage uses the same pinned
+        // size, digest and image validation as a downloaded archive. Leave the
+        // source intact so additional workspaces can reuse it.
+        let offline = Path::new(APP_FILES_ROOT)
+            .join("runtime-images")
+            .join(format!("portal-{}.tar.zst", artifact.version));
+        let archive = base.join("portal-runtime.tar.xz");
+        if !archive.exists() && offline.is_file() && artifact.verify(&offline).is_ok() {
+            fs::create_dir_all(&base)?;
+            let mut output = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&archive)?;
+            std::io::copy(&mut fs::File::open(offline)?, &mut output)?;
+            output.sync_all()?;
+        }
         artifact.provision_with_progress(&base, |snapshot| {
             diagnostics::host_event("runtime-provisioning", &snapshot.message);
             report(snapshot);
@@ -1062,8 +1079,19 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
                 s.setup_marker()
                     .is_some_and(|m| workspace.join(m).is_file())
             })
+            .or_else(|| {
+                fs::read_to_string(rootfs().join("var/lib/localdesktop/desktop-shell"))
+                    .ok()
+                    .and_then(|s| ArchDesktopShell::from_id(&s))
+            })
             .unwrap_or(ArchDesktopShell::Plasma);
-        if want_aur || shell != ArchDesktopShell::Plasma {
+        let apps_path = workspace.join(crate::core::workspaces::ARCH_APPS_SETUP_FILE);
+        let apps = fs::read_to_string(&apps_path)
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+        if distro == crate::core::distro::GuestDistro::ArchArm {
+            sync_arch_shell_setup_scripts(&rootfs());
             let (from, to) = stage_span("optional-apps", options);
             let report = options.progress.clone();
             let reached = Arc::new(std::sync::atomic::AtomicU16::new(from));
@@ -1080,38 +1108,25 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
                     ));
                 });
             return Some(thread::spawn(move || -> anyhow::Result<()> {
-                let mut result = super::optional_apps::install_arch_extras_for_setup(
+                let mut result = super::optional_apps::install_arch_modules(
                     want_aur,
-                    shell,
+                    Some(shell),
+                    apps,
                     extras_report.clone(),
                 );
                 if let Err(error) = &result {
                     log::warn!("Arch extras setup failed, trying once more: {error:#}");
                     thread::sleep(Duration::from_secs(3));
-                    result = super::optional_apps::install_arch_extras_for_setup(
+                    result = super::optional_apps::install_arch_modules(
                         want_aur,
-                        shell,
+                        Some(shell),
+                        apps,
                         extras_report,
                     );
                 }
-                if shell.uses_hyprland() {
-                    // Keep the selection for Retry. A different compositor
-                    // cannot satisfy a request for a Hyprland-only desktop.
-                    result?;
-                    super::optional_apps::finish_arch_hyprland_setup(shell)?;
-                } else if let Err(error) = result {
-                    log::warn!(
-                        "Arch extras setup did not finish (aur={want_aur}, shell={shell:?}); leaving stock Plasma intact: {error:#}"
-                    );
-                }
-                if want_aur {
-                    let _ = fs::remove_file(&aur_marker);
-                }
-                for alternate in ArchDesktopShell::ALL {
-                    if let Some(marker) = alternate.setup_marker() {
-                        let _ = fs::remove_file(workspace.join(marker));
-                    }
-                }
+                // Keep the request through every retry until the complete
+                // installation (including first presentation) is durable.
+                result?;
                 Ok(())
             }));
         }
@@ -2382,6 +2397,18 @@ pub(crate) fn sync_arch_shell_setup_scripts(fs_root: &Path) {
     } else if distro == crate::core::distro::GuestDistro::ArchArm {
         sync_arch_hyprland_session_files(fs_root);
     }
+    write_executable(
+        &fs_root.join("usr/local/lib/portal/portal-setup-console"),
+        include_str!("../../../assets/portal-setup-console.sh"),
+    );
+    write_executable(
+        &fs_root.join("usr/local/lib/portal/portal-console"),
+        include_str!("../../../assets/portal-console.sh"),
+    );
+    write_executable(
+        &fs_root.join("usr/local/lib/portal/portal-setup-caelestia-hypr"),
+        include_str!("../../../assets/portal-setup-caelestia-hypr.sh"),
+    );
     write_executable(
         &fs_root.join("usr/local/lib/portal/portal-setup-plasma"),
         PORTAL_SETUP_PLASMA,
@@ -4408,6 +4435,21 @@ fn setup_desktop_login(_: &SetupOptions) -> StageOutput {
 fn validate_required_session_files(fs_root: &Path) -> anyhow::Result<()> {
     let distro = crate::core::config::active_distro();
     if distro == crate::core::distro::GuestDistro::ArchArm
+        && crate::core::distro::arch_console_selected(fs_root)
+    {
+        for relative in [
+            "usr/bin/foot",
+            "usr/local/bin/portal-session",
+            "usr/local/lib/portal/portal-console",
+        ] {
+            anyhow::ensure!(
+                fs_root.join(relative).is_file(),
+                "Missing console component: {relative}"
+            );
+        }
+        return Ok(());
+    }
+    if distro == crate::core::distro::GuestDistro::ArchArm
         && super::optional_apps::arch_hyprland_selected(fs_root)
     {
         for relative in [
@@ -5748,6 +5790,18 @@ fn stage_progress(done: usize, total: usize) -> u16 {
 /// few seconds except optional apps, which can take minutes: each selected
 /// app gets room to move the bar instead of all of them sharing one notch.
 fn stage_weight(name: &str, options: &SetupOptions) -> usize {
+    // Alternate Arch desktops include a full system upgrade and a second
+    // payload or build. Their packages aren't in the optional app catalog.
+    if name == "optional-apps" && crate::core::config::active_distro().supports_pacman_updates() {
+        let workspace = crate::core::config::workspace_dir();
+        if super::optional_apps::ArchDesktopShell::ALL
+            .iter()
+            .filter_map(|shell| shell.setup_marker())
+            .any(|marker| workspace.join(marker).is_file())
+        {
+            return 36;
+        }
+    }
     match (
         name,
         options.install_optional_apps,
@@ -5822,6 +5876,17 @@ fn stages() -> Vec<NamedSetupStage> {
     if !distro.supports_apt_updates() {
         list.retain(|(name, _)| *name != "mozilla-firefox");
     }
+    if distro == crate::core::distro::GuestDistro::ArchArm {
+        // The base has no compositor. Resolve the selected packages before
+        // session validation or any stage that configures desktop programs.
+        list.retain(|(name, _)| *name != "optional-apps");
+        let index = list
+            .iter()
+            .position(|(name, _)| *name == "firefox-config")
+            .unwrap();
+        list.insert(index, ("arch-keyring", Box::new(setup_arch_keyring)));
+        list.insert(index + 1, ("optional-apps", Box::new(setup_optional_apps)));
+    }
     if distro == crate::core::distro::GuestDistro::Omarchy {
         // Omarchy's image is installed the way its ISO installs a laptop;
         // its apps come from Omarchy's own installers, not Portal's catalog.
@@ -5848,6 +5913,23 @@ fn setup_omarchy_session(_: &SetupOptions) -> StageOutput {
         return Some(thread::spawn(move || Err(error)));
     }
     None
+}
+
+fn setup_arch_keyring(_: &SetupOptions) -> StageOutput {
+    if !crate::core::distro::arch_is_base(&rootfs()) {
+        return None;
+    }
+    Some(thread::spawn(|| {
+        let output = GuestRuntime::active().execute(ProcessSpec::new(
+            "pacman-key --init && pacman-key --populate archlinuxarm; status=$?; gpgconf --homedir /etc/pacman.d/gnupg --kill all 2>/dev/null; exit $status"
+        ), None, None);
+        anyhow::ensure!(
+            output.status.success(),
+            "Arch keyring setup failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    }))
 }
 
 /// The image ships no pacman keyring, as Omarchy's own image doesn't: a
@@ -5901,13 +5983,19 @@ fn run_all_stages(
     registration: &SetupRegistration,
 ) -> Result<(), SetupFailure> {
     let mut dns_follower = None;
+    // Completing a stage can consume its selection marker. Keep the
+    // original spans through the last stage so progress never regresses.
+    let spans: Vec<_> = stages
+        .iter()
+        .map(|(name, _)| stage_span(name, options))
+        .collect();
     for (index, (name, stage)) in stages.into_iter().enumerate() {
         // The first stage creates the root filesystem; nothing may write
         // into it before that stage has committed it.
         if index == 1 {
             dns_follower = Some(GuestDnsFollower::start());
         }
-        let (start, end) = stage_span(name, options);
+        let (start, end) = spans[index];
         publish_snapshot(
             registration,
             ProvisioningSnapshot::update(
@@ -6009,6 +6097,17 @@ fn finalise_installation(registration: &SetupRegistration) -> Result<(), SetupFa
             "installation-marker",
             "final installation marker did not validate after being written",
         ));
+    }
+    if crate::core::config::active_distro() == crate::core::distro::GuestDistro::ArchArm {
+        use crate::core::workspaces::{ARCH_APPS_SETUP_FILE, ARCH_AUR_SETUP_FILE};
+        let workspace = crate::core::config::workspace_dir();
+        for marker in super::optional_apps::ArchDesktopShell::ALL
+            .into_iter()
+            .filter_map(|s| s.setup_marker())
+            .chain([ARCH_APPS_SETUP_FILE, ARCH_AUR_SETUP_FILE])
+        {
+            let _ = fs::remove_file(workspace.join(marker));
+        }
     }
     Ok(())
 }
@@ -6173,8 +6272,9 @@ fn is_alternate_desktop_shell(root: &Path) -> bool {
     let choice = fs::read_to_string(root.join("var/lib/localdesktop/desktop-shell"))
         .map(|s| s.trim().to_owned())
         .unwrap_or_default();
-    super::optional_apps::ArchDesktopShell::from_id(&choice)
-        .is_some_and(|shell| shell != super::optional_apps::ArchDesktopShell::Plasma && shell.is_installed(root))
+    super::optional_apps::ArchDesktopShell::from_id(&choice).is_some_and(|shell| {
+        shell != super::optional_apps::ArchDesktopShell::Plasma && shell.is_installed(root)
+    })
 }
 
 fn verify_initial_preferences_proof(

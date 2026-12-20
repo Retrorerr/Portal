@@ -42,6 +42,7 @@ fun installStep(progress: Int, message: String, distroLabel: String = "Debian"):
         progress < 99 -> 2
         else -> 3
     }
+    if (message.contains("arch-keyring")) return InstallStep(index, "Setting up Arch package keys")
     if (message.startsWith("Waiting for an internet connection")) {
         return InstallStep(index, "Waiting for an internet connection", waiting = true)
     }

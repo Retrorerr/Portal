@@ -137,7 +137,9 @@ impl State {
         let Some(title) = Self::toplevel_title(surface) else {
             return false;
         };
-        if !is_kwin_wayland_title(&title) {
+        let console = title == "Portal Console"
+            && crate::core::distro::arch_console_selected(&crate::core::config::rootfs());
+        if !console && !is_kwin_wayland_title(&title) {
             return false;
         }
 
@@ -145,9 +147,7 @@ impl State {
             return false;
         };
         let wl_surface = surface.wl_surface().clone();
-        let is_new_identity = (self
-            .kwin_surface
-            .as_ref() != Some(&wl_surface))
+        let is_new_identity = (self.kwin_surface.as_ref() != Some(&wl_surface))
             || self.kwin_client_id.as_ref() != Some(&client_id);
 
         if is_new_identity {
@@ -860,11 +860,8 @@ impl Compositor {
     pub fn sync_kwin_seat_focus(&mut self) {
         let kwin_surface = self.state.kwin_surface.clone();
         if self.keyboard.current_focus().as_ref() != kwin_surface.as_ref() {
-            self.keyboard.set_focus(
-                &mut self.state,
-                kwin_surface,
-                SERIAL_COUNTER.next_serial(),
-            );
+            self.keyboard
+                .set_focus(&mut self.state, kwin_surface, SERIAL_COUNTER.next_serial());
         }
         self.sync_data_device_focus();
     }

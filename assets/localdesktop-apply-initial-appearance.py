@@ -29,7 +29,7 @@ CAELESTIA_SHELL_QML = Path("/etc/xdg/quickshell/caelestia/shell.qml")
 NOCTALIA_SHELL_BIN = Path("/usr/bin/noctalia")
 NEXTKDE_SHELL_QML = Path.home() / ".config/quickshell/kos/shell.qml"
 NEXTKDE_PLATFORM_BIN = Path.home() / ".local/libexec/kos-platform"
-ARCH_HYPRLAND_SHELLS = ("vanilla", "dms", "illogical-impulse", "ambxst", "noctalia-hypr")
+ARCH_HYPRLAND_SHELLS = ("vanilla", "caelestia-hypr", "dms", "illogical-impulse", "ambxst", "noctalia-hypr")
 RUNTIME_COMPLETE_MARKER = Path("/.portal-runtime-complete")
 INSTALLATION_MARKER_KIND = "portal-installation-v1"
 PANEL_RESULT_GROUP = "PortalInitialSetup"
@@ -760,6 +760,12 @@ def apply():
             desktop_path = Path("/usr/share/applications") / APP_DESKTOP_FILES[app_id]
             if not desktop_path.is_file():
                 raise ApplyError(f"selected app desktop entry is missing: {app_id}")
+        if os.environ.get("XDG_CURRENT_DESKTOP") == "PortalConsole":
+            wait_for_process("foot", "Arch terminal")
+            # The outer display controls scale. The session starts the terminal
+            # with the palette and font size from this same setup plan.
+            write_proof(proof_path, plan, 1, requested_scale, "")
+            return
         if using_omarchy_shell() and os.environ.get("XDG_CURRENT_DESKTOP") == "Hyprland":
             wait_for_process("Hyprland", "Omarchy compositor")
             # The startup cover is also a quickshell process. Only the
@@ -808,6 +814,8 @@ def apply():
                     log(f"hypr-theme-warning cmd={cmd[0]} error={str(error)[:200]}")
             if hypr_shell == "vanilla":
                 wait_for_process("waybar", "Waybar")
+            elif hypr_shell == "caelestia-hypr":
+                wait_for_process("quickshell", "Caelestia")
             elif hypr_shell == "noctalia-hypr":
                 wait_for_noctalia()
                 apply_noctalia_theme(plan["appearance"])
