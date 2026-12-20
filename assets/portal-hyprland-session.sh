@@ -132,6 +132,10 @@ export QT_AUTO_SCREEN_SCALE_FACTOR=1 QT_SCALE_FACTOR_ROUNDING_POLICY=PassThrough
 if [ -x /usr/bin/startplasma-wayland ]; then
     export QT_QPA_PLATFORMTHEME="${QT_QPA_PLATFORMTHEME:-kde}"
     export XDG_MENU_PREFIX="${XDG_MENU_PREFIX:-plasma-}"
+elif [ -r /usr/lib/qt6/plugins/platformthemes/libqgtk3.so ]; then
+    # The KDE platform theme depends on the full Plasma session. Use Qt's
+    # GTK palette bridge on standalone Hyprland, respecting user overrides.
+    export QT_QPA_PLATFORMTHEME="${QT_QPA_PLATFORMTHEME:-gtk3}"
 fi
 export GDK_BACKEND="wayland,x11,*"
 export SDL_VIDEODRIVER="wayland"

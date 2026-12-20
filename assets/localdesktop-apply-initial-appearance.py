@@ -791,10 +791,17 @@ def apply():
                 else ["kwriteconfig6", "--file", "kdeglobals", "--group", "General",
                       "--key", "ColorScheme", kde_scheme]
             )
-            for cmd in (
+            theme_commands = [
                 qt_theme,
                 ["gsettings", "set", "org.gnome.desktop.interface", "color-scheme", gtk_scheme],
-            ):
+            ]
+            # Qt's GTK 3 bridge reads the widget theme, not just color-scheme.
+            if not os.access("/usr/bin/startplasma-wayland", os.X_OK):
+                gtk_theme = "Adwaita-dark" if plan["appearance"] == "dark" else "Adwaita"
+                theme_commands.append(
+                    ["gsettings", "set", "org.gnome.desktop.interface", "gtk-theme", gtk_theme]
+                )
+            for cmd in theme_commands:
                 try:
                     run_checked(cmd, timeout=15)
                 except ApplyError as error:
