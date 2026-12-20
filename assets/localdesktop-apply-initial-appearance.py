@@ -630,6 +630,25 @@ def wait_for_process(proc_name, label):
     raise ApplyError(f"{label} ({proc_name}) did not start within deadline")
 
 
+def wait_for_hyprland_panel():
+    # A shell may embed its own renderer. Observe the compositor instead of
+    # assuming the name of a process, or accepting a wallpaper alone.
+    deadline = time.monotonic() + MAX_PANEL_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        try:
+            outputs = json.loads(run_checked(["hyprctl", "-j", "layers"], timeout=3))
+            levels = outputs.get("ANLAND-1", {}).get("levels", {})
+            for level in ("1", "2", "3"):
+                for layer in levels.get(level, []):
+                    if layer.get("w", 0) > 0 and layer.get("h", 0) > 0 and layer.get("alpha", 1) > 0:
+                        return
+        except (ApplyError, json.JSONDecodeError, AttributeError, TypeError):
+            # The control socket and monitor become available asynchronously.
+            pass
+        time.sleep(0.5)
+    raise ApplyError("Hyprland did not map a visible panel on ANLAND-1")
+
+
 def wait_for_quickshell():
     wait_for_process("quickshell", "Caelestia shell")
 
@@ -812,24 +831,14 @@ def apply():
                     run_checked(cmd, timeout=15)
                 except ApplyError as error:
                     log(f"hypr-theme-warning cmd={cmd[0]} error={str(error)[:200]}")
-            if hypr_shell == "vanilla":
-                wait_for_process("waybar", "Waybar")
-            elif hypr_shell == "caelestia-hypr":
-                wait_for_process("quickshell", "Caelestia")
-            elif hypr_shell == "noctalia-hypr":
-                wait_for_noctalia()
+            wait_for_hyprland_panel()
+            if hypr_shell == "noctalia-hypr":
                 apply_noctalia_theme(plan["appearance"])
-            elif hypr_shell == "dms":
-                wait_for_quickshell_any("Dux Modular Shell")
-                if os.access("/usr/bin/dms", os.X_OK):
-                    try:
-                        run_checked(["dms", "ipc", "call", "theme", plan["appearance"]], timeout=10)
-                    except ApplyError as error:
-                        log(f"dms-theme-warning mode={plan['appearance']} error={str(error)[:200]}")
-            elif hypr_shell == "ambxst":
-                wait_for_quickshell_any("Ambxst shell")
-            else:
-                wait_for_quickshell_any("Illogical Impulse shell")
+            elif hypr_shell == "dms" and os.access("/usr/bin/dms", os.X_OK):
+                try:
+                    run_checked(["dms", "ipc", "call", "theme", plan["appearance"]], timeout=10)
+                except ApplyError as error:
+                    log(f"dms-theme-warning mode={plan['appearance']} error={str(error)[:200]}")
             try:
                 outputs = json.loads(run_checked(["hyprctl", "-j", "monitors"]))
             except json.JSONDecodeError as error:

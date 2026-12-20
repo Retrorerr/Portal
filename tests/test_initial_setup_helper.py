@@ -180,6 +180,27 @@ class LauncherPlanTests(unittest.TestCase):
                 write.assert_called_once_with(proof, plan, 1, 2.1, "")
                 run.assert_called_with(["hyprctl", "-j", "monitors"])
 
+    def test_hyprland_waits_for_a_mapped_layer_on_the_pad(self):
+        panel = {"w": 1292, "h": 60, "alpha": 1}
+        def layers(level, surface, output="ANLAND-1"):
+            return json.dumps({output: {"levels": {level: [surface]}}})
+
+        with (
+            mock.patch.object(helper, "run_checked") as run,
+            mock.patch.object(helper.time, "sleep"),
+        ):
+            run.side_effect = [
+                helper.ApplyError("socket not ready"),
+                layers("2", panel, "OTHER"),
+                layers("0", panel),
+                layers("2", dict(panel, alpha=0)),
+                layers("2", dict(panel, w=0)),
+                layers("2", panel),
+            ]
+            helper.wait_for_hyprland_panel()
+            self.assertEqual(run.call_count, 6)
+            run.assert_called_with(["hyprctl", "-j", "layers"], timeout=3)
+
     def test_panel_readback_rejects_stale_attempt_result(self):
         plan = {
             "version": "2",
