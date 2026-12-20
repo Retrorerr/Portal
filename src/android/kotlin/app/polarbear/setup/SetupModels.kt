@@ -252,3 +252,26 @@ data class StorageProjection(
     val usedBytes: Long, val portalBytes: Long, val freeAfterBytes: Long,
     val shortfallBytes: Long, val totalBytes: Long,
 )
+
+// Decimal MB, including the base and space for downloaded package archives.
+// Pacman shares dependencies, so the first extra Qt application on Hyprland
+// costs more than subsequent ones. Terminal workspaces omit GUI selections.
+internal fun archInstallEstimate(shell: ArchDesktopShell, apps: Int, aur: Boolean): Long {
+    val mb = when (shell.compositor) {
+        ArchCompositor.Console -> 900L
+        ArchCompositor.KWin -> if (shell == ArchDesktopShell.Plasma) 4400L else 5400L
+        ArchCompositor.Hyprland -> if (shell == ArchDesktopShell.Vanilla) 2600L else 3300L
+    }
+    val selected = ArchApp.entries.filter { it.bit and apps != 0 && shell != ArchDesktopShell.Console }
+    val qt = setOf(ArchApp.Dolphin, ArchApp.Konsole, ArchApp.Kate, ArchApp.Ark, ArchApp.Spectacle)
+    val libraries = if (shell.compositor == ArchCompositor.Hyprland && selected.any { it in qt }) 700L else 0L
+    val extras = selected.sumOf {
+        when (it) {
+            ArchApp.Firefox -> 400L
+            ArchApp.Flatpak -> 100L
+            ArchApp.Cjk -> 120L
+            else -> 55L
+        }
+    }
+    return (mb + libraries + extras + (if (aur) 1000L else 0L)) * 1_000_000L
+}

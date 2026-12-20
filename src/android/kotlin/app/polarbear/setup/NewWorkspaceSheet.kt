@@ -98,9 +98,6 @@ private val TightSheetHeight = 180.dp
 /** The longest name the native side takes (workspaces.rs, MAX_NAME_CHARS). */
 private const val MAX_NAME_CHARS = 40
 
-/** What setting up a workspace downloads and keeps, in GB. */
-private const val SETUP_GB = MINIMAL_INSTALLED_MB / 1000f
-
 /**
  * The new-workspace page. [names] are the workspaces there are; [created]
  * is the name of the one just made, while Portal restarts into it.
@@ -217,18 +214,17 @@ internal fun NewWorkspaceSheet(
                     exit = fadeOut(tween(140)) + shrinkVertically(tween(320, easing = PortalEmphasized)),
                 ) {
                     Column(Modifier.fillMaxWidth().padding(top = gap)) {
-                        val short = freeGb != null && freeGb < SETUP_GB
                         Text(
-                            text = when {
-                                short -> "It needs %.1f GB of space, and %.1f GB is free.".format(SETUP_GB, freeGb)
-                                freeGb != null -> "Needs %.1f GB of space (%.0f GB free) and about a 1 GB download.".format(SETUP_GB, freeGb)
-                                else -> "Needs %.1f GB of space and about a 1 GB download.".format(SETUP_GB)
+                            text = if (freeGb != null) {
+                                "%.1f GB free · Space needed depends on your system and apps.".format(freeGb)
+                            } else {
+                                "Choose a system and apps to see how much space you need."
                             },
                             modifier = Modifier.padding(start = 4.dp, end = 4.dp),
                             fontSize = 11.sp,
                             lineHeight = 15.sp,
                             fontWeight = FontWeight.Medium,
-                            color = if (short) palette.accentText else palette.textSecondary,
+                            color = palette.textSecondary,
                         )
                         Text(
                             text = "Portal restarts to set it up. Your other workspaces stay just as they are.",

@@ -109,7 +109,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import app.polarbear.Workspaces
-import app.polarbear.setup.components.ARCH_INCLUDED_APPS
 import app.polarbear.setup.components.ArchShellPreview
 import app.polarbear.setup.components.ArchShellSelector
 import app.polarbear.setup.components.AppSelectionRow
@@ -253,7 +252,7 @@ internal fun StageScope.WelcomeStage(
                                 modifier = Modifier.padding(top = 6.dp),
                             )
                         } else {
-                            QuietNote("About a 1 GB download and 5.4 GB of space")
+                            QuietNote("Choose a system and apps to see how much space you need")
                         }
                     }
                 }
@@ -450,6 +449,7 @@ internal fun StageScope.AppsStage(
     onInstall: () -> Unit,
 ) {
     val isArch = selectedDistro == Workspaces.DISTRO_ARCH
+    var editingApps by rememberSaveable(selectedDistro, setupArchShell.compositor) { mutableStateOf(false) }
     val isOmarchy = selectedDistro == Workspaces.DISTRO_OMARCHY
     StageLayout(
         about = {
@@ -476,13 +476,16 @@ internal fun StageScope.AppsStage(
             // Omarchy brings its own apps; Portal's icons are Plasma's.
             if (metrics.split && !isOmarchy) {
                 Spacer(Modifier.height(if (metrics.short) 14.dp else metrics.sectionGap))
-                if (isArch) {
+                if (!isArch) {
+                    IncludedApps(palette, icons)
+                } else if (editingApps) {
+                    ArchAppPicker(setupArchApps, onToggleArchApp, icons, palette) { editingApps = false }
+                } else {
                     ArchShellPreview(setupArchShell, previewDark, interfaceScale, icons, palette)
-                    Spacer(Modifier.height(12.dp))
-                }
-                if (!isArch) IncludedApps(palette, icons)
-                else if (setupArchShell != ArchDesktopShell.Console) {
-                    ArchAppPicker(setupArchApps, onToggleArchApp, icons, palette)
+                    if (setupArchShell != ArchDesktopShell.Console) {
+                        Spacer(Modifier.height(12.dp))
+                        ArchAppSummary(setupArchApps, icons, palette) { editingApps = true }
+                    }
                 }
             }
         },
@@ -531,7 +534,11 @@ internal fun StageScope.AppsStage(
                         )
                         Spacer(Modifier.height(14.dp))
                         if (!metrics.split && setupArchShell != ArchDesktopShell.Console) {
-                            ArchAppPicker(setupArchApps, onToggleArchApp, icons, palette)
+                            if (editingApps) {
+                                ArchAppPicker(setupArchApps, onToggleArchApp, icons, palette) { editingApps = false }
+                            } else {
+                                ArchAppSummary(setupArchApps, icons, palette) { editingApps = true }
+                            }
                             Spacer(Modifier.height(14.dp))
                         }
                         SetupSectionLabel(text = "AUR", palette = palette)
@@ -578,7 +585,11 @@ internal fun StageScope.AppsStage(
                 capacity = capacity,
                 selectedIds = if (isArch || isOmarchy) emptySet() else selectedIds,
                 palette = palette,
-                installBytes = if (isOmarchy) OMARCHY_INSTALLED_MB * 1_000_000L else null,
+                installBytes = when {
+                    isOmarchy -> OMARCHY_INSTALLED_MB * 1_000_000L
+                    isArch -> archInstallEstimate(setupArchShell, setupArchApps, setupArchAur)
+                    else -> null
+                },
             )
         },
         actions = {
@@ -1093,13 +1104,47 @@ private fun StageScope.LeaveSetup(workspace: WorkspaceSetup, preview: Boolean, o
 }
 
 @Composable
+private fun ArchAppSummary(
+    selected: Int,
+    icons: Map<String, ImageBitmap>,
+    palette: PortalPalette,
+    edit: () -> Unit,
+) {
+    val choices = ArchApp.entries.filter { it.bit and selected != 0 }
+    SetupSectionLabel(text = "Optional apps & fonts · ${choices.size}", palette = palette)
+    Spacer(Modifier.height(7.dp))
+    Row(
+        Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(16.dp))
+            .background(palette.trackFill).clickable(onClick = edit).padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val withIcons = choices.mapNotNull { app -> icons[app.icon]?.let { app to it } }
+            withIcons.forEach { (app, icon) -> Image(icon, app.title, Modifier.size(23.dp)) }
+            if (withIcons.isEmpty()) {
+                Text(if (choices.isEmpty()) "None" else choices.joinToString { it.title },
+                    color = palette.textSecondary, fontSize = 13.sp, maxLines = 1)
+            } else if (withIcons.size < choices.size) {
+                Text("+${choices.size - withIcons.size}", color = palette.textSecondary, fontSize = 13.sp)
+            }
+        }
+        Text("Edit", color = palette.accentText, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+    }
+}
+
+@Composable
 private fun ArchAppPicker(
     selected: Int,
     toggle: (ArchApp) -> Unit,
     icons: Map<String, ImageBitmap>,
     palette: PortalPalette,
+    done: () -> Unit,
 ) {
-    SetupSectionLabel(text = "Optional apps & fonts", palette = palette)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        SetupSectionLabel(text = "Optional apps & fonts", palette = palette, modifier = Modifier.weight(1f))
+        Text("Done", color = palette.accentText, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+            modifier = Modifier.clickable(onClick = done).padding(12.dp))
+    }
     Spacer(Modifier.height(8.dp))
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         ArchApp.entries.chunked(2).forEach { row ->
@@ -1109,7 +1154,8 @@ private fun ArchAppPicker(
                     Row(
                         Modifier.weight(1f).height(44.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (active) palette.selectionPill else palette.trackFill)
+                            .background(if (active) palette.accent.copy(alpha = 0.12f) else palette.trackFill)
+                            .border(1.dp, if (active) palette.accent else palette.surfaceBorder, RoundedCornerShape(12.dp))
                             .toggleable(value = active, onValueChange = { toggle(app) })
                             .padding(horizontal = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1133,9 +1179,8 @@ private fun ArchAppPicker(
 private fun IncludedApps(
     palette: PortalPalette,
     icons: Map<String, ImageBitmap>,
-    arch: Boolean = false,
 ) {
-    val included = if (arch) ARCH_INCLUDED_APPS else INCLUDED_APPS
+    val included = INCLUDED_APPS
     var named by remember { mutableStateOf<String?>(null) }
     var touches by remember { mutableIntStateOf(0) }
     LaunchedEffect(touches) {
