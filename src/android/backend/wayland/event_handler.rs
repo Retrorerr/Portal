@@ -923,6 +923,8 @@ fn poll_presentations(backend: &mut WaylandBackend) {
     };
     let evidence = if proof.timestamp_ns.is_some() {
         "egl-android-display-present"
+    } else if state.direct_console {
+        "egl-swap-direct-console-no-frame-timestamp"
     } else {
         "egl-swap-and-wayland-feedback-no-frame-timestamp"
     };
@@ -1631,7 +1633,10 @@ fn redraw(backend: &mut WaylandBackend) -> Result<(), String> {
         false
     } else {
         let kwin_generation = if kwin_surface_rendered
-            && kwin_feedback_requested
+            // A direct client need not bind wp_presentation. It still needs
+            // an acknowledged configure, its own rendered buffer, real damage,
+            // a successful swap and the matching Android presentation proof.
+            && (kwin_feedback_requested || backend.compositor.state.direct_console)
             && backend.compositor.output.is_some()
         {
             backend.compositor.state.kwin_frame_generation()

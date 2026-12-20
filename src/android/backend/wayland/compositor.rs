@@ -97,6 +97,8 @@ pub struct State {
     /// satisfy readiness. Recovery clients are deliberately not interchangeable
     /// with this object, even if they also create xdg-toplevels.
     pub kwin_surface: Option<WlSurface>,
+    /// The standalone console owns a single outer surface, with no nested compositor.
+    pub direct_console: bool,
     pub kwin_client_id: Option<ClientId>,
     pub kwin_generation: Option<u64>,
     /// Android clipboard bridge. It is initialized only after provisioning has produced the
@@ -134,12 +136,12 @@ impl State {
     /// `wl_surface` object id keeps unrelated recovery surfaces out of the
     /// readiness path while retaining protocol-visible evidence.
     pub fn observe_kwin_toplevel(&mut self, surface: &ToplevelSurface) -> bool {
-        let Some(title) = Self::toplevel_title(surface) else {
-            return false;
-        };
-        let console = title == "Portal Console"
-            && crate::core::distro::arch_console_selected(&crate::core::config::rootfs());
-        if !console && !is_kwin_wayland_title(&title) {
+        let title = Self::toplevel_title(surface).unwrap_or_default();
+        if self.direct_console {
+            if self.kwin_surface.as_ref().is_some_and(|first| first != surface.wl_surface()) {
+                return false;
+            }
+        } else if !is_kwin_wayland_title(&title) {
             return false;
         }
 
@@ -320,6 +322,10 @@ impl XdgShellHandler for State {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        if self.kwin_surface.is_none() {
+            self.direct_console = crate::core::config::active_distro() == crate::core::distro::GuestDistro::ArchArm
+                && crate::core::distro::arch_console_selected(&crate::core::config::rootfs());
+        }
         if let Some(output) = &self.output {
             output.enter(surface.wl_surface());
         }
@@ -753,6 +759,7 @@ impl Compositor {
             cursor_image: CursorImageStatus::default_named(),
             readiness: StartupReadiness::new(),
             kwin_surface: None,
+            direct_console: false,
             kwin_client_id: None,
             kwin_generation: None,
             clipboard_bridge: None,
