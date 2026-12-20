@@ -147,6 +147,13 @@ export AQ_ANLAND=1
 export LD_LIBRARY_PATH="$anland_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export PATH="$portal/hypr-bin:$PATH"
 if [[ $shell_choice == caelestia-hypr ]]; then
+    # Android owns device lock and suspend. The guest has no login password
+    # or power management service. Keep user edits on subsequent starts.
+    mkdir -p "$HOME/.config/caelestia" "$HOME/.local/state/caelestia"
+    settings=$HOME/.config/caelestia/shell.json
+    if [[ ! -e $settings && ! -L $settings ]]; then
+        (set -C; printf '%s\n' '{"general":{"idle":{"lockBeforeSleep":false,"timeouts":[]}}}' > "$settings")
+    fi
     prefix=/opt/caelestia-hypr
     export PATH="$prefix/bin:$PATH"
     export QML_IMPORT_PATH="$prefix/qml${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"

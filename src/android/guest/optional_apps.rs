@@ -2235,6 +2235,36 @@ const ARCH_APPS: &[(u32, &str)] = &[
     (128, "noto-fonts-cjk"),
 ];
 
+// A staged, unpublished ArchPortal build can participate in the same dependency
+// resolution as the live repositories. Pacman checks the package against the
+// pinned database. Never edit the workspace's pacman.conf or shadow live builds.
+#[cfg(feature = "portal-debug")]
+fn arch_preview_config(shell: ArchDesktopShell) -> anyhow::Result<&'static str> {
+    use sha2::{Digest, Sha256};
+
+    const PACKAGE: &str = "caelestia-hypr-2.6.0-1-aarch64.pkg.tar.zst";
+    const INDEX_SHA: &str = "faeb035b596291212d3127ca513f2399315d05f03bbe0968f4952d7c9cc4bb5c";
+    let source = Path::new(crate::core::config::APP_FILES_ROOT).join("runtime-images");
+    if shell != ArchDesktopShell::CaelestiaHypr || !source.join(PACKAGE).is_file() {
+        return Ok("");
+    }
+    let index = fs::read(source.join("portal-preview.db"))?;
+    anyhow::ensure!(
+        format!("{:x}", Sha256::digest(&index)) == INDEX_SHA,
+        "Unexpected Arch preview package index"
+    );
+    let cache = root().join("var/cache/portal-preview");
+    fs::create_dir_all(&cache)?;
+    fs::write(cache.join("portal-preview.db"), index)?;
+    fs::copy(source.join(PACKAGE), cache.join(PACKAGE))?;
+    let mut config = fs::read_to_string(root().join("etc/pacman.conf"))?;
+    config.push_str(
+        "\n[portal-preview]\nSigLevel = Optional\nServer = file:///var/cache/portal-preview\n",
+    );
+    fs::write(cache.join("pacman.conf"), config)?;
+    Ok(" --config /var/cache/portal-preview/pacman.conf")
+}
+
 /// None means only AUR tools were requested from the running workspace.
 pub fn install_arch_modules(
     install_aur: bool,
@@ -2316,6 +2346,7 @@ pub fn install_arch_modules(
                 "xdg-desktop-portal-hyprland",
                 "quickshell",
                 "caelestia-hypr",
+                "papirus-icon-theme",
                 "foot",
                 "binutils",
             ] {
@@ -2478,7 +2509,14 @@ pub fn install_arch_modules(
         }
         _ => (0.12_f32, 0.48_f32, 0.62_f32, 0.26_f32),
     };
-    let cmd = format!("pacman -Syu --noconfirm --needed {}", packages.join(" "));
+    #[cfg(feature = "portal-debug")]
+    let config = arch_preview_config(shell)?;
+    #[cfg(not(feature = "portal-debug"))]
+    let config = "";
+    let cmd = format!(
+        "pacman -Syu --noconfirm --needed{config} {}",
+        packages.join(" ")
+    );
     report(0.06, format!("{label} (refreshing package lists)"));
 
     let cache_dir = root().join("var/cache/pacman/pkg");
