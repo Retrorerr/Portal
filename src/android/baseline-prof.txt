@@ -1,0 +1,13 @@
+# What Android compiles ahead of time when Portal is installed or updated.
+# Without it, Portal's own UI runs interpreted until Android's nightly
+# optimisation, and opening a panel drops several frames. R8 has already
+# removed unused code, so whole packages are named instead of a recording that
+# goes stale with every UI change.
+HSPLapp/polarbear/**;->**(**)**
+Lapp/polarbear/**;
+HPLandroidx/compose/**;->**(**)**
+Landroidx/compose/**;
+HPLandroidx/collection/**;->**(**)**
+HPLandroidx/lifecycle/**;->**(**)**
+HPLkotlinx/coroutines/**;->**(**)**
+HPLkotlin/**;->**(**)**

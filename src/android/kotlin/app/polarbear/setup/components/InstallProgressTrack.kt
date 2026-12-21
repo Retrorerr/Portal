@@ -1,10 +1,6 @@
 package app.polarbear.setup.components
 
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -34,12 +30,7 @@ internal fun InstallProgressTrack(
     failed: Boolean = false,
 ) {
     val glint = if (moving) {
-        rememberInfiniteTransition(label = "progress glint").animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(1_700, delayMillis = 900, easing = PortalEmphasized), RepeatMode.Restart),
-            label = "glint position",
-        )
+        rememberAmbientLoop(1_700, easing = PortalEmphasized, restMs = 900, fps = SPINNER_LOOP_FPS)
     } else null
     val band = with(LocalDensity.current) { 120.dp.toPx() }
     val sheen = remember(band) {

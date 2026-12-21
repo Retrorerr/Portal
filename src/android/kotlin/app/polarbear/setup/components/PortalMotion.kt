@@ -4,6 +4,12 @@ package app.polarbear.setup.components
 // the veil's live motion state. Every blur is a GPU RenderEffect on API 31+
 // and a silent no-op below it; nothing here allocates per frame.
 
+import kotlinx.coroutines.delay
+import androidx.compose.runtime.withFrameMillis
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Easing
+import android.animation.ValueAnimator
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.VisibilityThreshold
@@ -198,3 +204,48 @@ class PortalVeilMotion {
 }
 
 val LocalPortalVeil = staticCompositionLocalOf { PortalVeilMotion() }
+
+/** Slow drifts and breaths look the same at this rate as at 120 Hz. */
+internal const val AMBIENT_LOOP_FPS = 30
+/** For spinners and sweeps, whose steps would show at 30. */
+internal const val SPINNER_LOOP_FPS = 60
+
+/**
+ * A 0..1 phase that repeats every [periodMs], for decoration that runs on its
+ * own. An infinite transition redraws the whole window on every vsync, and
+ * these loops play exactly while the desktop beneath is starting, installing
+ * or copying: at 120 Hz one small glyph took a third of a core from it. This
+ * one is paced to [fps], stops while Portal is not in front and, given
+ * [cycles], comes to rest at 0. Read it only while drawing.
+ */
+@Composable
+internal fun rememberAmbientLoop(
+    periodMs: Int,
+    easing: Easing = LinearEasing,
+    reverse: Boolean = false,
+    restMs: Int = 0,
+    cycles: Int = Int.MAX_VALUE,
+    fps: Int = AMBIENT_LOOP_FPS,
+): State<Float> {
+    val phase = remember { mutableFloatStateOf(0f) }
+    val resumed by rememberIsResumed()
+    LaunchedEffect(resumed, periodMs, reverse, restMs, cycles, fps) {
+        if (!resumed || !ValueAnimator.areAnimatorsEnabled()) return@LaunchedEffect
+        val leg = restMs + periodMs
+        val cycle = if (reverse) leg * 2L else leg.toLong()
+        // Wake shortly before the frame that is due, never a vsync after it.
+        val pause = 1000L / fps - 6L
+        val start = withFrameMillis { it }
+        while (true) {
+            delay(pause)
+            val elapsed = withFrameMillis { it } - start
+            if (elapsed / cycle >= cycles) break
+            val into = elapsed % cycle
+            val back = into >= leg
+            val fraction = easing.transform(((into % leg - restMs).coerceAtLeast(0L)) / periodMs.toFloat())
+            phase.floatValue = if (back) 1f - fraction else fraction
+        }
+        phase.floatValue = 0f
+    }
+    return phase
+}

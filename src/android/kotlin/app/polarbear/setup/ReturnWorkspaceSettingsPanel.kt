@@ -9,16 +9,13 @@ package app.polarbear.setup
 //  - Shell (Arch): preview and switch desktops.
 //  - Apps: install or remove featured apps alongside the running desktop.
 
+import app.polarbear.setup.components.SPINNER_LOOP_FPS
+import app.polarbear.setup.components.rememberAmbientLoop
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -163,13 +160,7 @@ internal fun WorkspaceSettingsCircle(
     )
     // The arc's angle is read only while drawing, so the spin never recomposes.
     val spinAngle = if (busy) {
-        val infinite = rememberInfiniteTransition(label = "workspace settings busy")
-        infinite.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(tween(2400, easing = LinearEasing), RepeatMode.Restart),
-            label = "workspace settings arc",
-        )
+        rememberAmbientLoop(2400, fps = SPINNER_LOOP_FPS)
     } else {
         null
     }
@@ -197,7 +188,7 @@ internal fun WorkspaceSettingsCircle(
                 val stroke = 1.6.dp.toPx()
                 drawArc(
                     color = palette.accent.copy(alpha = 0.85f),
-                    startAngle = spinAngle.value,
+                    startAngle = 360f * spinAngle.value,
                     sweepAngle = 100f,
                     useCenter = false,
                     topLeft = Offset(stroke / 2f, stroke / 2f),

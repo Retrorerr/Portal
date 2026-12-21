@@ -346,6 +346,15 @@ pub fn build(env: &BuildEnv, libraries: Vec<(Target, PathBuf)>, out: &Path) -> R
     } else {
         std::fs::write(app.join("proguard-rules.pro"), "")?;
     }
+    // AGP compiles this into the APK as its baseline profile.
+    let baseline_profile = android_source_path(
+        env.cargo().package_root(),
+        "baseline-prof.txt",
+        "baseline-prof.txt",
+    );
+    if baseline_profile.is_file() {
+        std::fs::copy(&baseline_profile, main.join("baseline-prof.txt"))?;
+    }
     std::fs::write(
         main.join("AndroidManifest.xml"),
         quick_xml::se::to_string(&manifest)?,

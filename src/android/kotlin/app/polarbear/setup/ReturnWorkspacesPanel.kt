@@ -19,6 +19,7 @@ package app.polarbear.setup
 // restarts into the first-run setup for it, as it does for a workspace whose
 // install never finished.
 
+import app.polarbear.setup.components.rememberAmbientLoop
 import android.text.format.DateUtils
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -29,11 +30,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
@@ -266,15 +263,9 @@ private fun WorkspacesCapsule(state: Workspaces.State, palette: PortalPalette, n
 /** Two offset panes; they breathe while a workspace opens. */
 @Composable
 internal fun StackGlyph(palette: PortalPalette, busy: Boolean) {
-    // Only allocate an infinite transition while actually opening a workspace;
-    // an idle infinite transition would otherwise keep the window ticking at 120 Hz.
+    // Runs only while a workspace is opening.
     val phase = if (busy) {
-        rememberInfiniteTransition(label = "workspace glyph").animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(1100, easing = StackBreathEasing), RepeatMode.Reverse),
-            label = "workspace glyph phase",
-        )
+        rememberAmbientLoop(1100, easing = StackBreathEasing, reverse = true)
     } else {
         null
     }

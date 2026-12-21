@@ -1,5 +1,7 @@
 package app.polarbear.setup
 
+import app.polarbear.setup.components.SPINNER_LOOP_FPS
+import app.polarbear.setup.components.rememberAmbientLoop
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -51,11 +53,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import app.polarbear.FileTransfers
 import app.polarbear.GuestFile
 import app.polarbear.TransferKind
@@ -341,12 +338,7 @@ private fun TransferStatus(palette: PortalPalette) {
             label = "file copy progress",
         )
         val sweep = if (!determinate && active > 0) {
-            rememberInfiniteTransition(label = "file copy indeterminate").animateFloat(
-                initialValue = -0.35f,
-                targetValue = 1.0f,
-                animationSpec = infiniteRepeatable(tween(1150, easing = LinearEasing), RepeatMode.Restart),
-                label = "file copy sweep",
-            )
+            rememberAmbientLoop(1150, fps = SPINNER_LOOP_FPS)
         } else null
         Canvas(Modifier.fillMaxWidth().padding(top = 6.dp).height(4.dp)) {
             val r = CornerRadius(size.height / 2f)
@@ -355,7 +347,7 @@ private fun TransferStatus(palette: PortalPalette) {
                 val w = size.width * progress.value
                 if (w > 0f) drawRoundRect(palette.accent, size = Size(w, size.height), cornerRadius = r)
             } else {
-                val head = (sweep?.value ?: 0f)
+                val head = -0.35f + 1.35f * (sweep?.value ?: 0f)
                 val barStart = (head * size.width).coerceIn(0f, size.width)
                 val barEnd = ((head + 0.35f) * size.width).coerceIn(barStart, size.width)
                 if (barEnd > barStart) {

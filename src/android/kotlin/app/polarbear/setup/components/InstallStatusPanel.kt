@@ -13,12 +13,7 @@ import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
@@ -494,14 +489,8 @@ private fun StepTrack(
     narrow: Boolean,
     palette: PortalPalette,
 ) {
-    // Only keep an infinite transition alive while a step is actively moving.
     val cycle: State<Float> = if (moving) {
-        rememberInfiniteTransition(label = "step glyph").animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(STEP_GLYPH_PERIOD_MS, easing = LinearEasing), RepeatMode.Restart),
-            label = "step glyph time",
-        )
+        rememberAmbientLoop(STEP_GLYPH_PERIOD_MS)
     } else {
         remember { mutableFloatStateOf(STEP_GLYPH_REST) }
     }

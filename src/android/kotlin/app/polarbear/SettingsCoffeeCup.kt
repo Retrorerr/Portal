@@ -1,10 +1,7 @@
 package app.polarbear
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
+import app.polarbear.setup.components.rememberAmbientLoop
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Spacer
@@ -50,9 +47,7 @@ internal fun SettingsCoffeeCup(visible: Boolean, palette: PortalPalette) {
         return
     }
 
-    val steam = rememberInfiniteTransition(label = "coffee steam").animateFloat(
-        0f, 1f, infiniteRepeatable(tween(2200, easing = LinearEasing)), label = "steam phase",
-    )
+    val steam = rememberAmbientLoop(2200)
     Spacer(slot.graphicsLayer {
         val progress = pop.value.coerceAtLeast(0f)
         translationX = (1f - progress) * 18.dp.toPx()

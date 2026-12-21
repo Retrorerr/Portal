@@ -112,6 +112,8 @@ private val VeilGentleLiftEasing = androidx.compose.animation.core.CubicBezierEa
 private val HINT_LIFT = 14.dp
 private const val HINT_FIRST_DELAY_MS = 1_800L
 private const val HINT_PERIOD_MS = 5_600L
+/** Then the veil rests: each hint redraws all of it, over a desktop that may be busy. */
+private const val HINT_MOST = 4
 private const val HINT_TOUCH_QUIET_MS = 3_500L
 
 /**
@@ -191,10 +193,12 @@ internal fun PortalRevealVeil(
         if (!ValueAnimator.areAnimatorsEnabled()) return@LaunchedEffect
         val hintPx = with(density) { HINT_LIFT.toPx() }
         delay(HINT_FIRST_DELAY_MS)
-        while (isActive) {
+        var shown = 0
+        while (isActive && shown < HINT_MOST) {
             val quiet = SystemClock.uptimeMillis() - lastTouchMs[0] > HINT_TOUCH_QUIET_MS
             if (quiet && displacement == 0f && !commitInFlight[0]) {
                 sweepKey++
+                shown++
                 val job = launch {
                     val lift = Animatable(motion.hint)
                     lift.animateTo(hintPx, tween(620, easing = PortalEmphasizedDecelerate)) {
