@@ -83,6 +83,14 @@ done
 
 if [ "$has_user_config" -eq 0 ]; then
     config_toml="$DESKTOP_HOME/.config/noctalia/config.toml"
+    # Pin only what is installed; a terminal, a file manager and a browser.
+    pinned=
+    for app in org.kde.konsole foot org.kde.dolphin firefox; do
+        [ -f "/usr/share/applications/$app.desktop" ] || continue
+        # foot is Hyprland's own terminal; Konsole takes its place.
+        [ "$app" = foot ] && [ -n "$pinned" ] && continue
+        pinned="$pinned${pinned:+, }\"$app\""
+    done
     cat > "$config_toml" <<EOF
 [storage]
 key_source = "file"
@@ -116,7 +124,7 @@ end = [
 enabled = true
 position = "bottom"
 compositor_blur = true
-pinned = [ "org.kde.konsole", "org.kde.dolphin", "firefox" ]
+pinned = [ $pinned ]
 
 [control_center]
 hidden_tabs = [ "network", "bluetooth" ]
