@@ -196,7 +196,7 @@ end
 hl.bind("SUPER + Return", hl.dsp.exec_cmd(os.getenv("TERMINAL") or "foot"))
 hl.bind("SUPER + T", hl.dsp.exec_cmd(os.getenv("TERMINAL") or "foot"))
 hl.bind("SUPER + E", hl.dsp.exec_cmd([[xdg-open "$HOME"]]))
-hl.bind("SUPER + B", hl.dsp.exec_cmd("firefox"))
+hl.bind("SUPER + B", hl.dsp.exec_cmd([[gtk-launch "$(xdg-settings get default-web-browser)"]]))
 hl.bind("SUPER + Q", hl.dsp.window.close())
 hl.bind("SUPER + space", hl.dsp.exec_cmd("dms ipc call spotlight toggle"))
 hl.bind("SUPER + A", hl.dsp.exec_cmd("dms ipc call control-center toggle"))

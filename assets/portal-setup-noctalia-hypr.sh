@@ -253,7 +253,7 @@ hl.animation({ leaf = "border", enabled = true, speed = 3, bezier = "default" })
 -- Essential tablet/desktop keybinds.
 hl.bind("SUPER + Return", hl.dsp.exec_cmd(os.getenv("TERMINAL") or "foot"))
 hl.bind("SUPER + E", hl.dsp.exec_cmd([[xdg-open "$HOME"]]))
-hl.bind("SUPER + B", hl.dsp.exec_cmd("firefox"))
+hl.bind("SUPER + B", hl.dsp.exec_cmd([[gtk-launch "$(xdg-settings get default-web-browser)"]]))
 hl.bind("SUPER + space", hl.dsp.exec_cmd("noctalia msg launcher-toggle"))
 hl.bind("SUPER + N", hl.dsp.exec_cmd("noctalia msg control-center-toggle"))
 hl.bind("SUPER + Q", hl.dsp.window.close())

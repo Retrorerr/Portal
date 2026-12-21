@@ -141,6 +141,9 @@ hl.config({
   debug = { disable_scale_checks = true },
   -- Anland composites the cursor into the frame; it has no cursor plane.
   cursor = { no_hardware_cursors = true },
+  -- Shells blank the output when idle. Android still sends input then, so any
+  -- touch, pointer or key has to bring the picture back.
+  misc = { mouse_move_enables_dpms = true, key_press_enables_dpms = true },
   -- Disable Hyprland's default update/donation popups on first run.
   ecosystem = {
     no_update_news = true,

@@ -128,6 +128,16 @@ if [ -z "$(ls -A "$FONT_DIR" 2>/dev/null || true)" ]; then
     fi
 fi
 
+# The lock screen's clock face.
+CLOCK_FONT="$DESKTOP_HOME/.local/share/fonts/LeagueGothic.ttf"
+if [ ! -s "$CLOCK_FONT" ]; then
+    curl -fsSL --retry 2 \
+        "https://raw.githubusercontent.com/google/fonts/main/ofl/leaguegothic/LeagueGothic%5Bwdth%5D.ttf" \
+        -o "$CLOCK_FONT.tmp" 2>/dev/null \
+        && mv -f "$CLOCK_FONT.tmp" "$CLOCK_FONT" \
+        || rm -f "$CLOCK_FONT.tmp"
+fi
+
 # 5. Seed wallpapers, mod handler desktop entry, and XDG portal preference.
 echo "PORTAL_SHELL_STAGE=configuring"
 if [ -z "$(ls -A "$WALLPAPER_DIR" 2>/dev/null || true)" ]; then
@@ -235,7 +245,7 @@ try_dofile(home .. "/.local/share/ambxst/hyprland.lua")
 -- Essential tablet/desktop keybinds.
 hl.bind("SUPER + Return", hl.dsp.exec_cmd(os.getenv("TERMINAL") or "foot"))
 hl.bind("SUPER + E", hl.dsp.exec_cmd([[xdg-open "$HOME"]]))
-hl.bind("SUPER + B", hl.dsp.exec_cmd("firefox"))
+hl.bind("SUPER + B", hl.dsp.exec_cmd([[gtk-launch "$(xdg-settings get default-web-browser)"]]))
 hl.bind("SUPER + Q", hl.dsp.window.close())
 hl.bind("SUPER + V", hl.dsp.window.float({ action = "toggle" }))
 hl.bind("SUPER + F", hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" }))
