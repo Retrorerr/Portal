@@ -270,7 +270,7 @@ const KWALLET_UNLOCK_AUTOSTART: &str = concat!(
     "Name=Portal Wallet Unlock\n",
     "Type=Application\n",
     "Exec=/usr/local/bin/portal-kwallet-unlock\n",
-    "OnlyShowIn=KDE;\n",
+    "OnlyShowIn=KDE;Hyprland;\n",
     "X-KDE-autostart-phase=1\n",
     "NoDisplay=true\n",
 );
@@ -2491,6 +2491,10 @@ fn sync_arch_hyprland_session_files(fs_root: &Path) {
             "hypr-bin/systemctl",
             include_str!("../../../assets/portal-systemctl.py"),
         ),
+        (
+            "hypr-bin/loginctl",
+            include_str!("../../../assets/portal-loginctl.sh"),
+        ),
     ] {
         write_executable(&base.join(name), script);
     }
@@ -2522,6 +2526,10 @@ fn sync_omarchy_session_files(fs_root: &Path) {
         (
             "omarchy-bin/systemctl",
             include_str!("../../../assets/portal-systemctl.py"),
+        ),
+        (
+            "omarchy-bin/loginctl",
+            include_str!("../../../assets/portal-loginctl.sh"),
         ),
     ] {
         write_executable(&base.join(name), script);

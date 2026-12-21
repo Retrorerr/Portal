@@ -1,7 +1,13 @@
 #!/usr/bin/python3 -I
-"""Expose Android display inhibition on the guest system bus."""
+"""Expose Android display inhibition and the desktop session on the guest system bus.
+
+The guest has one login and no machine to turn off. Power Off, Restart and
+Log Out all end that desktop session, as they do in Plasma, and Portal closes.
+Android owns suspend and hibernation, so those report "na".
+"""
 
 import os
+import pwd
 import socket
 import struct
 import subprocess
@@ -11,6 +17,42 @@ NAME = "org.freedesktop.login1"
 PATH = "/org/freedesktop/login1"
 MANAGER = NAME + ".Manager"
 DELAY_MS = 5000
+UID = 1000
+RUNTIME = f"/run/user/{UID}"
+SESSION_ID = "1"
+SESSION = NAME + ".Session"
+SESSION_PATH = PATH + "/session/_31"
+USER_PATH = f"{PATH}/user/_{UID}"
+SEAT_PATH = PATH + "/seat/seat0"
+# Clients may name their own session without looking up its ID.
+SESSION_PATHS = (SESSION_PATH, PATH + "/session/self", PATH + "/session/auto")
+END = ("PowerOff", "Reboot", "Halt")
+UNAVAILABLE = ("Suspend", "Hibernate", "HybridSleep", "SuspendThenHibernate", "Sleep")
+
+
+def method(name, inputs="", output=""):
+    arguments = "".join(f'<arg type="{kind}" direction="in"/>' for kind in inputs)
+    if output:
+        arguments += f'<arg type="{output}" direction="out"/>'
+    return f'<method name="{name}">{arguments}</method>'
+
+
+MANAGER_METHODS = "".join((
+    *(method("Can" + verb, output="s") for verb in END + UNAVAILABLE),
+    *(method(verb, "b") + method(verb + "WithFlags", "t") for verb in END),
+    method("GetSession", "s", "o"),
+    method("GetSessionByPID", "u", "o"),
+    method("GetUser", "u", "o"),
+    method("GetSeat", "s", "o"),
+    method("ListSessions", output="a(susso)"),
+    method("ActivateSession", "s"),
+    method("TerminateSession", "s"),
+    method("TerminateUser", "u"),
+    method("LockSession", "s"),
+    method("UnlockSession", "s"),
+    method("LockSessions"),
+    method("UnlockSessions"),
+))
 INTERFACE = f"""<node>
   <interface name="{MANAGER}">
     <property name="InhibitDelayMaxUSec" type="t" access="read"/>
@@ -23,16 +65,106 @@ INTERFACE = f"""<node>
       <arg type="s" direction="in"/><arg type="s" direction="in"/>
       <arg type="h" direction="out"/>
     </method>
+    {MANAGER_METHODS}
+  </interface>
+  <interface name="{SESSION}">
+    <property name="Id" type="s" access="read"/>
+    <property name="User" type="(uo)" access="read"/>
+    <property name="Name" type="s" access="read"/>
+    <property name="Seat" type="(so)" access="read"/>
+    <property name="Type" type="s" access="read"/>
+    <property name="Class" type="s" access="read"/>
+    <property name="Desktop" type="s" access="read"/>
+    <property name="State" type="s" access="read"/>
+    <property name="Active" type="b" access="read"/>
+    <property name="Remote" type="b" access="read"/>
+    <property name="IdleHint" type="b" access="read"/>
+    <property name="LockedHint" type="b" access="read"/>
+    <signal name="Lock"/>
+    <signal name="Unlock"/>
+    <method name="Activate"/>
+    <method name="Terminate"/>
+    <method name="Lock"/>
+    <method name="Unlock"/>
+    <method name="SetIdleHint"><arg type="b" direction="in"/></method>
+    <method name="SetLockedHint"><arg type="b" direction="in"/></method>
   </interface>
 </node>"""
 
 
+def end_session():
+    """Ask the running desktop to log out, so its apps can save or refuse."""
+    fd = os.open(RUNTIME + "/portal-logout.fifo", os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    try:
+        os.write(fd, b"logout\n")
+    finally:
+        os.close(fd)
+
+
+class Session:
+    """The desktop login as login1 describes it, for lockers and power menus."""
+
+    def __init__(self, bus, glib):
+        self.bus = bus
+        self.variant = glib.Variant
+        self.hints = {"IdleHint": False, "LockedHint": False}
+
+    def signal(self, name):
+        self.bus.emit_signal(None, SESSION_PATH, SESSION, name, None)
+
+    def get_property(self, connection, sender, path, interface, name):
+        if name in self.hints:
+            return self.variant("b", self.hints[name])
+        if name in ("Active", "Remote"):
+            return self.variant("b", name == "Active")
+        if name == "User":
+            return self.variant("(uo)", (UID, USER_PATH))
+        if name == "Seat":
+            return self.variant("(so)", ("seat0", SEAT_PATH))
+        return self.variant("s", {
+            "Id": SESSION_ID, "Type": "wayland", "Class": "user", "State": "active",
+            "Name": pwd.getpwuid(UID).pw_name}.get(name, ""))
+
+    def call(self, method, arguments):
+        """Return the reply, or None for a method another handler owns."""
+        verb = method.removesuffix("WithFlags")
+        if verb in END or method in ("Terminate", "TerminateSession", "TerminateUser"):
+            end_session()
+            return ()
+        if method in ("Lock", "LockSession", "LockSessions"):
+            self.signal("Lock")
+            return ()
+        if method in ("Unlock", "UnlockSession", "UnlockSessions"):
+            self.signal("Unlock")
+            return ()
+        if method in ("SetIdleHint", "SetLockedHint"):
+            name = method[3:]
+            if self.hints[name] != arguments[0]:
+                self.hints[name] = arguments[0]
+                self.bus.emit_signal(None, SESSION_PATH, "org.freedesktop.DBus.Properties",
+                                     "PropertiesChanged", self.variant("(sa{sv}as)", (
+                                         SESSION, {name: self.variant("b", arguments[0])}, [])))
+            return ()
+        if method in ("Activate", "ActivateSession"):
+            return ()
+        if method.startswith("Can"):
+            return self.variant("(s)", ("yes" if method[3:] in END else "na",))
+        if method in ("GetSession", "GetSessionByPID"):
+            return self.variant("(o)", (SESSION_PATH,))
+        if method == "GetUser":
+            return self.variant("(o)", (USER_PATH,))
+        if method == "GetSeat":
+            return self.variant("(o)", (SEAT_PATH,))
+        if method == "ListSessions":
+            return self.variant("(a(susso))", ([(
+                SESSION_ID, UID, pwd.getpwuid(UID).pw_name, "seat0", SESSION_PATH)],))
+        return None
+
+
 def android_lock_only():
     """Only a confirmed passwordless desktop relies on Android for wake."""
-    import pwd
-
     try:
-        user = pwd.getpwuid(1000).pw_name
+        user = pwd.getpwuid(UID).pw_name
         result = subprocess.run(["/usr/bin/passwd", "-S", user], capture_output=True,
                                 timeout=1, check=True, env={"LC_ALL": "C", "PATH": "/usr/bin"})
         return result.stdout.split()[1:2] == [b"NP"]
@@ -138,6 +270,7 @@ def main():
     bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
     bus.set_exit_on_close(True)
     events = SleepEvents(address, bus, GLib, android_lock_only)
+    session = Session(bus, GLib)
 
     def get_property(connection, sender, path, interface, name):
         if name == "InhibitDelayMaxUSec":
@@ -149,6 +282,15 @@ def main():
         return GLib.Variant("b", events.sleeping)
 
     def request(connection, sender, path, interface, method, parameters, invocation):
+        if method != "Inhibit":
+            try:
+                reply = session.call(method, parameters.unpack())
+            except OSError as error:
+                invocation.return_dbus_error("org.freedesktop.DBus.Error.Failed",
+                                             f"The desktop session is not running: {error.strerror}")
+                return
+            invocation.return_value(None if reply == () else reply)
+            return
         what, who, why, mode = parameters.unpack()
         delay = mode == "delay" and what == "sleep"
         if not delay and (mode != "block" or not set(what.split(":")) <= {"idle", "sleep"}):
@@ -169,6 +311,9 @@ def main():
 
     info = Gio.DBusNodeInfo.new_for_xml(INTERFACE)
     bus.register_object(PATH, info.lookup_interface(MANAGER), request, get_property, None)
+    for path in SESSION_PATHS:
+        bus.register_object(path, info.lookup_interface(SESSION), request,
+                            session.get_property, None)
     result = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus",
                            "org.freedesktop.DBus", "RequestName", GLib.Variant("(su)", (NAME, 4)),
                            None, Gio.DBusCallFlags.NONE, -1, None)

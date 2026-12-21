@@ -860,6 +860,15 @@ def system_main(args):
                   file=sys.stderr)
         return os.execv("/usr/bin/busctl", ["busctl", "--system", "call", "org.freedesktop.DBus",
                                            "/org/freedesktop/DBus", "org.freedesktop.DBus", "ReloadConfig"])
+    # The real client refuses to run without a booted systemd. Portal's login1
+    # service ends the desktop session, which is all there is to turn off.
+    power = {"poweroff": "PowerOff", "reboot": "Reboot", "halt": "Halt", "soft-reboot": "Reboot"}
+    action = [arg for arg in args if not arg.startswith("-")]
+    if (action[:1] and action[0] in power and not Path("/run/systemd/system").is_dir()
+            and not any(arg.startswith(("--root", "--host", "--machine", "-H", "-M")) for arg in args)):
+        return os.execv("/usr/bin/busctl", [
+            "busctl", "--system", "call", "org.freedesktop.login1", "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager", power[action[0]], "b", "false"])
     os.execv(REAL, [REAL] + args)
 
 
