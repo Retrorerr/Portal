@@ -91,13 +91,13 @@ fn gshadow_is_updated_only_when_it_already_has_a_sudo_entry() {
 }
 
 #[test]
-fn shadow_gets_locked_entries_for_root_and_desktop_when_missing() {
+fn shadow_gets_a_locked_root_and_a_passwordless_desktop_when_missing() {
     let passwd = "root:x:0:0:root:/root:/bin/bash\ndesktop:x:1000:1000::/home/desktop:/bin/bash\n";
     let shadow = "daemon:!*:20725::::::\n";
     let updated = guest_sudo::ensure_shadow_entries(shadow, passwd, 20_000).unwrap();
     assert_eq!(
         updated,
-        "daemon:!*:20725::::::\nroot:*:20000:0:99999:7:::\ndesktop:*:20000:0:99999:7:::\n"
+        "daemon:!*:20725::::::\nroot:*:20000:0:99999:7:::\ndesktop::20000:0:99999:7:::\n"
     );
     assert_eq!(
         guest_sudo::ensure_shadow_entries(&updated, passwd, 20_001),
@@ -106,13 +106,27 @@ fn shadow_gets_locked_entries_for_root_and_desktop_when_missing() {
 }
 
 #[test]
-fn existing_shadow_entries_are_never_modified() {
+fn a_never_set_desktop_password_becomes_empty_so_lockers_can_unlock() {
     let passwd = "root:x:0:0::/root:/bin/bash\ndesktop:x:1000:1000::/home/desktop:/bin/bash\n";
-    let shadow = "root:$y$hash:19000:0:99999:7:::\ndesktop:!:19000::::::";
-    assert_eq!(
-        guest_sudo::ensure_shadow_entries(shadow, passwd, 20_000),
-        None
-    );
+    for unset in ["!", "!!", "*", "!*"] {
+        let shadow = format!("root:*:19000::::::\ndesktop:{unset}:19000::::::\nother:!:1::::::\n");
+        assert_eq!(
+            guest_sudo::ensure_shadow_entries(&shadow, passwd, 20_000).as_deref(),
+            Some("root:*:19000::::::\ndesktop::19000::::::\nother:!:1::::::\n")
+        );
+    }
+}
+
+#[test]
+fn chosen_passwords_are_never_modified() {
+    let passwd = "root:x:0:0::/root:/bin/bash\ndesktop:x:1000:1000::/home/desktop:/bin/bash\n";
+    for chosen in ["$y$hash", "!$y$hash", ""] {
+        let shadow = format!("root:$y$hash:19000:0:99999:7:::\ndesktop:{chosen}:19000::::::");
+        assert_eq!(
+            guest_sudo::ensure_shadow_entries(&shadow, passwd, 20_000),
+            None
+        );
+    }
 }
 
 #[test]
@@ -164,7 +178,7 @@ fn a_launch_makes_desktop_a_passwordless_sudoer_and_the_next_changes_nothing() {
     assert!(read(root, "etc/group").contains("\nsudo:x:27:desktop\n"));
     assert!(read(root, "etc/gshadow").contains("\nsudo:!*::desktop\n"));
     let shadow = read(root, "etc/shadow");
-    assert!(shadow.contains("\nroot:*:") && shadow.contains("\ndesktop:*:"));
+    assert!(shadow.contains("\nroot:*:") && shadow.contains("\ndesktop::"));
     assert_eq!(
         read(root, "etc/sudoers.d/portal-desktop"),
         guest_sudo::SUDOERS_DROPIN
@@ -229,7 +243,7 @@ fn a_tree_without_account_databases_is_not_an_error() {
 }
 
 #[test]
-fn a_missing_shadow_file_is_created_with_locked_entries() {
+fn a_missing_shadow_file_is_created() {
     // Portal's image ships no /etc/shadow, and since the xdg-desktop-portal
     // packages were baked in no first-setup apt run creates one.
     let dir = sudo_rootfs();
@@ -239,7 +253,7 @@ fn a_missing_shadow_file_is_created_with_locked_entries() {
     assert!(report.changed.contains(&"shadow"));
     let shadow = read(dir.path(), "etc/shadow");
     assert!(
-        shadow.starts_with("root:*:") && shadow.contains("\ndesktop:*:"),
+        shadow.starts_with("root:*:") && shadow.contains("\ndesktop::"),
         "{shadow}"
     );
     assert!(!guest_sudo::sync_sudo_access(dir.path())

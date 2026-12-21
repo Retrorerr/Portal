@@ -233,9 +233,13 @@ fn free_gid(group_text: &str) -> u32 {
         .unwrap_or(SUDO_GID)
 }
 
-/// `/etc/shadow`: a locked (`*`) entry for `root` and `desktop` when the
-/// passwd database has the account but shadow has no line for it. Existing
-/// lines are never modified. `None` when nothing needs to change.
+/// `/etc/shadow`: a locked (`*`) entry for `root` and a passwordless one for
+/// the desktop user when the passwd database has the account but shadow has no
+/// line for it. The images and `useradd` leave the desktop user without a
+/// hash, which PAM never accepts, so any screen locker locked the user out of
+/// the session for good. An empty field is the "no password" that lockers
+/// unlock with Enter. A password, or one disabled with `passwd -l`, is kept.
+/// `None` when nothing needs to change.
 pub fn ensure_shadow_entries(text: &str, passwd: &str, last_change_days: u64) -> Option<String> {
     ensure_shadow_entries_for(text, passwd, DESKTOP_USER, last_change_days)
 }
@@ -246,19 +250,34 @@ pub fn ensure_shadow_entries_for(
     desktop_user: &str,
     last_change_days: u64,
 ) -> Option<String> {
-    let mut updated = text.to_owned();
-    for user in ["root", desktop_user] {
-        let in_passwd = passwd
+    let in_passwd = |user: &str| {
+        passwd
             .lines()
-            .any(|line| line.split(':').next() == Some(user));
+            .any(|line| line.split(':').next() == Some(user))
+    };
+    let mut updated = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let mut fields = line.splitn(3, ':');
+        match (fields.next(), fields.next(), fields.next()) {
+            (Some(user), Some("!" | "!!" | "*" | "!*"), Some(rest))
+                if user == desktop_user && in_passwd(user) =>
+            {
+                updated.push_str(&format!("{user}::{rest}"));
+            }
+            _ => updated.push_str(line),
+        }
+    }
+    for (user, password) in [("root", "*"), (desktop_user, "")] {
         let in_shadow = text
             .lines()
             .any(|line| line.split(':').next() == Some(user));
-        if in_passwd && !in_shadow {
+        if in_passwd(user) && !in_shadow {
             if !updated.is_empty() && !updated.ends_with('\n') {
                 updated.push('\n');
             }
-            updated.push_str(&format!("{user}:*:{last_change_days}:0:99999:7:::\n"));
+            updated.push_str(&format!(
+                "{user}:{password}:{last_change_days}:0:99999:7:::\n"
+            ));
         }
     }
     (updated != text).then_some(updated)
