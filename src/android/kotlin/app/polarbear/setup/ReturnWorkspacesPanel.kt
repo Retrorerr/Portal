@@ -19,6 +19,7 @@ package app.polarbear.setup
 // restarts into the first-run setup for it, as it does for a workspace whose
 // install never finished.
 
+import app.polarbear.setup.components.sideScroll
 import app.polarbear.setup.components.rememberAmbientLoop
 import android.text.format.DateUtils
 import androidx.compose.animation.AnimatedContent
@@ -47,7 +48,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -159,6 +159,14 @@ private val TileMaxWidth = 248.dp
 /** Where the card is short (a phone on its side), tiles shrink to fit its height, down to this. */
 private val TileMinHeight = 64.dp
 private val TileGap = 12.dp
+/** A chosen tile grows past the row; its blurred sides need the room to draw it. */
+private val TileSwellRoom = 4.dp
+/**
+ * From the card's edge to its contents. Rows that scroll sideways run through
+ * it, except in a short card, whose own scroller cuts at the contents.
+ */
+private val CardMargin = 20.dp
+private val SideBand = 34.dp
 /** Below this much height for its contents, the list tightens its spacing and puts the launch choice on one line. */
 private val CompactListHeight = 340.dp
 /** Name and status, or the rename field and its note: the same height, so renaming never moves the card. */
@@ -540,7 +548,15 @@ private fun WorkspacesBody(
             Row(
                 // At least the card's width, so a few tiles sit centred and
                 // more than fit scroll.
-                modifier = Modifier.horizontalScroll(rememberScrollState()).widthIn(min = maxWidth),
+                modifier = Modifier
+                    .sideScroll(
+                        rememberScrollState(),
+                        band = if (compact) 44.dp else SideBand,
+                        blur = 14.dp,
+                        bleed = if (compact) 0.dp else CardMargin,
+                        swell = TileSwellRoom,
+                    )
+                    .widthIn(min = maxWidth),
                 horizontalArrangement = Arrangement.Center,
             ) {
                 entries.forEach { entry ->
@@ -987,7 +1003,12 @@ private fun OpenAtLaunchRow(state: Workspaces.State, palette: PortalPalette, inl
     }
     val choices = @Composable {
         Row(
-            Modifier.horizontalScroll(rememberScrollState()),
+            Modifier.sideScroll(
+                rememberScrollState(),
+                band = if (inline) 28.dp else SideBand,
+                blur = 8.dp,
+                bleed = if (inline) 0.dp else CardMargin,
+            ),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             LaunchChoice("Open the last one used", state.openAtLaunch == null, palette) {

@@ -21,7 +21,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -84,6 +83,7 @@ import app.polarbear.setup.components.PortalEmphasizedAccelerate
 import app.polarbear.setup.components.PortalEmphasizedDecelerate
 import app.polarbear.setup.components.PortalPanelSizeSpring
 import app.polarbear.setup.components.rememberStorageCapacity
+import app.polarbear.setup.components.sideScroll
 
 /** Names a tap away; any already in use are left out. */
 private val NAME_IDEAS = listOf("Gaming", "Work", "School", "Sandbox")
@@ -190,7 +190,7 @@ internal fun NewWorkspaceSheet(
                         Row(
                             modifier = Modifier
                                 .padding(top = 10.dp)
-                                .horizontalScroll(rememberScrollState()),
+                                .sideScroll(rememberScrollState(), band = 28.dp, blur = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             ideas.forEach { idea ->
