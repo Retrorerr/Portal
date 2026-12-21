@@ -306,7 +306,11 @@ try {
     }
 }
 finally {
-    [System.IO.File]::WriteAllBytes($manifestPath, $originalManifest)
+    # Another program can have the file mapped for a moment (git, an editor).
+    for ($attempt = 1; ; $attempt++) {
+        try { [System.IO.File]::WriteAllBytes($manifestPath, $originalManifest); break }
+        catch { if ($attempt -ge 20) { throw }; Start-Sleep -Milliseconds 250 }
+    }
     Pop-Location
     $buildLock.Dispose()
 }
