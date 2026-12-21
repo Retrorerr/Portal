@@ -46,7 +46,7 @@ private const val PREF_KEYS_DISMISSED = "tip_keyboard_service_dismissed"
 private const val PREF_CONTROLS_DISMISSED = "tip_portal_roundtable_dismissed"
 private const val PREF_FILES_DISMISSED = "tip_all_files_dismissed"
 
-private enum class KeyServiceState { Off, NotRunning, On }
+internal enum class KeyServiceState { Off, NotRunning, On }
 
 private fun keyServiceComponent(context: Context) =
     ComponentName(context.packageName, "app.polarbear.KeyboardAccessibilityService")
@@ -113,12 +113,7 @@ private fun openAllFilesSetting(context: Context) {
 }
 
 @Composable
-fun UsageTips(
-    palette: PortalPalette,
-    modifier: Modifier = Modifier,
-) {
-    val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+private fun settingsResumes(): Int {
     // Re-read Android's state whenever Portal comes back from Settings.
     var resumes by remember { mutableIntStateOf(0) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -129,6 +124,24 @@ fun UsageTips(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+    return resumes
+}
+
+@Composable
+internal fun rememberKeyServiceState(): KeyServiceState {
+    val context = LocalContext.current
+    val resumes = settingsResumes()
+    return remember(context, resumes) { keyServiceState(context) }
+}
+
+@Composable
+fun UsageTips(
+    palette: PortalPalette,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+    val resumes = settingsResumes()
     val keys = remember(resumes) { keyServiceState(context) }
     val filesGranted = remember(resumes) { allFilesGranted() }
     var keysDismissed by remember { mutableStateOf(prefs.getBoolean(PREF_KEYS_DISMISSED, false)) }

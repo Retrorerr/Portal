@@ -59,6 +59,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -113,7 +114,13 @@ import app.polarbear.setup.components.ArchShellPreview
 import app.polarbear.setup.components.ArchShellSelector
 import app.polarbear.setup.components.AppSelectionRow
 import app.polarbear.setup.components.CategoryLabel
-import app.polarbear.setup.components.DesktopPreview
+import app.polarbear.setup.components.DebianPreview
+import app.polarbear.setup.components.DesktopScreenshot
+import app.polarbear.setup.components.KeyServiceState
+import app.polarbear.setup.components.PortalGlyph
+import app.polarbear.setup.components.PortalIcon
+import app.polarbear.setup.components.openAccessibilitySettings
+import app.polarbear.setup.components.rememberKeyServiceState
 import app.polarbear.setup.components.INCLUDED_APPS
 import app.polarbear.setup.components.InstallStatusPanel
 import app.polarbear.setup.components.LocalPortalVeil
@@ -128,7 +135,6 @@ import app.polarbear.setup.components.ProcessSnipe
 import app.polarbear.setup.components.SetupChecklist
 import app.polarbear.setup.components.SlidingSegmentedControl
 import app.polarbear.setup.components.StorageCapacityBar
-import app.polarbear.setup.components.WorkspacePair
 import app.polarbear.setup.components.dissolveBlur
 import app.polarbear.setup.components.prepareBody
 import app.polarbear.setup.components.prepareTitle
@@ -171,7 +177,6 @@ internal fun StageScope.WelcomeStage(
     workspace: WorkspaceSetup?,
     previewDark: Boolean,
     interfaceSize: InterfaceSize,
-    icons: Map<String, ImageBitmap>,
     preview: Boolean,
     onContinue: () -> Unit,
 ) {
@@ -189,19 +194,10 @@ internal fun StageScope.WelcomeStage(
             }
             StageTitle(
                 title = workspace?.name ?: "Welcome to Portal",
-                body = when {
-                    workspace != null && workspace.distro == Workspaces.DISTRO_OMARCHY ->
-                        "An experimental Omarchy workspace: Omarchy's own Hyprland desktop, apps and updates. " +
-                            "Workspaces share Portal's Android identity and permissions."
-                    workspace != null && workspace.distro == Workspaces.DISTRO_ARCH ->
-                        "An experimental Arch Linux ARM workspace with KDE Plasma 6 and pacman. " +
-                            "Workspaces share Portal's Android identity and permissions."
-                    workspace != null ->
-                        "A separate Linux desktop with its own apps, files and settings. " +
-                            "Workspaces share Portal's Android identity and permissions."
-                    else ->
-                        "A full Linux desktop that runs right on this device, " +
-                            "with KDE Plasma set up in a few steps."
+                body = if (workspace != null) {
+                    "Separate Linux files, apps and settings. Android permissions are shared across workspaces."
+                } else {
+                    "Set up a Linux desktop on this device."
                 },
                 palette = palette,
                 metrics = metrics,
@@ -210,27 +206,12 @@ internal fun StageScope.WelcomeStage(
             )
         },
         choices = {
-            val scale = interfaceSize.deviceScaleMultiplier.toFloat()
-            if (workspace != null) {
-                WorkspacePair(
-                    newName = workspace.name,
-                    currentName = workspace.backName,
-                    dark = previewDark,
-                    interfaceScale = scale,
-                    icons = icons,
-                    palette = palette,
-                    modifier = Modifier.widthIn(max = PictureMaxWidth),
-                    frontModifier = sharedElement(DESKTOP),
-                )
-            } else {
-                DesktopPreview(
-                    dark = previewDark,
-                    interfaceScale = scale,
-                    icons = icons,
-                    palette = palette,
-                    modifier = Modifier.widthIn(max = PictureMaxWidth).then(sharedElement(DESKTOP)),
-                )
-            }
+            DebianPreview(
+                dark = previewDark,
+                interfaceSize = interfaceSize,
+                palette = palette,
+                modifier = Modifier.widthIn(max = PictureMaxWidth).then(sharedElement(DESKTOP)),
+            )
         },
         actions = {
             AnimatedContent(
@@ -366,7 +347,6 @@ internal fun StageScope.LookStage(
     interfaceSize: InterfaceSize,
     onInterfaceSize: (InterfaceSize) -> Unit,
     previewDark: Boolean,
-    icons: Map<String, ImageBitmap>,
     onContinue: () -> Unit,
 ) {
     val controls: @Composable ColumnScope.() -> Unit = {
@@ -394,10 +374,9 @@ internal fun StageScope.LookStage(
         )
     }
     val picture: @Composable ColumnScope.() -> Unit = {
-        DesktopPreview(
+        DebianPreview(
             dark = previewDark,
-            interfaceScale = interfaceSize.deviceScaleMultiplier.toFloat(),
-            icons = icons,
+            interfaceSize = interfaceSize,
             palette = palette,
             modifier = Modifier
                 .align(Alignment.CenterHorizontally)
@@ -415,7 +394,7 @@ internal fun StageScope.LookStage(
             Spacer(Modifier.height(if (metrics.short) 12.dp else 18.dp))
             StageTitle(
                 title = "Make it yours",
-                body = if (metrics.short) null else "Choose how the desktop looks. You can change both later in System Settings.",
+                body = if (metrics.short) null else "Set the size and colors for your apps. Choose a desktop next.",
                 palette = palette,
                 metrics = metrics,
             )
@@ -430,6 +409,8 @@ internal fun StageScope.LookStage(
 @Composable
 internal fun StageScope.AppsStage(
     selectedDistro: String,
+    previewDark: Boolean,
+    interfaceSize: InterfaceSize,
     onSelectDistro: (String) -> Unit,
     setupArchAur: Boolean,
     onToggleArchAur: () -> Unit,
@@ -437,63 +418,56 @@ internal fun StageScope.AppsStage(
     onToggleArchApp: (ArchApp) -> Unit,
     setupArchShell: ArchDesktopShell,
     onSelectArchShell: (ArchDesktopShell) -> Unit,
-    previewDark: Boolean,
-    interfaceScale: Float,
     selectedIds: Set<String>,
     onToggle: (String) -> Unit,
     capacity: StorageCapacity?,
     icons: Map<String, ImageBitmap>,
     catalogVersion: Int = 0,
     error: String?,
-    workspace: WorkspaceSetup?,
     onInstall: () -> Unit,
 ) {
     val isArch = selectedDistro == Workspaces.DISTRO_ARCH
     var editingApps by rememberSaveable(selectedDistro, setupArchShell.compositor) { mutableStateOf(false) }
     val isOmarchy = selectedDistro == Workspaces.DISTRO_OMARCHY
+    val installLabel = when {
+        isOmarchy -> "Install Omarchy"
+        isArch -> "Install Arch Linux"
+        else -> "Install Debian"
+    }
+    val preview: @Composable () -> Unit = {
+        when {
+            isOmarchy -> DesktopScreenshot("omarchy", "Omarchy", palette)
+            !isArch -> {
+                DebianPreview(previewDark, interfaceSize, palette)
+                Spacer(Modifier.height(12.dp))
+                IncludedApps(palette, icons)
+            }
+            editingApps -> ArchAppPicker(setupArchApps, onToggleArchApp, icons, palette) { editingApps = false }
+            else -> {
+                ArchShellPreview(setupArchShell, palette)
+                if (setupArchShell != ArchDesktopShell.Console) {
+                    Spacer(Modifier.height(12.dp))
+                    ArchAppSummary(setupArchApps, icons, palette) { editingApps = true }
+                }
+            }
+        }
+    }
     StageLayout(
         about = {
             StageMark()
             Spacer(Modifier.height(if (metrics.short) 12.dp else 18.dp))
             StageTitle(
-                title = when {
-                    isArch -> "Choose your desktop"
-                    workspace != null -> "Apps for ${workspace.name}"
-                    else -> "Choose your apps"
-                },
-                body = if (metrics.short || (metrics.split && isArch)) {
-                    null
-                } else if (isOmarchy) {
-                    "Omarchy as it ships for ARM laptops: Hyprland, its themes, menus, keybindings and apps. It updates itself with omarchy update."
-                } else if (isArch) {
-                    "Start with the Arch base. Choose a terminal or a desktop and the apps you want."
-                } else {
-                    "Every desktop comes with Firefox, Files, a terminal and more. Pick any extras you’d like."
-                },
+                title = "Choose your desktop",
+                body = null,
                 palette = palette,
                 metrics = metrics,
             )
-            // Omarchy brings its own apps; Portal's icons are Plasma's.
-            if (metrics.split && !isOmarchy) {
-                Spacer(Modifier.height(if (metrics.short) 14.dp else metrics.sectionGap))
-                if (!isArch) {
-                    IncludedApps(palette, icons)
-                } else if (editingApps) {
-                    ArchAppPicker(setupArchApps, onToggleArchApp, icons, palette) { editingApps = false }
-                } else {
-                    ArchShellPreview(setupArchShell, previewDark, interfaceScale, icons, palette)
-                    if (setupArchShell != ArchDesktopShell.Console) {
-                        Spacer(Modifier.height(12.dp))
-                        ArchAppSummary(setupArchApps, icons, palette) { editingApps = true }
-                    }
-                }
+            if (metrics.split) {
+                Spacer(Modifier.height(if (metrics.short) 12.dp else 22.dp))
+                preview()
             }
         },
         choices = {
-            if (!metrics.split && !isOmarchy && !isArch) {
-                IncludedApps(palette, icons)
-                Spacer(Modifier.height(18.dp))
-            }
             SetupSectionLabel(text = "System", palette = palette)
             Spacer(Modifier.height(9.dp))
             SetupDistroPicker(
@@ -513,13 +487,11 @@ internal fun StageScope.AppsStage(
             ) { distroChoices ->
                 Column(Modifier.fillMaxWidth()) {
                     if (distroChoices == Workspaces.DISTRO_OMARCHY) {
-                        Text(
-                            text = "Install more apps from the Omarchy menu (Super + Space), the same way as on a laptop.",
-                            modifier = Modifier.padding(horizontal = 4.dp),
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp,
-                            color = palette.textMuted,
-                        )
+                        OmarchyRequirements(palette)
+                        if (!metrics.split) {
+                            Spacer(Modifier.height(14.dp))
+                            DesktopScreenshot("omarchy", "Omarchy", palette)
+                        }
                     } else if (distroChoices == Workspaces.DISTRO_ARCH) {
                         SetupSectionLabel(text = "Desktop", palette = palette)
                         Spacer(Modifier.height(9.dp))
@@ -527,9 +499,6 @@ internal fun StageScope.AppsStage(
                             selected = setupArchShell,
                             onSelect = onSelectArchShell,
                             inlinePreview = !metrics.split,
-                            previewDark = previewDark,
-                            interfaceScale = interfaceScale,
-                            icons = icons,
                             palette = palette,
                         )
                         Spacer(Modifier.height(14.dp))
@@ -541,24 +510,20 @@ internal fun StageScope.AppsStage(
                             }
                             Spacer(Modifier.height(14.dp))
                         }
-                        SetupSectionLabel(text = "AUR", palette = palette)
-                        Spacer(Modifier.height(9.dp))
                         ArchOptionCard(
-                            title = "Set up AUR automatically",
-                            subtitle = "Installs base-devel, git and yay so you can install any AUR package right away.",
+                            title = "AUR tools",
+                            subtitle = "Build community packages with yay.",
                             checked = setupArchAur,
                             onToggle = onToggleArchAur,
                             palette = palette,
                         )
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = "Install ARM64 packages from a terminal with pacman or yay.",
-                            modifier = Modifier.padding(horizontal = 4.dp),
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp,
-                            color = palette.textMuted,
-                        )
                     } else {
+                        if (!metrics.split) {
+                            DebianPreview(previewDark, interfaceSize, palette)
+                            Spacer(Modifier.height(12.dp))
+                            IncludedApps(palette, icons)
+                            Spacer(Modifier.height(16.dp))
+                        }
                         SetupSectionLabel(text = "Optional apps", palette = palette)
                         Spacer(Modifier.height(9.dp))
                         OptionalApps(
@@ -593,7 +558,7 @@ internal fun StageScope.AppsStage(
             )
         },
         actions = {
-            PrimaryAction(label = "Begin install", onClick = onInstall)
+            PrimaryAction(label = installLabel, onClick = onInstall)
             ErrorLine(error)
         },
     )
@@ -1274,6 +1239,48 @@ private fun IncludedApps(
     }
 }
 
+@Composable
+private fun OmarchyRequirements(palette: PortalPalette) {
+    val context = LocalContext.current
+    val shortcuts = rememberKeyServiceState()
+    Text(
+        "Hyprland with built-in apps and themes. Super + Space opens the menu.",
+        color = palette.textSecondary, fontSize = 14.sp, lineHeight = 20.sp,
+        modifier = Modifier.padding(horizontal = 4.dp),
+    )
+    Spacer(Modifier.height(16.dp))
+    val shape = RoundedCornerShape(18.dp)
+    Row(
+        Modifier.fillMaxWidth().clip(shape).background(palette.trackFill)
+            .border(1.dp, palette.surfaceBorder, shape)
+            .clickable(role = Role.Button, onClickLabel = "Open Accessibility") {
+                openAccessibilitySettings(context)
+            }
+            .padding(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        PortalIcon(PortalGlyph.Keyboard, palette.accentText, size = 24.dp)
+        Column(Modifier.weight(1f)) {
+            Text("External keyboard required", fontWeight = FontWeight.SemiBold,
+                color = palette.textPrimary, fontSize = 15.sp)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = when (shortcuts) {
+                    KeyServiceState.On -> "Portal shortcuts are enabled in Android Accessibility."
+                    KeyServiceState.Off -> "Enable Portal in Android Accessibility for shortcuts."
+                    KeyServiceState.NotRunning -> "Turn Portal off and on in Android Accessibility to restore shortcuts."
+                },
+                color = palette.textSecondary, fontSize = 13.sp, lineHeight = 18.sp,
+            )
+            if (shortcuts != KeyServiceState.On) {
+                Spacer(Modifier.height(10.dp))
+                Text("Open Accessibility ↗", color = palette.accentText, fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium)
+            }
+        }
+    }
+}
+
 /** Linux distribution selector inside the Apps setup stage. */
 @Composable
 private fun SetupDistroPicker(
@@ -1286,13 +1293,13 @@ private fun SetupDistroPicker(
     val archUnavailable = Workspaces.state.value.unavailableDistros[Workspaces.DISTRO_ARCH]
     val omarchyUnavailable = Workspaces.state.value.unavailableDistros[Workspaces.DISTRO_OMARCHY]
     Row(
-        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max).selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         SetupDistroOption(
             title = "Debian 13",
-            subtitle = "Stable · apt",
-            badge = null,
+            subtitle = "KDE Plasma",
+            badge = "Stable",
             selected = selectedDistro != Workspaces.DISTRO_ARCH && selectedDistro != Workspaces.DISTRO_OMARCHY,
             palette = palette,
             modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -1300,7 +1307,7 @@ private fun SetupDistroPicker(
         )
         SetupDistroOption(
             title = "Arch Linux",
-            subtitle = if (archUnavailable != null) "Needs a Snapdragon GPU" else "Rolling · pacman & AUR",
+            subtitle = if (archUnavailable != null) "Needs Adreno" else "Customizable",
             badge = "Experimental",
             selected = selectedDistro == Workspaces.DISTRO_ARCH,
             palette = palette,
@@ -1311,8 +1318,8 @@ private fun SetupDistroPicker(
         SetupDistroOption(
             title = "Omarchy",
             subtitle = when {
-                omarchyUnavailable == null -> "Hyprland · omarchy update"
-                omarchyUnavailable.contains("Snapdragon") -> "Needs a Snapdragon GPU"
+                omarchyUnavailable == null -> "Hyprland"
+                omarchyUnavailable.contains("Snapdragon") -> "Needs Adreno"
                 else -> "Not available yet"
             },
             badge = "Experimental",
@@ -1385,7 +1392,7 @@ private fun SetupDistroOption(
                 onClick = onClick,
             )
             .semantics { this.selected = selected }
-            .padding(horizontal = 12.dp, vertical = 12.dp),
+            .padding(horizontal = 8.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.Center,
     ) {
         FlowRow(
@@ -1398,8 +1405,7 @@ private fun SetupDistroOption(
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                lineHeight = 18.sp,
             )
             if (badge != null) {
                 Text(
@@ -1408,7 +1414,7 @@ private fun SetupDistroOption(
                     fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = if (selected) palette.accentText else palette.textMuted,
-                    maxLines = 1,
+                    lineHeight = 14.sp,
                 )
             }
         }
@@ -1417,8 +1423,7 @@ private fun SetupDistroOption(
             text = subtitle,
             fontSize = 11.sp,
             color = palette.textMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            lineHeight = 15.sp,
         )
     }
 }

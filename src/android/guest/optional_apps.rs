@@ -2223,7 +2223,7 @@ const ARCH_PLASMA_PACKAGES: &[&str] = &[
     "kio-extras",
 ];
 
-// Stable bit assignments shared with ArchApp in PortalSetupScreen.kt.
+// Stable bit assignments shared with ArchApp in SetupModels.kt.
 // Only these package names can enter the command from the setup preferences.
 const ARCH_APPS: &[(u32, &str)] = &[
     (1, "firefox"),

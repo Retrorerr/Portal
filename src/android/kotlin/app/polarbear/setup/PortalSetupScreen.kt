@@ -125,156 +125,6 @@ private const val PREVIEW_TAG = "PortalComposeSetup"
 private const val READY_BACKGROUND_ALPHA = 0.83f
 internal enum class SetupPhase { Configure, Installing, Failed, Ready }
 
-/** Wayland compositor family offered for Arch Linux ARM workspaces. */
-internal enum class ArchCompositor(val label: String) {
-    KWin("KDE · KWin"),
-    Hyprland("Hyprland"),
-    Console("Terminal"),
-}
-
-// Stable on-disk flags shared with ARCH_APPS. A console always uses zero.
-internal enum class ArchApp(val bit: Int, val title: String, val icon: String = "") {
-    Firefox(1, "Firefox", "firefox"),
-    Dolphin(2, "Dolphin", "dolphin"),
-    Konsole(4, "Konsole", "konsole"),
-    Kate(8, "Kate", "kate"),
-    Ark(16, "Ark", "ark"),
-    Spectacle(32, "Spectacle", "spectacle"),
-    Flatpak(64, "Flatpak"),
-    Cjk(128, "CJK fonts"),
-}
-
-/** Desktop shell offered during Arch Linux ARM setup and live veil switching. */
-internal enum class ArchDesktopShell(
-    val id: String,
-    val label: String,
-    val displayTitle: String,
-    val summaryLabel: String?,
-    val compositor: ArchCompositor,
-    val description: String,
-    val repoLabel: String,
-    val repoUrl: String,
-) {
-    Plasma(
-        id = "plasma",
-        label = "Plasma",
-        displayTitle = "KDE Plasma 6",
-        summaryLabel = null,
-        compositor = ArchCompositor.KWin,
-        description = "A familiar panel with an app menu, system tray and desktop widgets.",
-        repoLabel = "kde.org/plasma-desktop",
-        repoUrl = "https://kde.org/plasma-desktop/",
-    ),
-    Caelestia(
-        id = "caelestia",
-        label = "Caelestia",
-        displayTitle = "Caelestia Shell",
-        summaryLabel = "Caelestia Shell",
-        compositor = ArchCompositor.KWin,
-        description = "A curved side rail, wallpaper colors and a full desktop overview.",
-        repoLabel = "github.com/caelestia-kde/caelestia",
-        repoUrl = "https://github.com/caelestia-kde/caelestia",
-    ),
-    Noctalia(
-        id = "noctalia",
-        label = "Noctalia",
-        displayTitle = "Noctalia Shell",
-        summaryLabel = "Noctalia Shell",
-        compositor = ArchCompositor.KWin,
-        description = "A translucent bar and dock with quick access to apps, settings and clipboard history.",
-        repoLabel = "github.com/noctalia-dev/noctalia",
-        repoUrl = "https://github.com/noctalia-dev/noctalia",
-    ),
-    NextKde(
-        id = "nextkde",
-        label = "NextKde",
-        displayTitle = "NextKde (KOS)",
-        summaryLabel = "NextKde Shell",
-        compositor = ArchCompositor.KWin,
-        description = "Glass panels, a floating dock and macOS-style window controls.",
-        repoLabel = "github.com/NextKde/NextKde",
-        repoUrl = "https://github.com/NextKde/NextKde",
-    ),
-    Console(
-        id = "console",
-        label = "Terminal",
-        displayTitle = "Arch terminal",
-        summaryLabel = "Terminal only",
-        compositor = ArchCompositor.Console,
-        description = "Boot into Bash with pacman and sudo. Add a desktop later from Workspace settings.",
-        repoLabel = "archlinuxarm.org",
-        repoUrl = "https://archlinuxarm.org/",
-    ),
-    Vanilla(
-        id = "vanilla",
-        label = "Vanilla",
-        displayTitle = "Vanilla Hyprland",
-        summaryLabel = "Vanilla Hyprland",
-        compositor = ArchCompositor.Hyprland,
-        description = "Classic gradient borders and a slim Waybar. Tap Apps to open the searchable app grid.",
-        repoLabel = "hyprland.org",
-        repoUrl = "https://hyprland.org/",
-    ),
-    CaelestiaHypr(
-        id = "caelestia-hypr",
-        label = "Caelestia",
-        displayTitle = "Caelestia for Hyprland",
-        summaryLabel = "Caelestia (Hyprland)",
-        compositor = ArchCompositor.Hyprland,
-        description = "The upstream Quickshell desktop with a side panel, app drawer and wallpaper colors.",
-        repoLabel = "github.com/caelestia-dots/shell",
-        repoUrl = "https://github.com/caelestia-dots/shell",
-    ),
-    Dms(
-        id = "dms",
-        label = "DMS",
-        displayTitle = "Dux Modular Shell",
-        summaryLabel = "Dux Modular Shell",
-        compositor = ArchCompositor.Hyprland,
-        description = "A floating bar and dock with Spotlight search and a dashboard for quick settings.",
-        repoLabel = "github.com/duxlabs-dev/dux-shell",
-        repoUrl = "https://github.com/duxlabs-dev/dux-shell",
-    ),
-    IllogicalImpulse(
-        id = "illogical-impulse",
-        label = "Illogical",
-        displayTitle = "Illogical Impulse",
-        summaryLabel = "Illogical Impulse",
-        compositor = ArchCompositor.Hyprland,
-        description = "Sliding sidebars, a workspace overview and a dock that picks up your wallpaper colors.",
-        repoLabel = "github.com/end-4/dots-hyprland",
-        repoUrl = "https://github.com/end-4/dots-hyprland",
-    ),
-    Ambxst(
-        id = "ambxst",
-        label = "Ambxst",
-        displayTitle = "Ambxst Shell",
-        summaryLabel = "Ambxst",
-        compositor = ArchCompositor.Hyprland,
-        description = "A compact top notch that expands into a dashboard with music controls.",
-        repoLabel = "github.com/Axenide/Ambxst",
-        repoUrl = "https://github.com/Axenide/Ambxst",
-    ),
-    NoctaliaHypr(
-        id = "noctalia-hypr",
-        label = "Noctalia",
-        displayTitle = "Noctalia (Hyprland)",
-        summaryLabel = "Noctalia (Hyprland)",
-        compositor = ArchCompositor.Hyprland,
-        description = "A translucent bar and dock with quick settings above your tiled windows.",
-        repoLabel = "github.com/noctalia-dev/noctalia",
-        repoUrl = "https://github.com/noctalia-dev/noctalia",
-    ),
-    ;
-
-    companion object {
-        fun fromId(id: String): ArchDesktopShell =
-            entries.firstOrNull { it.id.equals(id.trim(), ignoreCase = true) } ?: Plasma
-
-        fun forCompositor(compositor: ArchCompositor): List<ArchDesktopShell> =
-            entries.filter { it.compositor == compositor }
-    }
-}
 
 // Official Portal aperture geometry (assets/portal-icon-foreground.svg),
 // translated into the tight visible artwork bounds: the mark occupies
@@ -507,7 +357,7 @@ fun PortalSetupScreen(
             Workspaces.setArchAurSetup(isArch && setupArchAur)
             Workspaces.setArchShellSetup(
                 if (isArch) setupArchShell.id else ArchDesktopShell.Plasma.id,
-                if (isArch && setupArchShell != ArchDesktopShell.Console) setupArchApps else 0,
+                if (isArch) setupArchShell.appMask(setupArchApps) else 0,
             )
             val chosenApps = if (isArch || isOmarchy) emptySet() else optionalAppIds
             val planResult = runCatching {
@@ -656,7 +506,6 @@ fun PortalSetupScreen(
                                 workspace = workspace,
                                 previewDark = previewDark,
                                 interfaceSize = interfaceSize,
-                                icons = icons,
                                 preview = previewOnly,
                                 onContinue = {
                                     stage = if (showPrepare) SetupStage.Prepare else SetupStage.Look
@@ -673,10 +522,11 @@ fun PortalSetupScreen(
                                 interfaceSize = interfaceSize,
                                 onInterfaceSize = { interfaceSize = it },
                                 previewDark = previewDark,
-                                icons = icons,
                                 onContinue = { stage = SetupStage.Apps },
                             )
                             SetupStage.Apps -> stageScope.AppsStage(
+                                previewDark = previewDark,
+                                interfaceSize = interfaceSize,
                                 selectedDistro = selectedDistro,
                                 onSelectDistro = selectDistro,
                                 setupArchApps = setupArchApps,
@@ -685,8 +535,6 @@ fun PortalSetupScreen(
                                 onToggleArchAur = { setupArchAur = !setupArchAur },
                                 setupArchShell = setupArchShell,
                                 onSelectArchShell = { setupArchShell = it },
-                                previewDark = previewDark,
-                                interfaceScale = interfaceSize.deviceScaleMultiplier.toFloat(),
                                 selectedIds = optionalAppIds,
                                 onToggle = { id ->
                                     optionalAppIds = if (id in optionalAppIds) optionalAppIds - id else optionalAppIds + id
@@ -695,7 +543,6 @@ fun PortalSetupScreen(
                                 icons = icons,
                                 catalogVersion = catalogVersion,
                                 error = installSubmissionError,
-                                workspace = workspace,
                                 onInstall = beginLocalInstall,
                             )
                             SetupStage.Install -> stageScope.InstallStage(

@@ -22,6 +22,14 @@ enum class InterfaceSize(val wireValue: String, val deviceScaleMultiplier: Doubl
     Compact("compact", 0.85),
     Balanced("balanced", 1.0),
     Large("large", 1.15),
+    ;
+
+    /** Plasma captures use the same scale factors as the initial install. */
+    internal fun debianPreviewId(dark: Boolean): String {
+        val theme = if (dark) "dark" else "light"
+        if (this == Balanced) return if (dark) "debian" else "debian-light"
+        return "debian-$theme-$wireValue"
+    }
 }
 
 const val INSTALL_PLAN_VERSION = 1
@@ -209,7 +217,7 @@ val DEFAULT_OPTIONAL_APP_IDS: Set<String> = emptySet()
 
 /** Under the setup picker: the catalog is a head start, not the limit of what runs. */
 const val OTHER_APPS_SETUP_NOTE =
-    "Just a few picks. Any app or game built for ARM64 Linux works too, and you can add your own later."
+    "Add more apps later in Workspace settings."
 
 /** The same note at the foot of the Apps card, where the desktop is already running. */
 const val OTHER_APPS_DESKTOP_NOTE =
@@ -254,6 +262,160 @@ data class StorageProjection(
 )
 
 // Decimal MB, including the base and space for downloaded package archives.
+/** Wayland compositor family offered for Arch Linux ARM workspaces. */
+internal enum class ArchCompositor(val label: String) {
+    KWin("KDE · KWin"),
+    Hyprland("Hyprland"),
+    Console("Terminal"),
+}
+
+// Stable on-disk flags shared with ARCH_APPS. A console always uses zero.
+internal enum class ArchApp(val bit: Int, val title: String, val icon: String = "") {
+    Firefox(1, "Firefox", "firefox"),
+    Dolphin(2, "Dolphin", "dolphin"),
+    Konsole(4, "Konsole", "konsole"),
+    Kate(8, "Kate", "kate"),
+    Ark(16, "Ark", "ark"),
+    Spectacle(32, "Spectacle", "spectacle"),
+    Flatpak(64, "Flatpak"),
+    Cjk(128, "CJK fonts"),
+}
+
+/** Desktop shell offered during Arch Linux ARM setup and live veil switching. */
+internal enum class ArchDesktopShell(
+    val id: String,
+    val label: String,
+    val displayTitle: String,
+    val summaryLabel: String?,
+    val compositor: ArchCompositor,
+    val description: String,
+    val repoLabel: String,
+    val repoUrl: String,
+) {
+    Plasma(
+        id = "plasma",
+        label = "Plasma",
+        displayTitle = "KDE Plasma 6",
+        summaryLabel = null,
+        compositor = ArchCompositor.KWin,
+        description = "Start menu, taskbar and desktop widgets.",
+        repoLabel = "kde.org/plasma-desktop",
+        repoUrl = "https://kde.org/plasma-desktop/",
+    ),
+    Caelestia(
+        id = "caelestia",
+        label = "Caelestia",
+        displayTitle = "Caelestia Shell",
+        summaryLabel = "Caelestia Shell",
+        compositor = ArchCompositor.KWin,
+        description = "A side panel and dashboard that match your wallpaper.",
+        repoLabel = "github.com/caelestia-kde/caelestia",
+        repoUrl = "https://github.com/caelestia-kde/caelestia",
+    ),
+    Noctalia(
+        id = "noctalia",
+        label = "Noctalia",
+        displayTitle = "Noctalia Shell",
+        summaryLabel = "Noctalia Shell",
+        compositor = ArchCompositor.KWin,
+        description = "A floating dock, widgets and quick settings.",
+        repoLabel = "github.com/noctalia-dev/noctalia",
+        repoUrl = "https://github.com/noctalia-dev/noctalia",
+    ),
+    NextKde(
+        id = "nextkde",
+        label = "NextKde",
+        displayTitle = "NextKde (KOS)",
+        summaryLabel = "NextKde Shell",
+        compositor = ArchCompositor.KWin,
+        description = "Glass panels, a centered dock and macOS-style controls.",
+        repoLabel = "github.com/NextKde/NextKde",
+        repoUrl = "https://github.com/NextKde/NextKde",
+    ),
+    Console(
+        id = "console",
+        label = "Terminal",
+        displayTitle = "Arch terminal",
+        summaryLabel = "Terminal only",
+        compositor = ArchCompositor.Console,
+        description = "Tap the terminal to show the on-screen keyboard.",
+        repoLabel = "archlinuxarm.org",
+        repoUrl = "https://archlinuxarm.org/",
+    ),
+    Vanilla(
+        id = "vanilla",
+        label = "Vanilla",
+        displayTitle = "Vanilla Hyprland",
+        summaryLabel = "Vanilla Hyprland",
+        compositor = ArchCompositor.Hyprland,
+        description = "Minimal Waybar. Tap Apps for a searchable launcher.",
+        repoLabel = "hyprland.org",
+        repoUrl = "https://hyprland.org/",
+    ),
+    CaelestiaHypr(
+        id = "caelestia-hypr",
+        label = "Caelestia",
+        displayTitle = "Caelestia for Hyprland",
+        summaryLabel = "Caelestia (Hyprland)",
+        compositor = ArchCompositor.Hyprland,
+        description = "Native Caelestia with a side panel and app drawer.",
+        repoLabel = "github.com/caelestia-dots/shell",
+        repoUrl = "https://github.com/caelestia-dots/shell",
+    ),
+    Dms(
+        id = "dms",
+        label = "DMS",
+        displayTitle = "Dux Modular Shell",
+        summaryLabel = "Dux Modular Shell",
+        compositor = ArchCompositor.Hyprland,
+        description = "A floating dock, app search and a quick settings dashboard.",
+        repoLabel = "github.com/duxlabs-dev/dux-shell",
+        repoUrl = "https://github.com/duxlabs-dev/dux-shell",
+    ),
+    IllogicalImpulse(
+        id = "illogical-impulse",
+        label = "Illogical",
+        displayTitle = "Illogical Impulse",
+        summaryLabel = "Illogical Impulse",
+        compositor = ArchCompositor.Hyprland,
+        description = "Colorful sidebars, a desktop clock and workspace overview.",
+        repoLabel = "github.com/end-4/dots-hyprland",
+        repoUrl = "https://github.com/end-4/dots-hyprland",
+    ),
+    Ambxst(
+        id = "ambxst",
+        label = "Ambxst",
+        displayTitle = "Ambxst Shell",
+        summaryLabel = "Ambxst",
+        compositor = ArchCompositor.Hyprland,
+        description = "Tap the top bar to open apps and controls.",
+        repoLabel = "github.com/Axenide/Ambxst",
+        repoUrl = "https://github.com/Axenide/Ambxst",
+    ),
+    NoctaliaHypr(
+        id = "noctalia-hypr",
+        label = "Noctalia",
+        displayTitle = "Noctalia (Hyprland)",
+        summaryLabel = "Noctalia (Hyprland)",
+        compositor = ArchCompositor.Hyprland,
+        description = "An app dock and quick settings above your tiles.",
+        repoLabel = "github.com/noctalia-dev/noctalia",
+        repoUrl = "https://github.com/noctalia-dev/noctalia",
+    ),
+    ;
+
+    /** Console installs never inherit apps chosen while comparing desktops. */
+    fun appMask(selection: Int): Int = if (this == Console) 0 else selection
+
+    companion object {
+        fun fromId(id: String): ArchDesktopShell =
+            entries.firstOrNull { it.id.equals(id.trim(), ignoreCase = true) } ?: Plasma
+
+        fun forCompositor(compositor: ArchCompositor): List<ArchDesktopShell> =
+            entries.filter { it.compositor == compositor }
+    }
+}
+
 // Pacman shares dependencies, so the first extra Qt application on Hyprland
 // costs more than subsequent ones. Terminal workspaces omit GUI selections.
 internal fun archInstallEstimate(shell: ArchDesktopShell, apps: Int, aur: Boolean): Long {
@@ -262,7 +424,8 @@ internal fun archInstallEstimate(shell: ArchDesktopShell, apps: Int, aur: Boolea
         ArchCompositor.KWin -> if (shell == ArchDesktopShell.Plasma) 4400L else 5400L
         ArchCompositor.Hyprland -> if (shell == ArchDesktopShell.Vanilla) 2600L else 3300L
     }
-    val selected = ArchApp.entries.filter { it.bit and apps != 0 && shell != ArchDesktopShell.Console }
+    val mask = shell.appMask(apps)
+    val selected = ArchApp.entries.filter { it.bit and mask != 0 }
     val qt = setOf(ArchApp.Dolphin, ArchApp.Konsole, ArchApp.Kate, ArchApp.Ark, ArchApp.Spectacle)
     val libraries = if (shell.compositor == ArchCompositor.Hyprland && selected.any { it in qt }) 700L else 0L
     val extras = selected.sumOf {

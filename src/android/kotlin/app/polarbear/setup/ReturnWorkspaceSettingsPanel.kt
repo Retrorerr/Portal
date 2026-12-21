@@ -350,7 +350,6 @@ internal fun ReturnWorkspaceSettingsPanel(
                 WorkspaceSettingsTab.Shell -> WorkspaceShellTab(
                     state = shellState,
                     otherBusy = settings.anyBusy || appStates.values.any { it.busy },
-                    icons = icons,
                     palette = palette,
                 )
 
@@ -655,7 +654,6 @@ private fun ArchAurSection(
 private fun WorkspaceShellTab(
     state: ComposeOverlay.ArchShellUiState,
     otherBusy: Boolean,
-    icons: Map<String, ImageBitmap>,
     palette: PortalPalette,
 ) {
     val activeShell = remember(state.active) { ArchDesktopShell.fromId(state.active) }
@@ -683,9 +681,6 @@ private fun WorkspaceShellTab(
             ArchShellSelector(
                 selected = selected,
                 onSelect = { if (!state.busy) selected = it },
-                previewDark = palette.isDark,
-                interfaceScale = 1f,
-                icons = icons,
                 palette = palette,
             )
         }

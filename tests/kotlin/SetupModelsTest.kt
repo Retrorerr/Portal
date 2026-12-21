@@ -38,6 +38,30 @@ fun main() {
     check(selectedAppsSummary(setOf("libreoffice", "vlc", "gimp", "krita")) == "LibreOffice, GIMP +2")
     check(projectedInstallBytes(setOf("unknown")) == projectedInstallBytes(emptySet()))
 
+    val looks = InterfaceSize.entries.flatMap { size ->
+        listOf(size.debianPreviewId(true), size.debianPreviewId(false))
+    }
+    check(looks.distinct().size == 6)
+    check(looks.all { java.io.File("assets/shell-showcase/$it.webp").isFile })
+    val shells = ArchDesktopShell.entries
+    check(shells.map { it.id }.distinct().size == shells.size)
+    check(ArchDesktopShell.forCompositor(ArchCompositor.Hyprland).first() == ArchDesktopShell.Vanilla)
+    check(ArchDesktopShell.forCompositor(ArchCompositor.KWin).first() == ArchDesktopShell.Plasma)
+    check(ArchDesktopShell.forCompositor(ArchCompositor.Console) == listOf(ArchDesktopShell.Console))
+    check(ArchApp.entries.map { it.bit }.sorted() == List(8) { 1 shl it })
+    for (shell in shells) {
+        check(ArchDesktopShell.fromId(shell.id) == shell)
+        check(java.io.File("assets/shell-showcase/" + shell.id + ".webp").isFile)
+        val base = archInstallEstimate(shell, 0, false)
+        for (mask in 0 until (1 shl ArchApp.entries.size)) {
+            val expected = if (shell == ArchDesktopShell.Console) 0 else mask
+            check(shell.appMask(mask) == expected)
+            val requested = archInstallEstimate(shell, mask, false)
+            check(if (expected == 0) requested == base else requested > base)
+            check(archInstallEstimate(shell, mask, true) > requested)
+        }
+    }
+
     // These deliberately span small/large and low/high-density Android
     // displays. Each choice remains a ratio of densityDpi / 160 rather than a
     // fixed tablet scale, and keeps the required Compact < Balanced < Large

@@ -506,25 +506,68 @@ fn alternate_arch_shells_are_supervised_and_configured_cleanly() {
     assert!(!NEXTKDE_SETUP.contains("patch_glass"));
     assert!(PLASMASHELL_SUPERVISOR.contains("export KOS_SKIP_SYSTEMD=1 KOS_BUILD_SPATIAL=OFF"));
 
-    // Switching previews should never spin up a decoder or need a network request.
-    assert!(ARCH_SHELL_SELECTOR.contains("ShellScreenshot"));
-    assert!(ARCH_SHELL_SELECTOR.contains("ShellIllustration"));
+    // The setup and shell switcher share a bounded set of offline tablet captures.
+    let stages = include_str!("../src/android/kotlin/app/polarbear/setup/SetupStages.kt");
+    assert!(stages.contains("OmarchyRequirements(palette)"));
+    assert!(stages.contains("External keyboard required"));
+    assert!(stages.contains("openAccessibilitySettings(context)"));
+    let preview =
+        include_str!("../src/android/kotlin/app/polarbear/setup/components/DesktopPreview.kt");
+    assert!(ARCH_SHELL_SELECTOR.contains("DesktopScreenshot(selected.id, selected.displayTitle"));
+    assert!(preview.contains("Enlarge preview"));
+    assert!(!preview.contains("MediaPlayer"));
     assert!(!ARCH_SHELL_SELECTOR.contains("MediaPlayer"));
+    assert!(preview.contains("shell-showcase/$id.webp"));
+    assert!(stages.contains("DebianPreview(previewDark, interfaceSize, palette)"));
+    assert!(stages.contains(r#"DesktopScreenshot("omarchy""#));
+    let models = include_str!("../src/android/kotlin/app/polarbear/setup/SetupModels.kt");
+    let shell_ids = models
+        .split_once("enum class ArchDesktopShell(")
+        .unwrap()
+        .1
+        .split_once("companion object")
+        .unwrap()
+        .0
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("id = \"")?.split_once('"'))
+        .map(|(id, _)| id);
+    let mut expected: std::collections::BTreeSet<_> =
+        shell_ids.map(|id| format!("{id}.webp")).collect();
+    assert!(expected.contains("console.webp"));
+    expected.insert("omarchy.webp".into());
+    expected.insert("debian.webp".into());
+    expected.insert("debian-light.webp".into());
+    for theme in ["light", "dark"] {
+        for size in ["compact", "large"] {
+            expected.insert(format!("debian-{theme}-{size}.webp"));
+        }
+    }
     let mut total = 0;
     for entry in std::fs::read_dir("assets/shell-showcase").unwrap() {
         let path = entry.unwrap().path();
-        assert_eq!(path.extension().unwrap(), "webp");
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert!(expected.remove(name), "Unexpected shell preview {name}");
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(&bytes[8..12], b"WEBP");
-        assert!(ARCH_SHELL_SELECTOR.contains(path.file_name().unwrap().to_str().unwrap()));
+        assert!(
+            bytes.len() >= 30 && &bytes[..4] == b"RIFF",
+            "Invalid preview {name}"
+        );
+        assert_eq!(
+            &bytes[8..16],
+            b"WEBPVP8 ",
+            "Expected a still WebP for {name}"
+        );
+        assert_eq!(u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3fff, 1272);
+        assert_eq!(u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3fff, 900);
         total += bytes.len();
     }
-    assert!((1..1_048_576).contains(&total));
+    assert!(expected.is_empty(), "Missing shell previews {expected:?}");
+    assert!(total < 1_048_576);
     assert!(ARCH_SHELL_SELECTOR.contains("RepoLinkPill"));
-    assert!(SETUP_SCREEN.contains("https://kde.org/plasma-desktop/"));
-    assert!(SETUP_SCREEN.contains("https://github.com/caelestia-kde/caelestia"));
-    assert!(SETUP_SCREEN.contains("https://github.com/noctalia-dev/noctalia"));
-    assert!(SETUP_SCREEN.contains("https://github.com/NextKde/NextKde"));
+    assert!(models.contains("https://kde.org/plasma-desktop/"));
+    assert!(models.contains("https://github.com/caelestia-kde/caelestia"));
+    assert!(models.contains("https://github.com/noctalia-dev/noctalia"));
+    assert!(models.contains("https://github.com/NextKde/NextKde"));
 
     // Plasma reset script cleanly restores stock KDE Plasma 6 settings.
     assert!(PLASMA_SETUP.contains("glassEnabled false"));

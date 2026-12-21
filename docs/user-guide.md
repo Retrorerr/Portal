@@ -1,21 +1,21 @@
 # Portal user guide
 
-Portal runs a Debian 13 desktop directly on a supported ARM64 Android device. It does not require root, a remote server, or a second computer after installation.
+Portal runs Linux directly on a supported ARM64 Android device. Debian 13 with KDE Plasma is the default. Supported Snapdragon devices also offer Arch Linux and Omarchy. You can use Portal without root, a remote server or a second computer.
 
 ## Before installing
 
 - Use an ARM64 Android tablet running Android 8 or newer. Development and hardware validation currently focus on the OnePlus Pad 3.
-- Keep several gigabytes of internal storage free for Debian, Plasma, applications, and updates.
-- A physical keyboard and pointing device are recommended. Portal can switch between tablet and desktop input behaviour as devices are attached.
+- Check the storage estimate in setup and leave room for applications and updates.
+- You can use touch or connect a keyboard and mouse. Omarchy requires an external keyboard with shortcuts enabled in Android Accessibility.
 - Treat builds from `main` as development software. Back up anything important inside the Linux guest.
 
 ## First launch
 
-Keep Portal open while it prepares the Debian runtime. The setup screen reports each stage and can export diagnostics if provisioning fails. Portal asks for notification permission so it can tell you when it has to stay open to finish. Closing Android's activity during extraction or package installation can delay completion, but setup stages are designed to resume safely.
+Keep Portal open while it prepares your workspace. The setup screen reports each stage and can export diagnostics if provisioning fails. Portal asks for notification permission so it can tell you when it has to stay open to finish. Closing Android's activity during extraction or package installation can delay completion, but setup stages are designed to resume safely.
 
-Setup lets you pick a light or dark desktop theme and which optional apps to install.
+Choose your appearance and interface size. On **Choose your desktop**, tap a system to see its options. Tap the screenshot to enlarge it, then tap again or press Back to close it. The previews were captured on a tablet. Wallpapers, apps and keyboard layouts can vary.
 
-When setup completes, Portal starts KDE Plasma 6 on its native Wayland compositor. If Plasma fails during early startup, Portal records the failure and opens a recovery session instead of silently switching the normal desktop to X11.
+After installation, swipe up to enter your workspace. Debian starts KDE Plasma 6 on Wayland. If Plasma fails during early startup, Portal records the failure and opens a recovery session instead of silently switching the normal desktop to X11.
 
 ## Updates and optional apps
 
@@ -31,7 +31,7 @@ Portal 2.4.x predates the updater, so install the current version once by hand f
 Each workspace has its own Linux install, home folder, apps and desktop settings. Anyone with access to Portal can open any workspace or see its preview. All workspaces share Portal's Android permissions. Your original install is the **Main** workspace. Only one workspace runs at a time.
 
 - Open **Workspaces** on the veil to see each one as it was last left. Save your work, then tap a workspace and confirm the switch. If you cancel the logout in a Linux app, Portal keeps the current workspace open.
-- To make one, tap **New workspace**, type a name and press Enter. Portal closes the running desktop, restarts and opens the setup screen for the new workspace, which downloads and installs a fresh Debian (several GB). Your other workspaces stay as they are.
+- To make one, tap **+ New**, type a name and tap **Create workspace**. Portal closes the running desktop, restarts and opens setup for the new workspace. Choose the system and apps before starting the download. Your other workspaces stay as they are.
 - Until its setup finishes, the workspace shows **Not set up yet**; tapping it carries on with the setup. On its setup screen, **Back to …** deletes the unfinished workspace and returns to the one you came from.
 - Tap a workspace's name to rename it.
 - To delete a workspace, touch and hold it, then tap **Delete** in the strip under the workspaces. Its apps, files and settings are removed for good. Any workspace can be deleted, Main included; Portal's own settings stay. Deleting the one that is open closes it and switches to the workspace you used most recently. Deleting your only workspace starts setup from the beginning.
@@ -237,8 +237,8 @@ sudo pacman -Syu htop
 yay -S cbonsai
 ```
 
-- **Choose a desktop.** Select KDE, Hyprland or Terminal during setup. KDE starts with Plasma and also offers Caelestia, Noctalia and NextKde. Hyprland starts with Vanilla and also offers native Caelestia, DMS, Illogical Impulse, Ambxst and Noctalia. Previews show example layouts. Tap **Edit** below the preview to choose your own apps and fonts. **Set up AUR automatically** adds `base-devel`, `git` and `yay`.
-- **Terminal only.** Choose **Terminal** to start Bash in Foot with pacman and sudo. This keeps the guest free of a desktop and compositor. Use `sudo pacman -Syu` before installing packages manually.
+- **Choose a desktop.** Select KDE, Hyprland or Terminal during setup. KDE starts with Plasma and also offers Caelestia, Noctalia and NextKde. Hyprland starts with Vanilla and also offers native Caelestia, DMS, Illogical Impulse, Ambxst and Noctalia. Tap **Edit** below the preview to choose apps and fonts. **AUR tools** adds `base-devel`, `git` and `yay`.
+- **Terminal only.** Choose **Terminal** to start Bash in Foot with pacman and sudo. No desktop or guest compositor is installed. Tap the terminal to open the on-screen keyboard. Press Android **Back** to hide it. The prompt stays above a docked keyboard. Use `sudo pacman -Syu` before installing packages manually.
 - **Add a desktop later.** Save your work and open **Workspace settings → Shell**. Portal installs any missing packages and restarts the session. Switching keeps existing packages and configuration. To keep KWin and Plasma out of a workspace, start with Terminal or Hyprland and leave KDE uninstalled. NextKde takes about three minutes to build on its first install.
 - **Caelestia for Hyprland.** Tap the Arch logo at the top left or press **Super + Space** for the launcher. **Super + Return** opens a terminal. The KDE version of Caelestia is a separate port.
 - **Vanilla Hyprland.** Tap **Apps** on Waybar or press **Super + Space** for the app grid. Tap a number to switch workspaces. **Super + Return** opens a terminal, **Super + E** opens files, **Super + V** toggles floating and **Super + Q** closes the focused window. Add your own settings in `~/.config/portal-hypr/vanilla/user.lua`. Switching away and back keeps your edits.
@@ -250,9 +250,9 @@ yay -S cbonsai
 
 ### Omarchy workspaces
 
-An Omarchy workspace (experimental) is [Omarchy](https://omarchy.org) as it installs on an ARM laptop: its own system, home folder and package database, with Omarchy's Hyprland desktop, apps, themes, menus and keybindings. Choose **Omarchy** on the setup screen's Apps step. It needs a Snapdragon (Adreno) GPU and about 8 GB of free space.
+An Omarchy workspace (experimental) is [Omarchy](https://omarchy.org) as it installs on an ARM laptop: its own system, home folder and package database, with Omarchy's Hyprland desktop, apps, themes, menus and keybindings. Select **Omarchy** on **Choose your desktop**. It needs a Snapdragon (Adreno) GPU and about 8 GB of free space.
 
-- **Using it.** Omarchy works as its manual describes. **Super+Space** opens the Omarchy menu, **Super+Return** a terminal and **Super+K** lists every keybinding. Super shortcuts need a keyboard whose Super key Android passes through.
+- **Using it.** Connect an external keyboard and enable **Portal** in Android **Accessibility** for shortcuts. You can open Accessibility directly from the keyboard notice in setup. **Super+Space** opens the Omarchy menu, **Super+Return** a terminal and **Super+K** lists the shortcuts.
 - **Updates.** Omarchy updates itself: run `omarchy update` (or **Update** in the Omarchy menu). Portal's **Updates** list doesn't include Omarchy's packages. Release channels (`omarchy-channel-set stable|rc|edge`) and Omarchy's migrations work as on a laptop.
 - **What Android does instead.** Android boots the device, so the workspace has no kernel, boot loader, disk encryption or snapshots, and `omarchy update` skips the snapshot step. Android also owns Wi-Fi, Bluetooth, power, the firewall and the lock screen, so Omarchy's controls for them have nothing to manage. `sudo` works without a password.
 - **Graphics.** Hyprland draws through Portal's GPU path. Portal keeps its Snapdragon graphics driver in `/usr/local/lib/portal`, outside pacman, so Omarchy's own packages stay as Omarchy ships them.
