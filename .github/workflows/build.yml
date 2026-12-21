@@ -104,7 +104,7 @@ jobs:
         id: extract_version
         run: echo "version=$(cargo metadata --format-version=1 --no-deps | jq -r '.packages[0].version')" >> "$GITHUB_OUTPUT"
 
-      - name: Verify pinned production runtime is publicly available
+      - name: Verify pinned workspace images are publicly available
         # The run's own token: anonymous API calls from shared runners
         # hit GitHub's rate limit.
         env:
