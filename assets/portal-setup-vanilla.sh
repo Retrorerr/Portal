@@ -65,6 +65,9 @@ hl.bind("SUPER + Q", hl.dsp.window.close())
 hl.bind("SUPER + V", hl.dsp.window.float({ action = "toggle" }))
 hl.bind("SUPER + F", hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" }))
 hl.bind("SUPER + SHIFT + E", hl.dsp.exit())
+-- Print saves the screen, Super+Shift+S an area. Both also copy it.
+hl.bind("Print", hl.dsp.exec_cmd('sh "$HOME/.config/portal-hypr/vanilla/screenshot"'))
+hl.bind("SUPER + SHIFT + S", hl.dsp.exec_cmd('sh "$HOME/.config/portal-hypr/vanilla/screenshot" area'))
 hl.bind("SUPER + mouse:272", hl.dsp.window.drag(), { mouse = true })
 hl.bind("SUPER + mouse:273", hl.dsp.window.resize(), { mouse = true })
 for _, direction in ipairs({ "left", "right", "up", "down" }) do
@@ -77,7 +80,7 @@ for i = 1, 10 do
 end
 
 hl.on("hyprland.start", function()
-  hl.exec_cmd("mako")
+  hl.exec_cmd('mako -c "$HOME/.config/portal-hypr/vanilla/mako.conf"')
   hl.exec_cmd([[
     dir="$HOME/.config/portal-hypr/vanilla"
     exec waybar -c "$dir/waybar.json" -s "$dir/style.css"
@@ -91,11 +94,16 @@ seed waybar.json 644 <<'JSON'
   "height": 44,
   "modules-left": ["custom/apps", "hyprland/workspaces"],
   "modules-center": ["clock"],
-  "modules-right": ["tray", "pulseaudio"],
+  "modules-right": ["tray", "pulseaudio", "custom/close"],
   "custom/apps": {
     "format": "Apps",
     "tooltip": false,
     "on-click": "sh \"$HOME/.config/portal-hypr/vanilla/launcher\""
+  },
+  "custom/close": {
+    "format": "\u00d7",
+    "tooltip-format": "Close the active window",
+    "on-click": "hyprctl dispatch 'hl.dsp.window.close()'"
   },
   "hyprland/workspaces": {
     "format": "{name}",
@@ -131,7 +139,44 @@ window#waybar { background: rgba(12, 21, 30, 0.94); color: #ecf6ff; }
 #workspaces button:hover, #pulseaudio:hover { background: rgba(123, 224, 245, 0.12); }
 #tray, #pulseaudio { padding: 0 14px; }
 #pulseaudio.muted { color: #ffaf96; }
+#custom-close { min-width: 44px; font-size: 20px; }
+#custom-close:hover { background: rgba(255, 175, 150, 0.2); }
 CSS
+
+# mako's own defaults never dismiss a notification.
+seed mako.conf 644 <<'CONF'
+font=Noto Sans 11
+background-color=#0c151ef0
+text-color=#ecf6ff
+border-color=#69d9ff
+border-size=1
+border-radius=14
+padding=12
+margin=12
+width=360
+height=160
+default-timeout=6000
+on-touch=dismiss
+
+[urgency=critical]
+border-color=#ffaf96
+default-timeout=0
+CONF
+
+seed screenshot 755 <<'SH'
+#!/bin/sh
+dir=$(xdg-user-dir PICTURES 2>/dev/null)/Screenshots
+mkdir -p "$dir" || exit 1
+file=$dir/$(date +%Y-%m-%d_%H-%M-%S).png
+if [ "${1:-}" = area ]; then
+    area=$(slurp) || exit 0
+    grim -g "$area" "$file" || exit 1
+else
+    grim "$file" || exit 1
+fi
+wl-copy --type image/png < "$file"
+notify-send -a Screenshot "Screenshot saved" "$file"
+SH
 
 seed drawer.css 644 <<'CSS'
 window { background-color: rgba(10, 20, 29, 0.96); color: #ecf6ff; }
