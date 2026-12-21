@@ -33,7 +33,7 @@
     if . /usr/local/lib/portal/input-method-choice.sh 2>/dev/null \
         && [ -n "$(portal_input_method_choice)" ]; then
         for _ in $(seq 1 20); do
-            portal_ibus_is_served && exit 0
+            [ -n "$(portal_ibus_pids)" ] && exit 0
             sleep 1
         done
     fi

@@ -18,6 +18,7 @@ import array
 import base64
 import os
 import select
+import signal
 import socket
 import struct
 import subprocess
@@ -467,6 +468,23 @@ def main():
     wayland_buf = b""
     token = 0
     cmd_buf = b""
+
+    def on_terminate(_signum, _frame):
+        # KWin stops this bridge when the user picks another input method, and
+        # starts that one only after this process has exited.
+        if active_context_id is not None:
+            notify_portal(False, token)
+        try:
+            subprocess.run(
+                ["bash", "-c", ". /usr/local/lib/portal/input-method-choice.sh && portal_release_ibus"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=5,
+            )
+        except Exception:
+            log("Could not release IBus")
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, on_terminate)
 
     def settle():
         wait = last_key_time + KEY_SETTLE_S - time.monotonic()
