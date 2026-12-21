@@ -920,6 +920,25 @@ fn anland_repair_recreation_attaches_before_completed_setup_replay() {
 }
 
 #[test]
+fn leaving_anland_for_egl_replaces_the_surface_before_binding_the_new_renderer() {
+    let relaunch = ANDROID_SETUP_RUN_SOURCE
+        .split_once("fn relaunch_committed_plasma(")
+        .unwrap()
+        .1
+        .split_once("fn handle_initial_preferences_handoff(")
+        .unwrap()
+        .0;
+    let installed = relaunch.find("self.backend = backend;").unwrap();
+    let recycle = relaunch
+        .find("ndk::recycle_native_surface(&android_app)")
+        .unwrap();
+    let bind = relaunch.find("resume_wayland(").unwrap();
+    assert!(relaunch.contains("had_cpu_surface && !crate::android::anland::is_anland_requested()"));
+    assert!(installed < recycle && recycle < bind);
+    assert!(relaunch[recycle..bind].contains("return true;"));
+}
+
+#[test]
 fn anland_suspend_retires_only_the_surface_and_preserves_the_guest_session() {
     let suspended = ANDROID_SETUP_RUN_SOURCE
         .split("fn suspended")

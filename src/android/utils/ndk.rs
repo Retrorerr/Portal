@@ -82,16 +82,18 @@ pub fn set_desktop_session_active(android_app: &AndroidApp, owner: i64, active: 
 }
 
 /// Ask PortalActivity to replace its native surface (see `recycleNativeSurface`).
-pub fn recycle_native_surface(android_app: &AndroidApp) {
+pub fn recycle_native_surface(android_app: &AndroidApp) -> bool {
     run_in_jvm(
         |env, app| {
             let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as *mut _jobject) };
             if let Err(error) = env.call_method(activity, "recycleNativeSurface", "()V", &[]) {
                 log::error!("Failed to recycle the native surface: {error}");
+                return false;
             }
+            true
         },
         android_app.clone(),
-    );
+    )
 }
 
 /// The display the desktop is shown on: a monitor while Portal presents it

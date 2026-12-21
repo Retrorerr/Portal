@@ -927,7 +927,7 @@ impl PolarBearApp {
         self.relaunch_committed_plasma(
             event_loop,
             &format!("Portal is opening {name}…"),
-            &format!("Portal is installed, but {name} could not start. Tap Retry Plasma."),
+            &format!("Could not open {name}. Tap Retry to start the workspace again."),
         );
         crate::android::workspace_switch::publish();
         crate::android::guest::system_updates::publish_current(&self.frontend.android_app);
@@ -952,9 +952,11 @@ impl PolarBearApp {
         compose_overlay::notify_desktop_suspended(&android_app);
         // An Anland session has no Drop: its broker, render and event
         // threads run until stopped, so stop it before the backend goes.
+        let mut had_cpu_surface = false;
         if let PolarBearBackend::Wayland(backend) = &mut self.backend {
             backend.graphic_renderer = None;
             if let Some(session) = backend.anland.take() {
+                had_cpu_surface = !session.native_window_ptr().is_null();
                 session.stop();
             }
         }
@@ -982,6 +984,17 @@ impl PolarBearApp {
             }
         };
         self.backend = backend;
+        // Anland leaves the live SurfaceView connected to the CPU buffer API.
+        // EGL can only bind a fresh queue. Let Android deliver suspended/resumed
+        // on this event loop, with the replacement backend already installed.
+        if had_cpu_surface && !crate::android::anland::is_anland_requested() {
+            log::info!("relaunch: replacing Anland surface before EGL startup");
+            if ndk::recycle_native_surface(&android_app) {
+                return true;
+            }
+            self.enter_committed_install_runtime_error(failure_message);
+            return false;
+        }
         let runtime = crate::android::runtime::guest::GuestRuntime::active();
         crate::android::guest::setup::sync_guest_network_config(runtime.rootfs_path());
         let resumed = if let PolarBearBackend::Wayland(backend) = &mut self.backend {
