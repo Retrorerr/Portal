@@ -2293,6 +2293,12 @@ pub fn install_arch_modules(
             "binutils",
             "gawk",
             "foot",
+            // The Secret Service: apps keep the same logins as under Plasma.
+            "kwallet",
+            // Screenshots, for the Print key and each shell's own tool.
+            "grim",
+            "slurp",
+            "libnotify",
         ] {
             push_pkg(pkg);
         }

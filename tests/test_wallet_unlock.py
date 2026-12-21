@@ -12,6 +12,29 @@ spec.loader.exec_module(helper)
 
 
 class WalletUnlockTests(unittest.TestCase):
+    def setUp(self):
+        self.which = patch.object(helper.shutil, 'which', return_value='/usr/bin/kwalletd6').start()
+        self.other = patch.object(helper, 'other_secret_service', return_value=False).start()
+        self.addCleanup(patch.stopall)
+
+    def test_a_system_without_kwallet_or_with_another_keyring_is_left_alone(self):
+        with patch.object(helper, 'first_use_defaults') as defaults, patch.object(helper.subprocess, 'run') as run:
+            self.which.return_value = None
+            self.assertEqual(helper.main(), 0)
+            self.which.return_value = '/usr/bin/kwalletd6'
+            self.other.return_value = True
+            self.assertEqual(helper.main(), 0)
+            defaults.assert_not_called()
+            run.assert_not_called()
+
+    def test_only_a_foreign_owner_counts_as_another_keyring(self):
+        patch.stopall()
+        for comm, rc, expected in (('gnome-keyring-d', 0, True), ('ksecretd', 0, False),
+                                   ('kwalletd6', 0, False), ('', 1, False)):
+            with self.subTest(comm=comm), patch.object(helper.subprocess, 'run', return_value=
+                    subprocess.CompletedProcess([], rc, f'PID=1\nComm={comm}\n', '')):
+                self.assertEqual(helper.other_secret_service(), expected)
+
     def test_login_uses_base_dbus_client_without_python_desktop_bindings(self):
         with patch.object(helper, 'first_use_defaults'), patch.object(helper, 'wallet_salt', return_value=b's' * 56), \
              patch.object(helper.subprocess, 'run', side_effect=[

@@ -17,6 +17,7 @@ a real password there simply gets KWallet's usual prompt from then on.
 import contextlib
 import hashlib
 import os
+import re
 import shutil
 import signal
 import socket
@@ -164,7 +165,23 @@ def ksecretd_pam_open(key):
     return False
 
 
+def other_secret_service():
+    """Whether another keyring (gnome-keyring, KeePassXC) already serves secrets."""
+    owner = subprocess.run(["busctl", "--user", "--timeout=10", "status",
+                            "org.freedesktop.secrets"],
+                           capture_output=True, text=True, timeout=15)
+    comm = re.search(r"^Comm=(.*)$", owner.stdout, re.MULTILINE)
+    return owner.returncode == 0 and comm is not None and "secretd" not in comm[1] and "wallet" not in comm[1]
+
+
 def main():
+    if not (shutil.which("ksecretd") or shutil.which("kwalletd6")):
+        return 0
+    try:
+        if other_secret_service():
+            return 0
+    except (OSError, subprocess.TimeoutExpired):
+        pass
     first_use_defaults()
     salt = wallet_salt()
     if salt is None:
