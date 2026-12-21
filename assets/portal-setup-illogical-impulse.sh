@@ -3,8 +3,8 @@
 # Hyprland for Arch Linux ARM workspaces.
 # Clones unmodified upstream end-4/dots-hyprland, deploys the Quickshell `ii`
 # shell and isolated Hyprland Lua config under
-# ~/.config/portal-hypr/illogical-impulse/, installs Google Material Symbols
-# and Rubik fonts + lightweight Python theming venv, and activates
+# ~/.config/portal-hypr/illogical-impulse/, installs the Google
+# fonts it uses + a Python theming venv, and activates
 # `illogical-impulse` in /var/lib/localdesktop/desktop-shell.
 
 set -eu
@@ -84,7 +84,18 @@ if [ "$rebuild" -eq 1 ] || [ ! -f "$II_QML_DIR/shell.qml" ] || [ ! -f "$II_QML_D
         cp -a "$II_SRC/dots/.config/quickshell/ii" "$II_QML_DIR"
     fi
     if [ -d "$II_SRC/dots/.config/hypr" ]; then
+        # custom/ holds the user's own settings once it exists.
+        kept_custom=
+        if [ -d "$II_HYPR_DIR/custom" ]; then
+            kept_custom="$II_HYPR_DIR/.custom.kept"
+            rm -rf "$kept_custom"
+            cp -a "$II_HYPR_DIR/custom" "$kept_custom"
+        fi
         cp -a "$II_SRC/dots/.config/hypr/." "$II_HYPR_DIR/"
+        if [ -n "$kept_custom" ]; then
+            cp -a "$kept_custom/." "$II_HYPR_DIR/custom/"
+            rm -rf "$kept_custom"
+        fi
         # Ensure all bundled scripts are executable.
         find "$II_HYPR_DIR" "$II_QML_DIR" -name '*.sh' -exec chmod +x {} + 2>/dev/null || true
     fi
@@ -99,40 +110,48 @@ if [ ! -f "$II_QML_DIR/shell.qml" ]; then
     exit 1
 fi
 
-# 2. Install Material Symbols Rounded & Rubik variable fonts (needed for ii icons/UI).
+# 2. Install the variable fonts ii names in its appearance settings.
 echo "PORTAL_SHELL_STAGE=fonts"
 FONT_DIR="$DESKTOP_HOME/.local/share/fonts/material-symbols"
-if [ ! -s "$FONT_DIR/MaterialSymbolsRounded.ttf" ]; then
-    curl -fsSL --retry 2 \
-        "https://raw.githubusercontent.com/google/material-design-icons/master/variablefont/MaterialSymbolsRounded%5BFILL%2CGRAD%2Copsz%2Cwght%5D.ttf" \
-        -o "$FONT_DIR/MaterialSymbolsRounded.ttf.tmp" 2>/dev/null \
-        && mv -f "$FONT_DIR/MaterialSymbolsRounded.ttf.tmp" "$FONT_DIR/MaterialSymbolsRounded.ttf" \
-        || rm -f "$FONT_DIR/MaterialSymbolsRounded.ttf.tmp"
-fi
-if [ ! -s "$FONT_DIR/Rubik.ttf" ]; then
-    curl -fsSL --retry 2 \
-        "https://raw.githubusercontent.com/google/fonts/main/ofl/rubik/Rubik%5Bwght%5D.ttf" \
-        -o "$FONT_DIR/Rubik.ttf.tmp" 2>/dev/null \
-        && mv -f "$FONT_DIR/Rubik.ttf.tmp" "$FONT_DIR/Rubik.ttf" \
-        || rm -f "$FONT_DIR/Rubik.ttf.tmp"
-fi
+fetch_font() {
+    [ -s "$FONT_DIR/$1" ] && return 0
+    curl -fsSL --retry 2 "$2" -o "$FONT_DIR/$1.tmp" 2>/dev/null \
+        && mv -f "$FONT_DIR/$1.tmp" "$FONT_DIR/$1" \
+        || rm -f "$FONT_DIR/$1.tmp"
+}
+google_fonts=https://raw.githubusercontent.com/google/fonts/main/ofl
+fetch_font MaterialSymbolsRounded.ttf \
+    "https://raw.githubusercontent.com/google/material-design-icons/master/variablefont/MaterialSymbolsRounded%5BFILL%2CGRAD%2Copsz%2Cwght%5D.ttf"
+fetch_font Rubik.ttf "$google_fonts/rubik/Rubik%5Bwght%5D.ttf"
+fetch_font GoogleSansFlex.ttf \
+    "$google_fonts/googlesansflex/GoogleSansFlex%5BROND%2Copsz%2Cslnt%2Cwdth%2Cwght%5D.ttf"
+fetch_font ReadexPro.ttf "$google_fonts/readexpro/ReadexPro%5BHEXP%2Cwght%5D.ttf"
+fetch_font SpaceGrotesk.ttf "$google_fonts/spacegrotesk/SpaceGrotesk%5Bwght%5D.ttf"
 if command -v fc-cache >/dev/null 2>&1; then
     runuser -u "$DESKTOP_USER" -- env HOME="$DESKTOP_HOME" fc-cache -f "$FONT_DIR" >/dev/null 2>&1 || true
 fi
 
-# 3. Provision lightweight Python venv with materialyoucolor for dynamic wallpaper colors.
+# 3. Provision the Python venv behind ii's colors, wallpaper analysis and
+# thumbnails. materialyoucolor has no ARM wheel, and Arch Linux ARM's Python
+# names distcc's compiler, so say which compiler to build it with.
 echo "PORTAL_SHELL_STAGE=python"
-if [ ! -x "$II_VENV/bin/python" ]; then
-    if command -v uv >/dev/null 2>&1; then
-        runuser -u "$DESKTOP_USER" -- env HOME="$DESKTOP_HOME" \
-            uv venv --system-site-packages "$II_VENV" >/dev/null 2>&1 || true
-        runuser -u "$DESKTOP_USER" -- env HOME="$DESKTOP_HOME" \
-            uv pip install --python "$II_VENV/bin/python" \
-            materialyoucolor material-color-utilities kde-material-you-colors >/dev/null 2>&1 || true
-    elif command -v python3 >/dev/null 2>&1; then
-        runuser -u "$DESKTOP_USER" -- env HOME="$DESKTOP_HOME" \
-            python3 -m venv --system-site-packages "$II_VENV" >/dev/null 2>&1 || true
-    fi
+in_venv() {
+    runuser -u "$DESKTOP_USER" -- env HOME="$DESKTOP_HOME" CC=gcc CXX=g++ "$@"
+}
+# The color libraries change their interfaces, so take the versions ii names; the
+# others need a version with a wheel for Arch's current Python.
+ii_pin() {
+    grep -m1 "^$1==" "$II_SRC/sdata/uv/requirements.txt" 2>/dev/null | cut -d' ' -f1 | grep . || echo "$1"
+}
+if ! in_venv "$II_VENV/bin/python" -c 'import cv2, materialyoucolor' >/dev/null 2>&1; then
+    in_venv uv venv --clear --system-site-packages "$II_VENV" || true
+    in_venv uv pip install --python "$II_VENV/bin/python" \
+        "$(ii_pin materialyoucolor)" "$(ii_pin material-color-utilities)" opencv-contrib-python \
+        numpy pillow click loguru tqdm setproctitle \
+        || echo "portal-setup-illogical-impulse: colors from the wallpaper will be limited" >&2
+    # Its D-Bus binding comes from the python-dbus package.
+    in_venv uv pip install --no-deps --python "$II_VENV/bin/python" \
+        "$(ii_pin kde-material-you-colors)" || true
 fi
 
 # 4. Seed wallpapers and XDG portal preference.
@@ -196,14 +215,28 @@ end
 EOF
 fi
 
-# Point hardcoded ~/.config/hypr/hyprland/scripts paths in our isolated copy to
-# ~/.config/portal-hypr/illogical-impulse/hyprland/scripts so they stay decoupled
-# from other Hyprland shells on the same workspace.
+# ii's settings app, wallpaper colors and volume mixer button, and its guide to
+# customizing, all use ~/.config/hypr/{hyprland,hyprlock,custom}, while Hyprland
+# loads ii's files from the isolated directory. Make them the same files.
+mkdir -p "$DESKTOP_HOME/.config/hypr"
+for name in hyprland hyprlock custom; do
+    shared="$DESKTOP_HOME/.config/hypr/$name"
+    [ -L "$shared" ] && continue
+    mkdir -p "$II_HYPR_DIR/$name"
+    if [ -d "$shared" ]; then
+        # Keep what ii or the user wrote there, but not ii's comment-only stubs.
+        for stub in "$shared"/*.lua; do
+            if [ -f "$stub" ] && ! grep -qvE '^[[:space:]]*(--.*)?$' "$stub"; then
+                rm -f "$stub"
+            fi
+        done
+        cp -a "$shared/." "$II_HYPR_DIR/$name/"
+        rm -rf "$shared"
+    fi
+    ln -s "$II_HYPR_DIR/$name" "$shared"
+    chown -h 1000:1000 "$shared" "$DESKTOP_HOME/.config/hypr" 2>/dev/null || true
+done
 if [ -d "$II_HYPR_DIR/hyprland" ]; then
-    find "$II_HYPR_DIR/hyprland" -name '*.lua' -exec sed -i \
-        -e 's|~/.config/hypr/hyprland/scripts|~/.config/portal-hypr/illogical-impulse/hyprland/scripts|g' \
-        -e 's|\$HOME/.config/hypr/hyprland/scripts|$HOME/.config/portal-hypr/illogical-impulse/hyprland/scripts|g' \
-        {} + 2>/dev/null || true
     # Disable hypridle auto-lock and easyeffects/geoclue in the isolated execs.lua
     # so Android handles screen wake/locking and PipeWire stays clean.
     if [ -f "$II_HYPR_DIR/hyprland/execs.lua" ]; then
@@ -211,14 +244,15 @@ if [ -d "$II_HYPR_DIR/hyprland" ]; then
             -e 's|^\([[:space:]]*hl\.exec_cmd("hypridle")\)|-- \1|' \
             -e 's|^\([[:space:]]*hl\.exec_cmd("easyeffects\)|-- \1|' \
             -e 's|^\([[:space:]]*hl\.exec_cmd("gnome-keyring-daemon\)|-- \1|' \
-            -e 's|start_geoclue_agent\.sh|true|' \
+            -e 's|^\([[:space:]]*hl\.exec_cmd(".*/start_geoclue_agent\.sh\)|-- \1|' \
+            -e 's|^\([[:space:]]*hl\.exec_cmd(".*/scripts/true"\)|-- \1|' \
             "$II_HYPR_DIR/hyprland/execs.lua" 2>/dev/null || true
     fi
 fi
 
-# Generate initial Material You colors from the default wallpaper if not yet present.
-DEFAULT_WP="$WALLPAPER_DIR/plasma-next-dark.png"
-if [ ! -f "$DESKTOP_HOME/.local/state/quickshell/user/generated/colors.json" ] \
+# Generate initial Material You colors from ii's default wallpaper if not yet present.
+DEFAULT_WP="$II_QML_DIR/assets/images/default_wallpaper.png"
+if [ ! -s "$DESKTOP_HOME/.local/state/quickshell/user/generated/material_colors.scss" ] \
     && [ -f "$DEFAULT_WP" ] \
     && [ -x "$II_QML_DIR/scripts/colors/switchwall.sh" ]; then
     runuser -u "$DESKTOP_USER" -- env \

@@ -2401,6 +2401,22 @@ pub fn install_arch_modules(
                 "python-pywayland",
                 "python-gobject",
                 "python-cairo",
+                "python-dbus",
+                "gcc",
+                "gnome-desktop-4",
+                "hyprpicker",
+                "hyprsunset",
+                "hyprshot",
+                "wf-recorder",
+                "songrec",
+                "translate-shell",
+                "swappy",
+                "tesseract",
+                "tesseract-data-eng",
+                "pavucontrol-qt",
+                "playerctl",
+                "brightnessctl",
+                "kitty",
             ] {
                 push_pkg(pkg);
             }
