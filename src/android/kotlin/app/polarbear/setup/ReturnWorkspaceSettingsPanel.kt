@@ -87,6 +87,7 @@ import app.polarbear.ComposeOverlay
 import app.polarbear.FileTransfers
 import app.polarbear.Workspaces
 import app.polarbear.setup.components.ArchShellSelector
+import app.polarbear.setup.components.KeepDesktopScreenshots
 import app.polarbear.setup.components.LocalPortalVeil
 import app.polarbear.setup.components.InstallProgressTrack
 import app.polarbear.setup.components.PortalEmphasized
@@ -270,6 +271,11 @@ internal fun ReturnWorkspaceSettingsPanel(
                 else -> "Debian"
             }
         "$name · $distro"
+    }
+
+    // The Shell tab opens on the current desktop, and tabs rebuild on return.
+    if (WorkspaceSettingsTab.Shell in tabs) {
+        KeepDesktopScreenshots(remember(shellState.active) { listOf(ArchDesktopShell.fromId(shellState.active).id) })
     }
 
     Column(

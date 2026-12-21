@@ -25,6 +25,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
+/** Shown until the next reading, so a screen that opens again has its bar at once. */
+@Volatile private var lastCapacity: StorageCapacity? = null
+
 /** One snapshot of the actual private app/data volume; refresh on resume, not per frame. */
 @Composable
 fun rememberStorageCapacity(): StorageCapacity? {
@@ -38,7 +41,7 @@ fun rememberStorageCapacity(): StorageCapacity? {
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    return produceState<StorageCapacity?>(null, context, refresh) {
+    return produceState(lastCapacity, context, refresh) {
         value = withContext(Dispatchers.IO) {
             runCatching {
                 val fs = StatFs(context.filesDir.absolutePath)
@@ -48,7 +51,7 @@ fun rememberStorageCapacity(): StorageCapacity? {
             }.getOrElse {
                 Log.w("PortalSetupStorage", "Capacity unavailable", it)
                 null
-            }
+            }.also { lastCapacity = it }
         }
     }.value
 }

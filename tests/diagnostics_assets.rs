@@ -517,9 +517,11 @@ fn alternate_arch_shells_are_supervised_and_configured_cleanly() {
     assert!(preview.contains("Enlarge preview"));
     assert!(!preview.contains("MediaPlayer"));
     assert!(!ARCH_SHELL_SELECTOR.contains("MediaPlayer"));
-    assert!(preview.contains("shell-showcase/$id.webp"));
-    assert!(stages.contains("DebianPreview(previewDark, interfaceSize, palette)"));
-    assert!(stages.contains(r#"DesktopScreenshot("omarchy""#));
+    let captures =
+        include_str!("../src/android/kotlin/app/polarbear/setup/components/DesktopScreenshots.kt");
+    assert!(captures.contains("shell-showcase/$id.webp"));
+    assert!(stages.contains("interfaceSize.debianPreviewId(previewDark)"));
+    assert!(stages.contains(r#"isOmarchy -> "omarchy""#));
     let models = include_str!("../src/android/kotlin/app/polarbear/setup/SetupModels.kt");
     let shell_ids = models
         .split_once("enum class ArchDesktopShell(")

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.util.Log
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -72,9 +73,22 @@ internal fun ArchShellSelector(
     onSelect: (ArchDesktopShell) -> Unit,
     palette: PortalPalette,
     modifier: Modifier = Modifier,
-    inlinePreview: Boolean = true,
 ) {
-    val context = LocalContext.current
+    Column(modifier.fillMaxWidth()) {
+        ArchShellControls(selected, onSelect, palette)
+        ArchShellPreview(selected, palette)
+        Spacer(Modifier.height(12.dp))
+        ArchShellDetails(selected, palette)
+    }
+}
+
+/** The compositor and its shells; everything above the preview. */
+@Composable
+internal fun ArchShellControls(
+    selected: ArchDesktopShell,
+    onSelect: (ArchDesktopShell) -> Unit,
+    palette: PortalPalette,
+) {
     val activeCompositor = selected.compositor
     val shellsForCompositor = remember(activeCompositor) {
         ArchDesktopShell.forCompositor(activeCompositor)
@@ -82,7 +96,9 @@ internal fun ArchShellSelector(
     // Remember each desktop while comparing compositors, including across rotation.
     var kwin by rememberSaveable { mutableStateOf(ArchDesktopShell.Plasma) }
     var hyprland by rememberSaveable { mutableStateOf(ArchDesktopShell.Vanilla) }
-    Column(modifier.fillMaxWidth()) {
+    // A compositor with more shells, or none to choose, moves the preview along
+    // instead of jumping it.
+    Column(Modifier.fillMaxWidth().animateContentSize(tween(340, easing = PortalEmphasized))) {
         SlidingSegmentedControl(
             options = ArchCompositor.entries,
             selected = activeCompositor,
@@ -116,47 +132,49 @@ internal fun ArchShellSelector(
             ShellTabs(shellsForCompositor, selected, onSelect, palette)
             Spacer(Modifier.height(10.dp))
         }
-        if (inlinePreview) {
-            ArchShellPreview(selected, palette)
-            Spacer(Modifier.height(12.dp))
-        }
-        AnimatedContent(
-            targetState = selected,
-            transitionSpec = {
-                (fadeIn(tween(280, delayMillis = 60, easing = PortalEmphasizedDecelerate)) +
-                    slideInVertically(tween(340, easing = PortalEmphasized)) { it / 5 })
-                    .togetherWith(
-                        fadeOut(tween(120, easing = PortalEmphasizedAccelerate)) +
-                            slideOutVertically(tween(160, easing = PortalEmphasizedAccelerate)) { -it / 6 },
-                    )
-                    .using(SizeTransform(clip = false))
-            },
-            label = "arch shell metadata",
-        ) { shell ->
-            Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = shell.displayTitle,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.textPrimary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    RepoLinkPill(
-                        label = if (shell.repoLabel.startsWith("github.com")) "GitHub" else "Website",
-                        url = shell.repoUrl,
-                        palette = palette,
-                        onClick = { openExternalUrl(context, shell.repoUrl) },
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
+    }
+}
+
+/** What the chosen shell is and where it comes from. */
+@Composable
+internal fun ArchShellDetails(selected: ArchDesktopShell, palette: PortalPalette) {
+    val context = LocalContext.current
+    AnimatedContent(
+        targetState = selected,
+        transitionSpec = {
+            (fadeIn(tween(280, delayMillis = 60, easing = PortalEmphasizedDecelerate)) +
+                slideInVertically(tween(340, easing = PortalEmphasized)) { it / 5 })
+                .togetherWith(
+                    fadeOut(tween(120, easing = PortalEmphasizedAccelerate)) +
+                        slideOutVertically(tween(160, easing = PortalEmphasizedAccelerate)) { -it / 6 },
+                )
+                .using(SizeTransform(clip = false))
+        },
+        label = "arch shell metadata",
+    ) { shell ->
+        Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = shell.description,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    color = palette.textMuted,
+                    text = shell.displayTitle,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+                RepoLinkPill(
+                    label = if (shell.repoLabel.startsWith("github.com")) "GitHub" else "Website",
+                    url = shell.repoUrl,
+                    palette = palette,
+                    onClick = { openExternalUrl(context, shell.repoUrl) },
                 )
             }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = shell.description,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                color = palette.textMuted,
+            )
         }
     }
 }

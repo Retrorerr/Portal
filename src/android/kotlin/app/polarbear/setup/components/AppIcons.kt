@@ -13,9 +13,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -45,20 +47,25 @@ val ARCH_INCLUDED_APPS = listOf(
     IncludedApp("systemsettings", "System Settings"),
 )
 
-/** Every setup icon by app id; fills in once decoded (empty until then). */
+// 144px icons, few enough to keep: a panel opened again has them at once.
+private val decodedIcons = ConcurrentHashMap<String, ImageBitmap>()
+
+/** Every setup icon by app id; fills in once decoded (only known icons until then). */
 @Composable
 fun rememberAppIcons(ids: List<String>): State<Map<String, ImageBitmap>> {
     val context = LocalContext.current.applicationContext
-    return produceState(initialValue = emptyMap(), ids) {
+    val known = remember(ids) { ids.mapNotNull { id -> decodedIcons[id]?.let { id to it } }.toMap() }
+    return produceState(initialValue = known, ids) {
         value = withContext(Dispatchers.IO) {
             val resources = context.resources
             ids.mapNotNull { id ->
+                decodedIcons[id]?.let { return@mapNotNull id to it }
                 val resId = resources.getIdentifier("portal_app_$id", "drawable", context.packageName)
                 if (resId == 0) return@mapNotNull null
                 val bitmap = BitmapFactory.decodeResource(resources, resId) ?: return@mapNotNull null
                 // Upload ahead of first draw, not during an animation frame.
                 bitmap.prepareToDraw()
-                id to bitmap.asImageBitmap()
+                id to bitmap.asImageBitmap().also { decodedIcons[id] = it }
             }.toMap()
         }
     }

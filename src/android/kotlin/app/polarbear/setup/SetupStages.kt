@@ -110,8 +110,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import app.polarbear.Workspaces
-import app.polarbear.setup.components.ArchShellPreview
-import app.polarbear.setup.components.ArchShellSelector
+import app.polarbear.setup.components.ArchShellControls
+import app.polarbear.setup.components.ArchShellDetails
 import app.polarbear.setup.components.AppSelectionRow
 import app.polarbear.setup.components.CategoryLabel
 import app.polarbear.setup.components.DebianPreview
@@ -434,21 +434,35 @@ internal fun StageScope.AppsStage(
         isArch -> "Install Arch Linux"
         else -> "Install Debian"
     }
+    // One preview for every system, so choosing another crossfades it.
+    val screenshot: @Composable () -> Unit = {
+        DesktopScreenshot(
+            id = when {
+                isOmarchy -> "omarchy"
+                isArch -> setupArchShell.id
+                else -> interfaceSize.debianPreviewId(previewDark)
+            },
+            title = when {
+                isOmarchy -> "Omarchy"
+                isArch -> setupArchShell.displayTitle
+                else -> "Debian 13 with KDE Plasma"
+            },
+            palette = palette,
+            // Debian is what the stage before shows, so it travels between them.
+            modifier = if (isArch || isOmarchy) Modifier else sharedElement(DESKTOP),
+        )
+    }
     val preview: @Composable () -> Unit = {
-        when {
-            isOmarchy -> DesktopScreenshot("omarchy", "Omarchy", palette)
-            !isArch -> {
-                DebianPreview(previewDark, interfaceSize, palette)
+        if (isArch && editingApps) {
+            ArchAppPicker(setupArchApps, onToggleArchApp, icons, palette) { editingApps = false }
+        } else {
+            screenshot()
+            if (!isArch && !isOmarchy) {
                 Spacer(Modifier.height(12.dp))
                 IncludedApps(palette, icons)
-            }
-            editingApps -> ArchAppPicker(setupArchApps, onToggleArchApp, icons, palette) { editingApps = false }
-            else -> {
-                ArchShellPreview(setupArchShell, palette)
-                if (setupArchShell != ArchDesktopShell.Console) {
-                    Spacer(Modifier.height(12.dp))
-                    ArchAppSummary(setupArchApps, icons, palette) { editingApps = true }
-                }
+            } else if (isArch && setupArchShell != ArchDesktopShell.Console) {
+                Spacer(Modifier.height(12.dp))
+                ArchAppSummary(setupArchApps, icons, palette) { editingApps = true }
             }
         }
     }
@@ -476,31 +490,43 @@ internal fun StageScope.AppsStage(
                 palette = palette,
             )
             Spacer(Modifier.height(16.dp))
+            // The preview stays through a change of system: what belongs above
+            // and below it swaps while it moves along and crossfades.
+            val system = when {
+                isOmarchy -> Workspaces.DISTRO_OMARCHY
+                isArch -> Workspaces.DISTRO_ARCH
+                else -> Workspaces.DISTRO_DEBIAN
+            }
             AnimatedContent(
-                targetState = when {
-                    isOmarchy -> Workspaces.DISTRO_OMARCHY
-                    isArch -> Workspaces.DISTRO_ARCH
-                    else -> Workspaces.DISTRO_DEBIAN
-                },
+                targetState = system,
                 transitionSpec = { copySwap() },
-                label = "apps stage distro choices",
+                label = "apps stage system requirements",
             ) { distroChoices ->
                 Column(Modifier.fillMaxWidth()) {
                     if (distroChoices == Workspaces.DISTRO_OMARCHY) {
                         OmarchyRequirements(palette)
-                        if (!metrics.split) {
-                            Spacer(Modifier.height(14.dp))
-                            DesktopScreenshot("omarchy", "Omarchy", palette)
-                        }
+                        Spacer(Modifier.height(14.dp))
                     } else if (distroChoices == Workspaces.DISTRO_ARCH) {
                         SetupSectionLabel(text = "Desktop", palette = palette)
                         Spacer(Modifier.height(9.dp))
-                        ArchShellSelector(
+                        ArchShellControls(
                             selected = setupArchShell,
                             onSelect = onSelectArchShell,
-                            inlinePreview = !metrics.split,
                             palette = palette,
                         )
+                    }
+                }
+            }
+            if (!metrics.split) screenshot()
+            AnimatedContent(
+                targetState = system,
+                transitionSpec = { copySwap() },
+                label = "apps stage distro choices",
+            ) { distroChoices ->
+                Column(Modifier.fillMaxWidth()) {
+                    if (distroChoices == Workspaces.DISTRO_ARCH) {
+                        if (!metrics.split) Spacer(Modifier.height(12.dp))
+                        ArchShellDetails(setupArchShell, palette)
                         Spacer(Modifier.height(14.dp))
                         if (!metrics.split && setupArchShell != ArchDesktopShell.Console) {
                             if (editingApps) {
@@ -517,9 +543,8 @@ internal fun StageScope.AppsStage(
                             onToggle = onToggleArchAur,
                             palette = palette,
                         )
-                    } else {
+                    } else if (distroChoices == Workspaces.DISTRO_DEBIAN) {
                         if (!metrics.split) {
-                            DebianPreview(previewDark, interfaceSize, palette)
                             Spacer(Modifier.height(12.dp))
                             IncludedApps(palette, icons)
                             Spacer(Modifier.height(16.dp))

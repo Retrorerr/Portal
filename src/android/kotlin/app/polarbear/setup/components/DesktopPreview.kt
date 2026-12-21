@@ -1,8 +1,6 @@
 package app.polarbear.setup.components
 
-import android.graphics.BitmapFactory
-import android.util.Log
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -20,9 +18,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -32,7 +33,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -40,9 +41,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.polarbear.setup.InterfaceSize
 import app.polarbear.setup.PortalPalette
-import java.io.IOException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 private val PreviewShape = RoundedCornerShape(14.dp)
 private const val PREVIEW_ASPECT = 1272f / 900f
@@ -63,11 +61,15 @@ internal fun DebianPreview(
     )
 }
 
-private data class Capture(val id: String, val title: String, val image: ImageBitmap)
+/** One capture in the preview, fading in over those beneath it. */
+private class ShotLayer(val id: String, val image: ImageBitmap, settled: Boolean) {
+    val alpha = Animatable(if (settled) 1f else 0f)
+}
 
 /**
  * The picker, the appearance controls and the expanded view all use the same
- * offline Pad captures. Keep the last frame until the replacement decodes.
+ * offline Pad captures. A new capture fades in over the last one, which stays
+ * solid beneath it so the card never shows through between the two.
  */
 @Composable
 internal fun DesktopScreenshot(
@@ -77,20 +79,17 @@ internal fun DesktopScreenshot(
     modifier: Modifier = Modifier,
 ) {
     val assets = LocalContext.current.assets
-    val capture by produceState<Capture?>(null, id, title, assets) {
-        value = withContext(Dispatchers.IO) {
-            val path = "shell-showcase/$id.webp"
-            try {
-                assets.open(path).use { stream ->
-                    BitmapFactory.decodeStream(stream)?.let { Capture(id, title, it.asImageBitmap()) }
-                }
-            } catch (e: IOException) {
-                Log.w("PortalPreview", "Could not read $path", e)
-                null
-            }
+    val layers = remember {
+        mutableStateListOf<ShotLayer>().apply {
+            DesktopScreenshots.cached(id)?.let { add(ShotLayer(id, it, settled = true)) }
         }
     }
-    val current = capture?.takeIf { it.id == id }
+    LaunchedEffect(id, assets) {
+        if (layers.lastOrNull()?.id == id) return@LaunchedEffect
+        val image = DesktopScreenshots.load(assets, id)
+        if (image == null) layers.clear() else layers.add(ShotLayer(id, image, settled = false))
+    }
+    val current = layers.lastOrNull()?.takeIf { it.id == id }
     var expanded by rememberSaveable(id) { mutableStateOf(false) }
     Box(
         modifier.fillMaxWidth().aspectRatio(PREVIEW_ASPECT)
@@ -101,15 +100,22 @@ internal fun DesktopScreenshot(
                 expanded = true
             },
     ) {
-        Crossfade(
-            targetState = capture,
-            modifier = Modifier.matchParentSize(),
-            animationSpec = tween(180),
-            label = "Desktop screenshot",
-        ) { shot ->
-            if (shot != null) Image(shot.image, "Screenshot of ${shot.title}", Modifier.fillMaxSize())
+        layers.forEach { layer ->
+            key(layer) {
+                LaunchedEffect(layer) {
+                    layer.alpha.animateTo(1f, tween(220))
+                    val covered = layers.indexOf(layer)
+                    if (covered > 0) layers.removeRange(0, covered)
+                }
+                Image(
+                    layer.image,
+                    if (layer === current) "Screenshot of $title" else null,
+                    Modifier.matchParentSize().graphicsLayer { alpha = layer.alpha.value },
+                )
+            }
         }
-        if (current != null) {
+        // Stays put while one capture gives way to the next.
+        if (layers.isNotEmpty()) {
             Canvas(
                 Modifier.align(Alignment.BottomEnd).padding(8.dp)
                     .background(Color.Black.copy(alpha = 0.62f), RoundedCornerShape(50))

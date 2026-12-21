@@ -99,6 +99,7 @@ import app.polarbear.ComposeOverlay
 import app.polarbear.Workspaces
 import app.polarbear.setup.components.ARCH_INCLUDED_APPS
 import app.polarbear.setup.components.INCLUDED_APPS
+import app.polarbear.setup.components.KeepDesktopScreenshots
 import app.polarbear.setup.components.LocalPortalVeil
 import app.polarbear.setup.components.PlasmaFrostBackdrop
 import app.polarbear.setup.components.PortalAgslGlow
@@ -435,6 +436,14 @@ fun PortalSetupScreen(
         AppearanceMode.System -> systemDark
         AppearanceMode.Dark -> true
         AppearanceMode.Light -> false
+    }
+
+    if (phase == SetupPhase.Configure) {
+        // What each stage and each system opens on, ready before it is chosen.
+        val captures = remember(interfaceSize, previewDark, setupArchShell) {
+            listOf(interfaceSize.debianPreviewId(previewDark), setupArchShell.id, "omarchy")
+        }
+        KeepDesktopScreenshots(captures)
     }
 
     val canGoBack = shown == SetupStage.Look || shown == SetupStage.Apps ||
