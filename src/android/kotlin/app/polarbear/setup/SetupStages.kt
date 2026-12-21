@@ -928,7 +928,7 @@ private fun StageScope.StageActions(content: @Composable ColumnScope.() -> Unit)
             .fillMaxWidth()
             // Air above and below for the button's glow, which fades out inside the card.
             .padding(
-                top = if (metrics.short) 10.dp else 22.dp,
+                top = if (metrics.short) 16.dp else 22.dp,
                 bottom = if (metrics.short) 8.dp else if (metrics.compact) 14.dp else 6.dp,
             ),
         horizontalAlignment = Alignment.CenterHorizontally,

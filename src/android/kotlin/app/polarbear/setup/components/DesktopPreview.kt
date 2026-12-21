@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -92,7 +91,10 @@ internal fun DesktopScreenshot(
     val current = layers.lastOrNull()?.takeIf { it.id == id }
     var expanded by rememberSaveable(id) { mutableStateOf(false) }
     Box(
-        modifier.fillMaxWidth().aspectRatio(PREVIEW_ASPECT)
+        // As wide as there is room for, or narrower where height is short. Not
+        // fillMaxWidth: that holds the width, so a short card's picture ran
+        // out over the button beneath it.
+        modifier.aspectRatio(PREVIEW_ASPECT)
             .clip(PreviewShape)
             .background(palette.surfaceBorder)
             .border(1.dp, palette.surfaceBorder, PreviewShape)

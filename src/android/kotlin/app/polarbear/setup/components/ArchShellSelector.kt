@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -56,11 +57,13 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.polarbear.setup.ArchCompositor
 import app.polarbear.setup.ArchDesktopShell
 import app.polarbear.setup.PortalPalette
+import app.polarbear.setup.veilPanelRoom
 
 private const val TAG = "PortalShellSelector"
 
@@ -179,12 +182,19 @@ internal fun ArchShellDetails(selected: ArchDesktopShell, palette: PortalPalette
     }
 }
 
+private val PreviewMaxHeight = 640.dp
+private val PreviewMinHeight = 140.dp
+
 @Composable
 internal fun ArchShellPreview(
     selected: ArchDesktopShell,
     palette: PortalPalette,
 ) {
-    DesktopScreenshot(selected.id, selected.displayTitle, palette)
+    // Whole and in view with something beside it, even in a phone's card on its side.
+    val most = (veilPanelRoom(PreviewMaxHeight) * 0.65f).coerceAtLeast(PreviewMinHeight)
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        DesktopScreenshot(selected.id, selected.displayTitle, palette, Modifier.heightIn(max = most))
+    }
 }
 
 /** Wrap on phones and at larger text sizes instead of shrinking the labels. */
