@@ -3,7 +3,9 @@
 
 The guest has one login and no machine to turn off. Power Off, Restart and
 Log Out all end that desktop session, as they do in Plasma, and Portal closes.
-Android owns suspend and hibernation, so those report "na".
+Android owns suspend and hibernation, so those report "na". It also owns
+locking until the user sets a password: a guest lock screen could then only
+trap them, since some lockers reject an empty password.
 """
 
 import os
@@ -101,11 +103,16 @@ def end_session():
         os.close(fd)
 
 
+class NoPassword(Exception):
+    """A lock request for a user without a password to unlock with."""
+
+
 class Session:
     """The desktop login as login1 describes it, for lockers and power menus."""
 
-    def __init__(self, bus, glib):
+    def __init__(self, bus, glib, host_lock):
         self.bus = bus
+        self.host_lock = host_lock
         self.variant = glib.Variant
         self.hints = {"IdleHint": False, "LockedHint": False}
 
@@ -132,6 +139,8 @@ class Session:
             end_session()
             return ()
         if method in ("Lock", "LockSession", "LockSessions"):
+            if self.host_lock():
+                raise NoPassword("Set a password with passwd to use the lock screen")
             self.signal("Lock")
             return ()
         if method in ("Unlock", "UnlockSession", "UnlockSessions"):
@@ -270,7 +279,7 @@ def main():
     bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
     bus.set_exit_on_close(True)
     events = SleepEvents(address, bus, GLib, android_lock_only)
-    session = Session(bus, GLib)
+    session = Session(bus, GLib, android_lock_only)
 
     def get_property(connection, sender, path, interface, name):
         if name == "InhibitDelayMaxUSec":
@@ -285,6 +294,9 @@ def main():
         if method != "Inhibit":
             try:
                 reply = session.call(method, parameters.unpack())
+            except NoPassword as error:
+                invocation.return_dbus_error(NAME + ".NoPassword", str(error))
+                return
             except OSError as error:
                 invocation.return_dbus_error("org.freedesktop.DBus.Error.Failed",
                                              f"The desktop session is not running: {error.strerror}")

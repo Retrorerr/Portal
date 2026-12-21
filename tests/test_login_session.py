@@ -35,7 +35,8 @@ class LoginSessionTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.fifo = Path(directory.name) / "portal-logout.fifo"
         self.bus = Bus()
-        self.session = LOGIN.Session(self.bus, Glib)
+        self.passwordless = False
+        self.session = LOGIN.Session(self.bus, Glib, lambda: self.passwordless)
         runtime = patch.object(LOGIN, "RUNTIME", directory.name)
         runtime.start()
         self.addCleanup(runtime.stop)
@@ -61,6 +62,13 @@ class LoginSessionTests(unittest.TestCase):
         self.session.call("LockSession", ("1",))
         self.session.call("UnlockSessions", ())
         self.assertEqual([name for _, name, _ in self.bus.signals], ["Lock", "Unlock"])
+
+    def test_a_user_without_a_password_is_not_locked_out(self):
+        self.passwordless = True
+        for method in ("Lock", "LockSession", "LockSessions"):
+            with self.subTest(method=method), self.assertRaises(LOGIN.NoPassword):
+                self.session.call(method, ("1",))
+        self.assertEqual(self.bus.signals, [])
 
     def test_hints_are_announced_once(self):
         for _ in range(2):
