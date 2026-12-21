@@ -63,6 +63,23 @@ for name in HOME USER LOGNAME WAYLAND_DISPLAY XDG_RUNTIME_DIR XDG_SESSION_TYPE \
     printf 'env %s=%q\n' "$name" "$value" >> "$log_file"
 done
 ulimit -c unlimited 2>/dev/null || true
+# The kernel writes the dump to KWin's working directory, usually $HOME, and
+# one is hundreds of megabytes. Only a dump made by this run is read and removed.
+core_since=$(mktemp "$state_dir/.kwin-core.XXXXXX" 2>/dev/null || true)
+find_core() {
+    local dir file
+    [ -n "$core_since" ] || return 0
+    for dir in "$state_dir" "${KWIN_CORE_DIR:-$PWD}" /tmp; do
+        [ -d "$dir" ] || continue
+        while IFS= read -r file; do
+            if [ "$(head -c 4 -- "$file" 2>/dev/null | tr -d '\0')" = $'\x7fELF' ]; then
+                printf '%s\n' "$file"
+                return 0
+            fi
+        done < <(find "$dir" -maxdepth 1 -type f \( -name core -o -name 'core.[0-9]*' \) \
+            -newer "$core_since" 2>/dev/null)
+    done
+}
 # Project Anland: when the host runs a GPU session it exports ANLAND_SOCKET.
 # The distro libkwin (lfdevs Anland build) owns the Anland backend, so the
 # Portal QPainter overlay in /usr/local/lib/portal must NOT shadow it here.
@@ -548,6 +565,8 @@ trim_log "$debugger_output"
 if [ "$status" -ge 128 ] && [ -s "$state_dir/plasma-logout" ] &&
     [ "$(<"$state_dir/plasma-logout")" = "$attempt_id" ]; then
     printf 'kwin-exit-after-logout attempt=%s status=%s\n' "$attempt_id" "$status" >> "$trace_file"
+    core=$(find_core)
+    rm -f -- ${core:+"$core"} ${core_since:+"$core_since"}
     exit "$status"
 fi
 
@@ -555,12 +574,7 @@ if [ "$status" -ge 128 ]; then
     printf 'timestamp_ms=%s attempt=%s status=%s pid=%s args=%q\n' \
         "$(date +%s%3N 2>/dev/null || date +%s000)" "$attempt_id" "$status" "$$" "$*" \
         > "$crash_file"
-    core=""
-    for core_dir in "$state_dir" "${KWIN_CORE_DIR:-$PWD}" /tmp; do
-        [ -d "$core_dir" ] || continue
-        core=$(find "$core_dir" -maxdepth 1 -type f -name 'core*' -print -quit 2>/dev/null || true)
-        [ -n "$core" ] && break
-    done
+    core=$(find_core)
     # Always leave a concise result even when a denied gdb attempt already
     # populated the trace. This makes the normal-run fallback and signal
     # visible instead of allowing the gdb denial text to hide it.
@@ -576,5 +590,7 @@ if [ "$status" -ge 128 ]; then
         printf 'best-effort: gdb/coredump unavailable; signal=%s core=%s\n' \
             "$((status - 128))" "${core:-unavailable}" >> "$trace_file"
     fi
+    rm -f -- ${core:+"$core"}
 fi
+rm -f -- ${core_since:+"$core_since"}
 exit "$status"
