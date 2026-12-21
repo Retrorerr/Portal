@@ -229,8 +229,8 @@ hl.animation({ leaf = "border", enabled = true, speed = 3, bezier = "default" })
 try_dofile(home .. "/.local/share/ambxst/hyprland.lua")
 
 -- Essential tablet/desktop keybinds.
-hl.bind("SUPER + Return", hl.dsp.exec_cmd("konsole"))
-hl.bind("SUPER + E", hl.dsp.exec_cmd("dolphin"))
+hl.bind("SUPER + Return", hl.dsp.exec_cmd(os.getenv("TERMINAL") or "foot"))
+hl.bind("SUPER + E", hl.dsp.exec_cmd([[xdg-open "$HOME"]]))
 hl.bind("SUPER + B", hl.dsp.exec_cmd("firefox"))
 hl.bind("SUPER + Q", hl.dsp.window.close())
 hl.bind("SUPER + V", hl.dsp.window.float({ action = "toggle" }))

@@ -1,5 +1,6 @@
 """Exercise the guest setup with an isolated home and stub binaries."""
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -47,6 +48,25 @@ class VanillaSetupTests(unittest.TestCase):
         self.run_setup()
         self.assertTrue((self.config / "style.css").is_file())
         self.assertEqual((self.config / "hyprland.lua").read_text(), "-- customized\n")
+
+    def test_drawer_uses_the_session_terminal_even_without_optional_apps(self):
+        self.run_setup()
+        (self.root / "nwg-drawer").write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        (self.root / "hyprctl").write_text("#!/bin/sh\nexit 1\n")
+        (self.root / "hyprctl").chmod(0o755)
+        env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"])
+        env.pop("TERMINAL", None)
+        for expected in ("foot", "my-terminal"):
+            with self.subTest(expected=expected):
+                if expected != "foot":
+                    env["TERMINAL"] = expected
+                result = subprocess.run(
+                    ["sh", self.config / "launcher"], cwd=self.root, env=env,
+                    text=True, capture_output=True, check=True, timeout=10,
+                )
+                args = result.stdout.splitlines()
+                self.assertEqual(args[args.index("-term") + 1], expected)
+                self.assertEqual(args[args.index("-fm") + 1], "xdg-open")
 
     def test_missing_launcher_keeps_previous_desktop(self):
         (self.root / "nwg-drawer").unlink()

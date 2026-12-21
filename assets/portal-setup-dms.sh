@@ -112,7 +112,6 @@ end
 
 hl.env("QT_QPA_PLATFORM", "wayland;xcb")
 hl.env("ELECTRON_OZONE_PLATFORM_HINT", "auto")
-hl.env("TERMINAL", "konsole")
 
 -- Core Hyprland look & feel tuned for 144 Hz tablets and DMS Material 3 UI.
 hl.config({
@@ -189,10 +188,10 @@ for _, name in ipairs({
   try_dofile(home .. "/.config/hypr/dms/" .. name)
 end
 
--- Override terminal/explorer/browser defaults to Portal's installed Arch apps.
-hl.bind("SUPER + Return", hl.dsp.exec_cmd("konsole"))
-hl.bind("SUPER + T", hl.dsp.exec_cmd("konsole"))
-hl.bind("SUPER + E", hl.dsp.exec_cmd("dolphin"))
+-- Use the session terminal and file manager.
+hl.bind("SUPER + Return", hl.dsp.exec_cmd(os.getenv("TERMINAL") or "foot"))
+hl.bind("SUPER + T", hl.dsp.exec_cmd(os.getenv("TERMINAL") or "foot"))
+hl.bind("SUPER + E", hl.dsp.exec_cmd([[xdg-open "$HOME"]]))
 hl.bind("SUPER + B", hl.dsp.exec_cmd("firefox"))
 hl.bind("SUPER + Q", hl.dsp.window.close())
 hl.bind("SUPER + space", hl.dsp.exec_cmd("dms ipc call spotlight toggle"))

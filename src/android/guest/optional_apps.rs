@@ -2169,6 +2169,7 @@ fn parse_ninja_step_progress(line: &str) -> Option<(u32, u32)> {
 
 // The console is part of the base. Graphics are installed only for a desktop.
 const ARCH_GRAPHICS: &[&str] = &[
+    "diffutils", // cmp for clipboard synchronization
     "mesa",
     "vulkan-freedreno",
     "vulkan-mesa-implicit-layers",
@@ -2283,6 +2284,19 @@ pub fn install_arch_modules(
             push_pkg(pkg);
         }
     }
+    if shell.uses_hyprland() {
+        // Every profile uses the same Anland ABI preflight (nm and awk).
+        // Older Arch bases may also lack the standalone terminal.
+        for pkg in [
+            "hyprland",
+            "xdg-desktop-portal-hyprland",
+            "binutils",
+            "gawk",
+            "foot",
+        ] {
+            push_pkg(pkg);
+        }
+    }
     match shell {
         ArchDesktopShell::Caelestia => {
             for pkg in ["caelestia-kde", "quickshell"] {
@@ -2305,51 +2319,29 @@ pub fn install_arch_modules(
                 "fcitx5",
                 "git",
                 "cliphist",
-                "wl-clipboard",
             ] {
                 push_pkg(pkg);
             }
         }
         ArchDesktopShell::CaelestiaHypr => {
-            for pkg in [
-                "hyprland",
-                "xdg-desktop-portal-hyprland",
-                "quickshell",
-                "caelestia-hypr",
-                "papirus-icon-theme",
-                "foot",
-                "binutils",
-            ] {
+            for pkg in ["quickshell", "caelestia-hypr", "papirus-icon-theme"] {
                 push_pkg(pkg);
             }
         }
         ArchDesktopShell::Console => {}
         ArchDesktopShell::Vanilla => {
-            for pkg in [
-                "hyprland",
-                "xdg-desktop-portal-hyprland",
-                "waybar",
-                "foot",
-                "nwg-drawer",
-                "mako",
-                "wl-clipboard",
-                "binutils",
-                "gawk",
-            ] {
+            for pkg in ["waybar", "nwg-drawer", "mako"] {
                 push_pkg(pkg);
             }
         }
         ArchDesktopShell::Dms => {
             for pkg in [
-                "hyprland",
-                "xdg-desktop-portal-hyprland",
                 "quickshell",
                 "dux-shell",
                 "dux-gop",
                 "matugen",
                 "cava",
                 "cliphist",
-                "wl-clipboard",
                 "qt6ct",
                 "qt6-multimedia",
                 "adw-gtk-theme",
@@ -2363,8 +2355,6 @@ pub fn install_arch_modules(
         }
         ArchDesktopShell::IllogicalImpulse => {
             for pkg in [
-                "hyprland",
-                "xdg-desktop-portal-hyprland",
                 "quickshell",
                 "qt6-5compat",
                 "qt6-imageformats",
@@ -2381,7 +2371,6 @@ pub fn install_arch_modules(
                 "syntax-highlighting",
                 "matugen",
                 "cliphist",
-                "wl-clipboard",
                 "cava",
                 "fuzzel",
                 "jq",
@@ -2396,7 +2385,6 @@ pub fn install_arch_modules(
                 "ttf-jetbrains-mono-nerd",
                 "fish",
                 "starship",
-                "foot",
                 "git",
                 "curl",
                 "uv",
@@ -2413,8 +2401,6 @@ pub fn install_arch_modules(
         }
         ArchDesktopShell::Ambxst => {
             for pkg in [
-                "hyprland",
-                "xdg-desktop-portal-hyprland",
                 "quickshell",
                 "qt6-svg",
                 "qt6-tools",
@@ -2438,7 +2424,6 @@ pub fn install_arch_modules(
                 "ttf-roboto-mono",
                 "ttf-nerd-fonts-symbols",
                 "cliphist",
-                "wl-clipboard",
                 "grim",
                 "slurp",
                 "git",
@@ -2449,16 +2434,7 @@ pub fn install_arch_modules(
             }
         }
         ArchDesktopShell::NoctaliaHypr => {
-            for pkg in [
-                "hyprland",
-                "xdg-desktop-portal-hyprland",
-                "noctalia",
-                "cliphist",
-                "wl-clipboard",
-                "grim",
-                "slurp",
-                "adw-gtk-theme",
-            ] {
+            for pkg in ["noctalia", "cliphist", "grim", "slurp", "adw-gtk-theme"] {
                 push_pkg(pkg);
             }
         }

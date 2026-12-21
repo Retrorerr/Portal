@@ -23,7 +23,7 @@ hl.config({
   decoration = { rounding = 15, blur = { enabled = true, size = 5, passes = 2 } },
   misc = { disable_splash_rendering = true },
 })
-hl.bind("SUPER + Return", hl.dsp.exec_cmd("foot"))
+hl.bind("SUPER + Return", hl.dsp.exec_cmd(os.getenv("TERMINAL") or "foot"))
 hl.bind("SUPER + space", hl.dsp.exec_cmd("quickshell -p /opt/caelestia-hypr/quickshell/caelestia ipc call drawers toggle launcher"))
 hl.bind("SUPER + Q", hl.dsp.window.close())
 hl.bind("SUPER + V", hl.dsp.window.float({ action = "toggle" }))

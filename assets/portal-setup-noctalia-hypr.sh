@@ -247,8 +247,8 @@ hl.animation({ leaf = "fade", enabled = true, speed = 3, bezier = "default" })
 hl.animation({ leaf = "border", enabled = true, speed = 3, bezier = "default" })
 
 -- Essential tablet/desktop keybinds.
-hl.bind("SUPER + Return", hl.dsp.exec_cmd("konsole"))
-hl.bind("SUPER + E", hl.dsp.exec_cmd("dolphin"))
+hl.bind("SUPER + Return", hl.dsp.exec_cmd(os.getenv("TERMINAL") or "foot"))
+hl.bind("SUPER + E", hl.dsp.exec_cmd([[xdg-open "$HOME"]]))
 hl.bind("SUPER + B", hl.dsp.exec_cmd("firefox"))
 hl.bind("SUPER + space", hl.dsp.exec_cmd("noctalia msg launcher-toggle"))
 hl.bind("SUPER + N", hl.dsp.exec_cmd("noctalia msg control-center-toggle"))

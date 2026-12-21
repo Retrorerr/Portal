@@ -59,7 +59,7 @@ hl.config({
 local launcher = hl.dsp.exec_cmd('sh "$HOME/.config/portal-hypr/vanilla/launcher"')
 hl.bind("SUPER + space", launcher)
 hl.bind("SUPER + R", launcher)
-hl.bind("SUPER + Return", hl.dsp.exec_cmd("command -v konsole >/dev/null && exec konsole || exec foot"))
+hl.bind("SUPER + Return", hl.dsp.exec_cmd(os.getenv("TERMINAL") or "foot"))
 hl.bind("SUPER + E", hl.dsp.exec_cmd([[xdg-open "$HOME"]]))
 hl.bind("SUPER + Q", hl.dsp.window.close())
 hl.bind("SUPER + V", hl.dsp.window.float({ action = "toggle" }))
@@ -156,7 +156,7 @@ m = next(m for m in json.load(sys.stdin) if m["name"] == "ANLAND-1")
 width = m["height" if m["transform"] % 2 else "width"] / m["scale"]
 print(max(2, min(7, int(width // 165))))' 2>/dev/null) || columns=3
 exec nwg-drawer -s "$HOME/.config/portal-hypr/vanilla/drawer.css" \
-    -ovl -closebtn right -nocats -nofs -fm dolphin -term konsole \
+    -ovl -closebtn right -nocats -nofs -fm xdg-open -term "${TERMINAL:-foot}" \
     -c "$columns" -is 56 -spacing 16
 SH
 

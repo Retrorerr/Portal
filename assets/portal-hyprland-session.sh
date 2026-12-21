@@ -127,6 +127,15 @@ set +a
 export XDG_CURRENT_DESKTOP=Hyprland XDG_SESSION_DESKTOP=Hyprland DESKTOP_SESSION=hyprland
 export XDG_SESSION_TYPE=wayland
 export PORTAL_DESKTOP_SHELL="$shell_choice"
+# Share one terminal choice across shell shortcuts and the touch launcher.
+# Respect environment.d, then the desktop preference, then the base console.
+if [[ -z ${TERMINAL:-} ]]; then
+    if command -v xdg-terminal-exec >/dev/null; then
+        export TERMINAL=xdg-terminal-exec
+    else
+        export TERMINAL=foot
+    fi
+fi
 # No systemd user manager in the guest.
 export HYPRLAND_NO_SD_VARS=1 HYPRLAND_NO_SD_NOTIFY=1 HYPRLAND_NO_SD_TARGET=1
 export QT_AUTO_SCREEN_SCALE_FACTOR=1 QT_SCALE_FACTOR_ROUNDING_POLICY=PassThrough
