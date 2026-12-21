@@ -57,6 +57,9 @@ if . /usr/local/lib/portal/input-method-choice.sh 2>/dev/null; then
     input_method_choice=$(portal_input_method_choice)
     if [ -n "$input_method_choice" ]; then
         input_method_args=()
+        # Addresses of an earlier session. One whose pid is in use again would
+        # make Fcitx 5 run `ibus exit`, which deletes the choice from kwinrc.
+        rm -f "${XDG_CONFIG_HOME:-$HOME/.config}"/ibus/bus/*
         printf 'input method chosen in System Settings: %s\n' "${input_method_choice##*/}" >> "$log_file"
     fi
 fi

@@ -69,22 +69,44 @@ class InputMethodChoiceTests(unittest.TestCase):
             with self.subTest(kwinrc=kwinrc):
                 self.assertEqual(self.choice(kwinrc), "")
 
-    def test_ibus_counts_as_served_only_by_a_live_process(self):
-        address = ".config/ibus/bus/machine-unix-wayland-0"
-        (self.home / address).parent.mkdir(parents=True)
-        serve = f'echo "IBUS_DAEMON_PID=$PID" > {address}; portal_ibus_is_served'
-        self.assertNotEqual(self.run_helper("portal_ibus_is_served").returncode, 0)
-        self.assertEqual(self.run_helper(f"PID=$$; {serve}").returncode, 0)
-        self.assertNotEqual(
-            self.run_helper(f"true & PID=$!; wait $PID; {serve}").returncode, 0
+    ADDRESS = ".config/ibus/bus/machine-unix-wayland-0"
+
+    def serve(self, pid):
+        return f'mkdir -p .config/ibus/bus; echo "IBUS_DAEMON_PID={pid}" > {self.ADDRESS}; '
+
+    def test_ibus_is_served_only_by_a_live_process(self):
+        self.assertEqual(self.run_helper("portal_ibus_pids").stdout, "")
+        result = self.run_helper(self.serve("$$") + '[ "$(portal_ibus_pids)" = $$ ]')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.run_helper("true & PID=$!; wait $PID; " + self.serve("$PID") + "portal_ibus_pids")
+        self.assertEqual(result.stdout, "")
+
+    def release(self, name, choice):
+        """Whether a process called `name` survives portal_release_ibus."""
+        self.desktop_file(choice)
+        (self.home / ".config/kwinrc").write_text(
+            f"[Wayland]\nInputMethod=$HOME/{choice}\n", newline="\n")
+        result = self.run_helper(
+            f'cp "$(command -v sleep)" {name}; ./{name} 30 & PID=$!; sleep 0.2; '
+            + self.serve("$PID")
+            + 'portal_release_ibus; if [ -n "$(jobs -rp)" ]; then echo alive; kill $PID; fi'
         )
+        return result.stdout.strip() == "alive"
+
+    def test_only_portals_daemon_makes_way_and_only_for_another_choice(self):
+        self.assertFalse(self.release("ibus-daemon", "other.desktop"))
+        self.assertTrue(self.release("fcitx5", "other.desktop"))
+        self.assertTrue(self.release("ibus-daemon", "portal-ime.desktop"))
 
     def test_kwin_and_ibus_ask_before_taking_over(self):
         wrapper = (ASSETS / "localdesktop-kwin-wrapper-v2.sh").read_text(encoding="utf-8")
         self.assertEqual(wrapper.count("--inputmethod /usr"), 1)
         self.assertEqual(wrapper.count('"${input_method_args[@]}"'), 3)
         starter = (ASSETS / "portal-ibus-lazy.sh").read_text(encoding="utf-8")
-        self.assertLess(starter.index("portal_ibus_is_served"), starter.index("ibus-daemon -r"))
+        self.assertLess(starter.index("portal_ibus_pids"), starter.index("ibus-daemon -r"))
+        bridge = (ASSETS / "portal-ime-bridge.py").read_text(encoding="utf-8")
+        self.assertIn("signal.signal(signal.SIGTERM, on_terminate)", bridge)
+        self.assertIn("portal_release_ibus", bridge)
 
 
 if __name__ == "__main__":
