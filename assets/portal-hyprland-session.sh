@@ -161,9 +161,27 @@ if [[ $shell_choice == caelestia-hypr ]]; then
     # or power management service. Keep user edits on subsequent starts.
     mkdir -p "$HOME/.config/caelestia" "$HOME/.local/state/caelestia"
     settings=$HOME/.config/caelestia/shell.json
-    if [[ ! -e $settings && ! -L $settings ]]; then
-        (set -C; printf '%s\n' '{"general":{"idle":{"lockBeforeSleep":false,"timeouts":[]}}}' > "$settings")
-    fi
+    # Caelestia for KDE keeps its settings in the same file, without idle keys.
+    python3 - "$settings" <<'PY' || echo 'Portal could not configure Caelestia idle actions' >&2
+import json, os, sys, tempfile
+path = os.path.realpath(sys.argv[1])
+try:
+    with open(path, encoding="utf-8") as current:
+        settings = json.load(current)
+    mode = os.stat(path).st_mode & 0o777
+except FileNotFoundError:
+    settings, mode = {}, 0o644
+idle = settings.setdefault("general", {}).setdefault("idle", {})
+if "timeouts" not in idle:
+    idle["timeouts"] = []
+    idle.setdefault("lockBeforeSleep", False)
+    fd, temporary = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".shell.json.")
+    with os.fdopen(fd, "w", encoding="utf-8") as out:
+        json.dump(settings, out, indent=4, ensure_ascii=False)
+        out.write("\n")
+    os.chmod(temporary, mode)
+    os.replace(temporary, path)
+PY
     prefix=/opt/caelestia-hypr
     export PATH="$prefix/bin:$PATH"
     export QML_IMPORT_PATH="$prefix/qml${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"

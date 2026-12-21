@@ -1,4 +1,5 @@
 """Exercise native Caelestia with an isolated workspace and no desktop processes."""
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -59,6 +60,24 @@ class CaelestiaSetupTests(unittest.TestCase):
         self.run_setup()
         self.assertEqual(self.profile.read_text(), "-- local bindings\n")
         self.assertEqual(self.choice.read_text(), "caelestia-hypr\n")
+
+    def test_idle_actions_default_off_beside_the_kde_ports_settings(self):
+        session = (ASSETS / "portal-hyprland-session.sh").read_text(encoding="utf-8")
+        script = session.split("<<'PY' || echo 'Portal could not configure Caelestia", 1)[1]
+        script = script.split("\n", 1)[1].split("\nPY\n", 1)[0]
+        settings = self.root / "shell.json"
+
+        def configure():
+            subprocess.run([sys.executable, "-", str(settings)], input=script.encode(), check=True, timeout=10)
+            return json.loads(settings.read_text(encoding="utf-8"))
+
+        off = {"timeouts": [], "lockBeforeSleep": False}
+        self.assertEqual(configure(), {"general": {"idle": off}})
+        settings.write_text('{"bar": {"x": 1}, "general": {"checkUpdates": false}}')
+        self.assertEqual(configure(), {"bar": {"x": 1}, "general": {"checkUpdates": False, "idle": off}})
+        chosen = {"general": {"idle": {"timeouts": [{"timeout": 60, "idleAction": "lock"}]}}}
+        settings.write_text(json.dumps(chosen))
+        self.assertEqual(configure(), chosen)
 
     def test_missing_native_shell_keeps_previous_desktop(self):
         self.entry.unlink()
