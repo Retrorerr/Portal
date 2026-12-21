@@ -27,6 +27,14 @@
   <img src="src/android/res/drawable-nodpi/portal_app_steam.png" width="32" alt="Steam" title="Steam" />
 </p>
 
+## Get started
+
+[Install the APK](https://github.com/Retrorerr/Portal/releases/latest/download/Portal.apk), choose your apps and tap **Begin Install**. Swipe up when it’s ready.
+
+Add more apps anytime in [Workspace settings → Apps](docs/user-guide.md#updates-and-optional-apps).
+
+Linux apps [share Portal’s Android permissions](docs/user-guide.md#isolation-and-permissions). **Back up before uninstalling.** Removing Portal deletes every workspace.
+
 ## Pick a desktop
 
 <p align="center">
@@ -76,7 +84,7 @@
 
 Try another distro in [Workspaces → New workspace](docs/user-guide.md#workspaces). Each keeps its own apps, files and settings. One runs at a time.
 
-## Steam on the TV. Your phone is the controller.
+## Plug into a monitor or TV
 
 <p align="center">
   <img src="docs/screenshots/monitor-controller.webp" width="540" alt="Steam Big Picture on an external display with Portal’s gamepad on the phone" />
@@ -114,13 +122,7 @@ Connect a monitor or TV, then pick it in **Portal settings → External display*
 
 [More about external displays](docs/user-guide.md#external-display)
 
-## Get started
-
-[Install the APK](https://github.com/Retrorerr/Portal/releases/latest/download/Portal.apk), choose your apps and tap **Begin Install**. Swipe up when it’s ready.
-
-Add more apps anytime in [Workspace settings → Apps](docs/user-guide.md#updates-and-optional-apps).
-
-Linux apps [share Portal’s Android permissions](docs/user-guide.md#isolation-and-permissions). **Back up before uninstalling.** Removing Portal deletes every workspace.
+## More
 
 [Guide](docs/user-guide.md) · [Releases](https://github.com/Retrorerr/Portal/releases/latest) · [Report a bug](https://github.com/Retrorerr/Portal/issues/new/choose) · [Architecture](docs/architecture.md)
 
