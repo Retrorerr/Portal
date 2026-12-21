@@ -50,6 +50,17 @@ rotate_if_large "$trace_file"
 # watcher and lose the first crash evidence.
 rm -f "$debugger_output"
 
+# --inputmethod overrides the choice KWin reads from kwinrc, so pass it only
+# while Portal's own input method is wanted.
+input_method_args=(--inputmethod /usr/local/bin/portal-ime-bridge)
+if . /usr/local/lib/portal/input-method-choice.sh 2>/dev/null; then
+    input_method_choice=$(portal_input_method_choice)
+    if [ -n "$input_method_choice" ]; then
+        input_method_args=()
+        printf 'input method chosen in System Settings: %s\n' "${input_method_choice##*/}" >> "$log_file"
+    fi
+fi
+
 printf 'timestamp_ms=%s attempt=%s args=%q\n' \
     "$(date +%s%3N 2>/dev/null || date +%s000)" "$attempt_id" "$*" >> "$log_file"
 # Record only the launch-relevant environment. Do not dump arbitrary guest
@@ -484,7 +495,7 @@ run_real_kwin() {
     # method bridge, Xwayland, session helpers) inherit its stdout, and a
     # pipeline waits until all of them close it. A crashed KWin then went
     # unreported until the host gave up on the session.
-    "$kwin_bin" --no-lockscreen --inputmethod /usr/local/bin/portal-ime-bridge "$@" > >(tee -a "$log_file") 2>&1
+    "$kwin_bin" --no-lockscreen "${input_method_args[@]}" "$@" > >(tee -a "$log_file") 2>&1
     return $?
 }
 
@@ -501,14 +512,14 @@ if [ "${LOCALDESKTOP_GDB_BACKTRACE:-0}" = "1" ] && command -v gdb >/dev/null 2>&
             -ex 'set pagination off' \
             -ex run \
             -ex 'thread apply all bt full' \
-            --args /usr/bin/kwin_wayland --no-lockscreen --inputmethod /usr/local/bin/portal-ime-bridge "$@" \
+            --args /usr/bin/kwin_wayland --no-lockscreen "${input_method_args[@]}" "$@" \
             > "$debugger_output" 2>&1
     else
         gdb --batch --quiet \
             -ex 'set pagination off' \
             -ex run \
             -ex 'thread apply all bt full' \
-            --args /usr/bin/kwin_wayland --no-lockscreen --inputmethod /usr/local/bin/portal-ime-bridge "$@" \
+            --args /usr/bin/kwin_wayland --no-lockscreen "${input_method_args[@]}" "$@" \
             > "$debugger_output" 2>&1
     fi
     gdb_status=$?

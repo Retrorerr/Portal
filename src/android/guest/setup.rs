@@ -1784,6 +1784,10 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
         &fs_root.join("usr/local/lib/portal/input-method-env.sh"),
         include_str!("../../../assets/portal-input-method-env.sh"),
     );
+    write_executable(
+        &fs_root.join("usr/local/lib/portal/input-method-choice.sh"),
+        include_str!("../../../assets/portal-input-method-choice.sh"),
+    );
     // Project Anland X11/GTK input-method bridge: IBus engine routing X11
     // editable focus and host commits into GTK clients (proven: Firefox URL
     // bar/input/textarea/contenteditable, exact Unicode). Synced idempotently
@@ -4676,6 +4680,7 @@ fn validate_anland_repair_state(fs_root: &Path) -> anyhow::Result<()> {
         "usr/local/lib/localdesktop-crash-handler.so",
         "usr/local/bin/portal-ibus-engine",
         "usr/local/lib/portal/input-method-env.sh",
+        "usr/local/lib/portal/input-method-choice.sh",
         "usr/local/bin/portal-ibus-lazy",
         "usr/share/ibus/component/portal.xml",
         "usr/share/applications/portal-ime.desktop",
