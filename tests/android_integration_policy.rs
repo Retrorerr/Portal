@@ -677,6 +677,20 @@ fn input_method_bridge_and_fallback_policy() {
 }
 
 #[test]
+fn direct_input_uses_the_focused_wayland_client_and_preserves_editing_keys() {
+    let v3 = include_str!("../src/android/backend/wayland/text_input_v3.rs");
+    assert!(ANDROID_COMPOSITOR_SOURCE.contains("text_input_v3::register(&dh)"));
+    assert!(ANDROID_COMPOSITOR_SOURCE.contains("text_input_v2::register(&dh)"));
+    assert!(v3.contains("same_client_as(&s.id())"));
+    assert!(v3.contains("Request::Commit => match binding.pending.take()"));
+    assert!(v3.contains("input.done(binding.serial)"));
+    assert!(v3.contains("ime_policy::commit_chunks(text)"));
+    assert!(v3.contains("ime::set_direct_text_input_active(false)"));
+    assert!(ANDROID_KEYBOARD_BRIDGE_SOURCE.contains("terminalField(Activity activity)"));
+    assert!(ANDROID_KEYBOARD_BRIDGE_SOURCE.contains("fitTerminalKeyboard(insets)"));
+}
+
+#[test]
 fn xwayland_variant_selection_policy() {
     // 1. Setup stages xinput into its own dir (never /usr/bin, never the
     // loader path) on every launch, and the retired 0005 candidate is gone.

@@ -11,6 +11,7 @@ pub mod protocol;
 pub mod socket_watcher;
 pub(crate) mod surface_control_cursor;
 mod text_input_v2;
+mod text_input_v3;
 mod winit_backend;
 pub mod wlegl;
 

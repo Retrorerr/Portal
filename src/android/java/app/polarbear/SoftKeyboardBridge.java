@@ -51,18 +51,28 @@ public final class SoftKeyboardBridge {
     private static final int INPUT_TYPE =
         InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
     private static boolean privateInput;
+    private static boolean terminalInput;
     private static volatile long fieldGeneration;
 
-    public static void privateField(Activity activity) { changeField(activity, true); }
-    public static void ordinaryField(Activity activity) { changeField(activity, false); }
+    public static void privateField(Activity activity) { changeField(activity, true, false); }
+    public static void ordinaryField(Activity activity) { changeField(activity, false, false); }
+    public static void terminalField(Activity activity) { changeField(activity, true, true); }
 
-    private static void changeField(Activity activity, boolean sensitive) {
+    private static void changeField(Activity activity, boolean sensitive, boolean terminal) {
         final long generation = ++fieldGeneration;
         activity.runOnUiThread(() -> {
             if (generation != fieldGeneration) return;
+            if (terminalInput && !terminal) fitTerminal(activity, null);
+            terminalInput = terminal;
             privateInput = sensitive;
             if (editor != null && editorActivity == activity) editor.resetMirror(true);
         });
+    }
+
+    private static void fitTerminal(Activity activity, WindowInsets insets) {
+        if (activity instanceof PortalActivity) {
+            ((PortalActivity) activity).fitTerminalKeyboard(insets);
+        }
     }
 
     private static BridgeEditText editor;
@@ -321,6 +331,7 @@ public final class SoftKeyboardBridge {
                     return;
                 }
                 Log.i(TAG, "Hiding soft input from window");
+                if (terminalInput) fitTerminal(activity, null);
                 input.pendingShow = false;
                 InputMethodManager manager =
                     (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -469,6 +480,14 @@ public final class SoftKeyboardBridge {
                 @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
                 @Override public void afterTextChanged(Editable s) { scheduleSync(); }
             });
+        }
+
+        @Override
+        public WindowInsets onApplyWindowInsets(WindowInsets insets) {
+            if (terminalInput && editor == this && getVisibility() == View.VISIBLE) {
+                fitTerminal(editorActivity, insets);
+            }
+            return super.onApplyWindowInsets(insets);
         }
 
         @Override
@@ -774,9 +793,14 @@ public final class SoftKeyboardBridge {
             // text consistent for the IME; the wrapper only forwards the resulting edits.
             InputConnection target = super.onCreateInputConnection(outAttrs);
             final long generation = fieldGeneration;
-            outAttrs.inputType = privateInput
-                ? InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-                : INPUT_TYPE;
+            if (terminalInput) {
+                outAttrs.inputType = INPUT_TYPE | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+            } else {
+                outAttrs.inputType = privateInput
+                    ? InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                    : INPUT_TYPE;
+            }
             outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
                 | (privateInput ? EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING : 0);
             if (target == null) {

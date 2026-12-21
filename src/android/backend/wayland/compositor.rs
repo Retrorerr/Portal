@@ -88,6 +88,7 @@ pub struct State {
         Option<wayland_protocols_plasma::text_input::v2::server::zwp_text_input_v2::ZwpTextInputV2>,
     pub keyboard_focus_surface: Option<WlSurface>,
     pub text_input_serial: u32,
+    pub(super) direct_inputs: super::text_input_v3::TextInputs,
     pub size: Size<i32, Logical>,
     pub output: Option<Output>,
     pub cursor_image: CursorImageStatus,
@@ -322,10 +323,6 @@ impl XdgShellHandler for State {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
-        if self.kwin_surface.is_none() {
-            self.direct_console = crate::core::config::active_distro() == crate::core::distro::GuestDistro::ArchArm
-                && crate::core::distro::arch_console_selected(&crate::core::config::rootfs());
-        }
         if let Some(output) = &self.output {
             output.enter(surface.wl_surface());
         }
@@ -709,7 +706,15 @@ impl Compositor {
 
         let start_time = Instant::now();
 
-        super::text_input_v2::register(&dh);
+        // Advertise the protocol before the client enumerates globals.
+        let direct_console = crate::core::config::active_distro()
+            == crate::core::distro::GuestDistro::ArchArm
+            && crate::core::distro::arch_console_selected(&crate::core::config::rootfs());
+        if direct_console {
+            super::text_input_v3::register(&dh);
+        } else {
+            super::text_input_v2::register(&dh);
+        }
 
         // Key repeat rate and delay are in milliseconds: https://wayland-book.com/seat/keyboard.html
         let keyboard = seat
@@ -759,7 +764,8 @@ impl Compositor {
             cursor_image: CursorImageStatus::default_named(),
             readiness: StartupReadiness::new(),
             kwin_surface: None,
-            direct_console: false,
+            direct_console,
+            direct_inputs: Default::default(),
             kwin_client_id: None,
             kwin_generation: None,
             clipboard_bridge: None,

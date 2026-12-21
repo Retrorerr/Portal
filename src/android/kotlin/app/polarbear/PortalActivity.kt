@@ -59,6 +59,7 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.compose.runtime.getValue
@@ -485,6 +486,20 @@ open class PortalActivity : GameActivity() {
 
     internal fun moveLockedDesktopPointer(dx: Float, dy: Float, timeNs: Long) =
         nativeCapturedMotion(dx, dy, timeNs)
+
+    // Only the standalone terminal reflows above a docked phone/tablet IME.
+    // Floating keyboards and a desktop on a separate display take no space.
+    fun fitTerminalKeyboard(insets: WindowInsets?) {
+        val surface = mSurfaceView ?: return
+        val params = surface.layoutParams as? ViewGroup.MarginLayoutParams ?: return
+        val bottom = if (insets != null && presentation == null) {
+            WindowInsetsCompat.toWindowInsetsCompat(insets, surface)
+                .getInsets(WindowInsetsCompat.Type.ime()).bottom
+        } else 0
+        if (params.bottomMargin == bottom) return
+        params.bottomMargin = bottom
+        surface.layoutParams = params
+    }
 
     /** Where the function-key strip shows: on the monitor while the desktop is presented there. */
     internal fun keyStripHost(): ViewGroup = presentation?.window?.decorView as? ViewGroup ?: overlayHost()

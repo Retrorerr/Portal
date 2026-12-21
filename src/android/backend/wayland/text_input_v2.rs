@@ -155,6 +155,11 @@ impl State {
             return;
         }
         let previous = std::mem::replace(&mut self.keyboard_focus_surface, surface.clone());
+        if self.direct_console {
+            self.direct_inputs
+                .focus_changed(previous.as_ref(), surface.as_ref());
+            return;
+        }
         self.text_input_serial = self.text_input_serial.wrapping_add(1);
         for input in self.text_inputs.iter().filter(|input| input.is_alive()) {
             if let Some(previous) = previous.as_ref() {
@@ -167,6 +172,9 @@ impl State {
     }
 
     pub fn commit_android_text(&mut self, text: &str) -> bool {
+        if self.direct_console {
+            return self.direct_inputs.commit_text(text);
+        }
         let Some(input) = self
             .active_text_input
             .as_ref()

@@ -72,6 +72,7 @@ pub fn start_hardware_keyboard_monitor(android_app: &AndroidApp) -> Result<(), S
 const SOURCE_TEXT_INPUT_V2: u8 = 1 << 0;
 const SOURCE_IM_BRIDGE: u8 = 1 << 1;
 const SOURCE_IBUS: u8 = 1 << 2;
+const SOURCE_DIRECT_INPUT: u8 = 1 << 3;
 const GUEST_IM_SOURCES: u8 = SOURCE_IM_BRIDGE | SOURCE_IBUS;
 static ACTIVE_SOURCES: AtomicU8 = AtomicU8::new(0);
 
@@ -88,6 +89,20 @@ fn set_source_active(source: u8, active: bool) {
 /// Portal's text-input-v2 global (Smithay compositor path) enabled or disabled text entry.
 pub fn set_wayland_text_input_active(active: bool) {
     set_source_active(SOURCE_TEXT_INPUT_V2, active);
+}
+
+/// A direct session receives committed text on the compositor thread. Treat
+/// the console as sensitive so Android never learns or corrects commands.
+pub fn set_direct_text_input_active(active: bool) {
+    invalidate_fallback();
+    let app = crate::android::utils::application_context::get_application_context().android_app;
+    let field = if active {
+        "terminalField"
+    } else {
+        "ordinaryField"
+    };
+    let _ = call_bridge(&app, field);
+    set_source_active(SOURCE_DIRECT_INPUT, active);
 }
 
 pub fn request_visibility(show: bool) {
