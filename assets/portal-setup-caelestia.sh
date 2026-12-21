@@ -266,6 +266,69 @@ EOF
     chmod 0644 "$shell_json"
 fi
 
+# Caelestia's startup task (06-kde-desktop-mode.sh) switches Plasma's desktop
+# containments to the layout it wants and, if anything changed, restarts
+# plasmashell. Portal runs Caelestia instead of plasmashell and Plasma sessions
+# have no user service manager, so that restart falls back to `kstart
+# plasmashell` and a second shell with Plasma's panel appears on the first
+# Caelestia session. Write the same layout here so the task finds nothing to
+# change. Mirrors upstream sync-kde-wallpaper-layout.sh.
+if command -v python3 >/dev/null 2>&1; then
+    python3 -I - "$DESKTOP_HOME/.config" "$shell_json" <<'EOF' || true
+import json, os, re, sys
+
+config_dir, shell_json = sys.argv[1], sys.argv[2]
+target = "org.kde.desktopcontainment"
+try:
+    with open(shell_json, encoding="utf-8") as f:
+        if json.load(f).get("background", {}).get("disableQuickshellDesktop"):
+            target = "org.kde.plasma.folder"
+except (OSError, ValueError, AttributeError):
+    pass
+
+for name in ("plasma-caelestia.desktop-appletsrc", "plasma-org.kde.plasma.desktop-appletsrc"):
+    path = os.path.join(config_dir, name)
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.readlines()
+    except OSError:
+        continue
+    sections = {}
+    current = None
+    for index, line in enumerate(lines):
+        s = line.strip()
+        m = re.match(r"^\[Containments\]\[(\d+)\]$", s)
+        if m:
+            current = sections.setdefault(m.group(1), {})
+            continue
+        if s.startswith("["):
+            current = None
+            continue
+        if current is not None:
+            for key in ("formfactor", "plugin"):
+                if s.startswith(key + "="):
+                    current[key] = s.split("=", 1)[1].strip()
+                    if key == "plugin":
+                        current["plugin_line"] = index
+    changed = False
+    for cid, section in sections.items():
+        ff = section.get("formfactor", "")
+        plugin = section.get("plugin", "")
+        if ff != "0" and plugin not in ("org.kde.desktopcontainment", "org.kde.plasma.folder"):
+            continue
+        if ff in ("2", "3") or plugin == "org.kde.panel":
+            continue
+        if plugin != target and "plugin_line" in section:
+            lines[section["plugin_line"]] = "plugin=%s\n" % target
+            changed = True
+    if changed:
+        # Rewrite in place: the file keeps its owner and mode.
+        with open(path, "r+", encoding="utf-8") as f:
+            f.writelines(lines)
+            f.truncate()
+EOF
+fi
+
 if id -u "$DESKTOP_USER" >/dev/null 2>&1; then
     chown -R 1000:1000 \
         "$DESKTOP_HOME/.config/caelestia" \
