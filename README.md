@@ -35,10 +35,16 @@
   <a href="docs/screenshots/omarchy-desktop.webp"><img src="docs/screenshots/omarchy-desktop.webp" width="32%" alt="Tiled terminals on Omarchy" /></a>
 </p>
 
+| | Desktop | Space, plus apps | Works on |
+| --- | --- | --- | --- |
+| **Debian 13** | KDE Plasma | 6 GB | Any ARM64 device. [Snapdragon gets GPU rendering](docs/user-guide.md#display-and-input) |
+| **Arch Linux ARM** · experimental | Plasma, Hyprland, Caelestia and more, or just a terminal | 1 to 5.5 GB | Snapdragon with Adreno graphics |
+| **Omarchy** · experimental | Hyprland | 8.4 GB | Snapdragon with Adreno graphics |
+
 <details>
 <summary><strong>Debian 13</strong> · KDE Plasma</summary>
 
-1. Choose **Debian** during setup and pick your apps. Allow **6 GB** plus room for apps.
+1. Choose **Debian** during setup and pick your apps.
 2. Open the launcher at the bottom left. Use **Dolphin** for files and **Discover** to install software.
 3. [Drag a file from Android](docs/user-guide.md#transferring-files) into Portal. It lands in **Downloads**.
 
@@ -60,7 +66,7 @@
 <details>
 <summary><strong>Omarchy</strong> · Hyprland</summary>
 
-1. Choose **Omarchy** during setup. Allow **8.4 GB** plus room for apps.
+1. Choose **Omarchy** during setup.
 2. On a keyboard, press **Super + Space** for the menu, **Super + Enter** for a terminal or **Super + K** for shortcuts.
 3. Open two apps to see them tile side by side. Run `omarchy update` in the terminal to update the system.
 
@@ -76,18 +82,43 @@ Try another distro in [Workspaces → New workspace](docs/user-guide.md#workspac
   <img src="docs/screenshots/monitor-controller.webp" width="540" alt="Steam Big Picture on an external display with Portal’s gamepad on the phone" />
 </p>
 
-Choose a screen in **Portal settings → External display**. Use your phone as a gamepad, touchpad or keyboard. [Compatible games](docs/user-guide.md#games) keep running while you switch back to Android.
+Connect a monitor or TV, then pick it in **Portal settings → External display**. Linux moves to the big screen and your phone or tablet becomes the controls.
+
+<details>
+<summary><strong>Fills the monitor</strong> · no phone-shaped mirroring</summary>
+
+- The desktop uses the monitor’s own resolution and aspect ratio, so a 16:9 screen gets a 16:9 desktop.
+- This works even on phones that normally only mirror. On a OnePlus 15, OxygenOS repeats the phone’s tall screen on the monitor, but Portal fills it. You don’t need Android’s desktop mode.
+- Your device needs video output over USB-C, or a wireless display that Android offers to apps as a separate screen.
+
+</details>
+
+<details>
+<summary><strong>Your phone is the controls</strong> · touchpad, keyboard and gamepad</summary>
+
+- **Touchpad:** move with one finger and tap to click. Use two fingers to scroll or right-click.
+- **Keyboard:** opens over the touchpad when you select a text field.
+- **Controller:** turns the screen sideways into a full gamepad for [compatible games](docs/user-guide.md#games).
+- **Your own gear:** a connected mouse and keyboard control the desktop too.
+
+</details>
+
+<details>
+<summary><strong>Keep using Android</strong> · two screens at once</summary>
+
+- Leave Portal and Linux stays on the monitor while you use Android apps on your device.
+- Tap the floating button to control the desktop again. **Return** brings it back to your device.
+- On Android 14 and later, turn on Portal’s accessibility service to use Android by touch while your mouse and keyboard control Linux.
+
+</details>
+
+[More about external displays](docs/user-guide.md#external-display)
 
 ## Get started
 
-| Your Android 8+ device | Desktop options |
-| --- | --- |
-| ARM64 with Snapdragon and [Adreno graphics](docs/user-guide.md#display-and-input) | Debian, Arch Linux ARM or Omarchy |
-| Other ARM64 devices | Debian with software rendering |
-
 [Install the APK](https://github.com/Retrorerr/Portal/releases/latest/download/Portal.apk), choose your apps and tap **Begin Install**. Swipe up when it’s ready.
 
-Arch and Omarchy are experimental. Add more apps anytime in [Workspace settings → Apps](docs/user-guide.md#updates-and-optional-apps).
+Add more apps anytime in [Workspace settings → Apps](docs/user-guide.md#updates-and-optional-apps).
 
 Linux apps [share Portal’s Android permissions](docs/user-guide.md#isolation-and-permissions). **Back up before uninstalling.** Removing Portal deletes every workspace.
 

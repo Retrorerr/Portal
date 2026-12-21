@@ -78,6 +78,8 @@ screen timeout**. Both are on by default. Android handles the idle timeout, and
 an app that requests to keep the display awake can hold it on. Turn the timeout
 off in Portal settings to keep the display on whenever Portal is visible.
 
+<a id="external-display"></a>
+
 **External display** in Portal settings appears when a monitor is connected
 and shows the running Plasma desktop on it, resized to fit. It uses Android's
 multi-display support and needs no Shizuku or screen capture permission. Connect
