@@ -27,6 +27,16 @@
         sleep 5
     done
     command -v ibus-daemon >/dev/null 2>&1 || exit 0
+    # An input method the user picked in System Settings, started by KWin, may
+    # serve IBus clients itself (Fcitx 5 does, IBus's own does). --replace
+    # below would kill it, so give it time to come up and then stay out.
+    if . /usr/local/lib/portal/input-method-choice.sh 2>/dev/null \
+        && [ -n "$(portal_input_method_choice)" ]; then
+        for _ in $(seq 1 20); do
+            portal_ibus_is_served && exit 0
+            sleep 1
+        done
+    fi
     # --replace: a daemon left over from an earlier session would otherwise
     # keep serving this one's clients with its stale engine.
     # --emoji-extension=disable: the emoji picker loads about 130 MB of

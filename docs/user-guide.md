@@ -319,6 +319,8 @@ Keys that control the tablet itself (volume, mute, screen and keyboard brightnes
 
 When no external keyboard, mouse, or touchpad is connected, Portal can present Plasma in tablet mode and allow Android's software keyboard. Attaching desktop input switches the session back to desktop behaviour.
 
+To type Chinese, Japanese or another language that needs an input method on a physical keyboard, install one in Linux and select it. For Pinyin with Fcitx 5 on Debian: run `sudo apt install fcitx5 fcitx5-chinese-addons`, open **System Settings → Keyboard → Virtual Keyboard**, choose **Fcitx 5** and apply, then add **Pinyin** in Fcitx 5's own configuration. `Ctrl+Space` switches between English and Chinese. **IBus Wayland** on the same page works the same way. While another input method is selected, tapping a text field no longer opens Android's keyboard by itself; choose **Portal Virtual Keyboard** there to get that back.
+
 ## Games
 
 Pick Steam during setup or add it later from **Apps** (see above). Windows games run through Proton; Portal prefers **Proton Experimental (ARM64)** when it is installed. If no ARM64 Proton is installed yet, starting a Windows game opens Steam's install dialog for **Proton 11.0 (ARM64)**.
