@@ -76,6 +76,8 @@ done
 ulimit -c unlimited 2>/dev/null || true
 # The kernel writes the dump to KWin's working directory, usually $HOME, and
 # one is hundreds of megabytes. Only a dump made by this run is read and removed.
+# Logging out kills this script, so markers of earlier runs can remain.
+rm -f -- "$state_dir"/.kwin-core.* 2>/dev/null || true
 core_since=$(mktemp "$state_dir/.kwin-core.XXXXXX" 2>/dev/null || true)
 find_core() {
     local dir file
