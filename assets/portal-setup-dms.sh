@@ -57,6 +57,10 @@ if [ -z "$(ls -A "$WALLPAPER_DIR" 2>/dev/null || true)" ]; then
         ln -sf /usr/share/wallpapers/Next/contents/images/5120x2880.png "$WALLPAPER_DIR/plasma-next-light.png"
     [ -f /usr/share/noctalia/assets/noctalia-wallpaper.png ] && \
         ln -sf /usr/share/noctalia/assets/noctalia-wallpaper.png "$WALLPAPER_DIR/noctalia-default.png"
+    # The small Arch base has no Plasma wallpapers; Hyprland brings its own.
+    for wallpaper in /usr/share/hypr/wall[0-9].png; do
+        [ -f "$wallpaper" ] && ln -sf "$wallpaper" "$WALLPAPER_DIR/hyprland-${wallpaper##*/}"
+    done
 fi
 
 # Prefer Hyprland for screencast/global shortcuts and KDE/GTK for FileChooser.

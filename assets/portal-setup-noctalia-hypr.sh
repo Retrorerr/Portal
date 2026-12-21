@@ -56,6 +56,10 @@ if [ -z "$(ls -A "$WALLPAPER_DIR" 2>/dev/null || true)" ]; then
         ln -sf /usr/share/wallpapers/Next/contents/images/5120x2880.png "$WALLPAPER_DIR/plasma-next-light.png"
     [ -f /usr/share/wallpapers/Next/contents/images_dark/5120x2880.png ] && \
         ln -sf /usr/share/wallpapers/Next/contents/images_dark/5120x2880.png "$WALLPAPER_DIR/plasma-next-dark.png"
+    # The small Arch base has no Plasma wallpapers; Hyprland brings its own.
+    for wallpaper in /usr/share/hypr/wall[0-9].png; do
+        [ -f "$wallpaper" ] && ln -sf "$wallpaper" "$WALLPAPER_DIR/hyprland-${wallpaper##*/}"
+    done
 fi
 
 if [ ! -f "$PORTAL_XDG_DIR/hyprland-portals.conf" ]; then
