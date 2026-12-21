@@ -21,6 +21,8 @@ base=/usr/local/lib/portal/gpu
 work=
 repo=https://github.com/Retrorerr/ArchPortal/releases/download/repo-aarch64
 packages=(mesa vulkan-freedreno xorg-xwayland fakeroot)
+# The distribution those packages are built against.
+arch=http://mirror.archlinuxarm.org/aarch64
 
 check_elfs() {
     local dir=$1 file out
@@ -33,6 +35,53 @@ check_elfs() {
             grep -E 'not found|undefined symbol' <<< "$out" | head -5 >&2
             return 1
         fi
+    done
+}
+
+# The sonames the overlay needs and neither it nor the system has.
+missing_libraries() {
+    local dir=$1
+    LD_LIBRARY_PATH="$dir/usr/lib" ldd "$dir"/usr/lib/libgallium-*.so \
+        "$dir/usr/lib/dri/kgsl_dri.so" "$dir/usr/lib/gbm/dri_gbm.so" \
+        "$dir/usr/lib/libEGL_mesa.so.0" "$dir/usr/lib/libgbm.so.1" \
+        "$dir/usr/lib/libvulkan_freedreno.so" "$dir/usr/bin/Xwayland" "$dir/usr/bin/faked" \
+        2>/dev/null | awk '$2 == "=>" && $3 == "not" && $4 == "found" { print $1 }' | sort -u
+}
+
+# Omarchy's channels trail Arch Linux ARM, so a library Portal's packages were
+# built against can have a newer soname than the system's. Keep that library
+# beside them, from its signed package; the system's own copy is untouched.
+supply_libraries() {
+    local dir=$1 conf=$work/arch.conf round lib file missing targets
+    # A supplied library can need another one.
+    for round in 1 2 3; do
+        missing=$(missing_libraries "$dir") || true
+        [[ -n $missing ]] || return 0
+        targets=()
+        for lib in $missing; do
+            [[ $lib =~ ^(.+\.so)\.([0-9][0-9.]*)$ ]] || return 1
+            targets+=("${BASH_REMATCH[1]}=${BASH_REMATCH[2]}-64")
+        done
+        cat > "$conf" <<EOF
+[options]
+Architecture = aarch64
+DisableSandbox
+SigLevel = Required DatabaseOptional
+[core]
+Server = $arch/core
+[extra]
+Server = $arch/extra
+EOF
+        rm -rf -- "$work/libs"
+        mkdir -p "$work/libdb" "$work/libcache" "$work/libs"
+        pacman --config "$conf" --dbpath "$work/libdb" --cachedir "$work/libcache" \
+            --logfile /dev/null --noconfirm --noprogressbar -Sywdd "${targets[@]}" >&2 || return 1
+        for file in "$work"/libcache/*.pkg.tar.*; do
+            [[ $file == *.sig ]] || bsdtar -xf "$file" -C "$work/libs" usr/lib || return 1
+        done
+        for lib in $missing; do
+            cp -L -- "$work/libs/usr/lib/$lib" "$dir/usr/lib/$lib" || return 1
+        done
     done
 }
 
@@ -105,6 +154,7 @@ EOF
         "$dest.partial"/usr/share/vulkan/icd.d/freedreno_icd.*.json
     chmod 0755 "$dest.partial"
     touch "$dest.partial/.complete" "$dest.partial/.android-ipc"
+    supply_libraries "$dest.partial" || true
     # Validate the staged tree before touching any live overlay directory.
     if ! loads "$dest.partial" || ! loads_ipc "$dest.partial"; then
         rm -rf -- "$dest.partial"

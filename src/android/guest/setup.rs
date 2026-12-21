@@ -441,9 +441,12 @@ impl SetupFailure {
     fn from_detail(index: usize, name: &str, detail: impl Into<String>) -> Self {
         let diagnostic = detail.into();
         let lower = diagnostic.to_ascii_lowercase();
+        // The overlay installer's own verdict, below pacman's download log.
+        let kind = if lower.contains("graphics don't match this omarchy yet") {
+            SetupFailureKind::Graphics
         // Network first: download errors quote the URL, whose ".tar.xz"
         // would otherwise read as an extraction failure.
-        let kind = if lower.contains("waiting for a network connection")
+        } else if lower.contains("waiting for a network connection")
             || lower.contains("error sending request")
             || lower.contains("dns error")
             || lower.contains("connection")

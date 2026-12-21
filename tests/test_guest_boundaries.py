@@ -412,6 +412,44 @@ cp {pkg_tar} "$cache/mesa-3-1-aarch64.pkg.tar.zst"
             self.assertEqual(os.readlink(base / "current"), "mesa-2-1")
             self.assertTrue((live / ".sentinel").exists())
 
+            # A library newer than Omarchy's is kept beside the overlay.
+            lib_src = root / "lib_src"
+            (lib_src / "usr/lib").mkdir(parents=True)
+            (lib_src / "usr/lib/libdisplay-info.so.0.4.0").write_text("new abi")
+            os.symlink("libdisplay-info.so.0.4.0", lib_src / "usr/lib/libdisplay-info.so.4")
+            lib_tar = root / "lib.pkg.tar.xz"
+            subprocess.run(["tar", "-cf", str(lib_tar), "-C", str(lib_src), "usr"], check=True)
+            plain_ldd = (bin_dir / "ldd").read_text()
+            (bin_dir / "ldd").write_text("""#!/bin/sh
+if [ -e "$LD_LIBRARY_PATH/libdisplay-info.so.4" ]; then
+    echo "libdisplay-info.so.4 => $LD_LIBRARY_PATH/libdisplay-info.so.4"
+else
+    echo "libdisplay-info.so.4 => not found"
+fi
+""")
+            (bin_dir / "pacman").write_text(f"""#!/bin/sh
+all="$*"
+while [ $# -gt 0 ]; do
+    if [ "$1" = "--cachedir" ]; then cache="$2"; shift 2; continue; fi
+    if [ "$1" = "--config" ]; then conf="$2"; shift 2; continue; fi
+    shift
+done
+case "$all" in
+    *"libdisplay-info.so=4-64"*)
+        grep -q "SigLevel = Required" "$conf" || exit 1
+        cp {lib_tar} "$cache/libdisplay-info-0.4.0-1-aarch64.pkg.tar.xz" ;;
+    *) cp {pkg_tar} "$cache/mesa-4-1-aarch64.pkg.tar.zst" ;;
+esac
+""")
+            res = subprocess.run(["bash", str(script), "--install"], env=env,
+                                 capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(os.readlink(base / "current"), "mesa-4-1")
+            supplied = base / "current/usr/lib/libdisplay-info.so.4"
+            self.assertFalse(supplied.is_symlink())
+            self.assertEqual(supplied.read_text(), "new abi")
+            (bin_dir / "ldd").write_text(plain_ldd)
+
             # --check must also reject an overlay whose faked ELF fails ldd -r.
             res = subprocess.run(
                 ["bash", str(script), "--check"],
