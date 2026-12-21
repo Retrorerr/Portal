@@ -102,6 +102,7 @@ import app.polarbear.setup.components.InstallProgressTrack
 import app.polarbear.setup.components.PortalEmphasized
 import app.polarbear.setup.components.PortalEmphasizedAccelerate
 import app.polarbear.setup.components.PortalEmphasizedDecelerate
+import app.polarbear.setup.components.QuietSemanticsWhile
 import app.polarbear.setup.components.dissolveBlur
 import app.polarbear.setup.components.rememberIsResumed
 import kotlinx.coroutines.delay
@@ -319,6 +320,7 @@ internal fun ReturnUpdatePanel(
                 contentAlignment = Alignment.TopCenter,
                 label = "update surface",
             ) { target ->
+                QuietSemanticsWhile(transition.isRunning)
                 when (target) {
                     UpdatePanelPhase.Offer -> UpdateCapsule(
                         state = state,

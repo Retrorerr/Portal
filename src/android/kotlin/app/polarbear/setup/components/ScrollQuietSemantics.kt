@@ -2,6 +2,8 @@ package app.polarbear.setup.components
 
 import android.view.accessibility.AccessibilityManager
 import androidx.compose.foundation.gestures.ScrollableState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
@@ -39,6 +41,18 @@ internal val LocalSemanticsQuiet = staticCompositionLocalOf<SemanticsQuiet?> { n
 /** Clears this subtree's semantics while any region under it scrolls. */
 internal fun Modifier.quietSemanticsHost(quiet: SemanticsQuiet): Modifier =
     this then QuietElement(quiet = quiet, state = null)
+
+/** The same quiet as a scroll's, for the whole window while a panel morphs. */
+@Composable
+internal fun QuietSemanticsWhile(moving: Boolean) {
+    val quiet = LocalSemanticsQuiet.current
+    if (moving && quiet != null) {
+        DisposableEffect(quiet) {
+            quiet.moving += 1
+            onDispose { quiet.moving = (quiet.moving - 1).coerceAtLeast(0) }
+        }
+    }
+}
 
 /**
  * Marks a scroll region. It reports to the enclosing [LocalSemanticsQuiet]

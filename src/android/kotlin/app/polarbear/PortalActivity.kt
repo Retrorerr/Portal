@@ -81,6 +81,14 @@ open class PortalActivity : GameActivity() {
     private val audioIo = Executors.newSingleThreadExecutor { Thread(it, "portal-audio-pref").apply { isDaemon = true } }
     private var restoreSurfaceRunnable: Runnable? = null
 
+    /**
+     * No content capture (Android's on-screen suggestions). Compose feeds it by
+     * walking every element on screen ten times a second, which cost panels
+     * frames as they opened, and the desktop's contents are not Android's to read.
+     */
+    override fun getSystemService(name: String): Any? =
+        if (name == CONTENT_CAPTURE_SERVICE) null else super.getSystemService(name)
+
     override fun onSetUpWindow() {
         super.onSetUpWindow()
         // Portal window policy, applied after the GameActivity defaults:
@@ -1169,6 +1177,8 @@ open class PortalActivity : GameActivity() {
         private const val EXTRA_DEBUG_DISPLAY_SLOW = "portal_display_slow"
         private const val EXTRA_DEBUG_DISPLAY_SETUP = "portal_display_setup"
         private const val IDLE_REFRESH_CHECK_MS = 1000L
+        /** Context.CONTENT_CAPTURE_MANAGER_SERVICE, which the SDK hides. */
+        private const val CONTENT_CAPTURE_SERVICE = "content_capture"
         const val REFRESH_RELEASED = 0
         const val REFRESH_CONTENT = 1
         const val REFRESH_PEAK = 2

@@ -89,6 +89,7 @@ import app.polarbear.setup.components.PortalEmphasizedDecelerate
 import app.polarbear.setup.components.PortalPanelSizeSpring
 import app.polarbear.setup.components.PortalPanelStiffness
 import app.polarbear.setup.components.PortalProgressRest
+import app.polarbear.setup.components.QuietSemanticsWhile
 import app.polarbear.setup.components.dissolveBlur
 import app.polarbear.setup.components.formatInstalledSize
 import app.polarbear.setup.components.rememberAppIcons
@@ -287,6 +288,7 @@ private fun SessionActionSlot(visible: Boolean, fromEdge: Boolean = true, conten
             // Hidden from accessibility while it slides, like SessionActionSurface:
             // a moving pill otherwise sends bounds updates on every pass.
             val sliding = transition.isRunning
+            QuietSemanticsWhile(sliding)
             Box(Modifier.dissolveBlur(this, radius = 8.dp)
                 .then(if (sliding) Modifier.clearAndSetSemantics {} else Modifier)) {
                 SessionActionSlotContent(content)
@@ -350,6 +352,7 @@ internal fun SessionActionSurface(
         // The flip of isRunning at each end of the morph changes only this
         // wrapper; SessionActionContent skips, so a card holding a video does
         // not recompose in the morph's first frame.
+        QuietSemanticsWhile(transition.isRunning)
         Box(if (transition.isRunning) Modifier.clearAndSetSemantics {} else Modifier) {
             SessionActionContent(this@AnimatedContent, target, content)
         }
