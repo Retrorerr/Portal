@@ -589,6 +589,14 @@ application/vnd.openxmlformats-officedocument.spreadsheetml.sheet=libreoffice-ca
 application/vnd.openxmlformats-officedocument.wordprocessingml.document=libreoffice-writer.desktop;\n\
 application/vnd.openxmlformats-officedocument.presentationml.presentation=libreoffice-impress.desktop;\n",
     );
+    // Editors and annotators claim image types too and may sort first.
+    for kind in [
+        "png", "jpeg", "gif", "webp", "avif", "heif", "jxl", "bmp", "tiff", "svg+xml",
+    ] {
+        text.push_str(&format!(
+            "image/{kind}=org.kde.gwenview.desktop;org.gnome.Loupe.desktop;okularApplication_kimgio.desktop;\n"
+        ));
+    }
     text
 }
 

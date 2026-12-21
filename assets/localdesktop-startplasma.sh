@@ -115,6 +115,10 @@ if [ -r /usr/local/lib/portal/qt-anim-rate.so ]; then
         *) export LD_PRELOAD="${LD_PRELOAD:+$LD_PRELOAD:}/usr/local/lib/portal/qt-anim-rate.so" ;;
     esac
 fi
+# Power menus and lockers without a booted systemd.
+if [ -d /usr/local/lib/portal/kde-bin ]; then
+    export PATH="/usr/local/lib/portal/kde-bin:$PATH"
+fi
 
 state_dir=/var/lib/localdesktop/session
 mkdir -p "$state_dir"

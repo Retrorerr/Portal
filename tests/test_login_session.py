@@ -2,6 +2,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -80,6 +81,31 @@ class LoginSessionTests(unittest.TestCase):
         import xml.etree.ElementTree as ET
         methods = {m.get("name") for m in ET.fromstring(LOGIN.INTERFACE).iter("method")}
         self.assertLessEqual({"Inhibit", "CanReboot", "GetSessionByPID", "Lock"}, methods)
+
+
+@unittest.skipIf(sys.platform == "win32" or Path("/run/systemd/system").is_dir(), "requires no systemd")
+class PlasmaSystemctlTests(unittest.TestCase):
+    SCRIPT = Path(__file__).resolve().parents[1] / "assets/portal-kde-systemctl.sh"
+
+    def bus_call(self, *arguments):
+        with tempfile.TemporaryDirectory() as directory:
+            busctl = Path(directory) / "busctl"
+            busctl.write_text('#!/bin/sh\necho "$@"\n')
+            busctl.chmod(0o755)
+            return subprocess.run(["sh", str(self.SCRIPT), *arguments], text=True, capture_output=True,
+                                  env={"PATH": f"{directory}:/usr/bin:/bin"}).stdout
+
+    def test_power_menus_end_the_desktop(self):
+        self.assertIn("Manager PowerOff b false", self.bus_call("poweroff"))
+        self.assertIn("Manager Reboot b false", self.bus_call("reboot"))
+        self.assertIn("Manager TerminateSession", self.bus_call(
+            "--user", "--no-block", "stop", "graphical-session.target"))
+
+    def test_other_units_are_left_to_the_real_client(self):
+        for arguments in (("--user", "restart", "plasma-plasmashell"), ("--user", "poweroff"),
+                          ("--root=/mnt", "poweroff"), ("stop", "graphical-session.target")):
+            with self.subTest(arguments=arguments):
+                self.assertNotIn("login1", self.bus_call(*arguments))
 
 
 if __name__ == "__main__":

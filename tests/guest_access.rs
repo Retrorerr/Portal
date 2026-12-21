@@ -368,6 +368,7 @@ fn the_non_browser_defaults_are_unchanged() {
         "thunderbird.desktop;"
     );
     assert_eq!(default_line(&text, "text/csv"), "libreoffice-calc.desktop;");
+    assert!(default_line(&text, "image/png").starts_with("org.kde.gwenview.desktop;"));
     assert_eq!(
         default_line(
             &text,

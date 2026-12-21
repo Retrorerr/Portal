@@ -1614,6 +1614,21 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
         &fs_root.join("usr/local/bin/portal-logout"),
         include_str!("../../../assets/portal-logout.sh"),
     );
+    for (name, script) in [
+        (
+            "systemctl",
+            include_str!("../../../assets/portal-kde-systemctl.sh"),
+        ),
+        (
+            "loginctl",
+            include_str!("../../../assets/portal-loginctl.sh"),
+        ),
+    ] {
+        write_executable(
+            &fs_root.join("usr/local/lib/portal/kde-bin").join(name),
+            script,
+        );
+    }
     write_executable(
         &fs_root.join("etc/xdg/plasma-workspace/shutdown/portal-logout.sh"),
         include_str!("../../../assets/portal-logout-approved.sh"),
@@ -3598,6 +3613,19 @@ fn sync_initial_desktop_defaults(fs_root: &Path) {
             if text.contains(old) {
                 let _ = fs::write(path, text.replace(old, new));
             }
+        }
+    }
+
+    // Newer Plasma compiles those defaults into its applets, so set the
+    // panel's launchers with its own layout update hook as well.
+    let updates = fs_root.join("usr/share/plasma/shells/org.kde.plasma.desktop/contents/updates");
+    if updates.is_dir() {
+        let script = updates.join("portal_panel_launchers.js");
+        if let Err(error) = fs::write(
+            &script,
+            include_str!("../../../assets/portal-panel-launchers.js"),
+        ) {
+            log::warn!("Could not install {}: {error}", script.display());
         }
     }
 
