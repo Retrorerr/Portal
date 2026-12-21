@@ -54,7 +54,11 @@ fun main() {
         check(java.io.File("assets/shell-showcase/" + shell.id + ".webp").isFile)
         val base = archInstallEstimate(shell, 0, false)
         for (mask in 0 until (1 shl ArchApp.entries.size)) {
-            val expected = if (shell == ArchDesktopShell.Console) 0 else mask
+            val expected = when (shell.compositor) {
+                ArchCompositor.Console -> 0
+                ArchCompositor.Hyprland -> mask and ArchApp.Spectacle.bit.inv()
+                ArchCompositor.KWin -> mask
+            }
             check(shell.appMask(mask) == expected)
             val requested = archInstallEstimate(shell, mask, false)
             check(if (expected == 0) requested == base else requested > base)

@@ -405,7 +405,15 @@ internal enum class ArchDesktopShell(
     ;
 
     /** Console installs never inherit apps chosen while comparing desktops. */
-    fun appMask(selection: Int): Int = if (this == Console) 0 else selection
+    /** Spectacle captures only through KWin; the Hyprland desktops have their own. */
+    fun offers(app: ArchApp): Boolean = when (compositor) {
+        ArchCompositor.Console -> false
+        ArchCompositor.Hyprland -> app != ArchApp.Spectacle
+        ArchCompositor.KWin -> true
+    }
+
+    fun appMask(selection: Int): Int =
+        ArchApp.entries.filter { offers(it) }.sumOf { it.bit } and selection
 
     companion object {
         fun fromId(id: String): ArchDesktopShell =

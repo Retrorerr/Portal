@@ -454,7 +454,7 @@ internal fun StageScope.AppsStage(
     }
     val preview: @Composable () -> Unit = {
         if (isArch && editingApps) {
-            ArchAppPicker(setupArchApps, onToggleArchApp, icons, palette) { editingApps = false }
+            ArchAppPicker(setupArchShell, setupArchApps, onToggleArchApp, icons, palette) { editingApps = false }
         } else {
             screenshot()
             if (!isArch && !isOmarchy) {
@@ -462,7 +462,7 @@ internal fun StageScope.AppsStage(
                 IncludedApps(palette, icons)
             } else if (isArch && setupArchShell != ArchDesktopShell.Console) {
                 Spacer(Modifier.height(12.dp))
-                ArchAppSummary(setupArchApps, icons, palette) { editingApps = true }
+                ArchAppSummary(setupArchShell.appMask(setupArchApps), icons, palette) { editingApps = true }
             }
         }
     }
@@ -530,9 +530,9 @@ internal fun StageScope.AppsStage(
                         Spacer(Modifier.height(14.dp))
                         if (!metrics.split && setupArchShell != ArchDesktopShell.Console) {
                             if (editingApps) {
-                                ArchAppPicker(setupArchApps, onToggleArchApp, icons, palette) { editingApps = false }
+                                ArchAppPicker(setupArchShell, setupArchApps, onToggleArchApp, icons, palette) { editingApps = false }
                             } else {
-                                ArchAppSummary(setupArchApps, icons, palette) { editingApps = true }
+                                ArchAppSummary(setupArchShell.appMask(setupArchApps), icons, palette) { editingApps = true }
                             }
                             Spacer(Modifier.height(14.dp))
                         }
@@ -1124,6 +1124,7 @@ private fun ArchAppSummary(
 
 @Composable
 private fun ArchAppPicker(
+    shell: ArchDesktopShell,
     selected: Int,
     toggle: (ArchApp) -> Unit,
     icons: Map<String, ImageBitmap>,
@@ -1137,7 +1138,7 @@ private fun ArchAppPicker(
     }
     Spacer(Modifier.height(8.dp))
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        ArchApp.entries.chunked(2).forEach { row ->
+        ArchApp.entries.filter { shell.offers(it) }.chunked(2).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 row.forEach { app ->
                     val active = selected and app.bit != 0
@@ -1156,6 +1157,7 @@ private fun ArchAppPicker(
                         Text(if (active) "✓" else "+", fontSize = 15.sp, color = palette.textPrimary)
                     }
                 }
+                if (row.size == 1) Spacer(Modifier.weight(1f))
             }
         }
     }
