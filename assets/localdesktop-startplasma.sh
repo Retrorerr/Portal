@@ -47,7 +47,8 @@ fi
 export MOZ_LEGACY_HOME=1
 export LOCALDESKTOP_DIAGNOSTICS=${LOCALDESKTOP_DIAGNOSTICS:-0}
 if [ "$LOCALDESKTOP_DIAGNOSTICS" != 1 ]; then
-    export QT_LOGGING_RULES="*.debug=false;*.info=false${QT_LOGGING_RULES:+;$QT_LOGGING_RULES}"
+    # quickshell.bare is what `qs list` and `qs ipc show` print, not a log.
+    export QT_LOGGING_RULES="*.debug=false;*.info=false;quickshell.bare.info=true${QT_LOGGING_RULES:+;$QT_LOGGING_RULES}"
 fi
 export SHELL=/bin/bash
 # Portal's audio daemons listen in /tmp. Clients that rebuild their

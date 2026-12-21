@@ -100,6 +100,8 @@ MINIMAL_XKB_KEYMAP = (
     b'    interpret Any+AnyOf(all) { action = SetMods(modifiers=modMapMods,clearLocks); };\n'
     b'  };\n'
     b'  xkb_symbols "(unnamed)" {\n'
+    # Shells show the active layout by this name.
+    b'    name[Group1] = "English (US)";\n'
     b'    key <BKSP> { [ BackSpace ] };\n'
     b'    key <RTRN> { [ Return ] };\n'
     b'  };\n'
