@@ -65,6 +65,11 @@ pub fn apk_path(release: &AppRelease) -> PathBuf {
     updates_dir().join(format!("Portal-{}.apk", release.version))
 }
 
+/// The release's compile profile, beside its APK for `AppUpdateInstaller.kt`.
+fn profile_path(release: &AppRelease) -> PathBuf {
+    apk_path(release).with_extension("dm")
+}
+
 /// Whether the release's APK is already downloaded and verified.
 pub fn is_downloaded(release: &AppRelease) -> bool {
     crate::android::update_net::file_matches(&apk_path(release), &release.download)
@@ -83,7 +88,7 @@ pub fn discard_stale(keep: Option<&AppRelease>) {
 }
 
 fn discard_stale_locked(keep: Option<&AppRelease>) {
-    let keep = keep.map(apk_path);
+    let keep = keep.map(|release| (apk_path(release), profile_path(release)));
     let Ok(entries) = fs::read_dir(updates_dir()) else {
         return;
     };
@@ -93,8 +98,10 @@ fn discard_stale_locked(keep: Option<&AppRelease>) {
         if !name.starts_with("Portal-") {
             continue;
         }
-        let kept = keep.as_ref().is_some_and(|keep| {
-            path == *keep || name == format!("{}.part", keep.file_name().unwrap_or_default().to_string_lossy())
+        let kept = keep.as_ref().is_some_and(|(apk, profile)| {
+            path == *apk
+                || path == *profile
+                || name == format!("{}.part", apk.file_name().unwrap_or_default().to_string_lossy())
         });
         if !kept {
             let _ = fs::remove_file(&path);
@@ -114,7 +121,11 @@ pub fn discard_installed() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let version = name
             .strip_prefix("Portal-")
-            .and_then(|rest| rest.strip_suffix(".apk").or_else(|| rest.strip_suffix(".apk.part")))
+            .and_then(|rest| {
+                [".apk", ".apk.part", ".dm", ".dm.part"]
+                    .iter()
+                    .find_map(|suffix| rest.strip_suffix(suffix))
+            })
             .and_then(parse_semver);
         if version.is_some_and(|version| Some(version) <= current) {
             let _ = fs::remove_file(entry.path());
@@ -132,6 +143,17 @@ pub fn download(
     discard_stale_locked(Some(release));
     let path = apk_path(release);
     crate::android::update_net::download_verified(&release.download, &path, offline_budget, progress)?;
+    let profile = profile_path(release);
+    let fetched = release.profile.as_ref().map(|download| {
+        crate::android::update_net::download_verified(download, &profile, Duration::ZERO, |_, _| {})
+    });
+    if !matches!(fetched, Some(Ok(()))) {
+        // The update installs as well without it, only slower to warm up.
+        let _ = fs::remove_file(&profile);
+        if let Some(Err(error)) = fetched {
+            log::warn!("app-update: no compile profile: {error:#}");
+        }
+    }
     Ok(path)
 }
 

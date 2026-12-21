@@ -181,6 +181,8 @@ jobs:
           mv target/x/release/android/gradle/app/build/outputs/apk/release/app-release.apk target/x/Portal-${{ steps.extract_version.outputs.version }}.apk
           # Fixed name so releases/latest/download/Portal.apk always points at the newest build
           cp target/x/Portal-${{ steps.extract_version.outputs.version }}.apk target/x/Portal.apk
+          # The APK's compile profile (Android 12+): the in-app updater installs it with the APK
+          cp target/x/release/android/gradle/app/build/outputs/apk/release/baselineProfiles/0/*.dm target/x/Portal.dm
 
       - name: Prepare PR APK artifact
         id: pr_apk_artifact
@@ -271,4 +273,5 @@ jobs:
           files: |
             target/x/Portal-${{ steps.extract_version.outputs.version }}.apk
             target/x/Portal.apk
+            target/x/Portal.dm
             target/x/Portal-${{ steps.extract_version.outputs.version }}-debug.apk

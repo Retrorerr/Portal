@@ -141,6 +141,8 @@ private val SIDE_BY_SIDE_GUTTER = 36.dp
 private val PANEL_HEADER_MIN_HEIGHT = 240.dp
 // The gap between the header and the row of pills (ReturnAppsPanel).
 private val PILL_ROW_GAP = 14.dp
+/** The update card's gap from the header, and the pill row with its own gap. */
+private val UPDATE_CARD_SURROUNDINGS = 20.dp + 14.dp + 38.dp
 // The least an open panel is given, however little the screen has.
 private val PANEL_MIN_ROOM = 160.dp
 // The least a card keeps with the keyboard up; below this the page scrolls.
@@ -625,7 +627,14 @@ internal fun PortalReturnScreen(
             val heldRoom = remember { arrayOf(liveRoom) }
             if (panelOpen) heldRoom[0] = liveRoom
             val panelRoom = heldRoom[0]
-            val updateRoom = (maxHeight - verticalPadding * 2 - 140.dp).coerceAtLeast(PANEL_MIN_ROOM)
+            // The update card keeps the title above it and the pills below; a
+            // taller one left the pills a sliver of their height. Not
+            // brandHeight: that includes the card, whose size would then feed
+            // back into its own limit and never settle.
+            var titleHeight by remember { mutableIntStateOf(0) }
+            val aroundUpdate = with(density) { titleHeight.toDp() } + UPDATE_CARD_SURROUNDINGS
+            val updateRoom = (maxHeight - verticalPadding * 2 - maxOf(140.dp, aroundUpdate))
+                .coerceAtLeast(PANEL_MIN_ROOM)
             Layout(
                 modifier = Modifier
                     .fillMaxSize()
@@ -673,53 +682,58 @@ internal fun PortalReturnScreen(
                         .onSizeChanged { if (!foldHeader) brandHeight = it.height },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Image(
-                        painter = portalMarkPainter(
-                            main = palette.logoMain,
-                            threshold = palette.logoThreshold,
-                        ),
-                        contentDescription = "Portal logo",
-                        modifier = Modifier
-                            .size(
-                                when {
-                                    shortScreen -> PortalDimens.CompactLogoSize
-                                    compactWidth -> PortalDimens.CompactLogoSize
-                                    else -> PortalDimens.LogoSize
-                                },
-                            )
-                            .then(launchMarkModifier),
-                    )
-                    Spacer(modifier = Modifier.height(if (shortScreen) 10.dp else if (compactWidth) 16.dp else 20.dp))
-                    Text(
-                        text = if (sessionControls) "Portal" else "Returning to ${returnDesktopName()}",
-                        fontSize = when {
-                            shortScreen -> 24.sp
-                            compactWidth -> 26.sp
-                            else -> PortalDimens.TitleSize
-                        },
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.textPrimary,
-                        textAlign = TextAlign.Center,
-                    )
-                    Spacer(modifier = Modifier.height(if (shortScreen) 4.dp else 8.dp))
-                    // The line settles from "restoring" to "ready" the moment the
-                    // veil may be lifted, dissolving through a soft blur.
-                    ReturnSubtitle(sessionControls = sessionControls, palette = palette)
-                    ReturnAnlandAffordance(
-                        phase = repairPhase,
-                        progress = repairState.progress,
-                        palette = palette,
-                        onEnable = {
-                            if (!repairRequested && ComposeOverlay.repairEnableAnland()) {
-                                repairRequested = true
-                            }
-                        },
-                        onRecovery = {
-                            if (!recoveryRequested && ComposeOverlay.requestAnlandRepairRecovery()) {
-                                recoveryRequested = true
-                            }
-                        },
-                    )
+                    Column(
+                        modifier = Modifier.onSizeChanged { titleHeight = it.height },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Image(
+                            painter = portalMarkPainter(
+                                main = palette.logoMain,
+                                threshold = palette.logoThreshold,
+                            ),
+                            contentDescription = "Portal logo",
+                            modifier = Modifier
+                                .size(
+                                    when {
+                                        shortScreen -> PortalDimens.CompactLogoSize
+                                        compactWidth -> PortalDimens.CompactLogoSize
+                                        else -> PortalDimens.LogoSize
+                                    },
+                                )
+                                .then(launchMarkModifier),
+                        )
+                        Spacer(modifier = Modifier.height(if (shortScreen) 10.dp else if (compactWidth) 16.dp else 20.dp))
+                        Text(
+                            text = if (sessionControls) "Portal" else "Returning to ${returnDesktopName()}",
+                            fontSize = when {
+                                shortScreen -> 24.sp
+                                compactWidth -> 26.sp
+                                else -> PortalDimens.TitleSize
+                            },
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textPrimary,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(modifier = Modifier.height(if (shortScreen) 4.dp else 8.dp))
+                        // The line settles from "restoring" to "ready" the moment the
+                        // veil may be lifted, dissolving through a soft blur.
+                        ReturnSubtitle(sessionControls = sessionControls, palette = palette)
+                        ReturnAnlandAffordance(
+                            phase = repairPhase,
+                            progress = repairState.progress,
+                            palette = palette,
+                            onEnable = {
+                                if (!repairRequested && ComposeOverlay.repairEnableAnland()) {
+                                    repairRequested = true
+                                }
+                            },
+                            onRecovery = {
+                                if (!recoveryRequested && ComposeOverlay.requestAnlandRepairRecovery()) {
+                                    recoveryRequested = true
+                                }
+                            },
+                        )
+                    }
                     // Debian updates share this slot; the graphics repair and an
                     // active workspace switch win so updates never pop in mid-switch.
                     CompositionLocalProvider(LocalVeilPanelRoom provides updateRoom) {

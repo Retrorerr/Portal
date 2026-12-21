@@ -162,6 +162,18 @@ object AppUpdateInstaller {
                         session.fsync(output)
                     }
                 }
+                // The compile profile, under the APK's name: Android compiles
+                // Portal's UI while installing instead of some night later.
+                // Older versions take another format than the one released.
+                val profile = File(apk.parentFile, "${apk.nameWithoutExtension}.dm")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && profile.isFile) {
+                    profile.inputStream().use { input ->
+                        session.openWrite("Portal.dm", 0, profile.length()).use { output ->
+                            input.copyTo(output)
+                            session.fsync(output)
+                        }
+                    }
+                }
                 val intent = Intent(statusAction(context)).setPackage(context.packageName)
                 val flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT or
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

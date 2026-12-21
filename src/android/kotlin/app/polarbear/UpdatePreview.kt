@@ -36,7 +36,18 @@ object UpdatePreview {
         "libxml2" to false,
         "curl" to false,
     )
-    private const val APP = "app\tPortal 2.5.0\tSmoother on-screen controller and faster Proton starts"
+    private val APP = "app\tPortal 2.5.0\tSmoother on-screen controller and faster Proton starts\t" +
+        "https://github.com/Retrorerr/Portal/releases\t" +
+        listOf(
+            "Seamless workspace switching",
+            "Unsaved work survives switches",
+            "Battery power rate in Linux (#24)",
+            "Startup fix for MediaTek and Unisoc devices (#22, #23)",
+            "Faster file dialogs (#25)",
+            "Faster network and mount tools",
+            "Smoother GTK 3 scrolling",
+            "Title-bar touch drags fixed",
+        ).joinToString("\u001f")
     private const val DRIVER = "driver\tGraphics driver\tMesa 26.3.0-20261010"
 
     private data class Scenario(val packages: List<Pair<String, Boolean>>, val components: List<String>)

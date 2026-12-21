@@ -60,9 +60,9 @@ use crate::{
             LOG_GUEST_PATH,
         },
         update_sources::{
-            compare_mesa_versions, mesa_update, parse_semver, release_summary, AppRelease,
-            CachedUpdateSources, GithubRelease, MesaRelease, UpdatePolicy, MESA_RELEASES_API,
-            POLICY_URL, SOURCE_CHECK_INTERVAL_SECS,
+            compare_mesa_versions, mesa_update, parse_semver, release_highlights, release_summary,
+            AppRelease, CachedUpdateSources, GithubRelease, MesaRelease, UpdatePolicy,
+            MESA_RELEASES_API, POLICY_URL, SOURCE_CHECK_INTERVAL_SECS,
         },
     },
 };
@@ -182,16 +182,23 @@ impl UpdateSnapshot {
         self.interrupted || !self.updates.is_empty() || self.app.is_some() || self.driver.is_some()
     }
 
-    /// `kind\ttitle\tdetail` per pending non-Debian update, for the UI.
+    /// `kind\ttitle\tdetail\tpage\tchanges` per pending non-Debian update, for
+    /// the UI; `changes` are separated by U+001F.
     pub fn component_lines(&self) -> String {
-        let clean = |text: &str| text.replace(['\t', '\n'], " ");
+        let clean = |text: &str| text.replace(['\t', '\n', '\u{1f}'], " ");
         let mut lines = Vec::new();
         if let Some(app) = &self.app {
             let summary = release_summary(&app.notes);
+            let changes: Vec<_> = release_highlights(&app.notes)
+                .iter()
+                .map(|change| clean(change))
+                .collect();
             lines.push(format!(
-                "app\tPortal {}\t{}",
+                "app\tPortal {}\t{}\t{}\t{}",
                 clean(&app.version),
-                clean(summary.as_deref().unwrap_or("A new Portal release"))
+                clean(summary.as_deref().unwrap_or("A new Portal release")),
+                clean(&app.page),
+                changes.join("\u{1f}")
             ));
         }
         if let Some(driver) = &self.driver {

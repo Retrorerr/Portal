@@ -74,6 +74,10 @@ pub const APP_DOWNLOAD_PREFIX: &str = "https://github.com/Retrorerr/Portal/relea
 /// The release build under a name that never changes (CI uploads it with
 /// every release; the README's download button relies on it too).
 pub const APP_ASSET: &str = "Portal.apk";
+/// The APK's compile profile (`baseline-prof.txt`) in the form Android takes
+/// beside an APK. Installed together, Android compiles Portal's UI at once
+/// instead of some night later. Optional: older releases have none.
+pub const APP_PROFILE_ASSET: &str = "Portal.dm";
 
 /// Recent Portal releases; the Mesa layer builds (published with
 /// `--latest=false`, so the app feed never sees them) sit among the app's.
@@ -242,6 +246,9 @@ pub struct AppRelease {
     pub notes: String,
     pub page: String,
     pub download: Download,
+    /// [`APP_PROFILE_ASSET`], when the release has one.
+    #[serde(default)]
+    pub profile: Option<Download>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -293,6 +300,9 @@ fn checked_download(asset: &GithubAsset, prefix: &str, max_size: u64) -> anyhow:
     })
 }
 
+/// Enough for every release's notes so far, kept in the update cache.
+const NOTES_LIMIT: usize = 12_000;
+
 /// Opening of the release notes: whole lines up to `limit` characters.
 fn notes_excerpt(body: &str, limit: usize) -> String {
     let mut excerpt = String::new();
@@ -319,6 +329,7 @@ pub fn release_summary(notes: &str) -> Option<String> {
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with("```"))
+        .filter(|line| !is_release_title(line))
         .map(|line| line.trim_start_matches(['-', '*', '+', '>', ' ']))
         .map(|line| line.replace("**", "").replace('`', ""))
         .find(|line| !line.trim().is_empty())?;
@@ -332,6 +343,73 @@ pub fn release_summary(notes: &str) -> Option<String> {
         "{}…",
         cut.trim_end_matches([',', ';', ':', '.', ' '])
     ))
+}
+
+/// The line that only names the release: `Portal v3.2.1`.
+fn is_release_title(line: &str) -> bool {
+    line.trim()
+        .strip_prefix("Portal ")
+        .is_some_and(|version| parse_semver(version).is_some())
+}
+
+/// Markdown reduced to its words: no emphasis or code marks, links as their
+/// text.
+fn plain_text(markdown: &str) -> String {
+    let mut out = String::with_capacity(markdown.len());
+    let mut rest = markdown;
+    while let Some(open) = rest.find('[') {
+        let link = rest[open..].find("](").and_then(|middle| {
+            let middle = open + middle;
+            let close = middle + rest[middle..].find(')')?;
+            Some((middle, close))
+        });
+        let Some((middle, close)) = link else {
+            break;
+        };
+        out.push_str(&rest[..open]);
+        out.push_str(&rest[open + 1..middle]);
+        rest = &rest[close + 1..];
+    }
+    out.push_str(rest);
+    let out = out.replace("**", "").replace('`', "");
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The changes a release lists, one short plain line each, for the update
+/// card: every bullet up to the list of files, cut to its first sentence.
+pub fn release_highlights(notes: &str) -> Vec<String> {
+    const MOST: usize = 40;
+    const LIMIT: usize = 140;
+    notes
+        .lines()
+        .take_while(|line| {
+            let line = line.trim();
+            line != "## Files" && !line.starts_with("Portal is still early")
+        })
+        .filter_map(|line| {
+            // Nested bullets explain the one above them.
+            let item = line
+                .strip_prefix("- ")
+                .or_else(|| line.strip_prefix("* "))
+                .or_else(|| line.strip_prefix("+ "))?;
+            let item = item.trim();
+            (!item.starts_with("`Portal-")).then(|| plain_text(item))
+        })
+        .filter(|item| !item.is_empty())
+        .map(|item| {
+            let item = item
+                .split_once(". ")
+                .map_or(item.as_str(), |(first, _)| first)
+                .trim_end_matches(['.', ':', ',', ';']);
+            if item.chars().count() <= LIMIT {
+                return item.to_owned();
+            }
+            let cut: String = item.chars().take(LIMIT).collect();
+            let cut = cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head);
+            format!("{}…", cut.trim_end_matches([',', ';', ':', '.', ' ']))
+        })
+        .take(MOST)
+        .collect()
 }
 
 /// The release to update to, when `release` is newer than `installed`.
@@ -362,11 +440,18 @@ pub fn app_update(
         .find(|asset| asset.name == APP_ASSET)
         .ok_or_else(|| anyhow::anyhow!("release {} has no {APP_ASSET}", release.tag_name))?;
     let download = checked_download(asset, download_prefix, 1 << 30)?;
+    // Only a speed-up: a missing or odd one never holds the update back.
+    let profile = release
+        .assets
+        .iter()
+        .find(|asset| asset.name == APP_PROFILE_ASSET)
+        .and_then(|asset| checked_download(asset, download_prefix, 1 << 20).ok());
     Ok(Some(AppRelease {
         version,
-        notes: notes_excerpt(release.body.as_deref().unwrap_or_default(), 600),
+        notes: notes_excerpt(release.body.as_deref().unwrap_or_default(), NOTES_LIMIT),
         page: release.html_url.clone().unwrap_or_default(),
         download,
+        profile,
     }))
 }
 
@@ -498,6 +583,66 @@ mod tests {
             summary.ends_with('…') && summary.chars().count() <= 111,
             "{summary}"
         );
+    }
+
+    #[test]
+    fn release_highlights_are_the_short_bullets_before_the_files() {
+        let notes = "Portal v3.2.0\n\n**New shells.** Prose.\n\n\
+            - **Four shells:** run [Caelestia](https://example.com/c) or [NextKde](https://example.com/n). More here.\n\
+            - Battery power rate in Linux (#24)\n  - a detail\n\
+            - Run `ls -lR` faster.\n\n\
+            Portal is still early and tested on a handful of devices.\n\n\
+            - `Portal-3.2.0.apk`: the app (install this one)\n";
+        assert_eq!(
+            release_highlights(notes),
+            [
+                "Four shells: run Caelestia or NextKde",
+                "Battery power rate in Linux (#24)",
+                "Run ls -lR faster",
+            ]
+        );
+        assert_eq!(
+            release_highlights("One fix.\n\n## Files\n\n- `Portal-3.1.1.apk`: the app"),
+            Vec::<String>::new()
+        );
+        let long = format!("- {}", "word ".repeat(60));
+        let item = &release_highlights(&long)[0];
+        assert!(item.ends_with('…') && item.chars().count() <= 141, "{item}");
+        // Brackets that are no link stay as they are.
+        assert_eq!(
+            release_highlights("- Fix [x] and more"),
+            ["Fix [x] and more"]
+        );
+    }
+
+    #[test]
+    fn release_summary_skips_the_title_line() {
+        assert_eq!(
+            release_summary("Portal v3.2.1\n\n- Seamless workspace switching\n").as_deref(),
+            Some("Seamless workspace switching")
+        );
+        assert_eq!(
+            release_summary("Portal gets faster").as_deref(),
+            Some("Portal gets faster")
+        );
+    }
+
+    #[test]
+    fn app_update_takes_a_compile_profile_when_there_is_a_valid_one() {
+        let offer = |release: &GithubRelease| {
+            app_update(release, "2.4.1", APP_DOWNLOAD_PREFIX, &open())
+                .unwrap()
+                .unwrap()
+        };
+        let mut release = app_release("v2.5.0");
+        assert_eq!(offer(&release).profile, None);
+        let mut profile = asset(APP_PROFILE_ASSET, APP_DOWNLOAD_PREFIX, Some(DIGEST));
+        profile.size = 4_338;
+        release.assets.push(profile);
+        assert!(offer(&release).profile.unwrap().url.ends_with("/Portal.dm"));
+        // Without a checksum it is left out; the update still stands.
+        release.assets.last_mut().unwrap().digest = None;
+        assert_eq!(offer(&release).profile, None);
     }
 
     fn asset(name: &str, prefix: &str, digest: Option<&str>) -> GithubAsset {

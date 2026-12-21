@@ -9,21 +9,20 @@ package app.polarbear.setup
 // (ComposeOverlay.systemUpdateState) is the only source of truth; local
 // state is only whether the card is open and the install-permission detour.
 
+import app.polarbear.setup.components.SPINNER_LOOP_FPS
+import app.polarbear.setup.components.rememberAmbientLoop
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.MutableTransitionState
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -112,6 +111,8 @@ private const val UPDATE_ENTRANCE_DELAY_MS = 650L
 private const val PREVIEW_ROWS = 5
 /** With other updates listed above, Debian previews fewer packages. */
 private const val PREVIEW_ROWS_WITH_COMPONENTS = 3
+/** Release notes shown before "Show all". */
+private const val CHANGES_SHOWN = 4
 /** Below this, unplugged, an install that dies midway is too likely. */
 private const val MIN_BATTERY_PERCENT = 20
 private val CardWidth = 320.dp
@@ -243,6 +244,18 @@ internal fun ReturnUpdatePanel(
         animationSpec = tween(420, easing = PortalEmphasized),
         label = "update surface corner",
     )
+    // The capsule for a new Portal is lit; one for system packages stays quiet.
+    val lit = phase == UpdatePanelPhase.Offer && state.app != null
+    val offerTint by animateColorAsState(
+        palette.accent.copy(alpha = if (lit) 0.16f else 0f),
+        tween(420, easing = PortalEmphasized),
+        label = "update offer tint",
+    )
+    val offerEdge by animateColorAsState(
+        if (lit) palette.accent.copy(alpha = 0.7f) else palette.surfaceBorder,
+        tween(420, easing = PortalEmphasized),
+        label = "update offer edge",
+    )
     val cardMaxHeight = veilPanelRoom(480.dp)
     val cardScroll = rememberScrollState()
 
@@ -287,7 +300,8 @@ internal fun ReturnUpdatePanel(
                     }
                     .clip(shape)
                     .background(palette.rememberSurfaceBrush())
-                    .border(1.dp, palette.surfaceBorder, shape)
+                    .background(offerTint)
+                    .border(1.dp, offerEdge, shape)
                     .then(if (isCard) Modifier.veilScrollRegion(cardScroll).verticalScroll(cardScroll) else Modifier),
                 transitionSpec = {
                     (fadeIn(tween(300, delayMillis = 110, easing = PortalEmphasizedDecelerate)) +
@@ -366,7 +380,7 @@ private fun updateCountText(state: ComposeOverlay.SystemUpdateUiState): String {
     val app = state.app
     return when {
         state.count == 0 && state.interrupted -> "Finish the last update"
-        state.count == 1 && app != null -> "${app.title} available"
+        app != null -> "${app.title} is here"
         state.count == 1 -> "1 update available"
         else -> "${state.count} updates available"
     }
@@ -421,7 +435,16 @@ private fun UpdateCapsule(
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        UpdateArrow(palette = palette, lifting = state.security > 0 || state.interrupted)
+        if (state.app != null) {
+            // A new Portal wears Portal's own mark, not the packages' arrow.
+            Image(
+                painter = portalMarkPainter(main = palette.logoMain, threshold = palette.logoThreshold),
+                contentDescription = null,
+                modifier = Modifier.size(width = 11.dp, height = 16.dp),
+            )
+        } else {
+            UpdateArrow(palette = palette, lifting = state.security > 0 || state.interrupted)
+        }
         Spacer(Modifier.width(8.dp))
         Text(
             text = updateCountText(state),
@@ -432,9 +455,14 @@ private fun UpdateCapsule(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (state.security > 0) {
+        val aside = when {
+            state.app != null -> (state.count - 1).takeIf { it > 0 }?.let { "$it more" }
+            state.security > 0 -> "${state.security} security"
+            else -> null
+        }
+        if (aside != null) {
             Text(
-                text = "  ·  ${state.security} security",
+                text = "  ·  $aside",
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 color = palette.accentText,
@@ -455,18 +483,10 @@ private fun UpdateCapsule(
 /** Portal-orange update arrow; drifts upward when something is urgent. */
 @Composable
 private fun UpdateArrow(palette: PortalPalette, lifting: Boolean) {
-    // A still arrow runs no transition: an idle infinite one still requests
-    // a frame of the whole window every vsync.
+    // It asks for attention a few times, then rests: the veil may stay up for
+    // a long while, and a still one costs nothing.
     val lift = if (lifting) {
-        rememberInfiniteTransition(label = "update arrow").animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(1400, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "update arrow lift",
-        )
+        rememberAmbientLoop(1400, easing = FastOutSlowInEasing, reverse = true, cycles = 4)
     } else {
         null
     }
@@ -520,6 +540,7 @@ private fun UpdateDetails(
             text = when {
                 state.count == 0 -> "Finish the last update"
                 onlyDebian -> "${systemName()} updates"
+                state.count == 1 && state.app != null -> "Portal update"
                 state.count == 1 -> "Update available"
                 else -> "Updates"
             },
@@ -540,7 +561,11 @@ private fun UpdateDetails(
             PackagePreview(state, palette, rows = PREVIEW_ROWS, firstIndex = row)
         } else {
             Spacer(Modifier.height(12.dp))
-            state.components.forEach { component ->
+            state.app?.let { app ->
+                StaggeredRow(row++) { PortalRelease(app, palette) }
+                if (state.count > 1) Spacer(Modifier.height(8.dp))
+            }
+            state.components.filter { it.kind != "app" }.forEach { component ->
                 StaggeredRow(row++) {
                     SourceRow(component.kind, component.title, component.detail, palette)
                 }
@@ -549,8 +574,11 @@ private fun UpdateDetails(
                 StaggeredRow(row++) {
                     SourceRow("debian", "${systemName()} packages", debianSummary(state), palette)
                 }
-                Column(Modifier.padding(start = IconTile + IconGap)) {
-                    PackagePreview(state, palette, rows = PREVIEW_ROWS_WITH_COMPONENTS, firstIndex = row)
+                // Portal's own notes need the room; the line above counts these.
+                if (state.app == null) {
+                    Column(Modifier.padding(start = IconTile + IconGap)) {
+                        PackagePreview(state, palette, rows = PREVIEW_ROWS_WITH_COMPONENTS, firstIndex = row)
+                    }
                 }
             }
         }
@@ -582,6 +610,105 @@ private fun UpdateDetails(
             )
         }
     }
+}
+
+/** A new Portal, set apart from the packages below it, and what it changes. */
+@Composable
+private fun PortalRelease(app: ComposeOverlay.UpdateComponent, palette: PortalPalette) {
+    val context = LocalContext.current
+    val installed = remember(context) {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
+    }
+    var all by rememberSaveable(app.title) { mutableStateOf(false) }
+    val shape = remember { RoundedCornerShape(16.dp) }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(palette.accent.copy(alpha = 0.10f))
+            .border(1.dp, palette.accent.copy(alpha = 0.45f), shape)
+            .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            UpdateIcon("app", palette, IconTile)
+            Spacer(Modifier.width(IconGap))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = app.title,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (installed != null) {
+                    Text(
+                        text = "You have $installed",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textMuted,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        // A release without a list still says what it is about.
+        if (app.changes.isEmpty()) {
+            ReleaseText(app.detail, palette)
+        } else {
+            app.changes.take(CHANGES_SHOWN).forEach { ReleaseChange(it, palette) }
+        }
+        val rest = app.changes.drop(CHANGES_SHOWN)
+        AnimatedVisibility(
+            visible = all && rest.isNotEmpty(),
+            enter = expandVertically(tween(360, easing = PortalEmphasized)) + fadeIn(tween(260, delayMillis = 80)),
+            exit = shrinkVertically(tween(300, easing = PortalEmphasized)) + fadeOut(tween(120)),
+        ) {
+            Column { rest.forEach { ReleaseChange(it, palette) } }
+        }
+        Row(Modifier.padding(top = 4.dp)) {
+            if (rest.isNotEmpty()) {
+                ReleaseLink(if (all) "Show less" else "Show all ${app.changes.size}", palette) { all = !all }
+                Spacer(Modifier.width(16.dp))
+            }
+            if (app.page.startsWith("https://")) {
+                ReleaseLink("Full notes ↗", palette) {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse(app.page)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReleaseChange(text: String, palette: PortalPalette) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+        Text("•", Modifier.width(14.dp), fontSize = 12.sp, lineHeight = 16.sp, color = palette.accentText)
+        ReleaseText(text, palette)
+    }
+}
+
+@Composable
+private fun ReleaseText(text: String, palette: PortalPalette) {
+    Text(text, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
+}
+
+@Composable
+private fun ReleaseLink(text: String, palette: PortalPalette, onClick: () -> Unit) {
+    Text(
+        text = text,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(vertical = 6.dp),
+        fontSize = 12.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = palette.accentText,
+    )
 }
 
 /** What happens to the desktop (and to Portal) while the updates install. */
@@ -1077,12 +1204,7 @@ private fun StepRow(
 @Composable
 private fun StepIndicator(state: Int, palette: PortalPalette) {
     val spin = if (state == ComposeOverlay.STEP_ACTIVE) {
-        rememberInfiniteTransition(label = "step spinner").animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing)),
-            label = "step spinner turn",
-        )
+        rememberAmbientLoop(900, fps = SPINNER_LOOP_FPS)
     } else {
         null
     }
@@ -1103,7 +1225,7 @@ private fun StepIndicator(state: Int, palette: PortalPalette) {
                     radius = w * 0.38f,
                     style = Stroke(width = 1.2.dp.toPx()),
                 )
-                ComposeOverlay.STEP_ACTIVE -> rotate(spin?.value ?: 0f) {
+                ComposeOverlay.STEP_ACTIVE -> rotate(360f * (spin?.value ?: 0f)) {
                     drawCircle(
                         color = palette.accent.copy(alpha = 0.18f),
                         radius = w * 0.4f,

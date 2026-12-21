@@ -190,7 +190,15 @@ object ComposeOverlay {
     data class PendingPackage(val name: String, val security: Boolean)
 
     /** A pending update outside the system's packages: `app` or `driver`. */
-    data class UpdateComponent(val kind: String, val title: String, val detail: String)
+    data class UpdateComponent(
+        val kind: String,
+        val title: String,
+        val detail: String,
+        /** The release's web page; empty when there is none. */
+        val page: String = "",
+        /** What the release changes, one short line each. */
+        val changes: List<String> = emptyList(),
+    )
 
     const val STEP_PENDING = 0
     const val STEP_ACTIVE = 1
@@ -657,9 +665,15 @@ object ComposeOverlay {
                 .toList(),
             components = components.lineSequence()
                 .mapNotNull { line ->
-                    val fields = line.split('	', limit = 3)
+                    val fields = line.split('	', limit = 5)
                     if (fields.size < 2 || fields[0].isBlank()) return@mapNotNull null
-                    UpdateComponent(fields[0], fields[1], fields.getOrElse(2) { "" })
+                    UpdateComponent(
+                        kind = fields[0],
+                        title = fields[1],
+                        detail = fields.getOrElse(2) { "" },
+                        page = fields.getOrElse(3) { "" },
+                        changes = fields.getOrElse(4) { "" }.split('\u001f').filter { it.isNotBlank() },
+                    )
                 }
                 .toList(),
             steps = steps.lineSequence()
