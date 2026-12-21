@@ -2447,6 +2447,36 @@ pub(crate) fn sync_arch_shell_setup_scripts(fs_root: &Path) {
     );
 }
 
+/// The private Aquamarine backend is shared by Arch and Omarchy. Its display
+/// ABI must survive a rolling distro upgrade to a different libdisplay-info
+/// SONAME, without replacing anything in the package manager's /usr/lib.
+fn sync_anland_backend(base: &Path) {
+    sync_guest_asset(
+        &base.join("anland/libaquamarine.so.15"),
+        include_bytes!("../../../assets/guest-arm64/portal-aquamarine.so"),
+        0o755,
+    )
+    .expect("Failed to install the Anland backend");
+    sync_guest_asset(
+        &base.join("anland/LICENSE"),
+        include_bytes!("../../../patches/aquamarine/LICENSE"),
+        0o644,
+    )
+    .expect("Failed to install the Anland backend license");
+    sync_guest_asset(
+        &base.join("anland/libdisplay-info.so.3"),
+        include_bytes!("../../../assets/guest-arm64/portal-libdisplay-info.so"),
+        0o755,
+    )
+    .expect("Failed to install the Anland display library");
+    sync_guest_asset(
+        &base.join("anland/libdisplay-info.LICENSE"),
+        include_bytes!("../../../patches/aquamarine/libdisplay-info.LICENSE"),
+        0o644,
+    )
+    .expect("Failed to install the Anland display library license");
+}
+
 /// Shared direct-Anland Hyprland runtime files for Arch Linux ARM workspaces:
 /// Portal's private Aquamarine Anland backend, `systemctl --user` stand-in,
 /// and the thin Hyprland session launcher + Lua entry config.
@@ -2470,18 +2500,7 @@ fn sync_arch_hyprland_session_files(fs_root: &Path) {
         0o644,
     )
     .expect("Failed to install the Arch Hyprland session configuration");
-    sync_guest_asset(
-        &base.join("anland/libaquamarine.so.15"),
-        include_bytes!("../../../assets/guest-arm64/portal-aquamarine.so"),
-        0o755,
-    )
-    .expect("Failed to install the Anland backend");
-    sync_guest_asset(
-        &base.join("anland/LICENSE"),
-        include_bytes!("../../../patches/aquamarine/LICENSE"),
-        0o644,
-    )
-    .expect("Failed to install the Anland backend license");
+    sync_anland_backend(&base);
 }
 
 /// What an Omarchy workspace needs from Portal on every launch: the Anland
@@ -2517,18 +2536,7 @@ fn sync_omarchy_session_files(fs_root: &Path) {
         0o644,
     )
     .expect("Failed to install the Omarchy session configuration");
-    sync_guest_asset(
-        &base.join("anland/libaquamarine.so.15"),
-        include_bytes!("../../../assets/guest-arm64/portal-aquamarine.so"),
-        0o755,
-    )
-    .expect("Failed to install the Anland backend");
-    sync_guest_asset(
-        &base.join("anland/LICENSE"),
-        include_bytes!("../../../patches/aquamarine/LICENSE"),
-        0o644,
-    )
-    .expect("Failed to install the Anland backend license");
+    sync_anland_backend(&base);
 
     let conf = fs_root.join("etc/pacman.conf");
     if let Some(updated) = fs::read_to_string(&conf)
@@ -4461,6 +4469,7 @@ fn validate_required_session_files(fs_root: &Path) -> anyhow::Result<()> {
             "usr/local/lib/portal/portal-hyprland.lua",
             "usr/local/lib/portal/hypr-bin/systemctl",
             "usr/local/lib/portal/anland/libaquamarine.so.15",
+            "usr/local/lib/portal/anland/libdisplay-info.so.3",
             "usr/bin/Hyprland",
             "usr/bin/start-hyprland",
             "usr/bin/Xwayland",
@@ -4488,6 +4497,7 @@ fn validate_required_session_files(fs_root: &Path) -> anyhow::Result<()> {
             "usr/local/lib/portal/portal-omarchy-gpu",
             "usr/local/lib/portal/omarchy-bin/systemctl",
             "usr/local/lib/portal/anland/libaquamarine.so.15",
+            "usr/local/lib/portal/anland/libdisplay-info.so.3",
             "usr/bin/Hyprland",
             "usr/bin/start-hyprland",
             PIPEWIRE_CLIENT_NO_RT_PATHS[0],

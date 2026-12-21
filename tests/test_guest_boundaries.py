@@ -3,6 +3,7 @@ import base64
 import contextlib
 import io
 import runpy
+import shutil
 import struct
 from unittest.mock import Mock, patch
 import os
@@ -15,6 +16,22 @@ ASSETS = Path(__file__).resolve().parents[1] / "assets"
 
 
 class GuestBoundaries(unittest.TestCase):
+    def test_anland_ships_the_display_abi_its_backend_requires(self):
+        reader = shutil.which("readelf") or shutil.which("llvm-readelf")
+        if not reader:
+            self.skipTest("requires readelf")
+
+        def dynamic(name):
+            return subprocess.check_output(
+                [reader, "-d", ASSETS / "guest-arm64" / name], text=True,
+                env=dict(os.environ, LC_ALL="C"),
+            )
+
+        backend = dynamic("portal-aquamarine.so")
+        library = dynamic("portal-libdisplay-info.so")
+        self.assertRegex(backend, r"NEEDED.*\[libdisplay-info\.so\.3\]")
+        self.assertRegex(library, r"SONAME.*\[libdisplay-info\.so\.3\]")
+
     def test_scheduling_policy_preserves_the_kernel_time_budget(self):
         resource = Mock(RLIM_INFINITY=-1)
         with patch.dict("sys.modules", resource=resource):

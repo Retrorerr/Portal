@@ -85,6 +85,7 @@ hyprland_can_run() {
         ! grep -Fq "libaquamarine.so.15 => $anland_lib" <<< "$ldd_out" ||
         grep -q 'not found' <<< "$ldd_out"; then
         echo 'hyprland-check: Hyprland no longer matches Portal Aquamarine (libaquamarine.so.15)' >&2
+        grep -E 'not found|undefined symbol' <<< "$ldd_out" >&2
         return 1
     fi
     if ! ldd_out=$(LD_LIBRARY_PATH="$anland_dir" ldd -r "$anland_lib" 2>&1) ||

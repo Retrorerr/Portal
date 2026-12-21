@@ -1,7 +1,7 @@
 # Direct Anland output for Hyprland on Arch Linux ARM
 
-Portal loads a private Aquamarine 0.16.0 (SONAME 15) in the Omarchy
-session. With `AQ_ANLAND=1` the non-DRM backend slot connects to Portal's
+Portal loads a private Aquamarine 0.16.0 (SONAME 15) in the Arch and
+Omarchy Hyprland sessions. With `AQ_ANLAND=1` the non-DRM backend slot connects to Portal's
 Anland broker directly. There is no parent Wayland compositor. The output
 swapchain follows Android's selected buffer and reports its actual age.
 The host receives a render fence or a skipped-frame notification for each
@@ -51,3 +51,21 @@ Check the shared object's dependencies with `ldd -r` and run
 `python scripts/check_elf_page_size.py assets` on the host. Recheck the
 ABI, touch, keyboard, output and surface replacement when updating the
 backend. Keep the wire format in sync with `src/android/anland/protocol.rs`.
+
+## Display library
+
+This Aquamarine build needs `libdisplay-info.so.3`. Arch's newer
+`libdisplay-info.so.4` has a different ABI. Portal installs the matching
+library and its MIT license alongside its backend in the private Anland
+directory. The system library stays under pacman control.
+
+To reproduce the asset from the signed Arch Linux ARM package, verify its
+signature and run the following from the Portal checkout.
+
+```sh
+pkg=libdisplay-info-0.3.0-1-aarch64.pkg.tar.xz
+echo "73af5a8923b764610ed281c3d1529c73bfeb40dcb3a4015a1e36ef4fc1ba7e5d  $pkg" | sha256sum -c -
+tar -xOf "$pkg" usr/lib/libdisplay-info.so.0.3.0 > assets/guest-arm64/portal-libdisplay-info.so
+tar -xOf "$pkg" usr/share/licenses/libdisplay-info/LICENSE > patches/aquamarine/libdisplay-info.LICENSE
+python3 scripts/check_elf_page_size.py assets/guest-arm64/portal-libdisplay-info.so
+```

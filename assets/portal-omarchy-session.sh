@@ -51,6 +51,7 @@ omarchy_can_run() {
         ! grep -Fq "libaquamarine.so.15 => $anland_lib" <<< "$ldd_out" ||
         grep -q 'not found' <<< "$ldd_out"; then
         echo 'omarchy-check: Hyprland no longer matches Portal Aquamarine (libaquamarine.so.15)' >&2
+        grep -E 'not found|undefined symbol' <<< "$ldd_out" >&2
         return 1
     fi
     if ! "$portal/portal-omarchy-gpu" --ensure >&2; then
