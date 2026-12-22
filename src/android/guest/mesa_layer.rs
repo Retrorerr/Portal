@@ -56,13 +56,13 @@ use std::{
 /// lifetime, wait timeouts in ms and checked error paths, blitter scissor,
 /// EGL displays on the shim's DRM render device, Adreno 740 UBWC flag hint,
 /// 3D-pipe clears on Adreno 8xx, KGSL explicit-sync heuristic off, Adreno 825
-/// tile alignment) by
+/// tile alignment, texture state ids allocated under a lock) by
 /// `.github/workflows/mesa-kgsl-layer-arm64.yml`. Every
 /// byte is hard-pinned; any mismatch fails closed and retries later.
-pub const LAYER_VERSION: &str = "26.3.0-20261205";
-pub const LAYER_URL: &str = "https://github.com/Retrorerr/Portal/releases/download/mesa-26.3.0-devel-portal-20261205/mesa-for-android-container_26.3.0-devel-20260824_debian_trixie_arm64.tar.gz";
-pub const LAYER_COMPRESSED_BYTES: u64 = 11649454;
-pub const LAYER_SHA256: &str = "f8325921ebb6fe664e90cda4b4fa271339807a0118bbd4572fd6346ccd90b85f";
+pub const LAYER_VERSION: &str = "26.3.0-20261222";
+pub const LAYER_URL: &str = "https://github.com/Retrorerr/Portal/releases/download/mesa-26.3.0-devel-portal-20261222/mesa-for-android-container_26.3.0-devel-20260824_debian_trixie_arm64.tar.gz";
+pub const LAYER_COMPRESSED_BYTES: u64 = 11647042;
+pub const LAYER_SHA256: &str = "9d22ff6d6166560ffb2356b4fab9a15bf9adb173c97d60e3cb9bb8616c9d28d4";
 /// Completion marker beside the layer (version + sha, exact match required).
 pub const LAYER_MARKER: &str = "mesa-kgsl-layer.complete";
 /// A refreshed pin (JSON [`LayerPin`]); absent means the built-in one.
