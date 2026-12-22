@@ -1,0 +1,103 @@
+From db28564b6ad64714f5c85418a118b9d19e6e9952 Mon Sep 17 00:00:00 2001
+From: Retrorerr <116828772+Retrorerr@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 00:45:00 +0000
+Subject: [PATCH] freedreno/a6xx: allocate texture state ids under a lock
+
+Sampler views are created directly on the frontend thread, while the
+threaded context deletes samplers and releases sampler views on the driver
+thread, which also creates views of its own for blits. All of them take
+their id from fd6_context::tex_ids, a util_idalloc with no locking, so a
+concurrent allocation and free can lose each other's update of the bitmask
+and hand an id that is still in use to a second view.
+
+The ids are the key of the texture state cache. Two live views with the same
+id share one state object, so a draw samples the other view's texture until
+one of them is destroyed. Firefox, which keeps every 1024x512 piece of a
+window in its own texture, showed pieces of its window in each other's
+places. A test drawing uniquely coloured textures from a churning pool got
+another texture's colour a few times per 20,000 frames, and never with
+GALLIUM_THREAD=0.
+
+Use the thread-safe allocator, as for buffer ids. Also keep id zero unused:
+in fd6_texture_key it means that nothing is bound to the slot.
+---
+ src/gallium/drivers/freedreno/a6xx/fd6_context.h  |  3 ++-
+ src/gallium/drivers/freedreno/a6xx/fd6_texture.cc | 13 +++++++------
+ 2 files changed, 9 insertions(+), 7 deletions(-)
+
+diff --git a/src/gallium/drivers/freedreno/a6xx/fd6_context.h b/src/gallium/drivers/freedreno/a6xx/fd6_context.h
+index e27d81aa..b43677e2 100644
+--- a/src/gallium/drivers/freedreno/a6xx/fd6_context.h
++++ b/src/gallium/drivers/freedreno/a6xx/fd6_context.h
+@@ -115,7 +115,8 @@ struct fd6_context {
+    struct hash_table *bcolor_cache;
+    struct fd_bo *bcolor_mem;
+ 
+-   struct util_idalloc tex_ids;
++   /* Allocated from the frontend thread and freed from the driver thread: */
++   struct util_idalloc_mt tex_ids;
+    struct hash_table *tex_cache;
+    bool tex_cache_needs_invalidate;
+ 
+diff --git a/src/gallium/drivers/freedreno/a6xx/fd6_texture.cc b/src/gallium/drivers/freedreno/a6xx/fd6_texture.cc
+index 3b589568..bcfdaadc 100644
+--- a/src/gallium/drivers/freedreno/a6xx/fd6_texture.cc
++++ b/src/gallium/drivers/freedreno/a6xx/fd6_texture.cc
+@@ -262,7 +262,7 @@ fd6_sampler_state_create(struct pipe_context *pctx,
+       return NULL;
+ 
+    so->base = *cso;
+-   so->seqno = util_idalloc_alloc(&fd6_context(ctx)->tex_ids);
++   so->seqno = util_idalloc_mt_alloc(&fd6_context(ctx)->tex_ids);
+ 
+    if (cso->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR)
+       miplinear = true;
+@@ -408,7 +408,7 @@ fd6_sampler_state_delete(struct pipe_context *pctx, void *hwcso)
+ 
+    fd_screen_unlock(ctx->screen);
+ 
+-   util_idalloc_free(&fd6_ctx->tex_ids, samp->seqno);
++   util_idalloc_mt_free(&fd6_ctx->tex_ids, samp->seqno);
+ 
+    free(hwcso);
+ }
+@@ -424,7 +424,7 @@ fd6_sampler_view_create(struct pipe_context *pctx, struct pipe_resource *prsc,
+       return NULL;
+ 
+    so->base = *cso;
+-   so->seqno = util_idalloc_alloc(&fd6_ctx->tex_ids);
++   so->seqno = util_idalloc_mt_alloc(&fd6_ctx->tex_ids);
+    pipe_reference(NULL, &prsc->reference);
+    so->base.texture = prsc;
+    so->base.reference.count = 1;
+@@ -606,7 +606,7 @@ fd6_sampler_view_destroy(struct pipe_context *pctx,
+ 
+    pipe_resource_reference(&view->base.texture, NULL);
+ 
+-   util_idalloc_free(&fd6_context(ctx)->tex_ids, view->seqno);
++   util_idalloc_mt_free(&fd6_context(ctx)->tex_ids, view->seqno);
+ 
+    free(view);
+ }
+@@ -948,7 +948,8 @@ fd6_texture_init(struct pipe_context *pctx) disable_thread_safety_analysis
+    fd_context_add_private_bo(ctx, fd6_ctx->bcolor_mem);
+ 
+    fd6_ctx->tex_cache = _mesa_hash_table_create(NULL, tex_key_hash, tex_key_equals);
+-   util_idalloc_init(&fd6_ctx->tex_ids, 256);
++   /* skip_zero, since zero in fd6_texture_key means an unbound slot: */
++   util_idalloc_mt_init(&fd6_ctx->tex_ids, 256, true);
+ }
+ FD_GENX(fd6_texture_init);
+ 
+@@ -966,7 +967,7 @@ fd6_texture_fini(struct pipe_context *pctx)
+ 
+    fd_screen_unlock(ctx->screen);
+ 
+-   util_idalloc_fini(&fd6_ctx->tex_ids);
++   util_idalloc_mt_fini(&fd6_ctx->tex_ids);
+    ralloc_free(fd6_ctx->tex_cache);
+    fd_bo_del(fd6_ctx->bcolor_mem);
+    ralloc_free(fd6_ctx->bcolor_cache);
+-- 
+2.54.0
+
