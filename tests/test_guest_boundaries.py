@@ -312,7 +312,9 @@ exit 19
             script = root / "portal-omarchy-gpu.sh"
             script.write_text((ASSETS / "portal-omarchy-gpu.sh").read_text().replace(
                 "base=/usr/local/lib/portal/gpu", f"base={base}"
-            ))
+                # The stub sudo below doesn't make anyone root, so as a normal
+                # user the script would call it again for ever.
+            ).replace("(( EUID != 0 ))", "false"))
             script.chmod(0o755)
 
             def write_overlay(path: Path, valid: bool = True):
@@ -345,13 +347,26 @@ exit 19
             subprocess.run(["tar", "-cf", str(pkg_tar), "-C", str(pkg_src), "usr"], check=True)
 
             # Stub pacman, bsdtar, ldd, sudo so install runs offline as non-root.
-            (bin_dir / "pacman").write_text(f"""#!/bin/sh
+            downloads = root / "downloads"
+
+            def publish(version: str, extra: str = ""):
+                name = f"mesa-{version}-aarch64.pkg.tar.zst"
+                (bin_dir / "pacman").write_text(f"""#!/bin/sh
+all="$*"
 while [ $# -gt 0 ]; do
     if [ "$1" = "--cachedir" ]; then cache="$2"; shift 2; continue; fi
+    if [ "$1" = "--config" ]; then conf="$2"; shift 2; continue; fi
     shift
 done
-cp {pkg_tar} "$cache/mesa-2-1-aarch64.pkg.tar.zst"
+case "$all" in
+    {extra}
+    *" -Spdd "*) echo "{name}" ;;
+    *" -Swdd "*) echo {version} >> {downloads}; cp {pkg_tar} "$cache/{name}" ;;
+esac
 """)
+                (bin_dir / "pacman").chmod(0o755)
+
+            publish("2-1")
             (bin_dir / "bsdtar").write_text("""#!/bin/sh
 file="" dest=""
 while [ $# -gt 0 ]; do
@@ -374,7 +389,7 @@ esac
 echo "libc.so.6 => /usr/lib/libc.so.6"
 """)
             (bin_dir / "sudo").write_text('#!/bin/sh\n[ "$1" = "-n" ] && shift\nexec "$@"\n')
-            for name in ("pacman", "bsdtar", "ldd", "sudo"):
+            for name in ("bsdtar", "ldd", "sudo"):
                 (bin_dir / name).chmod(0o755)
 
             env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", FAIL_MATCH="")
@@ -394,13 +409,7 @@ echo "libc.so.6 => /usr/lib/libc.so.6"
 
             # Keep live intact when a staged overlay fails IPC validation.
             (live / ".sentinel").write_text("keep")
-            (bin_dir / "pacman").write_text(f"""#!/bin/sh
-while [ $# -gt 0 ]; do
-    if [ "$1" = "--cachedir" ]; then cache="$2"; shift 2; continue; fi
-    shift
-done
-cp {pkg_tar} "$cache/mesa-3-1-aarch64.pkg.tar.zst"
-""")
+            publish("3-1")
             res = subprocess.run(
                 ["bash", str(script), "--install"],
                 env=dict(env, FAIL_MATCH="libfakeroot-0.so"),
@@ -427,20 +436,9 @@ else
     echo "libdisplay-info.so.4 => not found"
 fi
 """)
-            (bin_dir / "pacman").write_text(f"""#!/bin/sh
-all="$*"
-while [ $# -gt 0 ]; do
-    if [ "$1" = "--cachedir" ]; then cache="$2"; shift 2; continue; fi
-    if [ "$1" = "--config" ]; then conf="$2"; shift 2; continue; fi
-    shift
-done
-case "$all" in
-    *"libdisplay-info.so=4-64"*)
+            publish("4-1", extra=f"""*"libdisplay-info.so=4-64"*)
         grep -q "SigLevel = Required" "$conf" || exit 1
-        cp {lib_tar} "$cache/libdisplay-info-0.4.0-1-aarch64.pkg.tar.xz" ;;
-    *) cp {pkg_tar} "$cache/mesa-4-1-aarch64.pkg.tar.zst" ;;
-esac
-""")
+        cp {lib_tar} "$cache/libdisplay-info-0.4.0-1-aarch64.pkg.tar.xz" ;;""")
             res = subprocess.run(["bash", str(script), "--install"], env=env,
                                  capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stderr)
@@ -449,6 +447,41 @@ esac
             self.assertFalse(supplied.is_symlink())
             self.assertEqual(supplied.read_text(), "new abi")
             (bin_dir / "ldd").write_text(plain_ldd)
+
+            def run(action: str, **extra):
+                return subprocess.run(["bash", str(script), action], env=dict(env, **extra),
+                                      capture_output=True, text=True)
+
+            # Nothing newer: --update downloads nothing and changes nothing.
+            downloads.unlink()
+            res = run("--update")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertFalse(downloads.exists())
+            self.assertFalse(os.path.lexists(base / "next"))
+
+            # A newer overlay waits for the next session, which takes it and
+            # keeps the one it replaced.
+            publish("5-1")
+            res = run("--update")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(os.readlink(base / "current"), "mesa-4-1")
+            self.assertEqual(os.readlink(base / "next"), "mesa-5-1")
+            self.assertEqual(run("--update").returncode, 0)
+            self.assertEqual(downloads.read_text(), "5-1\n")
+            res = run("--ensure")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(os.readlink(base / "current"), "mesa-5-1")
+            self.assertFalse(os.path.lexists(base / "next"))
+            self.assertTrue((base / "mesa-4-1").is_dir())
+
+            # One that no longer loads by then is dropped; the current stays.
+            publish("6-1")
+            self.assertEqual(run("--update").returncode, 0)
+            res = run("--ensure", FAIL_MATCH="mesa-6-1")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(os.readlink(base / "current"), "mesa-5-1")
+            self.assertFalse((base / "mesa-6-1").exists())
+            self.assertFalse(os.path.lexists(base / "next"))
 
             # --check must also reject an overlay whose faked ELF fails ldd -r.
             res = subprocess.run(

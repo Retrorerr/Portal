@@ -1,4 +1,4 @@
-From b035914ee22156885c9cb73de3bde7fe5504a5b1 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Retrorerr <116828772+Retrorerr@users.noreply.github.com>
 Date: Sat, 21 Nov 2026 21:30:53 +0000
 Subject: [PATCH] freedreno/a8xx: clear on the 3D pipe instead of fast-clearing
@@ -20,10 +20,10 @@ fast-cleared passes lost blocks, against 2 of 82,257 cleared on the 3D pipe.
  1 file changed, 27 insertions(+), 8 deletions(-)
 
 diff --git a/src/gallium/drivers/freedreno/a6xx/fd6_draw.cc b/src/gallium/drivers/freedreno/a6xx/fd6_draw.cc
-index f835f06..4cdf511 100644
+index 078458f9..f95f8476 100644
 --- a/src/gallium/drivers/freedreno/a6xx/fd6_draw.cc
 +++ b/src/gallium/drivers/freedreno/a6xx/fd6_draw.cc
-@@ -619,6 +619,24 @@ do_lrz_clear(struct fd_context *ctx, enum fd_buffer_mask buffers)
+@@ -637,6 +637,24 @@ do_lrz_clear(struct fd_context *ctx, enum fd_buffer_mask buffers)
     return (buffers & FD_BUFFER_DEPTH) && zsbuf->lrz;
  }
  
@@ -48,7 +48,7 @@ index f835f06..4cdf511 100644
  static bool
  fd6_clear(struct fd_context *ctx, enum fd_buffer_mask buffers,
            const union pipe_color_union *color, double depth,
-@@ -627,12 +645,13 @@ fd6_clear(struct fd_context *ctx, enum fd_buffer_mask buffers,
+@@ -645,12 +663,13 @@ fd6_clear(struct fd_context *ctx, enum fd_buffer_mask buffers,
     struct pipe_framebuffer_state *pfb = &ctx->batch->framebuffer;
     struct fd_batch_subpass *subpass = ctx->batch->subpass;
     unsigned color_buffers = buffers >> 2;
@@ -67,7 +67,7 @@ index f835f06..4cdf511 100644
         */
        fd_blitter_clear(&ctx->base, (unsigned)buffers, color, depth, stencil);
     }
-@@ -643,7 +662,7 @@ fd6_clear(struct fd_context *ctx, enum fd_buffer_mask buffers,
+@@ -661,7 +680,7 @@ fd6_clear(struct fd_context *ctx, enum fd_buffer_mask buffers,
        /* If we won't be able to do any fast-clears, avoid pointlessly
         * splitting out a new subpass:
         */
@@ -76,7 +76,7 @@ index f835f06..4cdf511 100644
           return true;
  
        subpass = fd_batch_create_subpass(ctx->batch);
-@@ -676,7 +695,7 @@ fd6_clear(struct fd_context *ctx, enum fd_buffer_mask buffers,
+@@ -694,7 +713,7 @@ fd6_clear(struct fd_context *ctx, enum fd_buffer_mask buffers,
     }
  
     /* We've already done the fallback 3d clear: */
@@ -85,7 +85,7 @@ index f835f06..4cdf511 100644
        return true;
  
     u_foreach_bit (i, color_buffers)
-@@ -697,7 +716,7 @@ fd6_draw_init(struct pipe_context *pctx)
+@@ -715,7 +734,7 @@ fd6_draw_init(struct pipe_context *pctx)
     disable_thread_safety_analysis
  {
     struct fd_context *ctx = fd_context(pctx);
@@ -94,6 +94,3 @@ index f835f06..4cdf511 100644
     ctx->update_draw = fd6_update_draw<CHIP>;
     fd6_update_draw<CHIP>(ctx);
  }
--- 
-2.54.0.windows.1
-

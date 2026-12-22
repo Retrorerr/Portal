@@ -1,5 +1,9 @@
 # Patched turnip
 
+Only for graphics drivers older than the ones built from `patches/mesa`, which
+bring their own Vulkan driver. The patches below are in the tag
+`mesa-26.3.0-devel-portal-20261222`.
+
 `libvulkan_freedreno.so` replaces the pinned lfdevs layer's turnip
 (`mesa-26.3.0-devel-20260824`) with a newer one: lfdevs
 `dev/adreno-main` 71160a88 (2026-10-08: KGSL Present wait-fence and native

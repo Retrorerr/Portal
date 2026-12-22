@@ -863,6 +863,18 @@ fn run_check(
         }
     }
 
+    // Omarchy's own updates never see Portal's graphics driver. Fetch a newer
+    // one in the background; the next session starts with it.
+    if distro == crate::core::distro::GuestDistro::Omarchy && anland && !metered && still_current()
+    {
+        if let Err(error) = guest(
+            fs_root,
+            "nice -n 10 /usr/local/lib/portal/portal-omarchy-gpu --update",
+        ) {
+            errors.push(format!("graphics driver: {error:#}"));
+        }
+    }
+
     // An update the user started meanwhile may have installed what this
     // check found, and owns the downloaded APK until it is done: it records
     // what is still pending itself, and the next check starts fresh.

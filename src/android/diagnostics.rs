@@ -643,7 +643,7 @@ fn device_report() -> String {
     ));
     report.push_str(&format!(
         "va_layer={} installed={}\n",
-        crate::android::backend::video_decode::LAYER_VERSION,
+        crate::android::backend::video_decode::driver_source(),
         crate::android::backend::video_decode::layer_installed()
     ));
     report

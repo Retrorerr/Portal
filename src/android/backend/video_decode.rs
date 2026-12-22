@@ -6,14 +6,12 @@
 //! `third_party/termux-va`) runs in the app context and decodes for guest
 //! clients over a Unix socket in the guest's `/tmp`, handing frames back
 //! through a shared-memory slot pool. On the guest side, VA-API clients
-//! (FFmpeg, mpv, Firefox's RDD process) load the `termuxva` driver from the
-//! VA layer: lfdevs Mesa with the termux-va bridge in its VA frontend plus
-//! Portal's KGSL patches (`patches/mesa/va-layer-r1`). Its libgallium is
-//! named after another Mesa version than the KGSL layer's, so the two load
-//! side by side.
+//! (FFmpeg, mpv, Firefox's RDD process) load the `termuxva` driver, Mesa's
+//! VA frontend with the termux-va bridge.
 //!
-//! The driver is a pinned release asset (`.github/workflows/va-layer-arm64.yml`
-//! builds it), installed into `files/va-layer` by the setup stage and, for
+//! The graphics driver brings it (`patches/mesa`). Layers from before the
+//! driver had one source don't, so those use the VA layer: a pinned release
+//! asset, installed into `files/va-layer` by the setup stage and, for
 //! installs that predate it, in the background at launch. On by default;
 //! `files/hw-video-decode` containing `off` turns it off. Without the daemon
 //! or the driver, `vaInitialize` fails at once and clients fall back to
@@ -33,9 +31,9 @@ use crate::core::config;
 const DAEMON_LIB: &str = "libportal_va_daemon.so";
 const DRIVER_FILE: &str = "termuxva_drv_video.so";
 
-/// The driver this APK ships with: `patches/mesa/va-layer-r1` built by
-/// `.github/workflows/va-layer-arm64.yml`, gzip-compressed. Every byte is
-/// pinned; any mismatch fails closed and retries on a later launch.
+/// The separate driver for older layers, gzip-compressed. Its source is
+/// listed in `patches/mesa/README.md`. Every byte is pinned; any mismatch
+/// fails closed and retries on a later launch.
 pub const LAYER_VERSION: &str = "r1-20261127b";
 const LAYER_URL: &str = "https://github.com/Retrorerr/Portal/releases/download/va-layer-r1-20261127b/termuxva_drv_video.so.gz";
 const LAYER_COMPRESSED_BYTES: u64 = 3_012_053;
@@ -72,8 +70,30 @@ fn marker_line() -> String {
     format!("{LAYER_VERSION} {LAYER_SHA256}")
 }
 
-/// The pinned driver is in place (marker and file agree).
+/// The directory of the video driver inside the graphics driver, when that
+/// brings one.
+fn bundled_driver_dir() -> Option<PathBuf> {
+    use crate::core::mesa_layer::{layer_paths, VIDEO_DRIVER_REL};
+    crate::android::guest::mesa_layer::is_complete_driver()
+        .then(|| layer_paths(&files_root()).target.join(VIDEO_DRIVER_REL))
+        .and_then(|driver| driver.parent().map(Path::to_path_buf))
+}
+
+/// Where the installed video driver comes from, for diagnostics.
+pub fn driver_source() -> &'static str {
+    if bundled_driver_dir().is_some() {
+        "graphics-driver"
+    } else {
+        LAYER_VERSION
+    }
+}
+
+/// The graphics driver brings the video driver, or the pinned separate one
+/// is in place (marker and file agree).
 pub fn layer_installed() -> bool {
+    if bundled_driver_dir().is_some() {
+        return true;
+    }
     fs::read_to_string(files_root().join(LAYER_MARKER))
         .is_ok_and(|marker| marker.trim() == marker_line())
         && layer_dir().join(DRIVER_FILE).is_file()
@@ -102,16 +122,17 @@ pub fn guest_env() -> Vec<(String, String)> {
     ]
 }
 
-/// The VA layer directory, bound over [`GUEST_LAYER_DIR`].
+/// The video driver's directory, bound over [`GUEST_LAYER_DIR`].
 pub fn session_binds() -> Vec<crate::core::runtime::BindMount> {
-    if !config::active_distro().uses_host_va_layer()
-        || !wanted()
-        || fs::create_dir_all(layer_dir()).is_err()
-    {
+    if !config::active_distro().uses_host_va_layer() || !wanted() {
+        return Vec::new();
+    }
+    let directory = bundled_driver_dir().unwrap_or_else(layer_dir);
+    if fs::create_dir_all(&directory).is_err() {
         return Vec::new();
     }
     vec![crate::core::runtime::BindMount::new(
-        layer_dir(),
+        directory,
         GUEST_LAYER_DIR,
     )]
 }

@@ -1,4 +1,4 @@
-From 7cbcf1906d860ca8237f4eaa52b221b7ff465a25 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Retrorerr <116828772+Retrorerr@users.noreply.github.com>
 Date: Sat, 5 Dec 2026 09:44:30 +0000
 Subject: [PATCH] freedreno/kgsl: disable the explicit-sync heuristic
@@ -19,7 +19,7 @@ stays active regardless of native fence use.
  1 file changed, 5 insertions(+)
 
 diff --git a/src/freedreno/drm/kgsl/kgsl_device.c b/src/freedreno/drm/kgsl/kgsl_device.c
-index 76bd7de..54108b4 100644
+index 76bd7de1..54108b41 100644
 --- a/src/freedreno/drm/kgsl/kgsl_device.c
 +++ b/src/freedreno/drm/kgsl/kgsl_device.c
 @@ -34,6 +34,11 @@ kgsl_device_new(int fd)

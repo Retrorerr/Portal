@@ -1,4 +1,4 @@
-From 239e3c746b66eeaceebd04043f9af0000dfbfdf9 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Retrorerr <116828772+Retrorerr@users.noreply.github.com>
 Date: Tue, 13 Oct 2026 17:17:11 +0100
 Subject: [PATCH] freedreno/kgsl: keep merged submits' bos alive until the
@@ -10,12 +10,12 @@ flush_submit_list() deleted each deferred submit merged into the last one before
  1 file changed, 13 insertions(+)
 
 diff --git a/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c b/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c
-index 769eb07..52021f2 100644
+index 6e2bb9c8..29a4d5f6 100644
 --- a/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c
 +++ b/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c
-@@ -230,6 +230,19 @@ flush_submit_list(struct list_head *submit_list)
+@@ -305,6 +305,19 @@ out:
+         if (submit == last_submit(submit_list))
              break;
-         }
  
 +        /* Move the deferred submit's bos over to the last submit, as msm
 +         * does, so they stay referenced until that submit is destroyed after
@@ -33,6 +33,3 @@ index 769eb07..52021f2 100644
          list_del(&submit->node);
          fd_submit_del(submit);
      }
--- 
-2.54.0.windows.1
-

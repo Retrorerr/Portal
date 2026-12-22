@@ -236,7 +236,7 @@ flatpak_kgsl_env_default() {
 }
 
 # Portal's KGSL Mesa for Flatpak apps: org.freedesktop.Platform.GL.portal,
-# built by .github/workflows/mesa-kgsl-flatpak-arm64.yml, one bundle per
+# built from the same source as the workspace's own driver, one bundle per
 # freedesktop runtime branch. FLATPAK_GL_DRIVERS (session env) lists it
 # first. Without it a Flatpak app's runtime Mesa is llvmpipe, which draws
 # every frame on the CPU, pegs all cores and stutters the whole desktop.
@@ -245,24 +245,47 @@ flatpak_kgsl_env_default() {
 # first setup runs "flatpak-gl" before the desktop starts, and each session
 # start repeats the (otherwise instant) check in the background for setups
 # that were offline, images without Flatpak until app_store, and pin bumps.
+#
+# An installed driver names the Flatpak builds that belong to it
+# (patches/mesa/package.sh), so Flatpak apps move with it on Debian, Arch and
+# Omarchy. The pins below serve drivers from before that.
+driver_release_files="/usr/share/portal-driver/release
+/usr/local/lib/portal/gpu/current/usr/share/portal-driver/release"
 flatpak_gl_tag=flatpak-gl-portal-26.3.0-20261205
-flatpak_gl_url=https://github.com/Retrorerr/Portal/releases/download/$flatpak_gl_tag
 flatpak_gl_branches="24.08 25.08 26.08"
 flatpak_gl_sha256() {
+	if [ -n "$driver_release" ]; then
+		sed -n "s/^flatpak-$1=\([0-9a-f]\{64\}\)$/\1/p" "$driver_release"
+		return
+	fi
 	case "$1" in
 	24.08) echo 935f8853338b84c9176fe51994ce4430f853ab252f1d16094628ce0f39ce39ea ;;
 	25.08) echo daf6bf7da25a043a4865342c797ddcae0bce5836b168598045c32fb23e12faa5 ;;
 	26.08) echo 4f399ecb2f08532a331b6e4b304abc82ea8c1059e861cea44235ac0b81b9d8c8 ;;
 	esac
 }
+find_driver_release() {
+	driver_release=
+	for file in $driver_release_files; do
+		[ -r "$file" ] || continue
+		tag=$(sed -n 's/^tag=\(mesa-[0-9A-Za-z.-]*\)$/\1/p' "$file")
+		[ -n "$tag" ] || continue
+		driver_release=$file
+		flatpak_gl_tag=$tag
+		break
+	done
+	flatpak_gl_url=https://github.com/Retrorerr/Portal/releases/download/$flatpak_gl_tag
+}
 flatpak_gl_portal() {
 	local log=/var/log/portal-flatpak-gl.log
 	[ -e /dev/kgsl-3d0 ] && command -v flatpak >/dev/null || return 0
 	state=/var/lib/localdesktop/flatpak-gl-portal
 	failed=0
+	find_driver_release
 	flatpak_kgsl_env_default "$state" >>"$log" 2>&1 || failed=1
 	for branch in $flatpak_gl_branches; do
 		sha=$(flatpak_gl_sha256 "$branch")
+		[ -n "$sha" ] || continue
 		# "flatpak uninstall --unused" removes it too, state file or not.
 		[ "$(cat "$state/$branch" 2>/dev/null)" = "$sha" ] &&
 			[ -e "/var/lib/flatpak/runtime/org.freedesktop.Platform.GL.portal/aarch64/$branch/active" ] &&

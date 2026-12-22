@@ -59,6 +59,21 @@ pub const REQUIRED_DIRS: &[&str] = &[
     "usr/share/drirc.d",
 ];
 
+/// Names the driver release a layer comes from and its Flatpak builds
+/// (`patches/mesa/package.sh` writes it). Bound into the guest at the same
+/// path, where `portal-system-services.sh` reads it.
+pub const RELEASE_DIR: &str = "usr/share/portal-driver";
+
+/// The hardware video driver inside a layer.
+pub const VIDEO_DRIVER_REL: &str = "usr/lib/aarch64-linux-gnu/dri/termuxva_drv_video.so";
+
+/// Whether `layer` is a driver release built from `patches/mesa/source.env`:
+/// OpenGL, Vulkan and video from one source. Older layers (26.3.0) hold only
+/// a matching OpenGL driver and need Portal's separate Vulkan and video ones.
+pub fn is_complete_driver(layer: &Path) -> bool {
+    layer.join(RELEASE_DIR).join("release").is_file() && layer.join(VIDEO_DRIVER_REL).is_file()
+}
+
 /// Portal-owned identity file inside every layer root, written at
 /// extraction time from the currently pinned version + archive SHA.
 /// Lets validation tell "structurally fine but built from an older pin"
@@ -758,6 +773,20 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         valid_tree(t.path(), "mesa-kgsl-layer");
         validate_layer_dir(&t.path().join("mesa-kgsl-layer"), V, S).unwrap();
+    }
+
+    #[test]
+    fn only_drivers_with_a_release_file_and_video_replace_the_separate_ones() {
+        let t = tempfile::tempdir().unwrap();
+        valid_tree(t.path(), "mesa-kgsl-layer");
+        let root = t.path().join("mesa-kgsl-layer");
+        assert!(!is_complete_driver(&root));
+        fs::create_dir_all(root.join(RELEASE_DIR)).unwrap();
+        fs::write(root.join(RELEASE_DIR).join("release"), "version=x").unwrap();
+        assert!(!is_complete_driver(&root));
+        fs::write(root.join(VIDEO_DRIVER_REL), b"driver").unwrap();
+        assert!(is_complete_driver(&root));
+        validate_layer_dir(&root, V, S).unwrap();
     }
 
     #[test]
