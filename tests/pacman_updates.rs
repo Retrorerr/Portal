@@ -2,9 +2,9 @@
 //! Fixtures are pacman 7.1's output captured in an Arch workspace.
 
 use localdesktop::core::pacman_updates::{
-    broken_local_entries, entry_package_name, held_summary, installed_versions, is_file_conflict,
-    parse_desc, parse_plan, pending_from_plan, plan_failure, plan_updates_keyring, plan_violations,
-    PacmanProgress, PlannedPackage, PLATFORM_PACKAGES,
+    broken_local_entries, entry_package_name, held_summary, installed_versions,
+    is_download_failure, is_file_conflict, parse_desc, parse_plan, pending_from_plan, plan_failure,
+    plan_updates_keyring, plan_violations, PacmanProgress, PlannedPackage, PLATFORM_PACKAGES,
 };
 use std::{collections::HashMap, fs};
 
@@ -193,5 +193,28 @@ fn progress_follows_a_real_transcript() {
     );
     assert!(is_file_conflict(
         "qt6-svg: /usr/lib/libQt6Svg.so.6 exists in filesystem"
+    ));
+}
+
+#[test]
+fn only_failed_downloads_are_worth_another_run() {
+    assert!(is_download_failure(
+        "error: failed retrieving file 'appstream-1.2.4-1-aarch64.pkg.tar.xz.sig' from \
+         mirrors.dotsrc.org : Operation too slow. Less than 1 bytes/sec transferred the last \
+         10 seconds | warning: failed to retrieve some files | error: failed to commit \
+         transaction (unexpected error) | Errors occurred, no packages were upgraded."
+    ));
+    assert!(is_download_failure(
+        "error: failed to synchronize all databases (unexpected error)"
+    ));
+    assert!(!is_download_failure(
+        "error: failed to synchronize all databases (unable to lock database)"
+    ));
+    assert!(!is_download_failure(
+        "error: failed to commit transaction (conflicting files)"
+    ));
+    // pacman moved on to the next mirror for this one.
+    assert!(!is_download_failure(
+        "error: failed retrieving file 'extra.db' from mirrors.dotsrc.org : Operation too slow"
     ));
 }

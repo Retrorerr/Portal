@@ -46,9 +46,10 @@ use crate::{
     core::{
         config::{rootfs, APP_FILES_ROOT, VERSION},
         pacman_updates::{
-            self, check_plan_command, check_refresh_command, held_summary, is_file_conflict,
-            parse_plan, pending_from_plan, plan_failure, plan_updates_keyring, PacmanProgress,
-            PlannedPackage, CHECK_DB_GUEST, LIVE_LOCK_REL, PLAN_FORMAT,
+            self, check_plan_command, check_refresh_command, held_summary, is_download_failure,
+            is_file_conflict, parse_plan, pending_from_plan, plan_failure, plan_updates_keyring,
+            PacmanProgress, PlannedPackage, CHECK_DB_GUEST, DOWNLOAD_ATTEMPTS,
+            DOWNLOAD_RETRY_DELAY, LIVE_LOCK_REL, PLAN_FORMAT,
         },
         provisioning::write_atomic,
         runtime::{LinuxRuntime, ProcessSpec},
@@ -1449,12 +1450,36 @@ fn available_packages(fs_root: &Path) -> anyhow::Result<std::collections::HashSe
 
 /// Run one pacman transaction, its output both in the log and parsed for
 /// progress. Err carries pacman's last error and whether it was about files
-/// an earlier, interrupted transaction left behind.
+/// an earlier, interrupted transaction left behind. The transaction runs
+/// again when only a download failed.
 fn pacman_transaction(
     fs_root: &Path,
     step: &Arc<Step>,
     total: usize,
     arguments: &str,
+) -> Result<(), (String, bool)> {
+    let mut attempt = 1;
+    loop {
+        let retry = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let result = pacman_transaction_once(fs_root, step, total, arguments, &retry);
+        if result.is_ok()
+            || attempt >= DOWNLOAD_ATTEMPTS
+            || !retry.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return result;
+        }
+        log::warn!("updates: download failed, running pacman again: {result:?}");
+        attempt += 1;
+        std::thread::sleep(DOWNLOAD_RETRY_DELAY);
+    }
+}
+
+fn pacman_transaction_once(
+    fs_root: &Path,
+    step: &Arc<Step>,
+    total: usize,
+    arguments: &str,
+    download_failed: &Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<(), (String, bool)> {
     let status_file = "/var/lib/localdesktop/pacman-status";
     let command = format!(
@@ -1469,8 +1494,12 @@ fn pacman_transaction(
         Some(Arc::new({
             let progress = progress.clone();
             let conflict = conflict.clone();
+            let download_failed = download_failed.clone();
             let step = step.clone();
             move |line: String| {
+                if is_download_failure(&line) {
+                    download_failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
                 if is_file_conflict(&line) {
                     conflict.store(true, std::sync::atomic::Ordering::Relaxed);
                 }

@@ -23,6 +23,7 @@ use crate::{
             unavailable_reason_for, DeviceCapabilities, OPTIONAL_APPS_LOG, STEAM_MARKER_REL,
             STEAM_ROOT_HOME_REL,
         },
+        pacman_updates::{is_download_failure, DOWNLOAD_ATTEMPTS, DOWNLOAD_RETRY_DELAY},
         runtime::{LinuxRuntime, ProcessSpec},
         system_updates::{overall_progress, parse_apt_status, AptStatus},
     },
@@ -498,10 +499,30 @@ fn run_apt_lines(
 }
 
 /// Run a pacman command inside the guest as root, logging every line to
-/// `OPTIONAL_APPS_LOG` and forwarding lines to `on_line`.
+/// `OPTIONAL_APPS_LOG` and forwarding lines to `on_line`. The command runs
+/// again when only a download failed.
 fn run_pacman_lines(
     command: &str,
     on_line: impl Fn(&str) + Send + Sync + 'static,
+) -> anyhow::Result<()> {
+    let on_line: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(on_line);
+    let mut attempt = 1;
+    loop {
+        let Err(error) = run_pacman_lines_once(command, on_line.clone()) else {
+            return Ok(());
+        };
+        if attempt >= DOWNLOAD_ATTEMPTS || !is_download_failure(&format!("{error:#}")) {
+            return Err(error);
+        }
+        log::warn!("optional-apps: download failed, running pacman again: {error:#}");
+        attempt += 1;
+        thread::sleep(DOWNLOAD_RETRY_DELAY);
+    }
+}
+
+fn run_pacman_lines_once(
+    command: &str,
+    on_line: Arc<dyn Fn(&str) + Send + Sync>,
 ) -> anyhow::Result<()> {
     use std::io::Write;
 

@@ -379,3 +379,17 @@ impl PacmanProgress {
 pub fn is_file_conflict(output: &str) -> bool {
     output.contains("exists in filesystem")
 }
+
+/// How often Portal runs a pacman command whose downloads keep failing.
+pub const DOWNLOAD_ATTEMPTS: u32 = 3;
+/// Pause before the next of those runs.
+pub const DOWNLOAD_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Whether pacman stopped because a download failed, before it changed any
+/// package. pacman doesn't try its other mirrors for a package's signature,
+/// so one stalled request ends the whole transaction. The finished downloads
+/// stay in its cache: running the same command again fetches only the rest.
+pub fn is_download_failure(output: &str) -> bool {
+    output.contains("failed to retrieve some files")
+        || (output.contains("failed to synchronize") && !output.contains("unable to lock"))
+}
