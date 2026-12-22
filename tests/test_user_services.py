@@ -19,7 +19,7 @@ class UserServices(unittest.TestCase):
         with patch.object(services, "status_of", return_value="active"), \
                 patch.object(services, "parse_unit", return_value=None), \
                 patch.object(services, "is_enabled", return_value=None), \
-                patch.object(services, "read_pid", return_value=123):
+                patch.object(services, "main_pid", return_value=123):
             for flags in (["-p", "ActiveState", "--value"], ["--property=ActiveState", "--value"],
                           ["-pActiveState", "--value"], ["-P", "ActiveState"], ["-PActiveState"]):
                 with patch("sys.stdout", new_callable=io.StringIO) as out:

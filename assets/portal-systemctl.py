@@ -9,7 +9,7 @@ runner reads the same unit files from the standard user unit paths and runs
 their services, so those units work unchanged. System-scope calls go to the
 real systemctl except for reloading Portal's system service definitions.
 
-Supported: start, stop, restart, try-restart, reload-or-restart, kill,
+Supported: start, stop, restart, try-restart, reload, reload-or-restart, kill,
 enable, disable (with --now), is-active, is-enabled, is-failed, status, show,
 reset-failed, daemon-reload, cancel, import-environment, set-environment,
 unset-environment, show-environment, list-units, list-unit-files,
@@ -17,8 +17,11 @@ list-timers. Targets start the services they want; timers and sockets are
 reported inactive. Starting xdg-desktop-autostart.target runs the session's
 XDG autostart entries, as systemd's xdg-autostart-generator units would.
 """
+import fnmatch
+import glob
 import os
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -32,12 +35,29 @@ HOME = Path(os.environ.get("HOME") or os.path.expanduser("~"))
 RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
 STATE = RUNTIME / "portal-systemd"
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "systemd/user"
-SEARCH = [CONFIG, Path("/etc/systemd/user"), Path("/usr/local/lib/systemd/user"), Path("/usr/lib/systemd/user")]
+DATA = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local/share") / "systemd/user"
+# systemd.unit(5)'s user unit load path, highest priority first.
+SEARCH = [CONFIG, Path("/etc/systemd/user"), RUNTIME / "systemd/user", DATA,
+          Path("/usr/local/share/systemd/user"), Path("/usr/share/systemd/user"),
+          Path("/usr/local/lib/systemd/user"), Path("/usr/lib/systemd/user")]
 ENV_FILE = STATE / "environment"
+UNIT_TYPES = ("service", "socket", "target", "timer", "path", "slice", "scope",
+              "mount", "automount", "swap", "device")
+# foo@bar.service: prefix with "@", instance (which may hold dots), suffix.
+INSTANCE = re.compile(r"^([^@]+@)(.+)(\.[a-z]+)$")
+EXIT_EXEC = 203
+# Deaths by these signals count as a clean exit, see systemd.service(5).
+CLEAN_SIGNALS = [getattr(signal, name) for name in ("SIGHUP", "SIGINT", "SIGTERM", "SIGPIPE")
+                 if hasattr(signal, name)]
 
 
 def unit_name(name):
-    return name if "." in name else name + ".service"
+    # Unit names may hold dots, as in org.example.App.
+    return name if "." in name and name.rpartition(".")[2] in UNIT_TYPES else name + ".service"
+
+
+def truthy(value):
+    return value.strip().lower() in ("yes", "true", "on", "1", "y", "t")
 
 
 def is_mask_link(path):
@@ -48,15 +68,12 @@ def is_mask_link(path):
 
 
 def find_unit(name):
-    base = name
-    template = None
-    m = re.match(r"^(.+@)([^.]*)(\.[a-z]+)$", name)
-    if m and m.group(2):
-        template = m.group(1) + m.group(3)
-    for directory in SEARCH:
-        for candidate in (base, template):
-            if not candidate:
-                continue
+    m = INSTANCE.match(name)
+    template = m.group(1) + m.group(3) if m else None
+    for candidate in (name, template):
+        if not candidate:
+            continue
+        for directory in SEARCH:
             path = directory / candidate
             if is_mask_link(path) or path.is_file():
                 return path
@@ -73,15 +90,17 @@ def parse_unit(name):
     path = find_unit(name)
     if path is None or is_mask_link(path):
         return None
-    files = [path]
-    stem = name
-    m = re.match(r"^(.+@)[^.]*(\.[a-z]+)$", name)
-    names = [stem] + ([m.group(1) + m.group(2)] if m else [])
-    for directory in reversed(SEARCH):
-        for n in names:
+    m = INSTANCE.match(name)
+    names = ([m.group(1) + m.group(3)] if m else []) + [name]
+    # One drop-in per file name, the highest priority directory's, applied in
+    # name order wherever each came from.
+    dropins = {}
+    for n in names:
+        for directory in reversed(SEARCH):
             d = directory / (n + ".d")
             if d.is_dir():
-                files += sorted(d.glob("*.conf"))
+                dropins.update((file.name, file) for file in d.glob("*.conf"))
+    files = [path] + [dropins[key] for key in sorted(dropins) if not is_mask_link(dropins[key])]
     sections = {}
     for file in files:
         section = None
@@ -91,8 +110,13 @@ def parse_unit(name):
             continue
         joined = []
         for line in lines:
+            comment = line.strip()[:1] in ("#", ";")
             if joined and joined[-1].endswith("\\"):
-                joined[-1] = joined[-1][:-1] + " " + line.strip()
+                # A comment inside a continued line is skipped, not joined.
+                if not comment:
+                    joined[-1] = joined[-1][:-1] + " " + line.strip()
+            elif comment:
+                continue
             else:
                 joined.append(line)
         for line in joined:
@@ -114,16 +138,21 @@ def parse_unit(name):
 
 
 def specifiers(value, name):
-    instance = ""
-    m = re.match(r"^.+@([^.]*)\.[a-z]+$", name)
-    if m:
-        instance = m.group(1)
+    m = INSTANCE.match(name)
+    instance = m.group(2) if m else ""
+    stem = name.rpartition(".")[0] or name
+
+    def xdg(variable, fallback):
+        return os.environ.get(variable) or str(HOME / fallback)
+
     table = {
         "h": str(HOME), "t": str(RUNTIME), "u": os.environ.get("USER", ""),
-        "U": str(os.getuid()), "n": name, "N": name.rsplit(".", 1)[0],
-        "p": name.split("@")[0].rsplit(".", 1)[0], "i": instance, "I": instance,
-        "S": str(HOME / ".local/state"), "C": str(HOME / ".cache"),
-        "E": str(HOME / ".config"), "%": "%",
+        "U": str(os.getuid()), "n": name, "N": stem,
+        "p": stem.split("@")[0], "i": instance,
+        "I": re.sub(r"\\x([0-9a-fA-F]{2})", lambda m: chr(int(m.group(1), 16)), instance.replace("-", "/")),
+        "S": xdg("XDG_STATE_HOME", ".local/state"), "C": xdg("XDG_CACHE_HOME", ".cache"),
+        "E": xdg("XDG_CONFIG_HOME", ".config"), "T": "/tmp", "V": "/var/tmp",
+        "H": os.uname().nodename, "%": "%",
     }
     return re.sub(r"%(.)", lambda m: table.get(m.group(1), m.group(0)), value)
 
@@ -143,7 +172,9 @@ def load_env():
 def save_env(env):
     STATE.mkdir(parents=True, exist_ok=True)
     tmp = ENV_FILE.with_suffix(".tmp")
-    tmp.write_text("".join(f"{k}={v}\n" for k, v in sorted(env.items())))
+    # The file holds one variable a line, so one that spans lines (an exported
+    # shell function) would come back as several others.
+    tmp.write_text("".join(f"{k}={v}\n" for k, v in sorted(env.items()) if "\n" not in v))
     tmp.replace(ENV_FILE)
 
 
@@ -162,6 +193,16 @@ def read_pid(name):
         pid = int(state_path(name, "pid").read_text())
         os.kill(pid, 0)
         return pid
+    except (OSError, ValueError):
+        return None
+
+
+def main_pid(name):
+    """The service's own process, which callers signal, not its supervisor."""
+    if not read_pid(name):
+        return None
+    try:
+        return int(state_path(name, "main").read_text())
     except (OSError, ValueError):
         return None
 
@@ -247,180 +288,420 @@ def set_status(name, value):
     state_path(name, "state").write_text(value + "\n")
 
 
+def condition_result(key, value, env):
+    """Whether one condition holds, or None for a kind Portal can't judge."""
+    if key == "ConditionEnvironment":
+        k, has_value, v = value.partition("=")
+        return k in env and (not has_value or env[k] == v)
+    if key == "ConditionPathExists":
+        return os.path.exists(value)
+    if key == "ConditionPathExistsGlob":
+        return bool(glob.glob(value))
+    if key == "ConditionPathIsDirectory":
+        return os.path.isdir(value)
+    if key == "ConditionPathIsSymbolicLink":
+        return os.path.islink(value)
+    if key == "ConditionDirectoryNotEmpty":
+        return os.path.isdir(value) and bool(os.listdir(value))
+    if key == "ConditionFileIsExecutable":
+        return os.path.isfile(value) and os.access(value, os.X_OK)
+    if key == "ConditionFileNotEmpty":
+        return os.path.isfile(value) and os.path.getsize(value) > 0
+    if key == "ConditionMemory":
+        return memory_condition_holds(value)
+    return None
+
+
 def conditions_hold(unit, name, env):
+    # Of the conditions marked with "|" one must hold; of the others, all.
+    triggers = []
     for key, values in unit.get("Unit", {}).items():
         for raw in values:
             value = specifiers(raw, name)
+            trigger = value.startswith("|")
+            value = value[1:].lstrip() if trigger else value
             negate = value.startswith("!")
-            value = value[1:] if negate else value
-            if key == "ConditionEnvironment":
-                k, _, v = value.partition("=")
-                result = (k in env and (not _ or env[k] == v))
-            elif key == "ConditionPathExists":
-                result = os.path.exists(value)
-            elif key == "ConditionPathIsDirectory":
-                result = os.path.isdir(value)
-            elif key == "ConditionFileIsExecutable":
-                result = os.access(value, os.X_OK)
-            elif key == "ConditionFileNotEmpty":
-                result = os.path.isfile(value) and os.path.getsize(value) > 0
-            elif key == "ConditionMemory":
-                result = memory_condition_holds(value)
-            else:
+            value = value[1:].lstrip() if negate else value
+            try:
+                result = condition_result(key, value, env)
+            except OSError:
+                result = False
+            if result is None:
                 continue
-            if result == negate:
+            if trigger:
+                triggers.append(result != negate)
+            elif result == negate:
                 return False
-    return True
+    return not triggers or any(triggers)
 
 
-def command_lines(unit, key, name):
+def expand_word(word, env):
+    """systemd's own expansion of one Exec argument, which no shell sees."""
+    whole = re.match(r"^\$([A-Za-z_][A-Za-z0-9_]*)$", word)
+    if whole:
+        return env.get(whole.group(1), "").split()
+    return [re.sub(r"\$\$|\$\{([A-Za-z_][A-Za-z0-9_]*)\}",
+                   lambda m: env.get(m.group(1), "") if m.group(1) else "$", word)]
+
+
+def command_lines(unit, key, name, env=None):
+    env = os.environ if env is None else env
     out = []
     for raw in unit.get("Service", {}).get(key, []):
         raw = specifiers(raw, name)
-        ignore = False
+        ignore = renamed = False
+        expand = True
         while raw and raw[0] in "-@:+!":
             ignore = ignore or raw[0] == "-"
+            renamed = renamed or raw[0] == "@"
+            expand = expand and raw[0] != ":"
             raw = raw[1:]
+        # A lone ";" separates the commands of one line.
+        commands = [[]]
         try:
-            argv = shlex.split(raw)
+            for word in shlex.split(raw):
+                if word == ";":
+                    commands.append([])
+                elif expand and commands[-1]:
+                    commands[-1] += expand_word(word, env)
+                else:
+                    commands[-1].append(word)
         except ValueError:
             continue
-        if argv:
-            out.append((argv, ignore))
+        for argv in commands:
+            if renamed and len(argv) > 1:
+                # "@/path argv0 args...": what runs is the path.
+                argv = [argv[0], *argv[2:]]
+            if argv:
+                out.append((argv, ignore))
     return out
 
 
+def unquote(value):
+    value = value.strip()
+    if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    return value
+
+
 def service_env(unit, name, env):
+    """The service's environment, or None when a file it needs is missing."""
     env = dict(env)
     service = unit.get("Service", {})
-    for file in service.get("EnvironmentFile", []):
-        file = specifiers(file, name)
-        optional = file.startswith("-")
-        try:
-            for line in Path(file.lstrip("-")).read_text().splitlines():
-                line = line.strip()
-                if line and not line.startswith("#") and "=" in line:
-                    k, v = line.split("=", 1)
-                    env[k.strip()] = v.strip().strip('"')
-        except OSError:
-            if not optional:
-                return None
     for item in service.get("Environment", []):
-        for pair in shlex.split(specifiers(item, name)):
+        try:
+            pairs = shlex.split(specifiers(item, name))
+        except ValueError:
+            continue
+        for pair in pairs:
             if "=" in pair:
                 k, v = pair.split("=", 1)
                 env[k] = v
+    # Files override Environment=, whichever comes first in the unit.
+    for item in service.get("EnvironmentFile", []):
+        file = specifiers(item, name)
+        optional = file.startswith("-")
+        file = file[1:] if optional else file
+        matches = sorted(glob.glob(file)) if glob.has_magic(file) else [file]
+        if not matches and not optional:
+            return None
+        for path in matches:
+            try:
+                lines = Path(path).read_text(errors="replace").splitlines()
+            except OSError:
+                if optional:
+                    continue
+                return None
+            for line in lines:
+                line = line.strip()
+                if line and line[0] not in "#;" and "=" in line:
+                    k, v = line.split("=", 1)
+                    env[k.strip()] = unquote(v)
+    for item in service.get("UnsetEnvironment", []):
+        for k in item.split():
+            env.pop(k, None)
     # This process is the manager that directly spawns the unit's commands.
     # Services can verify their parent against MANAGERPID.
     env["MANAGERPID"] = str(os.getpid())
     return env
 
 
-def run_all(lines, env, cwd):
+def run_all(lines, env, cwd, **streams):
+    """Run commands in turn. One that can't start fails like any other."""
     for argv, ignore in lines:
-        code = subprocess.call(argv, env=env, cwd=cwd)
+        try:
+            code = subprocess.call(argv, env=env, cwd=cwd, **streams)
+        except OSError as error:
+            print(f"{argv[0]}: {error.strerror}", file=sys.stderr)
+            code = EXIT_EXEC
         if code and not ignore:
             return code
     return 0
 
 
-def supervise(name):
-    """Body of the per-service supervisor process."""
-    unit = parse_unit(name)
-    if unit is None:
-        return 1
-    env = service_env(unit, name, manager_env())
-    service = unit.get("Service", {})
-    cwd = specifiers(service.get("WorkingDirectory", ["~"])[-1], name).lstrip("-")
-    cwd = str(HOME) if cwd == "~" else cwd
-    if not os.path.isdir(cwd):
-        cwd = str(HOME)
-    restart = service.get("Restart", ["no"])[-1]
-    delay = parse_timespan(service.get("RestartSec", ["0.1"])[-1], default=0.1)
-    stdout_target = subprocess.DEVNULL if service.get("StandardOutput", [""])[-1] == "null" else None
-    stderr_target = subprocess.DEVNULL if service.get("StandardError", [""])[-1] == "null" else None
-    stdin_target = subprocess.DEVNULL if service.get("StandardInput", [""])[-1] == "null" else None
+def last(service, key, default):
+    return (service.get(key) or [default])[-1]
 
-    def clear_own_pid():
-        p = state_path(name, "pid")
+
+def working_directory(service, name):
+    cwd = specifiers(last(service, "WorkingDirectory", "~"), name).lstrip("-")
+    return cwd if cwd != "~" and os.path.isdir(cwd) else str(HOME)
+
+
+def null_streams(service):
+    streams = {"stdin": "StandardInput", "stdout": "StandardOutput", "stderr": "StandardError"}
+    return {stream: subprocess.DEVNULL for stream, key in streams.items()
+            if last(service, key, "") == "null"}
+
+
+def signal_number(value, default=signal.SIGTERM):
+    text = value.strip().upper()
+    if text.isdigit():
+        return int(text) if int(text) in signal.valid_signals() else default
+    return getattr(signal, text if text.startswith("SIG") else "SIG" + text, default)
+
+
+def stop_timeout(service):
+    """Seconds each step of a stop may take. Portal's default is short, since
+    a desktop that is closing waits for it."""
+    raw = last(service, "TimeoutStopSec", "") or last(service, "TimeoutSec", "")
+    if raw.strip().lower() == "infinity":
+        return 90.0
+    return min(parse_timespan(raw, default=5.0), 90.0) or 90.0
+
+
+def clean_exit(service, code):
+    if code == 0 or -code in CLEAN_SIGNALS:
+        return True
+    for word in " ".join(service.get("SuccessExitStatus", [])).split():
+        if word.isdigit():
+            if int(word) == code:
+                return True
+        elif code < 0 and signal_number(word, None) == -code:
+            return True
+    return False
+
+
+def should_restart(service, code):
+    if str(code) in " ".join(service.get("RestartPreventExitStatus", [])).split():
+        return False
+    clean = clean_exit(service, code)
+    return {
+        "always": True, "on-success": clean, "on-failure": not clean,
+        "on-abnormal": not clean and code < 0, "on-abort": not clean and code < 0,
+    }.get(last(service, "Restart", "no"), False)
+
+
+def group_members(group):
+    """The live processes of a process group, this one aside."""
+    members = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit() or int(entry) == os.getpid():
+            continue
         try:
-            if p.read_text().strip() == str(os.getpid()):
-                p.unlink()
+            fields = Path("/proc", entry, "stat").read_text(errors="replace").rpartition(")")[2].split()
+        except OSError:
+            continue
+        if len(fields) > 2 and fields[0] not in "ZX" and int(fields[2]) == group:
+            members.append(int(entry))
+    return members
+
+
+def send_signal(pids, number):
+    for pid in pids:
+        try:
+            os.kill(pid, number)
         except OSError:
             pass
 
-    if command_lines(unit, "ExecCondition", name) and run_all(command_lines(unit, "ExecCondition", name), env, cwd):
-        set_status(name, "inactive")
-        clear_own_pid()
-        return 0
-    if run_all(command_lines(unit, "ExecStartPre", name), env, cwd):
-        set_status(name, "failed")
-        clear_own_pid()
-        return 1
-    starts = command_lines(unit, "ExecStart", name)
-    if not starts:
-        set_status(name, "failed")
-        clear_own_pid()
-        return 1
-    child = None
 
-    def stop(*_):
-        if child and child.poll() is None:
-            child.terminate()
+class Supervisor:
+    """Runs one service: the process `systemctl --user start` leaves behind.
+
+    Signals only wake its waits: a handler that itself waited for the child
+    would block on the wait it interrupted. `own_group` says this process
+    leads its own process group, which then stands in for the cgroup.
+    """
+
+    def __init__(self, name, own_group):
+        self.name = name
+        self.own_group = own_group
+        self.stopping = False
+        self.child = None
+        self.wake, wake_end = os.pipe()
+        self.ends = (self.wake, wake_end)
+        for end in self.ends:
+            os.set_blocking(end, False)
+        self.old_wakeup = signal.set_wakeup_fd(wake_end, warn_on_full_buffer=False)
+        self.old_handlers = {number: signal.signal(number, handler) for number, handler in (
+            (signal.SIGTERM, self.request_stop), (signal.SIGINT, self.request_stop),
+            (signal.SIGCHLD, lambda *_: None))}
+
+    def close(self):
+        for number, handler in self.old_handlers.items():
+            signal.signal(number, handler)
+        signal.set_wakeup_fd(self.old_wakeup)
+        for end in self.ends:
+            os.close(end)
+
+    def request_stop(self, *_):
+        self.stopping = True
+
+    def wait_until(self, done, timeout=None, poll=None):
+        """Sleep until `done()`, waking for signals and every `poll` seconds."""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while not done():
+            left = None if deadline is None else deadline - time.monotonic()
+            if left is not None and left <= 0:
+                return False
+            waits = [t for t in (left, poll) if t is not None]
+            select.select([self.wake], [], [], min(waits) if waits else None)
             try:
-                child.wait(5)
-            except subprocess.TimeoutExpired:
-                child.kill()
-        for argv, _ignore in command_lines(unit, "ExecStop", name):
-            subprocess.call(argv, env=env, cwd=cwd)
-        set_status(name, "inactive")
-        clear_own_pid()
-        os._exit(0)
+                os.read(self.wake, 512)
+            except BlockingIOError:
+                pass
+        return True
 
-    signal.signal(signal.SIGTERM, stop)
-    signal.signal(signal.SIGINT, stop)
-    failures = 0
-    while True:
-        set_status(name, "active")
-        started = time.monotonic()
-        argv, ignore = starts[-1]
+    def spawn(self, argv, env, cwd, **streams):
         try:
-            child = subprocess.Popen(argv, env=env, cwd=cwd, stdin=stdin_target,
-                                     stdout=stdout_target, stderr=stderr_target)
-        except OSError:
-            child = None
-            code = 203
-        else:
-            post_code = run_all(command_lines(unit, "ExecStartPost", name), env, cwd)
-            if post_code:
-                if child.poll() is None:
-                    child.terminate()
-                    try:
-                        child.wait(5)
-                    except subprocess.TimeoutExpired:
-                        child.kill()
-                code = post_code
-            else:
-                code = child.wait()
-        ok = code == 0 or ignore
-        if restart == "always" or (restart in ("on-failure", "on-abnormal") and not ok):
+            return subprocess.Popen(argv, env=env, cwd=cwd, **streams)
+        except OSError as error:
+            print(f"{argv[0]}: {error.strerror}", file=sys.stderr)
+            return None
+
+    def run(self, lines, env, cwd, timeout=None, stopping=False):
+        """Run commands in turn. One that isn't part of the stop itself ends
+        early when the service is asked to stop."""
+        for argv, ignore in lines:
+            process = self.spawn(argv, env, cwd)
+            code = EXIT_EXEC
+            if process:
+                def done(process=process):
+                    return process.poll() is not None or (self.stopping and not stopping)
+
+                self.wait_until(done, timeout)
+                if process.poll() is None:
+                    process.terminate()
+                    if not self.wait_until(lambda process=process: process.poll() is not None, 2):
+                        process.kill()
+                code = process.wait()
+            if self.stopping and not stopping:
+                return 0
+            if code and not ignore:
+                return code
+        return 0
+
+    def end_processes(self, service):
+        """KillMode=: what is left of the service gets a signal, then SIGKILL."""
+        mode = last(service, "KillMode", "control-group")
+        if mode == "none":
+            return
+
+        def main():
+            return [self.child.pid] if self.child and self.child.poll() is None else []
+
+        def everything():
+            return sorted({*main(), *(group_members(os.getpid()) if self.own_group else [])})
+
+        targets = everything if mode == "control-group" else main
+        send_signal(targets(), signal_number(last(service, "KillSignal", "SIGTERM")))
+        # Only a child's death wakes the wait; its descendants are polled for.
+        if not self.wait_until(lambda: not targets(), stop_timeout(service), poll=0.05):
+            send_signal(targets(), signal.SIGKILL)
+        if mode == "mixed":
+            send_signal(everything(), signal.SIGKILL)
+        if self.child:
+            self.wait_until(lambda: self.child.poll() is not None, 2)
+
+    def finish(self, status):
+        set_status(self.name, status)
+        for kind in ("main", "pid"):
+            path = state_path(self.name, kind)
+            try:
+                if kind == "main" or path.read_text().strip() == str(os.getpid()):
+                    path.unlink()
+            except OSError:
+                pass
+        return 1 if status == "failed" else 0
+
+    def serve(self):
+        name = self.name
+        unit = parse_unit(name)
+        if unit is None:
+            return self.finish("failed")
+        service = unit.get("Service", {})
+        env = service_env(unit, name, manager_env())
+        if env is None:
+            print(f"{name}: a required EnvironmentFile is missing", file=sys.stderr)
+            return self.finish("failed")
+        cwd = working_directory(service, name)
+        delay = parse_timespan(last(service, "RestartSec", "0.1"), default=0.1)
+
+        def lines(key):
+            return command_lines(unit, key, name, env)
+
+        def stopped(key):
+            self.run(lines(key), env, cwd, stop_timeout(service), stopping=True)
+
+        if not lines("ExecStart"):
+            return self.finish("failed")
+        failures = 0
+        while True:
+            # These belong to every start, automatic restarts included.
+            if self.run(lines("ExecCondition"), env, cwd):
+                return self.finish("inactive")
+            code = self.run(lines("ExecStartPre"), env, cwd)
+            started = time.monotonic()
+            if not code and not self.stopping:
+                argv, ignore = lines("ExecStart")[-1]
+                self.child = self.spawn(argv, env, cwd, **null_streams(service))
+                if self.child is None:
+                    code = EXIT_EXEC
+                else:
+                    env["MAINPID"] = str(self.child.pid)
+                    state_path(name, "main").write_text(env["MAINPID"])
+                    set_status(name, "active")
+                    code = self.run(lines("ExecStartPost"), env, cwd)
+                    if not code:
+                        self.wait_until(lambda: self.stopping or self.child.poll() is not None)
+                        code = self.child.poll() or 0
+                        code = 0 if ignore else code
+            if self.stopping:
+                stopped("ExecStop")
+                self.end_processes(service)
+                stopped("ExecStopPost")
+                return self.finish("inactive")
+            again = should_restart(service, code)
+            if again or (self.child and self.child.poll() is None):
+                self.end_processes(service)
+            stopped("ExecStopPost")
+            self.child = None
+            env.pop("MAINPID", None)
+            if not again:
+                return self.finish("inactive" if clean_exit(service, code) else "failed")
             failures = failures + 1 if time.monotonic() - started < 10 else 0
             if failures > 5:
-                set_status(name, "failed")
-                clear_own_pid()
-                return 1
-            time.sleep(delay)
-            continue
-        set_status(name, "inactive" if ok else "failed")
-        clear_own_pid()
-        return 0 if ok else 1
+                return self.finish("failed")
+            self.wait_until(lambda: self.stopping, delay)
+            if self.stopping:
+                return self.finish("inactive")
 
 
-def wanted_by_targets(name):
-    unit = parse_unit(name)
-    if not unit:
-        return []
-    return [t for v in unit.get("Install", {}).get("WantedBy", []) + unit.get("Install", {}).get("RequiredBy", []) for t in v.split()]
+def supervise(name, own_group=False):
+    """Body of the per-service supervisor process."""
+    STATE.mkdir(parents=True, exist_ok=True)
+    supervisor = Supervisor(name, own_group)
+    try:
+        return supervisor.serve()
+    finally:
+        supervisor.close()
+
+
+def install_links(name):
+    """The folders in which [Install] wants this unit linked."""
+    install = (parse_unit(name) or {}).get("Install", {})
+    return [f"{target}.{kind}" for key, kind in (("WantedBy", "wants"), ("RequiredBy", "requires"))
+            for value in install.get(key, []) for target in value.split()]
 
 
 def target_members(target):
@@ -441,8 +722,9 @@ def target_members(target):
     return seen
 
 
+LOG_LIMIT = 1 << 20
 AUTOSTART_TARGET = "xdg-desktop-autostart.target"
-FIELD_CODE = re.compile(r"^%[fFuUdDnNickvm]$")
+FIELD_CODE = re.compile(r"%([fFuUdDnNickvm%])")
 
 
 def desktop_entry(path):
@@ -460,10 +742,10 @@ def desktop_entry(path):
 
 def autostart_argv(entry, env):
     """argv for an autostart entry, or None when systemd would skip it."""
-    truthy = ("true", "1", "yes")
-    if entry.get("Type", "Application") != "Application" or entry.get("Hidden", "").lower() in truthy:
+    if entry.get("Type", "Application") != "Application" or truthy(entry.get("Hidden", "")):
         return None
-    if entry.get("X-systemd-skip", "").lower() in truthy:
+    # The phases of GNOME's own startup are left out, as systemd does.
+    if truthy(entry.get("X-systemd-skip", "")) or entry.get("X-GNOME-Autostart-Phase"):
         return None
     if entry.get("X-GNOME-Autostart-enabled", "true").lower() in ("false", "0", "no"):
         return None
@@ -480,7 +762,9 @@ def autostart_argv(entry, env):
         argv = shlex.split(entry.get("Exec", ""))
     except ValueError:
         return None
-    argv = [a.replace("%%", "%") for a in argv if not FIELD_CODE.match(a)]
+    # An autostarted entry gets no files, so its field codes are empty.
+    expanded = [FIELD_CODE.sub(lambda m: "%" if m.group(1) == "%" else "", a) for a in argv]
+    argv = [new for old, new in zip(argv, expanded) if new or not old]
     return argv if argv and shutil.which(argv[0], path=search_path) else None
 
 
@@ -510,7 +794,8 @@ def launch_entries(dirs, env, log):
                 continue
             seen.add(path.name)
             try:
-                argv = autostart_argv(desktop_entry(path), env)
+                entry = desktop_entry(path)
+                argv = autostart_argv(entry, env)
             except OSError as error:
                 log.write(f"failed {path}: {error}\n".encode())
                 continue
@@ -518,7 +803,8 @@ def launch_entries(dirs, env, log):
                 continue
             log.write(f"start {path}\n".encode())
             try:
-                subprocess.Popen(argv, env=env, cwd=str(HOME), stdin=subprocess.DEVNULL,
+                cwd = entry.get("Path", "")
+                subprocess.Popen(argv, env=env, cwd=cwd if os.path.isdir(cwd) else str(HOME), stdin=subprocess.DEVNULL,
                                  stdout=log, stderr=log, start_new_session=True)
             except OSError as error:
                 log.write(f"failed {path}: {error}\n".encode())
@@ -533,9 +819,9 @@ def start(name, started=None):
         run_autostart()
     if name.endswith(".target"):
         set_status(name, "active")
-        code = 0
         for member in target_members(name):
-            code |= start(member, started)
+            if not is_masked(member):
+                start(member, started)
         return 0
     if not name.endswith(".service"):
         return 0
@@ -546,34 +832,52 @@ def start(name, started=None):
     if unit is None:
         print(f"Failed to start {name}: Unit {name} not found.", file=sys.stderr)
         return 5
-    for key in ("Requires", "Wants"):
+    service = unit.get("Service", {})
+    kind = last(service, "Type", "simple")
+    # A oneshot with RemainAfterExit=yes stays active without a process.
+    if read_pid(name) or (kind == "oneshot" and status_of(name) == "active"):
+        return 0
+    for v in unit.get("Unit", {}).get("Conflicts", []):
+        for other in v.split():
+            if other != name and other.endswith(".service") and status_of(other) == "active":
+                stop(other)
+    for key in ("Requires", "BindsTo", "Wants"):
         for v in unit.get("Unit", {}).get(key, []):
             for dep in v.split():
-                if dep.endswith(".service"):
+                if dep.endswith(".service") and not (key == "Wants" and is_masked(dep)):
                     start(dep, started)
-    if read_pid(name):
-        return 0
     env = manager_env()
     if not conditions_hold(unit, name, env):
         set_status(name, "inactive")
         return 0
-    service = unit.get("Service", {})
-    kind = service.get("Type", ["simple"])[-1]
     if kind == "oneshot":
         senv = service_env(unit, name, env)
         if senv is None:
+            print(f"Failed to start {name}: a required EnvironmentFile is missing.", file=sys.stderr)
             set_status(name, "failed")
             return 1
-        code = run_all(command_lines(unit, "ExecStartPre", name) + command_lines(unit, "ExecStart", name)
-                       + command_lines(unit, "ExecStartPost", name), senv, str(HOME))
-        remain = service.get("RemainAfterExit", ["no"])[-1] in ("yes", "true", "1")
-        set_status(name, "failed" if code else ("active" if remain else "inactive"))
-        return 1 if code else 0
+        cwd = working_directory(service, name)
+        streams = null_streams(service)
+        if run_all(command_lines(unit, "ExecCondition", name, senv), senv, cwd, **streams):
+            set_status(name, "inactive")
+            return 0
+        code = run_all([line for key in ("ExecStartPre", "ExecStart", "ExecStartPost")
+                        for line in command_lines(unit, key, name, senv)], senv, cwd, **streams)
+        failed = not clean_exit(service, code)
+        remain = truthy(last(service, "RemainAfterExit", "no"))
+        set_status(name, "failed" if failed else ("active" if remain else "inactive"))
+        return 1 if failed else 0
     STATE.mkdir(parents=True, exist_ok=True)
-    log = open(STATE / f"{name}.log", "ab", buffering=0)
-    proc = subprocess.Popen([sys.executable, os.path.abspath(__file__), "--portal-supervise", name],
-                            stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    log_path = STATE / f"{name}.log"
+    # No journal rotates it, so a restart starts a large one over.
+    mode = "wb" if log_path.exists() and log_path.stat().st_size > LOG_LIMIT else "ab"
+    with open(log_path, mode, buffering=0) as log:
+        proc = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "--portal-supervise", name],
+                                stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True)
+    # The supervisor waits for the end of its input, so even one that ends at
+    # once finds, and removes, its own pid file.
     state_path(name, "pid").write_text(str(proc.pid))
+    proc.stdin.close()
     return 0
 
 
@@ -584,39 +888,56 @@ def stop(name):
         set_status(name, "inactive")
         return 0
     pid = read_pid(name)
+    unit = parse_unit(name) or {}
+    service = unit.get("Service", {})
     if pid:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except OSError:
-            pass
-        for _ in range(60):
-            if not read_pid(name):
-                break
-            time.sleep(0.1)
-        else:
+        send_signal([pid], signal.SIGTERM)
+        # ExecStop, the kill and ExecStopPost may each take the timeout.
+        deadline = time.monotonic() + 3 * stop_timeout(service) + 3
+        while read_pid(name) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        if read_pid(name):
             try:
                 os.killpg(pid, signal.SIGKILL)
             except OSError:
                 pass
-    try:
-        state_path(name, "pid").unlink()
-    except OSError:
-        pass
+    elif status_of(name) == "active" and service:
+        # An active oneshot has no process, only commands that undo it.
+        env = service_env(unit, name, manager_env()) or manager_env()
+        for key in ("ExecStop", "ExecStopPost"):
+            run_all(command_lines(unit, key, name, env), env, working_directory(service, name),
+                    **null_streams(service))
+    for kind in ("pid", "main"):
+        try:
+            state_path(name, kind).unlink()
+        except OSError:
+            pass
     if status_of(name) == "active":
         set_status(name, "inactive")
     return 0
 
 
+def can_reload(name):
+    return status_of(name) == "active" and bool((parse_unit(name) or {}).get("Service", {}).get("ExecReload"))
+
+
+def reload(name):
+    """Run ExecReload=. Like systemd, refuse a unit that has none."""
+    if not can_reload(name):
+        print(f"Failed to reload {name}: it is not active or has no ExecReload.", file=sys.stderr)
+        return 1
+    unit = parse_unit(name)
+    env = service_env(unit, name, manager_env()) or manager_env()
+    env["MAINPID"] = str(main_pid(name) or "")
+    lines = command_lines(unit, "ExecReload", name, env)
+    return 1 if run_all(lines, env, working_directory(unit["Service"], name)) else 0
+
+
 def is_enabled(name):
     if is_masked(name):
         return "masked"
-    for target in wanted_by_targets(name):
-        if (CONFIG / f"{target}.wants" / name).exists():
-            return "enabled"
-    for directory in SEARCH[1:]:
-        for target in wanted_by_targets(name):
-            if (directory / f"{target}.wants" / name).exists():
-                return "enabled"
+    if any((directory / folder / name).exists() for folder in install_links(name) for directory in SEARCH):
+        return "enabled"
     unit = parse_unit(name)
     if unit is None:
         return None
@@ -653,8 +974,8 @@ def enable(name):
         print(f"Failed to enable unit: Unit file {name} does not exist.", file=sys.stderr)
         return 1
     source = unit["__path__"][0]
-    for target in wanted_by_targets(name):
-        d = CONFIG / f"{target}.wants"
+    for folder in install_links(name):
+        d = CONFIG / folder
         d.mkdir(parents=True, exist_ok=True)
         link = d / name
         if not link.exists():
@@ -668,8 +989,8 @@ def enable(name):
 
 
 def disable(name):
-    for target in wanted_by_targets(name):
-        link = CONFIG / f"{target}.wants" / name
+    for folder in install_links(name):
+        link = CONFIG / folder / name
         if link.is_symlink() or link.exists():
             link.unlink()
             print(f"Removed '{link}'.", file=sys.stderr)
@@ -684,7 +1005,7 @@ def show(name, properties):
     values = {
         "Id": name, "Names": name, "LoadState": load_state,
         "ActiveState": active, "SubState": substate_of(name, active),
-        "UnitFileState": is_enabled(name) or "", "MainPID": str(read_pid(name) or 0),
+        "UnitFileState": is_enabled(name) or "", "MainPID": str(main_pid(name) or 0),
         "FragmentPath": unit["__path__"][0] if unit else ("/dev/null" if masked else ""),
         "Result": "success" if active != "failed" else "exit-code",
         "Job": "", "Type": (unit or {}).get("Service", {}).get("Type", ["simple"])[-1],
@@ -698,6 +1019,9 @@ def user_main(args):
     now = False
     properties = []
     states = set()
+    types = set()
+    number = signal.SIGTERM
+    main_only = False
     value_only = False
     rest = []
     i = 0
@@ -726,8 +1050,23 @@ def user_main(args):
             states.update(a.split("=", 1)[1].split(","))
         elif a == "--value":
             value_only = True
+        elif a.startswith(("--signal", "-s", "--type", "-t", "--kill-who")):
+            if a in ("--signal", "-s", "--type", "-t", "--kill-whom", "--kill-who"):
+                i += 1
+                value = args[i] if i < len(args) else ""
+            else:
+                value = a.partition("=")[2] if a.startswith("--") else a[2:]
+            if a.startswith("--kill-who"):
+                main_only = value == "main"
+            elif a.startswith(("--type", "-t")):
+                types.update(value.split(","))
+            else:
+                number = signal_number(value, None)
+                if number is None:
+                    print(f"Failed to parse signal string {value}.", file=sys.stderr)
+                    return 1
         elif a.startswith("-"):
-            if a in ("--kill-whom", "--signal", "-s", "--output", "--type", "-t") and "=" not in a:
+            if a in ("--output", "-o", "--lines", "-n", "--job-mode", "--root", "--preset-mode", "--timestamp"):
                 i += 1
         else:
             rest.append(a)
@@ -740,6 +1079,9 @@ def user_main(args):
         for u in units:
             if command.startswith("try") and status_of(u) != "active":
                 continue
+            if command == "reload" or ("reload" in command and can_reload(u)):
+                code |= reload(u)
+                continue
             if command != "start":
                 stop(u)
             code |= start(u)
@@ -750,9 +1092,13 @@ def user_main(args):
         return 0
     if command == "kill":
         for u in units:
-            pid = read_pid(u)
-            if pid:
-                os.killpg(pid, signal.SIGTERM)
+            # The service's processes, not the supervisor: what their end
+            # means is for Restart= to say.
+            pid, main = read_pid(u), main_pid(u)
+            if pid and not main_only:
+                send_signal([p for p in group_members(pid) if p != pid], number)
+            elif main:
+                send_signal([main], number)
         return 0
     if command in ("enable", "disable", "reenable"):
         code = 0
@@ -781,7 +1127,7 @@ def user_main(args):
                 print(state)
         if any_good:
             return 0
-        return 1 if command == "is-enabled" else 3
+        return 3 if command == "is-active" else 1
     if command == "status":
         for u in units:
             print(f"● {u}\n     Active: {status_of(u)}  (Portal user unit runner)")
@@ -828,18 +1174,23 @@ def user_main(args):
         save_env(env)
         return 0
     if command in ("list-units", "list-unit-files", "list-timers", "list-sockets"):
+        def listed(name):
+            return ((not types or name.rpartition(".")[2] in types)
+                    and (not units or any(fnmatch.fnmatchcase(name, pattern) for pattern in units)))
+
         if command == "list-unit-files":
-            for directory in SEARCH:
-                if directory.is_dir():
-                    for p in sorted(directory.glob("*.service")):
-                        print(f"{p.name} {is_enabled(p.name) or 'static'}")
+            names = {p.name for directory in SEARCH if directory.is_dir() for p in directory.iterdir()
+                     if p.name.rpartition(".")[2] in UNIT_TYPES}
+            for name in sorted(names):
+                if listed(name):
+                    print(f"{name} {is_enabled(name) or 'static'}")
         elif command == "list-units":
             if STATE.is_dir():
                 for p in sorted(STATE.glob("*.state")):
                     name = p.name[:-6]
                     state = status_of(name)
                     sub = substate_of(name, state)
-                    if not states or "loaded" in states or state in states or sub in states:
+                    if listed(name) and (not states or states & {"loaded", state, sub}):
                         print(f"{name} loaded {state}")
         return 0
     print(f"systemctl --user {command}: not available without a systemd user manager", file=sys.stderr)
@@ -875,7 +1226,10 @@ def system_main(args):
 def main():
     args = sys.argv[1:]
     if args[:1] == ["--portal-supervise"]:
-        sys.exit(supervise(args[1]))
+        # Input ends once the pid file is written.
+        sys.stdin.buffer.read()
+        os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+        sys.exit(supervise(args[1], own_group=os.getpgrp() == os.getpid()))
     if "--user" in args:
         sys.exit(user_main([a for a in args if a != "--user"]))
     system_main(args)
