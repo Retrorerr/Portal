@@ -126,7 +126,7 @@ fn marker_reason(path: &Path, name: &str) -> String {
         })
         .filter(|text| !text.is_empty())
         .unwrap_or_else(|| format!("marker={name}"));
-    format!("Plasma startup failed ({name}): {details}")
+    format!("The desktop could not start ({name}): {details}")
 }
 
 /// When this app process started: Portal's "boot" for the guest.
@@ -293,7 +293,7 @@ fn prepare_session_runtime() -> Result<(bool, Vec<BindMount>), &'static str> {
     if !committed && !pending_initial_preferences {
         log::error!("Refusing to launch an incomplete or incompatible Debian runtime");
         return Err(
-            "Debian runtime is incomplete or incompatible. Portal preserved it instead of replacing user data; export diagnostics before repairing the guest.",
+            "This workspace's Linux system is incomplete or incompatible. Portal kept it as it is instead of replacing your files. Export diagnostics before repairing it.",
         );
     }
     if pending_initial_preferences {
@@ -316,9 +316,7 @@ fn prepare_session_runtime() -> Result<(bool, Vec<BindMount>), &'static str> {
         synced
     } {
         log::error!("Portal session integration repair failed: {error:#}");
-        return Err(
-            "Portal could not repair its desktop session files. Tap Retry Plasma to try again.",
-        );
+        return Err("Portal could not repair its desktop session files. Tap Retry to try again.");
     }
     clear_stale_guest_tmp(rootfs);
     crate::android::backend::wayland::output_state::republish_guest_output_state(rootfs);
@@ -583,7 +581,7 @@ pub fn logout() -> anyhow::Result<()> {
         .open(dir.join("portal-logout.fifo"))?;
     anyhow::ensure!(
         fifo.metadata()?.file_type().is_fifo(),
-        "Plasma logout unavailable"
+        "The desktop can't be logged out right now"
     );
     let _ = fs::remove_file(&declined);
     let _ = fs::remove_file(&cancel);

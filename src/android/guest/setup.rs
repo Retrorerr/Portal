@@ -5660,7 +5660,7 @@ fn publish_repair_snapshot(registration: &SetupRegistration, snapshot: Provision
 }
 
 const ANLAND_REPAIR_ERROR_MESSAGE: &str =
-    "Portal is installed, but Anland graphics repair could not complete. Tap Retry Plasma.";
+    "Portal is installed, but Anland graphics repair could not complete. Tap Retry.";
 
 fn publish_repair_failure(registration: &SetupRegistration, diagnostic: impl Into<String>) {
     PREPARED_ANLAND_LAUNCH.store(false, Ordering::Release);
@@ -5694,7 +5694,7 @@ fn publish_repair_success(registration: &SetupRegistration) {
         ProvisioningSnapshot::update(
             ProvisioningPhase::Finalising,
             99,
-            "Anland graphics ready. Restarting Plasma…",
+            "Anland graphics ready. Restarting the desktop…",
         ),
     );
     diagnostics::host_event(
@@ -6391,7 +6391,7 @@ fn wait_for_initial_preferences_proof(
             .map_err(|_| anyhow::anyhow!("Initial-preferences handoff state is unavailable"))?;
         match &handoff {
             InitialPreferencesHandoff::Failed(reason) => {
-                anyhow::bail!("Provisional Plasma launch failed: {reason}");
+                anyhow::bail!("The first desktop start failed: {reason}");
             }
             InitialPreferencesHandoff::Pending(active)
             | InitialPreferencesHandoff::Launched(active)
@@ -6412,7 +6412,7 @@ fn wait_for_initial_preferences_proof(
                     return Ok(());
                 }
                 InitialPreferencesHandoff::Failed(reason) => {
-                    anyhow::bail!("Provisional Plasma launch failed: {reason}");
+                    anyhow::bail!("The first desktop start failed: {reason}");
                 }
                 _ => anyhow::bail!("Initial-preferences proof arrived for an inactive plan"),
             }
@@ -6454,7 +6454,7 @@ fn apply_initial_preferences_before_commit(
             registration,
             android_app,
             plan,
-            "Starting Plasma with compatibility graphics…",
+            "Starting the desktop with compatibility graphics…",
         ) {
             // The renderer was not what stopped setup, so the next try
             // starts accelerated again.
@@ -6752,7 +6752,8 @@ fn finish_installation(
             mark_active_plan_complete();
             queue_deferred_optional_apps();
             crate::android::utils::webview_handoff::cancel_initial_preferences_handoff();
-            let snapshot = ProvisioningSnapshot::complete("Portal installed. Starting Plasma…");
+            let snapshot =
+                ProvisioningSnapshot::complete("Portal installed. Starting the desktop…");
             if let Ok(mut coordinator) = setup_coordinator().lock() {
                 coordinator.state = InstallOperationState::Complete;
                 coordinator.snapshot = snapshot.clone();

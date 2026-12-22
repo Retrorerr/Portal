@@ -817,7 +817,7 @@ impl PolarBearApp {
         };
         if resume_failed {
             self.enter_committed_install_runtime_error(
-                "Portal is installed, but Plasma could not be resumed after Retry Plasma.",
+                "Portal is installed, but the desktop could not be started again.",
             );
         }
     }
@@ -831,7 +831,7 @@ impl PolarBearApp {
             return false;
         }
         self.enter_committed_install_runtime_error(
-            "Portal is installed, but Anland graphics repair failed. Tap Retry Plasma.",
+            "Portal is installed, but Anland graphics repair failed. Tap Retry.",
         );
         true
     }
@@ -845,7 +845,7 @@ impl PolarBearApp {
                 log::error!("Anland repair did not complete: {reason}");
                 if compose_overlay::is_hidden() {
                     self.enter_committed_install_runtime_error(
-                        "Portal is installed, but Anland graphics repair failed. Tap Retry Plasma.",
+                        "Portal is installed, but Anland graphics repair failed. Tap Retry.",
                     );
                 }
                 true
@@ -858,7 +858,7 @@ impl PolarBearApp {
                 let relaunched = self.relaunch_committed_plasma(
                     event_loop,
                     "Portal is switching to accelerated graphics…",
-                    "Portal is installed, but Anland graphics could not start. Tap Retry Plasma.",
+                    "Portal is installed, but Anland graphics could not start. Tap Retry.",
                 );
                 if !relaunched {
                     crate::android::guest::setup::cancel_prepared_anland_launch();
@@ -887,8 +887,8 @@ impl PolarBearApp {
         }
         self.relaunch_committed_plasma(
             event_loop,
-            "Portal is restarting Plasma…",
-            "Portal is installed, but Plasma could not restart after the update. Tap Retry Plasma.",
+            "Portal is restarting the desktop…",
+            "Portal is installed, but the desktop could not restart after the update. Tap Retry.",
         );
         true
     }
@@ -1039,7 +1039,7 @@ impl PolarBearApp {
             &mut self.backend,
             PolarBearBackend::Status(StatusBackend::runtime_error(
                 android_app.clone(),
-                "Portal is applying your initial Plasma preferences…",
+                "Portal is applying your preferences…",
             )),
         );
         drop(old_backend);
@@ -1049,7 +1049,7 @@ impl PolarBearApp {
             Ok(backend) => backend,
             Err(error) => {
                 let reason =
-                    format!("Could not start Plasma to apply initial preferences: {error:#}");
+                    format!("Could not start the desktop to apply your preferences: {error:#}");
                 crate::android::guest::setup::fail_initial_preferences_handoff(&reason);
                 self.enter_initial_preferences_error(reason);
                 return true;
@@ -1062,7 +1062,7 @@ impl PolarBearApp {
             false
         };
         if !resumed {
-            let reason = "Plasma could not start to apply initial preferences";
+            let reason = "The desktop could not start to apply your preferences";
             crate::android::guest::setup::fail_initial_preferences_handoff(reason);
             self.enter_initial_preferences_error(reason);
             return true;
@@ -1116,7 +1116,7 @@ impl PolarBearApp {
                     "Committed Portal installation could not build the Wayland backend: {error:#}"
                 );
                     self.enter_committed_install_runtime_error(
-                        "Portal is installed, but Plasma could not start. Tap Retry Plasma.",
+                        "Portal is installed, but the desktop could not start. Tap Retry.",
                     );
                     return true;
                 }
@@ -1130,7 +1130,7 @@ impl PolarBearApp {
         if resume_failed {
             log::error!("Committed Portal installation could not resume Wayland");
             self.enter_committed_install_runtime_error(
-                "Portal is installed, but Plasma could not start. Tap Retry Plasma.",
+                "Portal is installed, but the desktop could not start. Tap Retry.",
             );
             return true;
         }
@@ -1274,7 +1274,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
         if resume_failed {
             if anland_resume {
                 self.enter_committed_install_runtime_error(
-                    "Portal is installed, but Anland could not reattach to the Android surface. Tap Retry Plasma.",
+                    "Portal is installed, but Anland could not reattach to the Android surface. Tap Retry.",
                 );
             } else {
                 self.enter_runtime_error(
@@ -1643,7 +1643,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
         }
         if runtime_failed {
             self.enter_committed_install_runtime_error(
-                "Portal is installed, but Wayland lost its renderer. Tap Retry Plasma.",
+                "Portal is installed, but Wayland lost its renderer. Tap Retry.",
             );
         }
     }

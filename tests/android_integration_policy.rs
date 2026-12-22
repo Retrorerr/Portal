@@ -1103,7 +1103,7 @@ fn anland_surface_resume_failures_use_committed_runtime_recovery() {
     assert!(resumed.contains("enter_committed_install_runtime_error"));
     assert!(resumed.contains("Anland could not reattach"));
     assert!(ANDROID_SETUP_RUN_SOURCE
-        .contains("Portal is installed, but Wayland lost its renderer. Tap Retry Plasma."));
+        .contains("Portal is installed, but Wayland lost its renderer. Tap Retry."));
     // The recovery helper stops/reaps the session and swaps to the recovery
     // screen; it contains no provisioning-marker mutation.
     let recovery = ANDROID_SETUP_RUN_SOURCE
@@ -1188,7 +1188,7 @@ fn return_repair_morph_gates_only_the_shared_reveal_and_reuses_runtime_recovery(
     assert!(COMPOSE_OVERLAY_RUST_SOURCE.contains("take_anland_repair_recovery_request"));
     assert!(ANDROID_SETUP_RUN_SOURCE.contains("handle_anland_repair_recovery_request"));
     assert!(ANDROID_SETUP_RUN_SOURCE
-        .contains("Portal is installed, but Anland graphics repair failed. Tap Retry Plasma."));
+        .contains("Portal is installed, but Anland graphics repair failed. Tap Retry."));
     // There is one shared PortalRevealVeil: repair does not create a second
     // dismissal/reveal animation or bypass the real desktop-ready latch.
     assert_eq!(
@@ -1215,7 +1215,7 @@ fn return_repair_progress_is_real_and_never_claims_completion() {
         .and_then(|source| source.split("fn run_anland_repair_inner").next())
         .expect("repair success publisher must exist");
     assert!(!repair_success.contains("ProvisioningSnapshot::complete"));
-    assert!(repair_success.contains("Anland graphics ready. Restarting Plasma…"));
+    assert!(repair_success.contains("Anland graphics ready. Restarting the desktop…"));
 }
 
 #[test]
