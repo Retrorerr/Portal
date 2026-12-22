@@ -18,18 +18,30 @@ while [ "$i" -le "$n" ]; do
         --) break ;;
         --user) user_mode=1 ;;
         --scope) scope_mode=1 ;;
-        --wait|-G|--pty|-t|--pipe|-P) wait_mode=1 ;;
+        --wait|--pty|--pty-late|--pipe|--shell) wait_mode=1 ;;
         -h|--help|--version)
             if [ -x /usr/bin/systemd-run ]; then
                 exec /usr/bin/systemd-run "$@"
             fi
             exit 0
             ;;
-        -p|-E|--property|--setenv|--unit|-u|--description|--slice|--working-directory|--uid|--gid|--nice|--service-type|--machine|-M|--host|-H)
+        --property|--setenv|--unit|--description|--slice|--working-directory|--uid|--gid|--nice|--service-type|--machine|--host|--background)
             i=$((i + 1))
             ;;
-        --*=*) ;;
-        -*) ;;
+        --*) ;;
+        -*)
+            # Short options may be joined (-qdP), the last with its value (-pA=B).
+            rest=${arg#-}
+            while [ -n "$rest" ]; do
+                flag=${rest%"${rest#?}"}
+                rest=${rest#?}
+                case "$flag" in
+                    [PtS]) wait_mode=1 ;;
+                    [pEuMHC])
+                        [ -n "$rest" ] || i=$((i + 1))
+                        rest='' ;;
+                esac
+            done ;;
         *) break ;;
     esac
     i=$((i + 1))
@@ -46,58 +58,91 @@ fi
 # No manager. Do not pretend to enforce properties, credentials or isolation.
 # Unit names here are labels only, as used by desktop launchers.
 option=""
+nice=""
+shell_mode=0
 stdin_null=0
 stdout_null=0
 stderr_null=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --) shift; break ;;
-        --user|--scope|--quiet|-q|--collect|--wait|-G|--pipe|-P|--no-block|--no-ask-password|--same-dir|-d) shift ;;
-        --unit=*|--description=*) shift ;;
+        --user|--scope|--quiet|--collect|--wait|--pipe|--pty|--pty-late|--no-block|--no-ask-password|--same-dir) shift ;;
+        --slice-inherit|--send-sighup|--ignore-failure|--remain-after-exit) shift ;;
+        --shell) shell_mode=1; shift ;;
+        --unit=*|--description=*|--background=*|--expand-environment=*) shift ;;
         # A user scope already runs as a child of the caller. Slice names
         # are labels here and no group is torn down when one child exits.
         --slice=*)
             [ "$user_mode" -eq 1 ] || exit 2
             shift ;;
-        --property=*)
-            option="--property"
-            value="${1#*=}"
-            shift ;;
-        --property|-p)
-            [ "$#" -ge 2 ] || exit 2
-            option="--property"
-            value="$2"
+        --slice)
+            [ "$user_mode" -eq 1 ] && [ "$#" -ge 2 ] || exit 2
             shift 2 ;;
-        --unit|-u|--description)
+        --unit|--description|--background)
             [ "$#" -ge 2 ] || exit 2
             shift 2 ;;
-        --working-directory=*|--setenv=*)
+        --property=*|--working-directory=*|--setenv=*|--nice=*|--service-type=*)
             option="${1%%=*}"
             value="${1#*=}"
             shift ;;
-        --working-directory|--setenv|-E)
+        --property|--working-directory|--setenv|--nice|--service-type)
             [ "$#" -ge 2 ] || exit 2
             option="$1"
             value="$2"
             shift 2 ;;
+        -[qdGPtSr]) [ "$1" = -S ] && shell_mode=1; shift ;;
+        -[pEu])
+            [ "$#" -ge 2 ] || exit 2
+            option="$1"
+            value="$2"
+            shift 2 ;;
+        -[pEu]?*)
+            value="${1#??}"
+            option="${1%"$value"}"
+            shift ;;
+        -[qdGPtSr]?*)
+            # Split the first of several joined flags off.
+            arg=$1
+            shift
+            rest="${arg#??}"
+            set -- "${arg%"$rest"}" "-$rest" "$@" ;;
         -*) echo "Portal: option requires a systemd manager: $1" >&2; exit 2 ;;
         *) break ;;
     esac
     case "$option" in
-        --property)
+        --service-type) option=--property; value="Type=$value" ;;
+        --nice) option=--property; value="Nice=$value" ;;
+    esac
+    case "$option" in
+        --property|-p)
             [ "$user_mode" -eq 1 ] || exit 2
             case "$value" in
-                OOMPolicy=continue|Type=exec|ExitType=cgroup) ;;
+                OOMPolicy=*|Type=exec|Type=simple|Type=oneshot|ExitType=*|KillMode=*|SendSIGHUP=*|TimeoutStopSec=*|RemainAfterExit=*|Slice=*) ;;
                 # Ordering against the running session and unit metadata, which
                 # app launchers (app2unit, uwsm) attach to every app. The session
                 # is already up and ends its own programs, so nothing is lost.
-                After=*|Before=*|PartOf=*|SourcePath=*|Description=*|Documentation=*|CollectMode=*|SyslogIdentifier=*) ;;
+                After=*|Before=*|PartOf=*|Wants=*|SourcePath=*|Description=*|Documentation=*|CollectMode=*|SyslogIdentifier=*) ;;
+                Nice=*)
+                    nice=${value#*=}
+                    case "${nice#[-+]}" in ''|*[!0-9]*) exit 2 ;; esac ;;
+                WorkingDirectory=*) option=--working-directory; value=${value#*=}; value=${value#-} ;;
+                Environment=*) option=--setenv; value=${value#*=} ;;
+                # systemd also ignores cgroup limits whose controllers it was
+                # not given, as in most user sessions. Say so instead of
+                # refusing to run the program.
+                Memory*=*|CPUWeight=*|CPUQuota*=*|StartupCPU*=*|IO*=*|StartupIO*=*|Tasks*=*|ManagedOOM*=*|OOMScoreAdjust=*|Delegate=*|*Accounting=*)
+                    echo "Portal: Android manages resources; not applied: $value" >&2 ;;
                 StandardInput=null) stdin_null=1 ;;
                 StandardOutput=null) stdout_null=1 ;;
                 StandardError=null) stderr_null=1 ;;
+                # Without a journal, output goes where it goes by default.
+                StandardOutput=inherit|StandardOutput=journal|StandardOutput=syslog|StandardOutput=kmsg) stdout_null=0 ;;
+                StandardError=inherit|StandardError=journal|StandardError=syslog|StandardError=kmsg) stderr_null=0 ;;
                 *) echo "Portal: option requires a systemd manager: --property=$value" >&2; exit 2 ;;
             esac ;;
-        --working-directory) [ -n "$value" ] && CDPATH='' cd -- "$value" || exit 1 ;;
+    esac
+    case "$option" in
+        --working-directory) [ "$value" = "~" ] && value=$HOME; [ -n "$value" ] && CDPATH='' cd -- "$value" || exit 1 ;;
         --setenv|-E)
             case "${value%%=*}" in ''|[0-9]*|*[!a-zA-Z0-9_]*) exit 2 ;; esac
             export "$value" || exit 2 ;;
@@ -105,7 +150,10 @@ while [ "$#" -gt 0 ]; do
     option=""
 done
 
+[ "$shell_mode" -eq 0 ] || [ "$#" -gt 0 ] || set -- "${SHELL:-/bin/sh}"
 [ "$#" -gt 0 ] || exit 2
+# Set here and inherited, so a missing program is still reported as such.
+[ -z "$nice" ] || renice -n "$nice" -p "$$" >/dev/null 2>&1
 if [ "$scope_mode" -eq 1 ] || [ "$wait_mode" -eq 1 ]; then
     [ "$stdin_null" -eq 1 ] && exec </dev/null
     [ "$stdout_null" -eq 1 ] && exec >/dev/null

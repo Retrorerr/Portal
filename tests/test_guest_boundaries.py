@@ -87,6 +87,21 @@ class GuestBoundaries(unittest.TestCase):
             self.assertEqual(result.returncode, 7)
             self.assertEqual(result.stdout.strip(), work + " hello")
             self.assertEqual(run("--unit=desktop", "--", "/bin/true").returncode, 0)
+            # Joined and attached short options, and settings with an equivalent here.
+            for args, expected in (
+                    (["-qdP", "-EVALUE=a b", "--", "sh", "-c", 'echo "$VALUE"'], "a b\n"),
+                    (["--scope", "-pNice=3", "--slice", "app.slice", "nice"], "3\n"),
+                    (["--scope", "-p", "WorkingDirectory=/usr", "-p", "Environment=A=1", "sh", "-c", "echo $PWD$A"], "/usr1\n"),
+                    (["--pty", "--nice", "4", "--expand-environment=no", "nice"], "4\n"),
+                    (["--scope", "-p", "MemoryMax=1G", "--property=StandardOutput=journal", "echo", "ran"], "ran\n")):
+                result = run(*args)
+                self.assertEqual((result.returncode, result.stdout), (0, expected), args)
+            self.assertNotEqual(run("--nice=4", "/does/not/exist").returncode, 0)
+            # -G is --collect. It must not make the caller wait for the program.
+            import time
+            started = time.monotonic()
+            self.assertEqual(run("-G", "sleep", "5").returncode, 0)
+            self.assertLess(time.monotonic() - started, 3)
             log_path = Path(work) / "portal-systemd-run.log"
             log_path.unlink(missing_ok=True)
             marker = Path(work) / "detached-ok"
@@ -94,7 +109,6 @@ class GuestBoundaries(unittest.TestCase):
                          "--property=StandardOutput=null", "--property=StandardError=null",
                          "sh", "-c", f"echo noisy; echo noisy >&2; touch '{marker}'")
             self.assertEqual(result.returncode, 0)
-            import time
             for _ in range(40):
                 if marker.exists():
                     break
