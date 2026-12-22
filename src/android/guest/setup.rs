@@ -1096,6 +1096,8 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
             .unwrap_or(0);
         if distro == crate::core::distro::GuestDistro::ArchArm {
             sync_arch_shell_setup_scripts(&rootfs());
+            // NextKde's installer runs sudo, and extraction strips its setuid bit.
+            sync_sudo_access(&rootfs());
             let (from, to) = stage_span("optional-apps", options);
             let report = options.progress.clone();
             let reached = Arc::new(std::sync::atomic::AtomicU16::new(from));
