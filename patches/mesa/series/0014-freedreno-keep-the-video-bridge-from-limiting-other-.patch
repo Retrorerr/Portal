@@ -1,0 +1,129 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Retrorerr <116828772+Retrorerr@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 09:28:13 +0000
+Subject: [PATCH] freedreno: keep the video bridge from limiting other apps
+
+TERMUX_VA_BRIDGE is set for the whole session so that every app can decode
+video. It also turned off persistent buffer maps for every OpenGL app, which
+took away ARB_buffer_storage and with it OpenGL 4.4 to 4.6, and slowed down
+apps with many small uploads. Turnip hid VK_KHR_external_semaphore_fd. Only
+the VA driver itself needs the first, so limit it there, and always offer the
+second.
+
+Also answer the highest-bank-bit query, which KGSL knows, instead of printing
+an error in every OpenGL app.
+---
+ src/freedreno/drm/kgsl/kgsl_pipe.c            |  7 ++++++
+ src/freedreno/vulkan/tu_device.cc             | 14 +----------
+ .../drivers/freedreno/freedreno_screen.c      | 25 -------------------
+ src/gallium/frontends/va/tva_bridge.c         |  4 +++
+ 4 files changed, 12 insertions(+), 38 deletions(-)
+
+diff --git a/src/freedreno/drm/kgsl/kgsl_pipe.c b/src/freedreno/drm/kgsl/kgsl_pipe.c
+index 46bcaff4..b5e9742f 100644
+--- a/src/freedreno/drm/kgsl/kgsl_pipe.c
++++ b/src/freedreno/drm/kgsl/kgsl_pipe.c
+@@ -99,6 +99,13 @@ kgsl_pipe_get_param(struct fd_pipe *pipe, enum fd_param_id param,
+       return -1;
+    case FD_TIMESTAMP:
+       return -1;
++   case FD_HIGHEST_BANK_BIT: {
++      uint32_t bit;
++      if (kgsl_get_prop(pipe->dev->fd, KGSL_PROP_HIGHEST_BANK_BIT, &bit, sizeof(bit)))
++         return -1;
++      *value = bit;
++      return 0;
++   }
+    case FD_UCHE_TRAP_BASE:
+       /* KGSL doesn't expose the UCHE trap base; return failure quietly so the
+        * gallium screen falls back to its built-in default (see
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index 47a7f8e4..8a4f191a 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -201,13 +201,6 @@ is_kgsl(struct tu_instance *instance)
+    return strcmp(instance->knl->name, "kgsl") == 0;
+ }
+ 
+-static bool
+-termux_va_bridge_active(void)
+-{
+-   const char *force = os_get_option("TERMUX_VA_BRIDGE");
+-   return force && (strcmp(force, "1") == 0 || strcmp(force, "true") == 0);
+-}
+-
+ static uint32_t
+ tu_subgroup_size(const struct tu_physical_device *device)
+ {
+@@ -255,12 +248,7 @@ get_device_extensions(const struct tu_physical_device *device,
+       .KHR_external_memory = true,
+       .KHR_external_memory_fd = true,
+       .KHR_external_semaphore = true,
+-      /* KGSL exposes binary SYNC_FD fences only.  OPAQUE_FD timeline
+-       * semaphores are unsupported, yet FFmpeg treats this extension as
+-       * evidence that they are available and cannot import dma-heap frames.
+-       * Hide the extension only for Termux VA bridge clients.
+-       */
+-      .KHR_external_semaphore_fd = !termux_va_bridge_active(),
++      .KHR_external_semaphore_fd = true,
+       .KHR_format_feature_flags2 = true,
+       .KHR_fragment_shading_rate = device->info->props.has_attachment_shading_rate,
+       .KHR_get_memory_requirements2 = true,
+diff --git a/src/gallium/drivers/freedreno/freedreno_screen.c b/src/gallium/drivers/freedreno/freedreno_screen.c
+index 0bbf0ac7..72ac080c 100644
+--- a/src/gallium/drivers/freedreno/freedreno_screen.c
++++ b/src/gallium/drivers/freedreno/freedreno_screen.c
+@@ -107,21 +107,6 @@ fd_kgsl_dmabuf_enabled(void)
+           (backend && strcmp(backend, "kgsl") == 0);
+ }
+ 
+-static bool
+-fd_termux_va_bridge_active(void)
+-{
+-   const char *force = os_get_option("TERMUX_VA_BRIDGE");
+-   if (force && *force)
+-      return strcmp(force, "0") != 0 && strcmp(force, "false") != 0 &&
+-             strcmp(force, "off") != 0;
+-
+-   /* The daemon socket can remain present for the whole desktop session.
+-    * Use the VA driver's process-level selection to distinguish a VA client
+-    * from an unrelated OpenGL application in the same session. */
+-   const char *driver = os_get_option("LIBVA_DRIVER_NAME");
+-   return driver && strcmp(driver, "termuxva") == 0;
+-}
+-
+ static const char *
+ fd_screen_get_name(struct pipe_screen *pscreen)
+ {
+@@ -443,16 +428,6 @@ fd_init_screen_caps(struct fd_screen *screen)
+ 
+    u_init_pipe_screen_caps(&screen->base, 1);
+ 
+-   /* KGSL mappings are not CPU/GPU coherent on the Android kernels used by
+-    * the termux-va bridge.  Do not let upload managers keep persistent maps
+-    * while the bridge is active: they otherwise never call buffer_unmap after
+-    * writing vertex and constant data, leaving no point at which the cache
+-    * can be cleaned.  Ordinary KGSL OpenGL clients retain persistent maps so
+-    * that ARB_buffer_storage and the corresponding GL 4.4+ capabilities stay
+-    * available. */
+-   if (screen->is_kgsl && fd_termux_va_bridge_active())
+-      caps->buffer_map_persistent_coherent = false;
+-
+    /* On the kgsl stack the screen's control fd may be a display/controller fd
+     * rather than the kgsl GPU fd, so drmGetCap(DRM_CAP_PRIME) cannot describe
+     * the backend's real import/export support.  The kgsl backend allocates
+diff --git a/src/gallium/frontends/va/tva_bridge.c b/src/gallium/frontends/va/tva_bridge.c
+index 62ae6fdd..cef4e9e9 100644
+--- a/src/gallium/frontends/va/tva_bridge.c
++++ b/src/gallium/frontends/va/tva_bridge.c
+@@ -459,6 +459,10 @@ tva_bridge_screen_set_video_hooks(struct pipe_screen *screen)
+         return;
+     screen->get_video_param = tva_screen_get_video_param;
+     screen->is_video_format_supported = tva_screen_is_video_format_supported;
++
++    /* Upload managers must unmap after each write, which cleans the CPU
++     * cache for the frames this process hands to the GPU. */
++    ((struct pipe_caps *)&screen->caps)->buffer_map_persistent_coherent = false;
+ }
+ 
+ /* ------------------------------------------------------- bridge codec */

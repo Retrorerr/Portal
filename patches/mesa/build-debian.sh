@@ -88,6 +88,10 @@ install -m644 "$work/build-va/src/gallium/targets/va/libgallium_drv_video.so" \
     "$work/install/usr/lib/aarch64-linux-gnu/dri/termuxva_drv_video.so"
 "${STRIP:-strip}" --strip-unneeded "$work/install/usr/lib/aarch64-linux-gnu/dri/termuxva_drv_video.so"
 
+# Portal overlays the driver on Debian's Mesa; nothing builds against it.
+rm -rf "$work/install/usr/include" "$work/install/usr/share/wayland-protocols" \
+    "$work/install/usr/share/pkgconfig" "$work/install/usr/lib/aarch64-linux-gnu/pkgconfig"
+
 mkdir -p "$OUT"
 tar --owner=0 --group=0 -zcf "$OUT/debian-tree.tar.gz" -C "$work/install" .
 ls -l "$OUT/debian-tree.tar.gz"
