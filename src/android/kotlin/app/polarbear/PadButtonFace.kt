@@ -30,11 +30,16 @@ internal data class PadFace(val glyph: PortalGlyph, val label: String, val size:
 /**
  * A round button's glyph and word, inside [modifier]'s shape. The touchpad's
  * buttons and the capsule standing in for one draw the same face, so the
- * capsule hands over to the button without a visible change.
+ * capsule hands over to the button without a visible change. The touchpad's
+ * have no word ([label] empty): the glyph sits alone.
  */
 @Composable
 internal fun PadButtonFace(glyph: PortalGlyph, label: String, ink: Color, modifier: Modifier = Modifier) {
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+        if (label.isEmpty()) {
+            PortalIcon(glyph, ink, size = 19.dp)
+            return@BoxWithConstraints
+        }
         val compact = maxWidth < 66.dp || maxHeight < 66.dp
         val singleWord = ' ' !in label
         Column(

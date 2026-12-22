@@ -640,7 +640,7 @@ open class PortalActivity : GameActivity() {
             }
         } else null
         attachNativeSurface()
-        val pad = PresentedDesktopPad(this, portalDisplays.displayName(display), snapshot)
+        val pad = PresentedDesktopPad(this, snapshot)
         // Attaching the pad can create the capsule. Register it first so the
         // capsule is placed above it during that callback.
         presentedPad = pad

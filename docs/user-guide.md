@@ -107,13 +107,13 @@ app store, the step points to App info, where ⋮ › **Allow restricted
 settings** unlocks it. Back, or a tap outside the step, cancels and leaves the
 desktop where it is.
 
-On the monitor, the desktop shrinks into a chip with the monitor's name, and
-the tablet's or phone's screen becomes a touchpad for it. Move the pointer with
+Once the desktop is on the monitor, the tablet's or phone's screen becomes a
+touchpad for it. The gestures and the buttons' names show the first time only. Move the pointer with
 one finger, tap to click, tap with two fingers to right-click, and scroll with
 two fingers. When a text field on the desktop has focus, the on-screen keyboard
-opens over the touchpad. The buttons along the bottom are **Keyboard**,
-**Controller**, **Portal** for Portal's menu, and **Return**, which brings the
-desktop back. A connected mouse or touchpad and keyboard go to the desktop as
+opens over the touchpad. The small buttons in the top corner are
+**Keyboard**, **Controller**, **Portal** for Portal's menu, and **Return**,
+which brings the desktop back. A connected mouse or touchpad and keyboard go to the desktop as
 soon as the touchpad appears, and again each time you come back to Portal.
 **Release** (or Ctrl+Alt) hands them back to Android, which then shows its own
 pointer on the touchpad, and **Use mouse** sends them to the desktop again.

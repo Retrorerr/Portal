@@ -126,18 +126,18 @@ import kotlinx.coroutines.withTimeoutOrNull
  * The phone's screen while the desktop is shown on a monitor through
  * [DesktopPresentation]: the whole screen is a touchpad for the desktop's
  * cursor (one finger moves it, a tap clicks, two fingers scroll or pinch, as
- * on a laptop). A chip at the top names the monitor; the buttons below open
+ * on a laptop). Small buttons in the top corner, clear of the hands, open
  * Portal's keyboard and menu, which grow out of them and close back into them,
  * turn the screen into a game controller ([PresentedController]), and bring
  * the desktop back. With a mouse connected, one more hands it and the
- * keyboard to the desktop.
+ * keyboard to the desktop. The first time, the gestures and the buttons' names
+ * show until the screen is touched.
  *
- * The desktop leaves this screen by shrinking into the monitor chip ([snapshot]
- * is its picture) and comes back out of it ([leave]).
+ * The desktop leaves this screen by shrinking into the Return button
+ * ([snapshot] is its picture) and comes back out of it ([leave]).
  */
 internal class PresentedDesktopPad(
     private val host: PortalActivity,
-    private val monitor: String,
     private val snapshot: DesktopSnapshot?,
 ) : FrameLayout(host) {
     private var timeNs = 0L
@@ -162,6 +162,8 @@ internal class PresentedDesktopPad(
     private val grab = DesktopControlView(host, host, holdsGrab = true, close = {}, showControls = false)
 
     private var safe by mutableStateOf(Insets.NONE)
+    /** The camera's share of the top edge. The buttons keep clear of that alone: Portal hides the status bar. */
+    private var cutoutTop by mutableIntStateOf(0)
     private var pointerConnected by mutableStateOf(DesktopControlActivity.externalPointerConnected())
     private val guide = host.portalDisplays.takeTouchpadHint()
     private var touched by mutableStateOf(false)
@@ -177,8 +179,8 @@ internal class PresentedDesktopPad(
     /** This screen's window has focus: Portal is in front. Compose-observable. */
     private var focused by mutableStateOf(false)
 
-    /** Where the monitor chip sits; the desktop leaves into it and comes back out of it. */
-    private var chipBounds by mutableStateOf<Rect?>(null)
+    /** The Return button; the desktop leaves into it and comes back out of it. */
+    private var returnButton by mutableStateOf<LayoutCoordinates?>(null)
     private var leaving by mutableStateOf(false)
     private var left: (() -> Unit)? = null
 
@@ -203,7 +205,7 @@ internal class PresentedDesktopPad(
         // Until the desktop takes a mouse, it works this screen, with Android's arrow.
         pointerIcon = PointerIcon.getSystemIcon(host, PointerIcon.TYPE_ARROW)
         ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
-            safe = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            takeInsets(insets)
             insets
         }
     }
@@ -213,10 +215,13 @@ internal class PresentedDesktopPad(
         inputManager?.registerInputDeviceListener(devices, Handler(Looper.getMainLooper()))
         devicesChanged()
         focused = hasWindowFocus()
-        ViewCompat.getRootWindowInsets(this)?.let {
-            safe = it.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-        }
+        ViewCompat.getRootWindowInsets(this)?.let(::takeInsets)
         TouchControls.presentingStarted(this, controller::release)
+    }
+
+    private fun takeInsets(insets: WindowInsetsCompat) {
+        safe = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        cutoutTop = insets.getInsets(WindowInsetsCompat.Type.displayCutout()).top
     }
 
     private fun devicesChanged() {
@@ -234,15 +239,13 @@ internal class PresentedDesktopPad(
             PortalUiDensity {
                 val palette = LocalPortalPalette.current
                 val density = LocalDensity.current
-                val top = with(density) { safe.top.toDp() }
-                val bottom = with(density) { safe.bottom.toDp() }
+                val top = with(density) { cutoutTop.toDp() }
                 val startInset = with(density) { safe.left.toDp() }
                 val endInset = with(density) { safe.right.toDp() }
                 val shortLandscape = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 440
                 // Arriving: the desktop as this screen last showed it shrinks into
-                // the monitor chip while the pad fills in around it (with no copy
-                // of it, the pad fades in and the chip drops in); then the buttons
-                // rise. Until the copy settles, the pad stays clear over the desktop.
+                // the Return button while the pad fills in around it (with no copy
+                // of it, the pad fades in); the other buttons come in alongside. Until the copy settles, the pad stays clear over the desktop.
                 val enter = remember { Animatable(0f) }
                 val rise = remember { Animatable(0f) }
                 val buttonsShown by remember { derivedStateOf { rise.value > 0f } }
@@ -252,7 +255,7 @@ internal class PresentedDesktopPad(
                     if (!settled || leaving) return@LaunchedEffect
                     if (carried) {
                         launch { delay(scaled(180).toLong()); rise.animateTo(1f, tween(scaled(520), easing = PortalEmphasizedDecelerate)) }
-                        // A softer tail than the emphasized curve: the picture lands in the chip.
+                        // A softer tail than the emphasized curve: the picture lands in the button.
                         enter.animateTo(1f, tween(scaled(620), easing = FastOutSlowInEasing))
                         snapshot?.drop()
                     } else {
@@ -283,7 +286,7 @@ internal class PresentedDesktopPad(
                     }
                 }
                 // Leaving: the buttons go at once. Once the desktop shows on this
-                // screen again, the chip opens out over the whole screen onto it.
+                // screen again, the Return button opens out over the whole screen onto it.
                 val out = remember { Animatable(0f) }
                 val reveal = remember { Animatable(0f) }
                 LaunchedEffect(leaving) {
@@ -337,13 +340,13 @@ internal class PresentedDesktopPad(
                 Box(
                     Modifier.fillMaxSize().drawBehind {
                         val screen = Rect(Offset.Zero, size)
-                        val chip = chipBounds ?: screen
+                        val chip = returnButton?.takeIf { it.isAttached }?.boundsInRoot() ?: screen
                         // Carried, the picture covers the screen at first: the pad shows
                         // only where it has shrunk away, never the surface behind it.
                         val fill = if (carried) 1f else enter.value
                         val open = reveal.value
                         if (open > 0f) {
-                            // The chip opening out onto the desktop behind the pad.
+                            // The button opening out onto the desktop behind the pad.
                             val opening = lerp(chip, screen, open)
                             val radius = CornerRadius(chip.height / 2f * (1f - open))
                             hole.reset()
@@ -361,17 +364,6 @@ internal class PresentedDesktopPad(
                         fingers.draw(this, palette.accent, glow.value)
                     },
                 ) {
-                    MonitorChip(
-                        palette,
-                        Modifier.align(Alignment.TopCenter).padding(top = top + 20.dp, start = startInset + 24.dp, end = endInset + 24.dp)
-                            .onGloballyPositioned { chipBounds = it.boundsInRoot() }
-                            .graphicsLayer {
-                                // Carried in, its name shows once the picture has become the chip.
-                                val shown = if (carried) ease(0.9f, 1f, enter.value) else rise.value
-                                alpha = shown * (1f - ease(0f, 0.12f, reveal.value)) * touchpad.value
-                                translationY = if (carried) 0f else (1f - rise.value) * -14.dp.toPx()
-                            },
-                    )
                     val noteVisible = grab.asksAboutTouch || grab.failure != null || grab.showsReleaseKeys
                     AnimatedVisibility(
                         guide && !touched && settled && !leaving && !controllerShown && !(shortLandscape && noteVisible),
@@ -388,44 +380,35 @@ internal class PresentedDesktopPad(
                         GestureGuide(palette)
                     }
                     Column(
-                        Modifier.align(Alignment.BottomCenter)
-                            .padding(start = startInset, end = endInset, bottom = bottom + if (shortLandscape) 16.dp else 28.dp)
+                        Modifier.align(Alignment.TopEnd)
+                            .padding(top = top + 14.dp, start = startInset + 10.dp, end = endInset + 10.dp)
                             .graphicsLayer {
-                                val gone = out.value
-                                alpha = rise.value * chrome.value * (1f - gone) * touchpad.value
-                                translationY = (1f - rise.value) * 22.dp.toPx() + gone * 18.dp.toPx() +
-                                    (1f - touchpad.value) * 18.dp.toPx()
-                                val settle = 0.94f + 0.06f * chrome.value
-                                scaleX = settle; scaleY = settle
+                                alpha = rise.value * chrome.value * touchpad.value
+                                translationY = (if (carried) 0f else (1f - rise.value) * -14.dp.toPx()) -
+                                    (1f - touchpad.value) * 14.dp.toPx()
                             },
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                        horizontalAlignment = Alignment.End,
                     ) {
+                        PadButtons(
+                            palette,
+                            interactive = buttonsShown && !leaving && !utilityOpen,
+                            named = guide && !touched && !leaving,
+                            // Leaving, all but Return go at once; the desktop opens out of that one.
+                            others = Modifier.graphicsLayer { alpha = 1f - out.value },
+                            // Carried in, it shows once the picture has become the button.
+                            back = Modifier.graphicsLayer {
+                                alpha = (if (carried) ease(0.85f, 1f, enter.value) else 1f) * (1f - ease(0f, 0.12f, reveal.value))
+                            },
+                        )
                         GrabNote(palette)
-                        PadButtons(palette, interactive = buttonsShown && !leaving && !utilityOpen)
                     }
                 }
             }
         }
     }
 
-    @Composable
-    private fun MonitorChip(palette: PortalPalette, modifier: Modifier) {
-        val shape = RoundedCornerShape(50)
-        Row(
-            modifier.clip(shape).background(palette.surfaceTop).border(1.dp, palette.surfaceBorder, shape)
-                .padding(start = 14.dp, end = 18.dp, top = 9.dp, bottom = 9.dp)
-                .semantics(mergeDescendants = true) { contentDescription = "Desktop on $monitor" },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            PortalIcon(PortalGlyph.Monitor, palette.textPrimary, size = 18.dp)
-            Spacer(Modifier.width(10.dp))
-            Text(monitor, color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
-
     /**
-     * Above the buttons: whether to turn the accessibility service back on, why
+     * Below the buttons: whether to turn the accessibility service back on, why
      * taking the mouse failed, or which keys hand it back.
      */
     @Composable
@@ -453,12 +436,12 @@ internal class PresentedDesktopPad(
             exit = fadeOut(tween(160)) + androidx.compose.animation.shrinkVertically(spring(dampingRatio = 1f, stiffness = 380f)),
             label = "touchpad note",
         ) {
-            Box(Modifier.padding(bottom = 16.dp).widthIn(max = 320.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.padding(top = 12.dp).widthIn(max = 320.dp), contentAlignment = Alignment.CenterEnd) {
                 when (val shown = lastNote[0]) {
                     ControlNote.Touch -> NoteCard(palette) { grab.TurnOnTouch(palette) }
                     ControlNote.Keys -> ReleaseKeys(palette)
                     is ControlNote.Failure ->
-                        Text(shown.text, color = palette.textMuted, fontSize = 12.sp, lineHeight = 16.sp, textAlign = TextAlign.Center)
+                        Text(shown.text, color = palette.textMuted, fontSize = 12.sp, lineHeight = 16.sp, textAlign = TextAlign.End)
                     null -> Unit
                 }
             }
@@ -473,25 +456,24 @@ internal class PresentedDesktopPad(
     private fun Modifier.standingIn(glyph: PortalGlyph) =
         graphicsLayer { alpha = if (TouchControls.padStandIn.value == glyph) 0f else 1f }
 
+    /** The buttons, by glyph alone; [named] puts each one's word under it. */
     @Composable
-    private fun PadButtons(palette: PortalPalette, interactive: Boolean) {
+    private fun PadButtons(palette: PortalPalette, interactive: Boolean, named: Boolean, others: Modifier, back: Modifier) {
         // Read when pressed, so each page starts from where its button is now.
         val placed = remember { arrayOfNulls<LayoutCoordinates>(2) }
         fun center(index: Int): Offset? = placed[index]?.takeIf { it.isAttached }?.boundsInRoot()?.center
-        BoxWithConstraints {
-            val showMouse = pointerConnected || grab.grabbed
-            val count = if (showMouse) 5 else 4
-            val gap = 14.dp
-            val size = ((maxWidth - 32.dp - gap * (count - 1)) / count).coerceIn(56.dp, 74.dp)
-            Row(horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.CenterVertically) {
-                AnimatedVisibility(
-                    showMouse,
-                    enter = fadeIn(tween(220, delayMillis = 80)) + expandHorizontally(spring(dampingRatio = 1f, stiffness = 380f)),
-                    exit = fadeOut(tween(140)) + shrinkHorizontally(spring(dampingRatio = 1f, stiffness = 380f)),
-                    label = "use mouse",
-                ) {
+        val showMouse = pointerConnected || grab.grabbed
+        Row(verticalAlignment = Alignment.Top) {
+            AnimatedVisibility(
+                showMouse,
+                modifier = others,
+                enter = fadeIn(tween(220, delayMillis = 80)) + expandHorizontally(spring(dampingRatio = 1f, stiffness = 380f)),
+                exit = fadeOut(tween(140)) + shrinkHorizontally(spring(dampingRatio = 1f, stiffness = 380f)),
+                label = "use mouse",
+            ) {
+                Named(if (grab.grabbed) "Release" else "Use mouse", named, palette) {
                     PadButton(
-                        PortalGlyph.Mouse, if (grab.grabbed) "Release" else "Use mouse", palette, size,
+                        PortalGlyph.Mouse, "", palette, CornerButton,
                         interactive = interactive && showMouse,
                         accent = grab.grabbed,
                         description = if (grab.grabbed) "Give the mouse and keyboard back to Android"
@@ -499,33 +481,53 @@ internal class PresentedDesktopPad(
                         onClick = grab::toggle,
                     )
                 }
-                PadButton(PortalGlyph.Keyboard, "Keyboard", palette, size, interactive, onPlaced = { placed[0] = it },
-                    modifier = Modifier.standingIn(PortalGlyph.Keyboard)) {
-                    center(0)?.let { TouchControls.openFromPad(UtilityPage.Keyboard, it.x, it.y, PadFace(PortalGlyph.Keyboard, "Keyboard", size)) }
+            }
+            Named("Keyboard", named, palette, others) {
+                PadButton(PortalGlyph.Keyboard, "", palette, CornerButton, interactive, description = "Keyboard",
+                    onPlaced = { placed[0] = it }, modifier = Modifier.standingIn(PortalGlyph.Keyboard)) {
+                    center(0)?.let { TouchControls.openFromPad(UtilityPage.Keyboard, it.x, it.y, PadFace(PortalGlyph.Keyboard, "", CornerButton)) }
                 }
-                PadButton(PortalGlyph.Controller, "Controller", palette, size, interactive,
+            }
+            Named("Controller", named, palette, others) {
+                PadButton(PortalGlyph.Controller, "", palette, CornerButton, interactive,
                     description = "Use this ${deviceNoun(host)} as a game controller") {
                     TouchControls.setScreenController(true)
                 }
-                val portalFace = PadFace(PortalGlyph.Portal, "Portal", size)
-                PadButton(PortalGlyph.Portal, "Portal", palette, size, interactive, description = "Portal menu",
+            }
+            Named("Portal", named, palette, others) {
+                val portalFace = PadFace(PortalGlyph.Portal, "", CornerButton)
+                PadButton(PortalGlyph.Portal, "", palette, CornerButton, interactive, description = "Portal menu",
                     onPlaced = { coordinates ->
                         placed[1] = coordinates
                         center(1)?.let { TouchControls.hideCapsuleForPad(it.x, it.y, portalFace) }
                     }, modifier = Modifier.standingIn(PortalGlyph.Portal)) {
                     center(1)?.let { TouchControls.openFromPad(UtilityPage.Menu, it.x, it.y, portalFace) }
                 }
-                PadButton(PortalGlyph.Return, "Return", palette, size, interactive,
-                    description = "Show the desktop on this ${deviceNoun(host)}") {
+            }
+            Named("Return", named, palette, back) {
+                PadButton(PortalGlyph.Return, "", palette, CornerButton, interactive,
+                    description = "Show the desktop on this ${deviceNoun(host)}", onPlaced = { returnButton = it }) {
                     host.portalDisplays.moveTo(Display.DEFAULT_DISPLAY)
                 }
             }
         }
     }
 
+    /** A corner button in its share of the row, with its [name] under it while [shown]. */
+    @Composable
+    private fun Named(name: String, shown: Boolean, palette: PortalPalette, modifier: Modifier = Modifier, button: @Composable () -> Unit) {
+        Column(modifier.width(CornerButton + 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            button()
+            AnimatedVisibility(shown, enter = fadeIn(tween(200)), exit = fadeOut(tween(200, easing = PortalEmphasizedAccelerate)), label = "button name") {
+                Text(name, Modifier.padding(top = 6.dp).clearAndSetSemantics { }, color = palette.textMuted, fontSize = 10.sp,
+                    lineHeight = 13.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
+            }
+        }
+    }
+
     /**
      * The desktop went back to this screen: the buttons go, and once the desktop
-     * shows here again the monitor chip opens out onto it; then [done] removes the pad.
+     * shows here again the Return button opens out onto it; then [done] removes the pad.
      */
     fun leave(done: () -> Unit) {
         if (leaving) return
@@ -624,6 +626,8 @@ internal class PresentedDesktopPad(
 
     companion object {
         private const val TAG = "PortalTouchpad"
+        /** The corner buttons' size: small, still an easy tap. */
+        private val CornerButton = 40.dp
         private const val MM_PER_INCH = 25.4f
         /** Longest the desktop's return waits for its first frame on this screen. */
         private const val REVEAL_WAIT_MS = 1_500L
@@ -641,7 +645,7 @@ private fun ease(from: Float, to: Float, value: Float): Float {
     return t * t * (3f - 2f * t)
 }
 
-/** The monitor chip's pill, filled and outlined, at [alpha]. */
+/** The Return button's shape, filled and outlined, at [alpha]. */
 private fun DrawScope.drawChipShape(bounds: Rect, radius: CornerRadius, palette: PortalPalette, alpha: Float) {
     drawRoundRect(palette.surfaceTop, bounds.topLeft, bounds.size, radius, alpha = alpha)
     drawRoundRect(palette.surfaceBorder, bounds.topLeft, bounds.size, radius, alpha = alpha, style = Stroke(1.dp.toPx()))
@@ -649,7 +653,7 @@ private fun DrawScope.drawChipShape(bounds: Rect, radius: CornerRadius, palette:
 
 /**
  * The desktop's picture at [progress] of its way from the whole screen into the
- * monitor chip: it takes the chip's shape and fill as it goes and fades into it.
+ * Return button ([chip]): it takes its shape and fill as it goes and fades into it.
  */
 private fun DrawScope.drawCarried(
     picture: ImageBitmap,
@@ -684,7 +688,7 @@ private fun DrawScope.drawCarried(
 
 /**
  * The desktop as this screen showed it just before it left for a monitor; the
- * touchpad shrinks it into its monitor chip. Main thread.
+ * touchpad shrinks it into its Return button. Main thread.
  */
 internal class DesktopSnapshot private constructor() {
     /** The copy once it landed; dropped once the touchpad has arrived. */
@@ -819,7 +823,7 @@ private class Fingers {
     }
 }
 
-/** A round button with its glyph and a word: the touchpad's, and the floating controls'. */
+/** A round button: the touchpad's (a glyph; [label] empty) and the floating controls' (a glyph and a word). */
 @Composable
 internal fun PadButton(
     glyph: PortalGlyph,

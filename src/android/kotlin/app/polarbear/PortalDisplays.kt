@@ -145,10 +145,10 @@ internal class PortalDisplays(private val host: PortalActivity) {
         return DisplaySetup.show(host, monitor, listOf(permission), origin, moved = null)
     }
 
-    /** The release keys are shown on the first few grabs only. */
+    /** The release keys are shown on the first grab only. */
     fun takeReleaseHint(): Boolean = takeHint(PREF_RELEASE_HINTS, RELEASE_HINTS)
 
-    /** The touchpad's gesture guide is shown the first few times the phone becomes one. */
+    /** The touchpad's gestures and button names are shown the first time the phone becomes one. */
     fun takeTouchpadHint(): Boolean = takeHint(PREF_TOUCHPAD_HINTS, TOUCHPAD_HINTS)
 
     private fun takeHint(key: String, limit: Int): Boolean {
@@ -347,9 +347,9 @@ internal class PortalDisplays(private val host: PortalActivity) {
         internal const val EXTRA_RETURN = "app.polarbear.extra.RETURN_TO_DEVICE"
         private const val PREF_FLOATING_CONTROLS = "floating_tablet_controls"
         private const val PREF_RELEASE_HINTS = "tablet_release_hints"
-        private const val RELEASE_HINTS = 3
+        private const val RELEASE_HINTS = 1
         private const val PREF_TOUCHPAD_HINTS = "touchpad_gesture_hints"
-        private const val TOUCHPAD_HINTS = 4
+        private const val TOUCHPAD_HINTS = 1
 
         /** Starts Portal's task on [displayId]; Android moves the running activity there. */
         fun moveIntent(context: Context): Intent = Intent.makeMainActivity(
