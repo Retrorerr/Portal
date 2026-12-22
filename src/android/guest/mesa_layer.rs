@@ -53,10 +53,10 @@ use std::{
 
 /// Built-in release (`patches/mesa/README.md`). Every
 /// byte is hard-pinned; any mismatch fails closed and retries later.
-pub const LAYER_VERSION: &str = "26.3.0-20261222";
-pub const LAYER_URL: &str = "https://github.com/Retrorerr/Portal/releases/download/mesa-26.3.0-devel-portal-20261222/mesa-for-android-container_26.3.0-devel-20260824_debian_trixie_arm64.tar.gz";
-pub const LAYER_COMPRESSED_BYTES: u64 = 11647042;
-pub const LAYER_SHA256: &str = "9d22ff6d6166560ffb2356b4fab9a15bf9adb173c97d60e3cb9bb8616c9d28d4";
+pub const LAYER_VERSION: &str = "27.0.0-20261223";
+pub const LAYER_URL: &str = "https://github.com/Retrorerr/Portal/releases/download/mesa-27.0.0-devel-portal-20261223/mesa-for-android-container_27.0.0-20261223_debian_trixie_arm64.tar.gz";
+pub const LAYER_COMPRESSED_BYTES: u64 = 14842955;
+pub const LAYER_SHA256: &str = "38040e9a092df82515af6c474fd2d97f827bcde5712cb9a0e476d51a6b37ef93";
 /// Completion marker beside the layer (version + sha, exact match required).
 pub const LAYER_MARKER: &str = "mesa-kgsl-layer.complete";
 /// A refreshed pin (JSON [`LayerPin`]); absent means the built-in one.
