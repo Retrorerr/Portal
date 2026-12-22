@@ -73,7 +73,7 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, OnceLock},
+    sync::{atomic::AtomicBool, Arc, Mutex, MutexGuard, OnceLock},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -284,24 +284,89 @@ pub(super) fn try_package_lock() -> Option<MutexGuard<'static, ()>> {
     }
 }
 
+/// The cancel flag of the background check that holds the package lock, if one
+/// does. Only a check sets it: everything else that takes the lock changes
+/// packages and has to finish.
+static CHECK_RUNNING: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+
+fn check_running() -> MutexGuard<'static, Option<Arc<AtomicBool>>> {
+    CHECK_RUNNING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The package lock as a background check holds it: given up as soon as
+/// anything the user asked for needs it.
+struct CheckLock {
+    cancel: Arc<AtomicBool>,
+    _packages: MutexGuard<'static, ()>,
+}
+
+impl CheckLock {
+    fn take() -> Self {
+        let packages = APT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let cancel = Arc::new(AtomicBool::new(false));
+        *check_running() = Some(cancel.clone());
+        Self {
+            cancel,
+            _packages: packages,
+        }
+    }
+
+    /// Err once the check has to stop, so it records nothing and runs again.
+    fn proceed(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.cancel.load(std::sync::atomic::Ordering::Acquire),
+            "stopped for other package work"
+        );
+        Ok(())
+    }
+}
+
+impl Drop for CheckLock {
+    fn drop(&mut self) {
+        *check_running() = None;
+    }
+}
+
+/// Stop a background check for updates, which only reads and is done again
+/// later. Its commands end within moments; returns whether one was running.
+fn stop_background_check() -> bool {
+    match check_running().as_ref() {
+        Some(cancel) => {
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Whether packages are being installed or removed, by Portal or by the user.
+/// Portal's own background check never counts: it is stopped instead.
+///
 /// Linux apt and dpkg hold POSIX write locks. File existence alone is
 /// normal. Query without taking a lock or modifying the package database.
 pub(crate) fn package_work_busy() -> bool {
     use std::os::fd::AsRawFd;
-    let Some(_guard) = try_package_lock() else {
-        return true;
+    let checking = stop_background_check();
+    let _guard = match try_package_lock() {
+        None if !checking => return true,
+        guard => guard,
     };
     let root = rootfs();
     if crate::core::config::active_distro().uses_pacman() {
-        return pacman_updates::lock_is_held(&root.join(LIVE_LOCK_REL)) || pacman_running();
+        // The check runs pacman too, on databases of its own.
+        return pacman_updates::lock_is_held(&root.join(LIVE_LOCK_REL))
+            || (!checking && pacman_running());
     }
     [
         "var/lib/dpkg/lock-frontend",
         "var/lib/dpkg/lock",
-        "var/lib/apt/lists/lock",
         "var/cache/apt/archives/lock",
+        "var/lib/apt/lists/lock",
     ]
     .iter()
+    .filter(|path| !(checking && path.ends_with("lists/lock")))
     .any(|path| {
         let file = match fs::File::open(root.join(path)) {
             Ok(file) => file,
@@ -317,8 +382,10 @@ pub(crate) fn package_work_busy() -> bool {
 }
 
 /// Serialises every apt run Portal starts (checks, updates, optional apps):
-/// apt's own locks fail rather than wait for some of them.
+/// apt's own locks fail rather than wait for some of them. A background check
+/// is stopped rather than waited for.
 pub fn apt_lock() -> MutexGuard<'static, ()> {
+    stop_background_check();
     APT.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
@@ -557,12 +624,21 @@ fn log_tail(bytes: &[u8]) -> String {
 
 /// Run a guest shell command as root, its output appended to the log.
 fn guest(fs_root: &Path, command: &str) -> anyhow::Result<()> {
+    guest_until(fs_root, command, None)
+}
+
+/// [`guest`], ended early once `cancel` is set.
+fn guest_until(
+    fs_root: &Path,
+    command: &str,
+    cancel: Option<Arc<AtomicBool>>,
+) -> anyhow::Result<()> {
     let output = GuestRuntime::new(fs_root).execute(
         ProcessSpec::new(format!("{{ {command} ; }} >>{LOG_GUEST_PATH} 2>&1"))
             .with_env("DEBIAN_FRONTEND", "noninteractive")
             .with_env("APT_LISTCHANGES_FRONTEND", "none"),
         None,
-        None,
+        cancel,
     );
     anyhow::ensure!(
         output.status.success(),
@@ -615,20 +691,23 @@ fn apt_refresh_command() -> String {
 
 /// Refresh apt's lists and record what an upgrade would install.
 fn check_debian(fs_root: &Path) -> anyhow::Result<()> {
-    let _apt = apt_lock();
+    let lock = CheckLock::take();
     if root() != fs_root || workspace_switch::in_progress() || update_in_progress() {
         return Ok(());
     }
     sync_apt_policy(fs_root)?;
-    guest(
+    guest_until(
         fs_root,
         &format!(
             "nice -n 10 sh -c '{}'",
             apt_refresh_command().replace('\'', "'\\''")
         ),
+        Some(lock.cancel.clone()),
     )
+    .and_then(|()| lock.proceed())
     .context("apt-get update failed")?;
     let mut updates = simulate_upgrade(fs_root)?;
+    lock.proceed()?;
     if root() != fs_root || workspace_switch::in_progress() {
         return Ok(());
     }
@@ -676,17 +755,19 @@ fn arch_plan(fs_root: &Path, check: bool) -> anyhow::Result<Result<Vec<PlannedPa
 /// upgrade would install. The live databases stay as they are, so the
 /// user's next `pacman -S` is never a partial upgrade.
 fn check_arch(fs_root: &Path) -> anyhow::Result<()> {
-    let _apt = apt_lock();
+    let lock = CheckLock::take();
     if root() != fs_root || workspace_switch::in_progress() || update_in_progress() {
         return Ok(());
     }
-    guest(
+    guest_until(
         fs_root,
         &format!(
             "nice -n 10 sh -c '{}'",
             check_refresh_command().replace('\'', "'\\''")
         ),
+        Some(lock.cancel.clone()),
     )
+    .and_then(|()| lock.proceed())
     .context("refreshing pacman's package lists failed")?;
     let installed = read_installed(fs_root)?;
     let broken = pacman_updates::broken_local_entries(fs_root);
@@ -714,6 +795,7 @@ fn check_arch(fs_root: &Path) -> anyhow::Result<()> {
             }
         }
     };
+    lock.proceed()?;
     if root() != fs_root || workspace_switch::in_progress() {
         return Ok(());
     }
