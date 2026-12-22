@@ -48,6 +48,19 @@ fn android_main(android_app: AndroidApp) {
     ApplicationContext::build(&android_app);
     diagnostics::initialize();
     diagnostics::host_event("workspace", &format!("id={}", workspace.id));
+    // A workspace deleted just before Portal closed can leave gigabytes behind.
+    if let Err(error) = std::thread::Builder::new()
+        .name("workspace-cleanup".into())
+        .spawn(|| {
+            let finished =
+                crate::core::workspaces::finish_deletes(std::path::Path::new(config::APP_FILES_ROOT));
+            if finished > 0 {
+                diagnostics::host_event("workspace", &format!("deletes-finished count={finished}"));
+            }
+        })
+    {
+        eprintln!("Could not start the workspace cleanup: {error}");
+    }
 
     // Keep Android logcat and the user-exported host log bounded in debug builds too. The
     // per-frame Smithay/EGL records are DEBUG-level; they remain available only when a future

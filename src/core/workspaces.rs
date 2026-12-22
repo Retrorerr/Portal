@@ -321,9 +321,19 @@ pub const ARCH_AMBXST_SETUP_FILE: &str = "arch-setup-ambxst-v1";
 /// Noctalia Shell on direct-Anland Hyprland before the desktop opens.
 pub const ARCH_NOCTALIA_HYPR_SETUP_FILE: &str = "arch-setup-noctalia-hypr-v1";
 pub const ARCH_OMARCHY_SETUP_FILE: &str = "arch-setup-omarchy-v1";
-/// Where Main's files go while they are deleted, so an interrupted delete
-/// leaves nothing that reads as an install.
-const MAIN_TRASH_DIR: &str = ".deleting-main";
+/// Where a workspace's files go while they are deleted (`.deleting-<id>`,
+/// never a valid id), so an interrupted delete leaves nothing that reads as
+/// an install and [`finish_deletes`] can tell what is left of it.
+const TRASH_PREFIX: &str = ".deleting-";
+
+fn trash_dir(app_files: &Path, id: &str) -> PathBuf {
+    app_files
+        .join(WORKSPACES_DIR)
+        .join(format!("{TRASH_PREFIX}{id}"))
+}
+
+/// Keeps a delete and [`finish_deletes`] out of each other's trash.
+static DELETE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn is_main_install_entry(name: &str) -> bool {
     MAIN_INSTALL_ENTRIES.iter().any(|entry| {
@@ -1158,18 +1168,56 @@ pub fn delete_running(
 /// hold read-only trees.
 pub fn delete_files(app_files: &Path, id: &str) -> anyhow::Result<()> {
     anyhow::ensure!(is_valid_id(id), "refusing to delete workspace {id:?}");
+    let _guard = DELETE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if id == MAIN_ID {
         return delete_main_files(app_files);
     }
-    remove_tree(&workspace_dir(app_files, id))
+    let dir = workspace_dir(app_files, id);
+    if fs::symlink_metadata(&dir).is_err() {
+        return Ok(());
+    }
+    let trash = trash_dir(app_files, id);
+    remove_tree(&trash)?;
+    fs::rename(&dir, &trash)?;
+    remove_tree(&trash)
+}
+
+/// Finishes deletes that Portal was closed in the middle of. Only trash is
+/// touched: an unlisted workspace folder may belong to a registry that was
+/// lost, so it is never deleted here. Blocking; returns how many it finished.
+pub fn finish_deletes(app_files: &Path) -> usize {
+    let _guard = DELETE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Ok(entries) = fs::read_dir(app_files.join(WORKSPACES_DIR)) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(TRASH_PREFIX))
+        })
+        .filter(|entry| match remove_tree(&entry.path()) {
+            Ok(()) => true,
+            Err(error) => {
+                log::warn!("Could not finish deleting {:?}: {error}", entry.path());
+                false
+            }
+        })
+        .count()
 }
 
 /// Moves Main's install files into one trash folder, each in a single
 /// rename, then deletes that. An interrupted delete leaves only the trash,
-/// never a partial rootfs that could read as an install; the next delete
-/// finishes it.
+/// never a partial rootfs that could read as an install; [`finish_deletes`]
+/// or the next delete finishes it.
 fn delete_main_files(app_files: &Path) -> anyhow::Result<()> {
-    let trash = app_files.join(WORKSPACES_DIR).join(MAIN_TRASH_DIR);
+    let trash = trash_dir(app_files, MAIN_ID);
     remove_tree(&trash)?;
     fs::create_dir_all(&trash)?;
     for entry in fs::read_dir(app_files)? {

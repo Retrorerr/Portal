@@ -2,11 +2,24 @@
 //! the veil's Workspaces card relies on.
 
 use localdesktop::core::workspaces::{
-    abandon_setup, activate, active_dir, delete, delete_files, delete_running, edit,
+    abandon_setup, activate, active_dir, delete, delete_files, delete_running, edit, finish_deletes,
     normalise_name, registry_path, workspace_dir, workspace_rootfs, AfterDelete, Registry,
     WorkspaceError, MAIN_ID, MAX_NAME_CHARS,
 };
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::Path,
+    sync::{Mutex, MutexGuard},
+};
+
+/// The active workspace is process-wide state: every test that changes it
+/// holds this, or the tests see each other's workspaces.
+fn activation() -> MutexGuard<'static, ()> {
+    static ACTIVATION: Mutex<()> = Mutex::new(());
+    ACTIVATION
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 #[test]
 fn main_is_the_app_files_directory_so_existing_installs_need_no_move() {
@@ -117,9 +130,9 @@ fn launch_opens_the_chosen_workspace_or_else_the_last_used() {
 
 #[test]
 fn the_registry_round_trips_and_activation_follows_it() {
+    let _activation = activation();
     let temp = tempfile::tempdir().unwrap();
-    // Activation is process-wide state, so this is the only test that
-    // activates. An install without a registry opens Main and writes none.
+    // An install without a registry opens Main and writes none.
     assert_eq!(activate(temp.path(), 1).id, MAIN_ID);
     assert!(!registry_path(temp.path()).exists());
     assert_eq!(active_dir(temp.path()), temp.path());
@@ -612,6 +625,32 @@ fn an_interrupted_main_delete_leaves_no_install_and_is_finished_next_time() {
 }
 
 #[test]
+fn deletes_cut_short_are_finished_at_the_next_launch() {
+    let temp = tempfile::tempdir().unwrap();
+    assert_eq!(finish_deletes(temp.path()), 0);
+    let workspaces = temp.path().join("workspaces");
+    for kept in ["uni", "previews"] {
+        fs::create_dir_all(workspaces.join(kept)).unwrap();
+        fs::write(workspaces.join(kept).join("file"), "x").unwrap();
+    }
+    for trash in [".deleting-games", ".deleting-main"] {
+        fs::create_dir_all(workspaces.join(trash).join("runtime-B/etc")).unwrap();
+    }
+    assert_eq!(finish_deletes(temp.path()), 2);
+    assert!(!workspaces.join(".deleting-games").exists());
+    assert!(!workspaces.join(".deleting-main").exists());
+    // An unlisted folder may be a workspace whose registry was lost.
+    assert!(workspaces.join("uni/file").is_file());
+    assert!(workspaces.join("previews/file").is_file());
+
+    // Trash left under the same id doesn't stop a new delete.
+    fs::create_dir_all(workspaces.join(".deleting-uni/old")).unwrap();
+    delete_files(temp.path(), "uni").unwrap();
+    assert!(!workspaces.join("uni").exists());
+    assert!(!workspaces.join(".deleting-uni").exists());
+}
+
+#[test]
 fn deleting_the_open_workspace_switches_to_the_last_one_used() {
     let temp = tempfile::tempdir().unwrap();
     main_install(temp.path());
@@ -745,6 +784,7 @@ fn deleting_the_only_workspace_starts_over_with_nowhere_to_go_back() {
 
 #[test]
 fn multi_distro_workspaces_persist_and_keep_legacy_registries_on_debian() {
+    let _activation = activation();
     use localdesktop::core::distro::GuestDistro;
     use localdesktop::core::workspaces::{
         active_distro, create_with_distro, set_active_distro, switch_to,
@@ -798,6 +838,7 @@ fn multi_distro_workspaces_persist_and_keep_legacy_registries_on_debian() {
 
 #[test]
 fn set_distro_updates_before_setup_and_blocks_after_ready() {
+    let _activation = activation();
     use localdesktop::core::distro::GuestDistro;
     use localdesktop::core::workspaces::{create, set_active_distro, set_distro};
 
