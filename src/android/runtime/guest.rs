@@ -148,10 +148,7 @@ impl ReaderStop {
 /// app seccomp filters kill the process on unknown syscalls).
 #[cfg(target_os = "android")]
 fn open_pidfd(pid: u32) -> Option<OwnedFd> {
-    unsafe extern "C" {
-        fn android_get_device_api_level() -> libc::c_int;
-    }
-    if unsafe { android_get_device_api_level() } < 31 {
+    if crate::android::utils::ndk::api_level() < 31 {
         return None;
     }
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };

@@ -412,22 +412,46 @@ pub fn eventfd_read(fd: &OwnedFd) -> io::Result<u64> {
     Ok(u64::from_ne_bytes(bytes))
 }
 
-/// 4-byte shared selected-buffer index. Returns (fd, *mut u32 mapping).
-/// The mapping must be munmap'ed by the caller before dropping the fd.
-pub fn make_shm_index() -> io::Result<(OwnedFd, *mut u32)> {
+fn memfd(name: &std::ffi::CStr, size: libc::off_t) -> io::Result<OwnedFd> {
+    // By number: an import of memfd_create would keep the library from loading
+    // before Android 11.
     let fd = unsafe {
-        libc::memfd_create(
-            c"buf_select".as_ptr(),
+        libc::syscall(
+            libc::SYS_memfd_create,
+            name.as_ptr(),
             libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
         )
     };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
-    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-    if unsafe { libc::ftruncate(fd.as_raw_fd(), 4) } != 0 {
+    // SAFETY: a new descriptor nobody else owns.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) };
+    if unsafe { libc::ftruncate(fd.as_raw_fd(), size) } != 0 {
         return Err(io::Error::last_os_error());
     }
+    Ok(fd)
+}
+
+/// 4-byte shared selected-buffer index. Returns (fd, *mut u32 mapping).
+/// The mapping must be munmap'ed by the caller before dropping the fd.
+pub fn make_shm_index() -> io::Result<(OwnedFd, *mut u32)> {
+    // Android 11's libc is the first with memfd_create, and earlier app seccomp
+    // filters may kill the process for the system call.
+    let fd = if crate::android::utils::ndk::api_level() >= 30 {
+        memfd(c"buf_select", 4)?
+    } else {
+        #[link(name = "android")]
+        unsafe extern "C" {
+            fn ASharedMemory_create(name: *const libc::c_char, size: usize) -> libc::c_int;
+        }
+        // SAFETY: a valid name; the result is a new descriptor or -1.
+        let fd = unsafe { ASharedMemory_create(c"buf_select".as_ptr(), 4) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        unsafe { OwnedFd::from_raw_fd(fd) }
+    };
     let ptr = unsafe {
         libc::mmap(
             std::ptr::null_mut(),

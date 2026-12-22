@@ -191,7 +191,7 @@ public final class SoftKeyboardBridge {
      * keyboards and touchpads while they are folded away; those cannot type.
      */
     private static boolean isUsableExternal(InputDevice device) {
-        if (device == null || device.isVirtual() || !device.isExternal()) {
+        if (device == null || device.isVirtual() || !isExternal(device)) {
             return false;
         }
         if (Build.VERSION.SDK_INT >= 27) {
@@ -202,6 +202,15 @@ public final class SoftKeyboardBridge {
             }
         }
         return true;
+    }
+
+    /** Public since Android 10. Before that it is hidden, and Android 9 may refuse the call. */
+    private static boolean isExternal(InputDevice device) {
+        try {
+            return device.isExternal();
+        } catch (LinkageError unavailable) {
+            return true;
+        }
     }
 
     /**

@@ -178,6 +178,7 @@ jobs:
 
       - name: Rename APK
         run: |
+          python3 scripts/check_android_symbols.py target/x/release/android/gradle/app/build/outputs/apk/release/app-release.apk
           mv target/x/release/android/gradle/app/build/outputs/apk/release/app-release.apk target/x/Portal-${{ steps.extract_version.outputs.version }}.apk
           # Fixed name so releases/latest/download/Portal.apk always points at the newest build
           cp target/x/Portal-${{ steps.extract_version.outputs.version }}.apk target/x/Portal.apk

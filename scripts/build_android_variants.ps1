@@ -163,6 +163,10 @@ function Assert-ApkVariant {
     if ($package -ne $Variant.Package -or $label -ne $Variant.Label -or $isDebuggable -ne $Variant.Debuggable) {
         throw "$($Variant.Name) APK identity mismatch at '$($Variant.ApkPath)'. Expected package=$($Variant.Package), label='$($Variant.Label)', debuggable=$($Variant.Debuggable); got package=$package, label='$label', debuggable=$isDebuggable."
     }
+    & python -I (Join-Path $PSScriptRoot 'check_android_symbols.py') $Variant.ApkPath
+    if ($LASTEXITCODE -ne 0) {
+        throw "$($Variant.Name) APK cannot start on the oldest Android it supports."
+    }
 }
 
 function Assert-VariantIconsDiffer {

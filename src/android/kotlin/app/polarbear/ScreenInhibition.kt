@@ -31,12 +31,14 @@ internal class ScreenInhibition(private val onChanged: () -> Unit) {
         observeScreen(context, "$name.sleep")
         // Portal hosts one Activity per app process. Its exit closes the listener.
         thread(name = "screen-inhibit-listener", isDaemon = true) {
+            // Not `use`: LocalServerSocket became a Closeable in Android 9, and
+            // the cast ended the app on Android 8.
             try {
-                server.use {
-                    while (true) accept(server.accept())
-                }
+                while (true) accept(server.accept())
             } catch (error: IOException) {
                 Log.w("ScreenInhibition", "Desktop display request listener stopped", error)
+            } finally {
+                runCatching { server.close() }
             }
         }
     }

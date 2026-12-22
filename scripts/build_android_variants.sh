@@ -154,6 +154,8 @@ assert_apk_variant() {
     if [ "$package" != "${v[package]}" ] || [ "$label" != "${v[label]}" ] || [ "$debuggable" != "${v[debuggable]}" ]; then
         die "${v[name]} APK identity mismatch at '${v[apk]}'. Expected package=${v[package]}, label='${v[label]}', debuggable=${v[debuggable]}; got package=$package, label='$label', debuggable=$debuggable."
     fi
+    python3 -I "$repo_root/scripts/check_android_symbols.py" "${v[apk]}" ||
+        die "${v[name]} APK cannot start on the oldest Android it supports."
 }
 
 # The debug APK must carry the maintainer's debug key, or adb install -r

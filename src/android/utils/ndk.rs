@@ -7,6 +7,24 @@ use crate::core::android_integration::{
     density_scale_factor, select_preferred_refresh_with_peak_millihz,
 };
 
+/// The device's Android API level. `android_get_device_api_level` is an export
+/// of Android 10's libc only: importing it (or anything newer than API 26)
+/// keeps the whole library from loading on older releases.
+pub fn api_level() -> i32 {
+    static LEVEL: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *LEVEL.get_or_init(|| {
+        let mut value = [0u8; libc::PROP_VALUE_MAX as usize];
+        // SAFETY: the buffer holds PROP_VALUE_MAX bytes, the property's limit.
+        let length = unsafe {
+            libc::__system_property_get(c"ro.build.version.sdk".as_ptr(), value.as_mut_ptr().cast())
+        };
+        std::str::from_utf8(&value[..usize::try_from(length).unwrap_or(0)])
+            .ok()
+            .and_then(|level| level.trim().parse().ok())
+            .unwrap_or(26)
+    })
+}
+
 /// A higher-order function to run a provided JNI function within the JVM context.
 pub fn run_in_jvm<F, T>(jni_function: F, android_app: AndroidApp) -> T
 where

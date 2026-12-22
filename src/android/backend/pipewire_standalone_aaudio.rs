@@ -63,11 +63,6 @@ const PULSE_SOCKET_NAME: &str = "pulse/native";
 const MIN_PIPEWIRE_API_LEVEL: c_int = 30;
 const WIREPLUMBER_SHARE_TAR_ASSET: &str = "wireplumber-share.tar";
 
-#[link(name = "android")]
-extern "C" {
-    fn android_get_device_api_level() -> c_int;
-}
-
 static AAUDIO_CHILDREN: Mutex<Option<PipewireAaudioChildren>> = Mutex::new(None);
 // Serialize whole startup/teardown operations, not just publication of children.
 // Otherwise suspend can remove sockets while startup is still creating them,
@@ -416,7 +411,7 @@ fn ensure_running(android_app: &AndroidApp) -> Result<bool, String> {
         cleanup_socket(&runtime_dir);
     }
 
-    let api_level = device_api_level();
+    let api_level = crate::android::utils::ndk::api_level();
     if api_level < MIN_PIPEWIRE_API_LEVEL {
         pw_info!(
             "server",
@@ -744,10 +739,6 @@ fn poll_sink_exit(children: &mut PipewireAaudioChildren) -> Result<Option<String
         )));
     }
     Ok(None)
-}
-
-fn device_api_level() -> c_int {
-    unsafe { android_get_device_api_level() }
 }
 
 fn build_pipewire_env(data_dir: &Path, lib_dir: &Path) -> Result<PipewireAaudioEnv, String> {

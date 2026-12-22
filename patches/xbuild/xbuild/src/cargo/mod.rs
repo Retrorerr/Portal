@@ -291,7 +291,10 @@ impl CargoBuild {
         })
     }
 
-    pub fn use_android_ndk(&mut self, path: &Path, target_sdk_version: u32) -> Result<()> {
+    /// Compiles and links native code for `min_sdk_version`: Android's linker
+    /// resolves every import when a library loads, so one function newer than
+    /// that keeps the app from starting on the oldest releases it supports.
+    pub fn use_android_ndk(&mut self, path: &Path, min_sdk_version: u32) -> Result<()> {
         let path = dunce::canonicalize(path)?;
         let ndk_triple = self.target.ndk_triple();
         self.cfg_tool(Tool::Cc, "clang");
@@ -301,6 +304,7 @@ impl CargoBuild {
         self.set_sysroot(&path);
         self.add_cxxflag("-stdlib=libc++");
         let lib_dir = path.join("usr").join("lib").join(ndk_triple);
+        // The NDK leaves out API levels that added nothing (25).
         let native_sdk_version = std::fs::read_dir(&lib_dir)?
             .filter_map(|entry| {
                 entry
@@ -309,23 +313,16 @@ impl CargoBuild {
                     .to_str()?
                     .parse::<u32>()
                     .ok()
-                    .filter(|version| *version <= target_sdk_version)
+                    .filter(|version| *version <= min_sdk_version)
             })
             .max()
             .context("ndk doesn't contain a compatible Android API library directory")?;
         let sdk_lib_dir = lib_dir.join(native_sdk_version.to_string());
-        anyhow::ensure!(
-            sdk_lib_dir.exists(),
-            "ndk doesn't support sdk version {}",
-            native_sdk_version
-        );
-        if native_sdk_version != target_sdk_version {
-            tracing::warn!(
-                target_sdk_version,
-                native_sdk_version,
-                "compiling native code against the newest compatible NDK API; targetSdk is unchanged"
-            );
-        }
+        // Without a level the headers offer everything up to the newest one.
+        self.add_cflag(&format!("--target={ndk_triple}{native_sdk_version}"));
+        self.add_cxxflag(&format!("--target={ndk_triple}{native_sdk_version}"));
+        // Report a newer function here, not on somebody's device.
+        self.add_link_arg("-Wl,--no-undefined");
         self.use_ld("lld");
         if let Some(triple) = self.triple {
             self.add_link_arg(&format!("--target={}", triple));

@@ -96,7 +96,7 @@ fn set_frame_rate_hz(android_app: &AndroidApp, rate_hz: f32, fixed_source: bool)
     let raw_window = native_window.ptr().as_ptr().cast::<std::ffi::c_void>();
     let compatibility = if fixed_source {
         COMPATIBILITY_FIXED_SOURCE
-    } else if device_api_level() >= 36 {
+    } else if crate::android::utils::ndk::api_level() >= 36 {
         COMPATIBILITY_AT_LEAST
     } else {
         COMPATIBILITY_DEFAULT
@@ -211,11 +211,4 @@ pub fn clear_frame_rate(android_app: &AndroidApp) {
         }
         libc::dlclose(handle);
     }
-}
-
-fn device_api_level() -> i32 {
-    unsafe extern "C" {
-        fn android_get_device_api_level() -> libc::c_int;
-    }
-    unsafe { android_get_device_api_level() }
 }
