@@ -268,11 +268,11 @@ int tawcroot_proc_link_classify(const char *path)
 	if (tawc_streq(tail, "exe"))
 		return resolve_mine(tid) ? TAWCROOT_PROC_LINK_EXE_SELF
 					 : TAWCROOT_PROC_LINK_EXE_OTHER;
-	/* Cross-process cwd links pass the kernel bytes through verbatim,
-	 * like the rest of cross-process /proc — only ours synthesizes. */
+	/* Another guest's cwd is a host path too: terminals open a new tab
+	 * in the directory they read here. */
 	if (tawc_streq(tail, "cwd"))
 		return resolve_mine(tid) ? TAWCROOT_PROC_LINK_CWD
-					 : TAWCROOT_PROC_LINK_NONE;
+					 : TAWCROOT_PROC_LINK_CWD_OTHER;
 	/* fd links: pid ownership is irrelevant (the readlink result is
 	 * reverse-translated by prefix, equally correct for sibling
 	 * tawcroot processes and a no-op for outside-view targets), so

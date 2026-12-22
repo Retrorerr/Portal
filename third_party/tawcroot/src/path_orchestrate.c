@@ -103,8 +103,8 @@ static int apply_memo(char *suf, size_t cap, tawcroot_path_mode mode,
  * Without the boundary check, "/system_ext" would be matched by a
  * bind with dst "system" (would be misrouted). Returns the matched
  * bind (for the RO check at the end of the orchestration), or NULL. */
-static const struct tawcroot_bind *route_through_binds(
-				tawcroot_path_result *r, char *suf, size_t cap,
+static const struct tawcroot_bind *find_bind(
+				const char *suf,
 				const struct tawcroot_bind *binds, size_t n_binds)
 {
 	size_t suf_len = tawc_strlen(suf);
@@ -117,6 +117,15 @@ static const struct tawcroot_bind *route_through_binds(
 		if (suf_len > b->dst_len && suf[b->dst_len] != '/') continue;
 		if (!best || b->dst_len > best->dst_len) best = b;
 	}
+	return best;
+}
+
+static const struct tawcroot_bind *route_through_binds(
+				tawcroot_path_result *r, char *suf, size_t cap,
+				const struct tawcroot_bind *binds, size_t n_binds)
+{
+	size_t suf_len = tawc_strlen(suf);
+	const struct tawcroot_bind *best = find_bind(suf, binds, n_binds);
 	if (!best) return 0;
 	if (best->leaf[0]) {
 		if (suf_len != best->dst_len) r->err = TAWC_ENOTDIR;
@@ -153,9 +162,8 @@ static const struct tawcroot_bind *route_through_binds(
  * unlink/mkdir/rename even with a trailing slash; the appended '/'
  * alone reproduces their ENOTDIR/EEXIST/EISDIR behavior.
  *
- * A trailing `..` component is NOT a marker: it folds away lexically
- * (see the `..`-after-symlink divergence in notes/tawcroot/status.md
- * §"Accepted syscall-fidelity divergences"). */
+ * A trailing `..` component is NOT a marker: it is gone once the fold
+ * or resolve_dotdot has taken it. */
 static int has_trailing_dir_marker(const char *p)
 {
 	size_t n = 0;
@@ -199,6 +207,54 @@ static long join_cwd_rel(const char *cwd_abs, const char *rel,
 		e = tawc_str_append(out, out_cap, &off, "/");
 	if (!e) e = tawc_str_append(out, out_cap, &off, rel);
 	return e;
+}
+
+/* `..` after a symlink leaves the directory the link points into, not the
+ * one that holds the link: /bin/../share is /usr/share. The lexical fold
+ * cannot know, so walk everything up to the last `..`, then fold what
+ * follows onto the result. `path` is absolute and `canon` counts its bytes
+ * (after the '/') known to hold no symlink. `out` holds the lexical answer
+ * and keeps it below /proc, whose links are magic. The walked prefix is
+ * left in `prefix` for the caller to trust. */
+static long resolve_dotdot(const struct tawcroot_path_translate_ctx *ctx,
+			   const char *path, size_t canon,
+			   char *out, size_t out_cap, char *prefix)
+{
+	size_t end = 0;
+	for (size_t i = 0; path[i];) {
+		while (path[i] == '/') i++;
+		size_t start = i;
+		while (path[i] && path[i] != '/') i++;
+		if (i - start == 2 && path[start] == '.' && path[start + 1] == '.')
+			end = i;
+	}
+	if (end >= TAWCROOT_PATH_SCRATCH_SIZE) return TAWC_ENAMETOOLONG;
+
+	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
+	char *head = scratch->buf[0];
+	memcpy(head, path, end);
+	head[end] = 0;
+	long e = tawcroot_path_fold_for_walk(head, canon, prefix,
+					     TAWCROOT_PATH_SCRATCH_SIZE);
+	if (e < 0) return e;
+	const struct tawcroot_bind *b =
+		find_bind(prefix, ctx->binds, ctx->n_binds);
+	if (b && tawc_streq(b->src, "/proc")) {
+		prefix[0] = 0;
+		return 0;
+	}
+	int token_hit = 0;
+	e = tawcroot_path_resolve_symlinks_trusted(
+		prefix, TAWCROOT_PATH_SCRATCH_SIZE, TAWCROOT_PATH_FOLLOW,
+		ctx->oracle, &token_hit, path + 1, canon);
+	if (e < 0) return e;
+	if (token_hit) return TAWC_ENOTDIR;  /* a hard-linked file */
+
+	size_t n = 0;
+	e = tawc_str_append(head, TAWCROOT_PATH_SCRATCH_SIZE, &n, "/");
+	if (!e) e = tawc_str_append(head, TAWCROOT_PATH_SCRATCH_SIZE, &n, prefix);
+	if (!e) e = tawc_str_append(head, TAWCROOT_PATH_SCRATCH_SIZE, &n, path + end);
+	return e ? e : tawcroot_path_fold_absolute(head, out, out_cap);
 }
 
 long tawcroot_path_binds_reanchor(struct tawcroot_bind *binds, size_t n_binds,
@@ -351,6 +407,7 @@ tawcroot_path_result tawcroot_path_translate_with_ctx(
 		trusted_len = ctx->trusted_dir_len - 1;
 	}
 
+	const char *full = guest_path;
 	if (guest_path[0] != '/') {
 		if (!ctx->cwd_to_guest_abs) { r.err = TAWC_ENOENT; return r; }
 		char *cwd_abs = scratch->buf[0];
@@ -369,11 +426,19 @@ tawcroot_path_result tawcroot_path_translate_with_ctx(
 		long jr = join_cwd_rel(cwd_abs, guest_path, joined,
 				       TAWCROOT_PATH_SCRATCH_SIZE);
 		if (jr < 0) { r.err = jr; return r; }
-		long fr = tawcroot_path_fold_absolute(joined, out_suffix, out_cap);
+		full = joined;
+	}
+	{
+		long fr = tawcroot_path_fold_from(full, trusted_len, out_suffix, out_cap);
 		if (fr < 0) { r.err = fr; return r; }
-	} else {
-		long fr = tawcroot_path_fold_absolute(guest_path, out_suffix, out_cap);
-		if (fr < 0) { r.err = fr; return r; }
+		if (fr > 0 && ctx->oracle) {
+			char *prefix = scratch->buf[3];
+			fr = resolve_dotdot(ctx, full, trusted_len, out_suffix,
+					    out_cap, prefix);
+			if (fr < 0) { r.err = fr; return r; }
+			trusted     = prefix;
+			trusted_len = tawc_strlen(prefix);
+		}
 	}
 
 	/* Bind first. If matched, the bind src takes over — skip memo

@@ -1337,7 +1337,7 @@ long tawcroot_path_add_bind(const char *src_host, const char *dst_guest,
  * back to the host fs when no rootfs is configured (the legacy --exec /
  * --exec-via-handler diagnostics run before any rootfs exists).
  * Returns an O_RDONLY|O_CLOEXEC fd or -errno; a path that resolves to
- * the rootfs/bind directory itself is -EISDIR (exec/read of a dir).
+ * the rootfs/bind directory itself is -EACCES (execve of a directory).
  * Shared by the loader and the exec handler's pre-commit probe. */
 long tawcroot_open_in_view(const char *guest_path)
 {
@@ -1350,7 +1350,7 @@ long tawcroot_open_in_view(const char *guest_path)
 		guest_path, suffix, TAWCROOT_PATH_SCRATCH_SIZE,
 		TAWCROOT_PATH_FOLLOW, TAWCROOT_PATH_INTENT_READ);
 	if (r.err) return r.err;
-	if (suffix[0] == 0) return TAWC_EISDIR;
+	if (suffix[0] == 0) return TAWC_EACCES;
 	return tawc_openat(r.base_fd, suffix, O_RDONLY | O_CLOEXEC, 0);
 }
 

@@ -14,11 +14,6 @@
 #include <stdint.h>
 #include "io.h"
 
-/* Decoration "keep the kernel's mode" marker for fakeown's mode output
- * field. A record's mode rides a different layout (struct stat mode vs
- * statx mode vs legacy), so callers translate the override locally. */
-#define FAKEOWN_MODE_KEEP 0xFFFFFFFFu
-
 /* dirfd + dirfd-relative path of a translated target. `dirfd < 0` or a
  * NULL/empty `rel` disables record lookup (fd-only calls like fstat
  * pass NULL — the record exists only path-side). `sys_owner` marks a
@@ -68,7 +63,7 @@ static inline int tawcroot_fakeown_rel_is_system(const char *rel)
 
 /* The parsed record file: one bare octal line, then two decimal lines. */
 struct fakeown_rec {
-	unsigned int mode;   /* permission bits as %o ("644", "4755") */
+	unsigned int mode;   /* as of the chown, %o ("644"); for PRoot only */
 	unsigned int uid;
 	unsigned int gid;
 };
@@ -114,10 +109,8 @@ int tawcroot_fakeown_name_is_meta(const char *name, size_t len);
 long tawcroot_fakeown_guard_leaf(const char *rel);
 
 /* Decoration policy. Fills uid/gid outputs unconditionally (kernel
- * values when nothing applies); *mode_out is either FAKEOWN_MODE_KEEP
- * (kernel mode stays) or the record's bare permission bits. */
+ * values when nothing applies). The kernel's mode stands. */
 void tawcroot_fakeown_decorate(const struct fakeown_path_ctx *ctx,
 			       unsigned int disk_uid, unsigned int disk_gid,
 			       unsigned int disk_mode,
-			       unsigned int *uid_out, unsigned int *gid_out,
-			       unsigned int *mode_out);
+			       unsigned int *uid_out, unsigned int *gid_out);

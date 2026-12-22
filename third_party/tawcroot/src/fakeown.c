@@ -18,7 +18,7 @@
  * runuser-stat validation passes in production without any record.
  *
  * Decoration policy (proot fork, observed on-device):
- *   1. record present            → record's uid/gid (+mode), honored
+ *   1. record present            → record's uid/gid, honored
  *                                  for EVERY calling identity (probe:
  *                                  root-stat saw 1000 on a file the
  *                                  desktop session had chown'ed)
@@ -44,9 +44,9 @@
  * path resolver.
  *
  * Composition: the hardlink emulation's stat fixups rewrite nlink
- * only; fakeown owns uid/gid/mode. chmod is NOT stored (the kernel
- * chmod on an app-owned inode really succeeds; a record's mode is
- * captured fresh at chown time, matching the probe). Records ride
+ * only; fakeown owns uid/gid. The mode is always the file's own: chmod
+ * on an app-owned inode really succeeds, while the mode a record holds
+ * dates from its chown, before any later chmod. Records ride
  * dirfd-relative names, so writes/read/moves target the SAME handling
  * the kernel uses for the underlying file — cross-directory moves go
  * through the dirfd offsets, not an absolute path in our buffers.
@@ -244,6 +244,10 @@ long tawcroot_fakeown_lookup(int dirfd, const char *rel,
 	rec->mode = fakeown_scan_field(&p, 8);
 	rec->uid  = fakeown_scan_field(&p, 10);
 	rec->gid  = fakeown_scan_field(&p, 10);
+	/* Older builds recorded the app's own uid for an id chown left
+	 * unchanged. No guest has that id; root ran the chown. */
+	if (rec->uid == tawcroot_owner_host_uid()) rec->uid = 0;
+	if (rec->gid == tawcroot_owner_host_uid()) rec->gid = 0;
 	return 1;
 }
 
@@ -267,6 +271,7 @@ long tawcroot_fakeown_move(int olddirfd, const char *oldrel,
 			   unsigned int rflags)
 {
 	if (!oldrel || !newrel) return 0;
+	if (olddirfd == newdirfd && tawc_streq(oldrel, newrel)) return 0;
 	struct fakeown_rec ro, rn;
 	int ho = tawcroot_fakeown_lookup(olddirfd, oldrel, &ro);
 	int hn = tawcroot_fakeown_lookup(newdirfd, newrel, &rn);
@@ -379,16 +384,13 @@ long tawcroot_fakeown_guard_leaf(const char *rel)
 void tawcroot_fakeown_decorate(const struct fakeown_path_ctx *ctx,
 			       unsigned int disk_uid, unsigned int disk_gid,
 			       unsigned int disk_mode,
-			       unsigned int *uid_out, unsigned int *gid_out,
-			       unsigned int *mode_out)
+			       unsigned int *uid_out, unsigned int *gid_out)
 {
-	*mode_out = FAKEOWN_MODE_KEEP;
 	struct fakeown_rec rec;
 	if (ctx && ctx->dirfd >= 0 && ctx->rel && ctx->rel[0] != '\0' &&
 	    tawcroot_fakeown_lookup(ctx->dirfd, ctx->rel, &rec) == 1) {
-		*uid_out  = rec.uid;
-		*gid_out  = rec.gid;
-		*mode_out = rec.mode;  /* record also pins guest mode */
+		*uid_out = rec.uid;
+		*gid_out = rec.gid;
 		return;
 	}
 

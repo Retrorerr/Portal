@@ -41,8 +41,8 @@ struct prepare_scratch {
 };
 
 /* Validate an exec-probe fd the way execve(2) would validate the file:
- * directories are EISDIR, non-regular files and files with no execute
- * bit at all are EACCES. The O_RDONLY open alone passes for mode-644
+ * directories, other non-regular files and files with no execute bit
+ * at all are EACCES. The O_RDONLY open alone passes for mode-644
  * files and directories, and by the time the loader discovers the
  * problem (post-execveat) the calling program is already gone — `bash
  * -c /etc` must get a clean error, not a destroyed shell. */
@@ -51,7 +51,6 @@ static long probe_check_executable(int fd, unsigned *mode)
 	struct stat st;
 	long sr = TAWC_RAW(TAWC_SYS_fstat, fd, (long)&st, 0, 0, 0, 0);
 	if (sr < 0) return sr;
-	if (S_ISDIR(st.st_mode)) return TAWC_EISDIR;
 	if (!S_ISREG(st.st_mode)) return TAWC_EACCES;
 	if ((st.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) == 0)
 		return TAWC_EACCES;

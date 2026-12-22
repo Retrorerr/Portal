@@ -75,6 +75,7 @@ long tawcroot_proc_shadow_access(int kind, int mode);
 #define TAWCROOT_PROC_LINK_EXE_OTHER 2  /* /proc/<other-pid>/exe */
 #define TAWCROOT_PROC_LINK_CWD       3  /* /proc/<own>/cwd */
 #define TAWCROOT_PROC_LINK_FD        4  /* /proc/<any-pid>/fd/<n> */
+#define TAWCROOT_PROC_LINK_CWD_OTHER 5  /* /proc/<other-pid>/cwd */
 int tawcroot_proc_link_classify(const char *path);
 
 /* True iff `path` is /proc/self/exe (or /proc/<own-tid>/exe, with an

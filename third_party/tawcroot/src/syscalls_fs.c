@@ -708,7 +708,7 @@ static unsigned long fd_object_nlink(int fd, unsigned int mode,
 	return tawcroot_link_count_for_stat(tok);
 }
 
-/* Decorate uid/gid (and, with a record, mode) to the fake-owner view.
+/* Decorate uid/gid to the fake-owner view.
  * The policy lives in fakeown.c; here we just relay kernel values and
  * stamp the caller's override into `struct stat` layout. */
 static void fakeown_stat_decorate(struct stat *st,
@@ -730,17 +730,13 @@ static void fakeown_stat_decorate(struct stat *st,
 		ctx.sys_owner = 0;
 		ctx.fd_check  = fd_fallback;
 	}
-	unsigned int nu, ng, nm;
+	unsigned int nu, ng;
 	tawcroot_fakeown_decorate(&ctx, (unsigned int)st->st_uid,
 				  (unsigned int)st->st_gid,
 				  (unsigned int)(st->st_mode & 07777),
-				  &nu, &ng, &nm);
+				  &nu, &ng);
 	st->st_uid = (__typeof__(st->st_uid))nu;
 	st->st_gid = (__typeof__(st->st_gid))ng;
-	if (nm != FAKEOWN_MODE_KEEP)
-		st->st_mode = (__typeof__(st->st_mode))((st->st_mode &
-							 ~07777) |
-							(nm & 07777));
 }
 
 /* Shared tail for the stat-shaped handlers: on kernel success,
@@ -1483,7 +1479,8 @@ static long handle_readlinkat(const tawcroot_syscall_args *args,
 	 * legitimately point outside the view, and "socket:[...]" isn't
 	 * a path at all. buf[0] holds the kernel result and buf[1] the
 	 * dead translated path; buf[2] is free for the guest rewrite. */
-	if (link_cls == TAWCROOT_PROC_LINK_FD && n > 0 &&
+	if ((link_cls == TAWCROOT_PROC_LINK_FD ||
+	     link_cls == TAWCROOT_PROC_LINK_CWD_OTHER) && n > 0 &&
 	    readlink_scratch[0] == '/') {
 		char *guest = scratch->buf[2];
 		/* The guest name this process opened the fd by, if kept: a
@@ -1844,6 +1841,19 @@ static long handle_fchmodat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	return rv;
 }
 
+/* Is the path's last component "." (1) or ".." (2)? The kernel refuses to
+ * remove or rename either, and the fold would turn them into a real name. */
+static int last_is_dots(const char *p)
+{
+	size_t n = 0;
+	while (p[n]) n++;
+	while (n > 0 && p[n - 1] == '/') n--;
+	size_t end = n;
+	while (n > 0 && p[n - 1] == '.') n--;
+	if (n > 0 && p[n - 1] != '/') return 0;
+	return end - n <= 2 ? (int)(end - n) : 0;
+}
+
 /* unlinkat with /dev/shm intercept. Routes /dev/shm/<name> through the
  * in-handler emulation; everything else through the standard
  * translate-and-pass-through path. */
@@ -1875,6 +1885,10 @@ static long handle_unlinkat(const tawcroot_syscall_args *args, ucontext_t *uc)
 				 TAWCROOT_PATH_PARENT_REMOVE,
 				 TAWCROOT_PATH_INTENT_WRITE, &t);
 	if (e) return e;
+	int dots = last_is_dots(scratch->buf[0]);
+	if (dots)
+		return !(flag & AT_REMOVEDIR) ? TAWC_EISDIR
+			: dots == 1 ? TAWC_EINVAL : TAWC_ENOTEMPTY;
 	/* Path resolved to the rootfs/bind root itself: match kernel
 	 * errno for operating on "/". rmdir("/") → EBUSY, unlink("/") →
 	 * EISDIR (not the EINVAL an empty t.path would otherwise yield). */
@@ -1890,8 +1904,11 @@ static long handle_unlinkat(const tawcroot_syscall_args *args, ucontext_t *uc)
 		char tok[TAWCROOT_LINK_TOKEN_MAX];
 		if (tawcroot_link_leaf_token(t.fd, t.path, tok,
 					     sizeof tok) == 1 &&
-		    tawcroot_linkstore_state() == TAWCROOT_STORE_READY)
-			return tawcroot_link_del(tok, t.fd, t.path);
+		    tawcroot_linkstore_state() == TAWCROOT_STORE_READY) {
+			long rv = tawcroot_link_del(tok, t.fd, t.path);
+			if (rv == 0) (void)tawcroot_fakeown_drop(t.fd, t.path);
+			return rv;
+		}
 	}
 	if (!(flag & AT_REMOVEDIR) &&
 	    tawcroot_path_bind_unlink_guard(t.fd, t.path))
@@ -2085,7 +2102,8 @@ static long handle_fchownat(const tawcroot_syscall_args *args, ucontext_t *uc)
 		 * and proot sessions reading the same rootfs — report
 		 * it. Kernel-wise nothing changed (untrusted_app can't
 		 * chown); the record is the only durable effect. -1
-		 * request fields keep the kernel's current value. */
+		 * request fields keep the id the guest sees. */
+		fakeown_stat_decorate(&probe, &t, -1, NULL);
 		unsigned int u = (args->c == (unsigned int)-1)
 			? (unsigned int)probe.st_uid : (unsigned int)args->c;
 		unsigned int g = (args->d == (unsigned int)-1)
@@ -2406,19 +2424,13 @@ static long finish_statx(long rv, struct statx *local,
 		ctx.sys_owner = 0;
 		ctx.fd_check  = fd_fallback;
 	}
-	unsigned int nu, ng, nm;
+	unsigned int nu, ng;
 	tawcroot_fakeown_decorate(&ctx, (unsigned int)local->stx_uid,
 				  (unsigned int)local->stx_gid,
 				  (unsigned int)(local->stx_mode & 07777),
-				  &nu, &ng, &nm);
+				  &nu, &ng);
 	local->stx_uid = (__typeof__(local->stx_uid))nu;
 	local->stx_gid = (__typeof__(local->stx_gid))ng;
-	/* stx_mode is STATX_MODE-masked: the kernel only filled it (and
-	 * only guests that asked read it) when the bit survived, so a
-	 * record-mode override applies only on already-valid modes. */
-	if (nm != FAKEOWN_MODE_KEEP && (local->stx_mask & STATX_MODE))
-		local->stx_mode = (__typeof__(local->stx_mode))
-			((local->stx_mode & ~07777) | (nm & 07777));
 	local->stx_mask |= STATX_UID | STATX_GID;
 	long ce = tawc_copy_to_guest(guest_out, local, sizeof *local);
 	return ce < 0 ? ce : 0;
@@ -2937,6 +2949,17 @@ static long linkat_empty_path(struct tawcroot_path_scratch *scratch,
  *      out of link/, dangling the whole cluster.
  *   3. Otherwise host linkat first; only EACCES/EPERM engages the
  *      emulation, and a directory source keeps the kernel's EPERM. */
+/* Both names of a file have one owner; the record is kept per name. */
+static long link_done(long rv, const struct fs_path *told,
+		      const struct fs_path *tnew)
+{
+	struct fakeown_rec rec;
+	if (rv == 0 && tawcroot_fakeown_lookup(told->fd, told->path, &rec) == 1)
+		(void)tawcroot_fakeown_record(tnew->fd, tnew->path, rec.mode,
+					      rec.uid, rec.gid);
+	return rv;
+}
+
 static long handle_linkat(const tawcroot_syscall_args *args, ucontext_t *uc)
 {
 	(void)uc;
@@ -3056,14 +3079,16 @@ static long handle_linkat(const tawcroot_syscall_args *args, ucontext_t *uc)
 			if (!ready) return TAWC_EPERM;
 			/* Store tokens never land in external/shared binds. */
 			if (fs_path_in_external_bind(&tnew)) return TAWC_EXDEV;
-			return tawcroot_link_add(add_tok, tnew.fd, tnew.path);
+			return link_done(tawcroot_link_add(add_tok, tnew.fd,
+							   tnew.path),
+					 &told, &tnew);
 		}
 	}
 
 	long rv = TAWC_RAW(TAWC_SYS_linkat, told.fd, (long)told.path,
 			   tnew.fd, (long)tnew.path, flags, 0);
 	if (rv == 0 || (rv != TAWC_EACCES && rv != TAWC_EPERM))
-		return rv;
+		return link_done(rv, &told, &tnew);
 
 	/* link(2) on a directory is the kernel's own EPERM,
 	 * indistinguishable from an SELinux denial by errno alone —
@@ -3110,7 +3135,7 @@ static long handle_linkat(const tawcroot_syscall_args *args, ucontext_t *uc)
 		if (nrv == TAWC_EXDEV || nrv == TAWC_EPERM)
 			return link_fallback_v1(told.fd, told.path,
 						tnew.fd, tnew.path, rv);
-		return nrv;
+		return link_done(nrv, &told, &tnew);
 	}
 	case TAWCROOT_STORE_DEGRADED:
 		return rv;  /* newer store: raw EPERM, zero corruption */
@@ -3146,7 +3171,9 @@ static long do_renameat(int olddirfd, const char *oldpath,
 			       TAWCROOT_PATH_PARENT_CREATE,
 			       TAWCROOT_PATH_INTENT_WRITE, &tnew);
 	if (e2) return e2;
-	if (told.is_root || tnew.is_root) return TAWC_EINVAL;
+	if (told.is_root || last_is_dots(scratch->buf[0])) return TAWC_EBUSY;
+	if (tnew.is_root || last_is_dots(scratch->buf[2]))
+		return rflags & RENAME_NOREPLACE ? TAWC_EEXIST : TAWC_EBUSY;
 
 	/* Hardlink emulation. Only the plain-replace shape needs work:
 	 *  - both names resolve to the same token → POSIX same-inode
@@ -3169,10 +3196,16 @@ static long do_renameat(int olddirfd, const char *oldpath,
 			    tawc_streq(otok, ntok))
 				return 0;
 			if (tawcroot_linkstore_state()
-			    == TAWCROOT_STORE_READY)
-				return tawcroot_link_clobber(
+			    == TAWCROOT_STORE_READY) {
+				long rv = tawcroot_link_clobber(
 					told.fd, told.path,
 					tnew.fd, tnew.path, rflags);
+				if (rv == 0)
+					(void)tawcroot_fakeown_move(
+						told.fd, told.path,
+						tnew.fd, tnew.path, rflags);
+				return rv;
+			}
 			/* Non-READY store: plain rename below — the
 			 * clobbered object leaks (overcount, safe). */
 		}

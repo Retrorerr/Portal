@@ -24,18 +24,26 @@
 #define TAWC_PATH_MAX  4096
 #define MAX_COMPONENTS 256
 
-long tawcroot_path_fold_absolute(const char *path, char *out, size_t out_cap)
+/* The components counted by `canon_depth` lie in the path's first `canon`
+ * bytes, which the caller knows to be free of symlinks, so a `..` over them
+ * is exact. Over any other name it is a guess (the name may be a symlink):
+ * taken and reported by returning 1, or with `keep` left in the output. */
+static long fold(const char *path, size_t canon, int keep, char *out,
+		 size_t out_cap)
 {
 	if (out_cap == 0) return TAWC_ENAMETOOLONG;
 
 	uint16_t starts[MAX_COMPONENTS];
-	size_t depth = 0;
+	size_t depth = 0, canon_depth = 0;
+	long   guessed = 0;
 
 	const char *p = path;
 	if (*p != '/') return TAWC_ENOENT;
 	p++;                           /* skip leading '/' */
 
 	size_t out_len = 0;
+	const char *canon_end = p;
+	while (canon-- > 0 && *canon_end) canon_end++;
 
 	while (*p) {
 		const char *q = p;
@@ -46,8 +54,11 @@ long tawcroot_path_fold_absolute(const char *path, char *out, size_t out_cap)
 			/* run of `/` — skip */
 		} else if (comp_len == 1 && p[0] == '.') {
 			/* skip */
-		} else if (comp_len == 2 && p[0] == '.' && p[1] == '.') {
+		} else if (comp_len == 2 && p[0] == '.' && p[1] == '.' &&
+			   (depth == canon_depth || !keep)) {
 			if (depth > 0) {
+				if (depth == canon_depth) canon_depth--;
+				else guessed = 1;
 				depth--;
 				out_len = starts[depth];
 			}
@@ -58,6 +69,8 @@ long tawcroot_path_fold_absolute(const char *path, char *out, size_t out_cap)
 			if (need > out_cap || need > TAWC_PATH_MAX)
 				return TAWC_ENAMETOOLONG;
 			starts[depth] = (uint16_t)out_len;
+			if (q <= canon_end && depth == canon_depth)
+				canon_depth++;
 			depth++;
 			if (out_len)
 				out[out_len++] = '/';
@@ -71,5 +84,23 @@ long tawcroot_path_fold_absolute(const char *path, char *out, size_t out_cap)
 
 	if (out_len >= out_cap) return TAWC_ENAMETOOLONG;
 	out[out_len] = 0;
-	return 0;
+	return guessed;
+}
+
+long tawcroot_path_fold_absolute(const char *path, char *out, size_t out_cap)
+{
+	long r = fold(path, 0, 0, out, out_cap);
+	return r < 0 ? r : 0;
+}
+
+long tawcroot_path_fold_from(const char *path, size_t canon, char *out,
+			     size_t out_cap)
+{
+	return fold(path, canon, 0, out, out_cap);
+}
+
+long tawcroot_path_fold_for_walk(const char *path, size_t canon, char *out,
+				 size_t out_cap)
+{
+	return fold(path, canon, 1, out, out_cap);
 }
