@@ -11,6 +11,7 @@ import subprocess
 import time
 import re
 import os
+import sys
 
 def get_default_device_id() -> str:
     if os.environ.get("ANDROID_SERIAL"):
