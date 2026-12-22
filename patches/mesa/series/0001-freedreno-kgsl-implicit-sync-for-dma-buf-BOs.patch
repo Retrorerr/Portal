@@ -1,59 +1,85 @@
-From 2133159b53ce9f46348c98e63dc339a0cb9211f6 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Retrorerr <116828772+Retrorerr@users.noreply.github.com>
 Date: Mon, 12 Oct 2026 20:17:21 +0100
 Subject: [PATCH] freedreno/kgsl: implicit sync for dma-buf BOs
 
 KGSL attaches no fences to dma-bufs, so nothing ordered this context's GPU work against other processes sharing a buffer: a compositor could sample a client frame the GPU had not finished, or a client overwrite a buffer still being read, showing stale or torn content. Do in userspace what the msm kernel driver does: before a submit, wait on the GPU for other contexts' unsignaled fences on its dma-buf BOs (unless the pipe uses explicit sync), attach the submit's fence to them afterwards, and wait on the dma-buf in cpu_prep.
 ---
- src/freedreno/drm/kgsl/kgsl_bo.c            |  24 ++-
+ src/freedreno/drm/kgsl/kgsl_bo.c            |  32 ++-
  src/freedreno/drm/kgsl/kgsl_priv.h          |   5 +
- src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c | 190 +++++++++++++++++++-
- 3 files changed, 216 insertions(+), 3 deletions(-)
+ src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c | 207 ++++++++++++++++++--
+ 3 files changed, 218 insertions(+), 26 deletions(-)
 
 diff --git a/src/freedreno/drm/kgsl/kgsl_bo.c b/src/freedreno/drm/kgsl/kgsl_bo.c
-index c676b81..7f4785b 100644
+index 1c49cfd0..24fd1ec8 100644
 --- a/src/freedreno/drm/kgsl/kgsl_bo.c
 +++ b/src/freedreno/drm/kgsl/kgsl_bo.c
-@@ -3,6 +3,7 @@
- #include "util/os_mman.h"
- 
- #include <linux/dma-heap.h>
-+#include <poll.h>
- 
- static uint64_t
- kgsl_bo_iova(struct fd_bo *bo)
-@@ -37,8 +38,27 @@ kgsl_bo_madvise(struct fd_bo *bo, int willneed)
- static int
- kgsl_bo_cpu_prep(struct fd_bo *bo, struct fd_pipe *pipe, uint32_t op)
- {
--    /* only need to handle implicit sync here which is a NOP for KGSL */
--    return 0;
-+    /* Implicit sync: KGSL does not wait on dma-buf fences, so wait on the
-+     * dma-buf itself (the fences attached in kgsl_ringbuffer_sp.c and by
-+     * other processes), as msm's GEM_CPU_PREP does in the kernel.
-+     */
-+    struct kgsl_bo *kgsl_bo = to_kgsl_bo(bo);
-+
-+    if (kgsl_bo->bo_type != KGSL_BO_IMPORT || kgsl_bo->import_fd < 0)
-+        return 0;
-+
-+    struct pollfd idle = {
-+        .fd = kgsl_bo->import_fd,
-+        .events = (op & FD_BO_PREP_WRITE) ? POLLOUT : POLLIN,
-+    };
-+    int timeout = (op & FD_BO_PREP_NOSYNC) ? 0 : -1;
-+    int ret;
-+
-+    do {
-+        ret = poll(&idle, 1, timeout);
-+    } while (ret < 0 && (errno == EINTR || errno == EAGAIN));
-+
-+    return ret == 0 ? -EBUSY : 0;
+@@ -69,6 +69,16 @@ kgsl_bo_cpu_prep(struct fd_bo *bo, struct fd_pipe *pipe, uint32_t op)
+     return kgsl_bo_wait_dmabuf(bo, op);
  }
  
++static void
++kgsl_free_id(struct fd_device *dev, uint32_t id)
++{
++    struct kgsl_gpumem_free_id req = {
++        .id = id
++    };
++
++    kgsl_pipe_safe_ioctl(dev->fd, IOCTL_KGSL_GPUMEM_FREE_ID, &req);
++}
++
  void
+ kgsl_bo_close_handle(struct fd_bo *bo)
+ {
+@@ -77,11 +87,7 @@ kgsl_bo_close_handle(struct fd_bo *bo)
+        close(kgsl_bo->import_fd);
+     }
+ 
+-    struct kgsl_gpumem_free_id req = {
+-        .id = bo->handle
+-    };
+-
+-    kgsl_pipe_safe_ioctl(bo->dev->fd, IOCTL_KGSL_GPUMEM_FREE_ID, &req);
++    kgsl_free_id(bo->dev, bo->handle);
+ }
+ 
+ static void
+@@ -257,6 +263,15 @@ kgsl_bo_from_dmabuf(struct fd_device *dev, int fd)
+ 
+     bo = fd_bo_from_handle(dev, req.id, 0);
+ 
++    /* The common code closes a failed import with GEM_CLOSE, which means
++     * nothing to KGSL: free the object here.
++     */
++    if (!bo) {
++        ERROR_MSG("Failed to import dma-buf object");
++        kgsl_free_id(dev, req.id);
++        return NULL;
++    }
++
+     struct kgsl_bo *kgsl_bo = to_kgsl_bo(bo);
+     kgsl_bo->bo_type = KGSL_BO_IMPORT;
+     kgsl_bo->import_fd = os_dupfd_cloexec(fd);
+@@ -380,13 +395,14 @@ kgsl_bo_new(struct fd_device *dev, uint32_t size, uint32_t flags)
+ 
+     bo = kgsl_bo_from_handle(dev, size, req.id);
+ 
+-    struct kgsl_bo *kgsl_bo = to_kgsl_bo(bo);
+-    kgsl_bo->bo_type = KGSL_BO_NATIVE;
+-
+     if (!bo) {
+         ERROR_MSG("Failed to allocate buffer object");
++        kgsl_free_id(dev, req.id);
+         return NULL;
+     }
+ 
++    struct kgsl_bo *kgsl_bo = to_kgsl_bo(bo);
++    kgsl_bo->bo_type = KGSL_BO_NATIVE;
++
+     return bo;
+ }
 diff --git a/src/freedreno/drm/kgsl/kgsl_priv.h b/src/freedreno/drm/kgsl/kgsl_priv.h
-index 09e77a1..15ddb61 100644
+index ed9fc806..83d9f548 100644
 --- a/src/freedreno/drm/kgsl/kgsl_priv.h
 +++ b/src/freedreno/drm/kgsl/kgsl_priv.h
 @@ -29,6 +29,11 @@ struct kgsl_pipe {
@@ -69,7 +95,7 @@ index 09e77a1..15ddb61 100644
  FD_DEFINE_CAST(fd_pipe, kgsl_pipe);
  
 diff --git a/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c b/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c
-index e8b2842..769eb07 100644
+index 8af845b2..6e2bb9c8 100644
 --- a/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c
 +++ b/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c
 @@ -1,6 +1,13 @@
@@ -240,7 +266,7 @@ index e8b2842..769eb07 100644
      unsigned nr_cmds = 0;
 +    int implicit_fence_fd = -1;
 +    int in_fence_fd = fd_submit->in_fence_fd;
- 
+     int ret;
  
      MESA_TRACE_FUNC();
  
@@ -267,16 +293,34 @@ index e8b2842..769eb07 100644
      foreach_submit (submit, submit_list) {
          assert(submit->pipe == &kgsl_pipe->base);
          nr_cmds += to_fd_ringbuffer_sp(submit->primary)->u.nr_cmds;
-@@ -65,7 +235,7 @@ flush_submit_list(struct list_head *submit_list)
+@@ -61,25 +231,8 @@ flush_submit_list(struct list_head *submit_list)
+         }
      }
  
+-    if (fd_submit->wait_shared_bos) {
+-        for (unsigned i = 0; i < fd_submit->nr_bos; i++) {
+-            struct fd_bo *bo = fd_submit->bos[i];
+-            if (!fd_bo_may_be_shared(bo))
+-                continue;
+-
+-            /* The BO table has no access flags. Wait for both readers and
+-             * writers before submitting commands that use a shared BO.
+-             */
+-            ret = kgsl_bo_wait_dmabuf(bo, FD_BO_PREP_WRITE);
+-            if (ret) {
+-                ERROR_MSG("dma-buf wait failed (%s)", strerror(-ret));
+-                goto out;
+-            }
+-        }
+-    }
+-
      struct kgsl_cmd_syncpoint_fence sync_fence = {
 -        .fd = fd_submit->in_fence_fd,
 +        .fd = in_fence_fd,
      };
  
      struct kgsl_command_syncpoint sync = {
-@@ -105,10 +275,28 @@ flush_submit_list(struct list_head *submit_list)
+@@ -120,11 +273,29 @@ flush_submit_list(struct list_head *submit_list)
          fd_submit->out_fence->fence_fd = fd;
      }
  
@@ -293,15 +337,16 @@ index e8b2842..769eb07 100644
 +        }
 +    }
 +
-     if (fd_submit->in_fence_fd != -1)
+ out:
+     if (fd_submit->in_fence_fd != -1) {
          close(fd_submit->in_fence_fd);
- 
- fail:
+         fd_submit->in_fence_fd = -1;
+     }
 +    if (implicit_fence_fd != -1)
 +        close(implicit_fence_fd);
 +    util_dynarray_foreach (&dmabuf_bos, struct fd_bo *, b)
 +        fd_bo_del(*b);
 +    util_dynarray_fini(&dmabuf_bos);
-     return ret;
- }
  
+     /* Keep merged submits alive until KGSL has consumed the command list and,
+      * on success, populated the shared kernel timestamp.  Dropping them before

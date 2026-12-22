@@ -1,0 +1,290 @@
+# Portal's graphics driver, for every system Portal runs.
+#
+# One source (patches/mesa/source.env + series/) becomes one release with the
+# Debian driver, the Flatpak GL extensions and the source archive Arch and
+# Omarchy build their packages from. patches/mesa/README.md describes how a
+# release reaches installed copies.
+#
+#  - Any change under patches/mesa on main builds everything.
+#  - Run it by hand with "publish" on to release the driver of source.env.
+#  - Every day it looks for a newer upstream tag. A new one is built with
+#    Portal's patches and reported in one issue; nothing is published.
+
+name: Graphics driver
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish this driver as a release
+        type: boolean
+        default: false
+  push:
+    branches:
+      - main
+    paths:
+      - patches/mesa/**
+      - .github/workflows/graphics-driver.yml
+  schedule:
+    - cron: '23 5 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+jobs:
+  source:
+    name: Source
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      build: ${{ steps.pick.outputs.build }}
+      tag: ${{ steps.pick.outputs.tag }}
+      version: ${{ steps.pick.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Pick the Mesa tag
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PUBLISH: ${{ inputs.publish || false }}
+        run: |
+          set -euo pipefail
+          . patches/mesa/source.env
+          build=true
+          if [[ $GITHUB_EVENT_NAME == schedule ]]; then
+            read -r commit tag < <(patches/mesa/newest-upstream.sh)
+            if [[ $tag == "$MESA_TAG" ]]; then
+              echo "$MESA_TAG is still the newest upstream tag" >> "$GITHUB_STEP_SUMMARY"
+              build=false
+            elif [[ $(gh issue list --state all --limit 200 --json title \
+                --jq "[.[] | select(.title == \"Graphics driver: $tag is available\")] | length") != 0 ]]; then
+              echo "$tag was already reported" >> "$GITHUB_STEP_SUMMARY"
+              build=false
+            fi
+            base=${tag#mesa-}
+            MESA_TAG=$tag MESA_COMMIT=$commit DRIVER_VERSION=${base%%-*}-$(date -u +%Y%m%d)
+          fi
+          release=mesa-${DRIVER_VERSION%-*}-devel-portal-${DRIVER_VERSION#*-}
+          if [[ $PUBLISH == true ]] && gh release view "$release" >/dev/null 2>&1; then
+            echo "::error::$release is already published; move the date in patches/mesa/source.env"
+            exit 1
+          fi
+          {
+            echo "MESA_TAG=$MESA_TAG"
+            echo "MESA_COMMIT=$MESA_COMMIT"
+            echo "DRIVER_VERSION=$DRIVER_VERSION"
+          } >> "$GITHUB_ENV"
+          {
+            echo "build=$build"
+            echo "tag=$MESA_TAG"
+            echo "version=$DRIVER_VERSION"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Apply the patches
+        if: steps.pick.outputs.build == 'true'
+        run: patches/mesa/build-source.sh out
+
+      - uses: actions/upload-artifact@v7
+        if: steps.pick.outputs.build == 'true'
+        with:
+          name: source
+          path: out/
+          if-no-files-found: error
+
+  debian:
+    name: Debian
+    needs: source
+    if: needs.source.outputs.build == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    container:
+      # Same digest-pinned trixie image as the libkwin workflow.
+      image: debian:trixie@sha256:f324c7ff54321e8d9c588493a20244965938ce0aa50bbd1022d38010e9ffc4b1
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install what the checkout needs
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates xz-utils
+
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: source
+          path: source
+
+      - name: Build
+        run: patches/mesa/build-debian.sh source/portal-mesa-*.tar.xz out
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: debian
+          path: out/
+          if-no-files-found: error
+
+  flatpak:
+    name: Flatpak ${{ matrix.branch }}
+    needs: source
+    if: needs.source.outputs.build == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: ['24.08', '25.08', '26.08']
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: source
+          path: source
+
+      - name: Install flatpak-builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder
+          # bwrap needs unprivileged user namespaces, which Ubuntu 24.04's
+          # AppArmor restricts by default.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Build
+        run: patches/mesa/build-flatpak.sh source/portal-mesa-*.tar.xz out "${{ matrix.branch }}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: flatpak-${{ matrix.branch }}
+          path: out/
+          if-no-files-found: error
+
+  package:
+    name: Release files
+    needs: [source, debian, flatpak]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v7
+        with:
+          path: builds
+          merge-multiple: true
+
+      - name: Package
+        run: |
+          patches/mesa/package.sh builds release
+          cat release/portal-driver.release >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+
+  # The package Arch and Omarchy get, built exactly as ArchPortal's hourly job
+  # will build it once this driver is approved. A driver that Arch can't build
+  # is not published for anyone.
+  arch:
+    name: Arch
+    needs: [source, package]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: Retrorerr/ArchPortal
+          ref: main
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: release
+          path: release
+
+      - name: Build and install in an Arch Linux ARM container
+        env:
+          DRIVER: ${{ needs.source.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/portal_rebuild.py set-version \
+            --pkgbuild packages/mesa/PKGBUILD --pkgver "${DRIVER/-/.}" --pkgrel 1
+          # makepkg uses a source that is already there instead of the release.
+          cp "release/portal-mesa-$DRIVER.tar.xz" packages/mesa/
+          cp release/portal-driver.release "packages/mesa/portal-driver-$DRIVER.release"
+          docker run --rm -v "$PWD:/work" -e BASE=mesa -e UPDATE_SUMS=true \
+            -e SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
+            lfdevs/archlinuxarm:base-devel bash /work/.github/scripts/build-in-container.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: arch
+          path: out/mesa/
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: [source, package, arch]
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: release
+          path: release
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.source.outputs.version }}
+          MESA_TAG: ${{ needs.source.outputs.tag }}
+        run: |
+          set -euo pipefail
+          (cd release && sha256sum -c SHA256SUMS)
+          # Never the "latest" release: that one is the app.
+          gh release create "mesa-${VERSION%-*}-devel-portal-${VERSION#*-}" release/* \
+            --latest=false --target "$GITHUB_SHA" --title "Graphics driver $VERSION" \
+            --notes "Portal's graphics driver for Debian, Flatpak apps, Arch and Omarchy. Built from $MESA_TAG with Portal's patches."
+
+  report:
+    name: Report a new upstream tag
+    needs: [source, debian, flatpak, package, arch]
+    if: always() && github.event_name == 'schedule' && needs.source.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.source.outputs.tag }}
+          SOURCE: ${{ needs.source.result }}
+          DEBIAN: ${{ needs.debian.result }}
+          FLATPAK: ${{ needs.flatpak.result }}
+          ARCH: ${{ needs.arch.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh issue create --title "Graphics driver: $TAG is available" --body "A newer upstream Mesa build exists. Portal's patches on top of it:
+
+          | Step | Result |
+          |---|---|
+          | Patches apply | $SOURCE |
+          | Debian | $DEBIAN |
+          | Flatpak | $FLATPAK |
+          | Arch and Omarchy | $ARCH |
+
+          Nothing was published. Builds: $RUN_URL"

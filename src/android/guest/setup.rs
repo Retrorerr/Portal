@@ -388,9 +388,10 @@ const DRMSHIM_BINARY: &[u8] = include_bytes!("../../../assets/guest-arm64/drmshi
 /// Optional (a missing hint only restores heartbeat pacing); preloaded ONLY
 /// in Anland sessions. Source: `assets/guest-arm64/anland-damage.c`.
 const ANLAND_DAMAGE_BINARY: &[u8] = include_bytes!("../../../assets/guest-arm64/anland-damage.so");
-/// The layer's turnip plus the KGSL zero-timeout poll fix (polls used to
-/// wait for GPU idle, capping WebGPU). Bound over the layer's copy by
-/// `anland::session_binds`. Source: `assets/mesa-turnip/README.md`.
+/// Vulkan for layers from before the driver had one source: their turnip plus
+/// the KGSL zero-timeout poll fix (polls used to wait for GPU idle, capping
+/// WebGPU). Bound over the layer's copy by `anland::session_binds`. Source:
+/// `assets/mesa-turnip/README.md`.
 const TURNIP_BINARY: CompressedPayload = compressed_payload!("mesa-turnip/libvulkan_freedreno.so");
 pub const TURNIP_FILE: &str = "portal-turnip/libvulkan_freedreno.so";
 
@@ -5136,11 +5137,14 @@ fn setup_flatpak_gl(_: &SetupOptions) -> StageOutput {
         // First setup reaches here before the session files (DNS among
         // them) are synced.
         sync_guest_network_config(&rootfs());
-        let output = GuestRuntime::active().execute(
-            ProcessSpec::new("/usr/local/sbin/portal-system-services flatpak-gl"),
-            None,
-            None,
-        );
+        let mut install = ProcessSpec::new("/usr/local/sbin/portal-system-services flatpak-gl");
+        // The driver names the Flatpak build that belongs to it.
+        if crate::core::config::active_distro().uses_host_mesa_layer() {
+            install
+                .extra_binds
+                .extend(super::mesa_layer::release_bind());
+        }
+        let output = GuestRuntime::active().execute(install, None, None);
         if !output.status.success() {
             log::warn!(
                 "Flatpak GL extension install failed; the next session start retries: {}",

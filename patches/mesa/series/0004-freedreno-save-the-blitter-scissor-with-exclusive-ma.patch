@@ -1,4 +1,4 @@
-From e7835c0b79e698a10f2a4cc08301adaa7914a7fc Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Retrorerr <116828772+Retrorerr@users.noreply.github.com>
 Date: Thu, 15 Oct 2026 07:36:39 +0100
 Subject: [PATCH] freedreno: save the blitter scissor with exclusive max bounds
@@ -11,7 +11,7 @@ Save the scissor in the exclusive form set_scissor_states() expects.
  1 file changed, 11 insertions(+), 1 deletion(-)
 
 diff --git a/src/gallium/drivers/freedreno/freedreno_blitter.c b/src/gallium/drivers/freedreno/freedreno_blitter.c
-index cf66d33..6c1faca 100644
+index cf66d338..6c1faca0 100644
 --- a/src/gallium/drivers/freedreno/freedreno_blitter.c
 +++ b/src/gallium/drivers/freedreno/freedreno_blitter.c
 @@ -80,7 +80,17 @@ fd_blitter_pipe_begin(struct fd_context *ctx, bool render_cond) assert_dt
@@ -33,6 +33,3 @@ index cf66d33..6c1faca 100644
     util_blitter_save_fragment_shader(ctx->blitter, ctx->prog.fs);
     util_blitter_save_blend(ctx->blitter, ctx->blend);
     util_blitter_save_depth_stencil_alpha(ctx->blitter, ctx->zsa);
--- 
-2.54.0.windows.1
-

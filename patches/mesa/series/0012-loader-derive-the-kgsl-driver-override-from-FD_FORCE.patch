@@ -16,10 +16,10 @@ variable with getenv; route it through os_get_option like the other users.
  2 files changed, 15 insertions(+), 1 deletion(-)
 
 diff --git a/src/util/os_misc.c b/src/util/os_misc.c
-index 16dd51b..a93dc90 100644
+index 372032a2..58dd06fb 100644
 --- a/src/util/os_misc.c
 +++ b/src/util/os_misc.c
-@@ -241,6 +241,19 @@ os_get_option_internal(const char *name, bool use_secure_getenv)
+@@ -252,6 +252,19 @@ os_get_option_internal(const char *name, bool use_secure_getenv)
     if (!opt) {
        opt = os_get_android_option(name);
     }
@@ -40,7 +40,7 @@ index 16dd51b..a93dc90 100644
     return opt;
  }
 diff --git a/src/x11/x11_dri3.c b/src/x11/x11_dri3.c
-index b995372..afa699c 100644
+index 45badc90..c852cb7b 100644
 --- a/src/x11/x11_dri3.c
 +++ b/src/x11/x11_dri3.c
 @@ -22,6 +22,7 @@
@@ -57,6 +57,6 @@ index b995372..afa699c 100644
  
 -   const char *env = getenv("MESA_LOADER_DRIVER_OVERRIDE");
 +   const char *env = os_get_option("MESA_LOADER_DRIVER_OVERRIDE");
-    if (env && !strcmp(env, "kgsl"))
-       return open("/dev/kgsl-3d0", O_RDWR);
- 
+    const char *backend = getenv("TERMUX_VA_GPU_BACKEND");
+    if ((env && !strcmp(env, "kgsl")) ||
+        (backend && !strcmp(backend, "kgsl"))) {

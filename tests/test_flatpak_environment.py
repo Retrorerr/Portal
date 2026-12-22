@@ -88,6 +88,32 @@ else:
             )
             self.assertTrue((state / 'environment-v2').exists())
 
+    def flatpak_build(self, release):
+        """The Flatpak driver release and checksum used with this driver."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'release'
+            if release is not None:
+                path.write_text(release)
+            result = subprocess.run(
+                ['/bin/sh', '-c', FUNCTIONS + '\ndriver_release_files="/nonexistent $1"\nfind_driver_release\n'
+                 'echo "$flatpak_gl_url"\nflatpak_gl_sha256 25.08', 'test', str(path)],
+                capture_output=True, text=True, check=True)
+            return result.stdout.split()
+
+    def test_flatpak_driver_follows_the_installed_driver(self):
+        sha = 'ab' * 32
+        self.assertEqual(
+            self.flatpak_build('version=27.0.0-20270102\ntag=mesa-27.0.0-devel-portal-20270102\n'
+                               f'flatpak-24.08={"0" * 64}\nflatpak-25.08={sha}\n'),
+            ['https://github.com/Retrorerr/Portal/releases/download/mesa-27.0.0-devel-portal-20270102', sha])
+
+    def test_flatpak_driver_for_older_drivers_stays_pinned(self):
+        for release in (None, 'garbage\n', 'tag=../../evil\nflatpak-25.08=' + 'ab' * 32 + '\n'):
+            url, sha = self.flatpak_build(release)
+            self.assertIn('/flatpak-gl-portal-', url)
+            self.assertNotEqual(sha, 'ab' * 32)
+            self.assertEqual(len(sha), 64)
+
 
 if __name__ == '__main__':
     unittest.main()

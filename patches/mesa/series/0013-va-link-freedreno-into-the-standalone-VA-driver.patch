@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Retrorerr <116828772+Retrorerr@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 08:13:13 +0000
+Subject: [PATCH] va: link freedreno into the standalone VA driver
+
+A build without DRI makes one self-contained gallium_drv_video.so that loads where the full driver cannot, such as Flatpak sandboxes without LLVM. That target never linked freedreno, so on KGSL it had no screen to open.
+---
+ meson.build                        | 1 +
+ src/gallium/targets/va/meson.build | 1 +
+ 2 files changed, 2 insertions(+)
+
+diff --git a/meson.build b/meson.build
+index 96d4c853..5a94f747 100644
+--- a/meson.build
++++ b/meson.build
+@@ -2416,6 +2416,7 @@ if with_platform_x11
+   endif
+   if (with_egl or
+       with_dri or
++      with_gallium_va or
+       with_any_vk)
+     dep_xcb_xfixes = dependency('xcb-xfixes')
+   endif
+diff --git a/src/gallium/targets/va/meson.build b/src/gallium/targets/va/meson.build
+index ec402341..920780c0 100644
+--- a/src/gallium/targets/va/meson.build
++++ b/src/gallium/targets/va/meson.build
+@@ -74,6 +74,7 @@ else
+     link_with : link_with_libva_gallium,
+     dependencies : [
+       dep_libdrm, driver_r600, driver_radeonsi, driver_nouveau, driver_d3d12, driver_virgl, driver_zink,
++      driver_freedreno,
+       idep_mesautil,
+     ],
+     link_depends : va_link_depends,

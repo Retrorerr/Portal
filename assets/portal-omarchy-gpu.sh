@@ -13,7 +13,10 @@
 #   portal-omarchy-gpu --check    exit 0 when the current overlay loads
 #   portal-omarchy-gpu --install  fetch the newest overlay, keep the old one
 #                                 unless the new one loads against this system
-#   portal-omarchy-gpu --ensure   --install only when --check fails
+#   portal-omarchy-gpu --update   fetch a newer overlay for the next session;
+#                                 the running one keeps the overlay it loaded
+#   portal-omarchy-gpu --ensure   take an overlay --update fetched, then
+#                                 --install only when --check fails
 set -euo pipefail
 umask 022
 
@@ -54,8 +57,47 @@ current_overlay() {
     loads "$base/current" && loads_ipc "$base/current"
 }
 
+# Point $base/$1 at the overlay version $2.
+point() {
+    ln -sfn "$2" "$base/$1.new"
+    mv -T "$base/$1.new" "$base/$1"
+}
+
+# Keep the active overlay, the one fetched for the next session and $1, the
+# one the active overlay replaced.
+drop_old_overlays() {
+    local file name current next
+    current=$(readlink "$base/current" 2>/dev/null || true)
+    next=$(readlink "$base/next" 2>/dev/null || true)
+    for file in "$base"/*/; do
+        file=${file%/}
+        name=${file##*/}
+        [[ -L $file || $name == "$current" || $name == "$next" || $name == "${1:-}" ]] && continue
+        rm -rf -- "$file"
+    done
+}
+
+# Make the overlay --update fetched the current one.
+take_next_overlay() {
+    local next previous
+    exec 9>"$base/.install.lock"
+    flock -x 9
+    next=$(readlink "$base/next" 2>/dev/null) || return 0
+    previous=$(readlink "$base/current" 2>/dev/null || true)
+    # Omarchy may have been updated since it was fetched.
+    if loads "$base/$next" && loads_ipc "$base/$next"; then
+        point current "$next"
+        rm -f -- "$base/next"
+        drop_old_overlays "$previous"
+    else
+        rm -f -- "$base/next"
+        [[ $next == "$previous" ]] || rm -rf -- "${base:?}/$next"
+    fi
+}
+
+# Fetch the newest overlay and point $1 (current or next) at it.
 install_overlay() {
-    local dest conf version file previous old
+    local link=$1 dest conf version file previous old
     mkdir -p "$base"
     chmod 0755 "$base"
     exec 9>"$base/.install.lock"
@@ -76,15 +118,22 @@ SigLevel = Optional TrustAll
 Server = $repo
 EOF
     mkdir -p "$work/db" "$work/cache"
-    pacman --config "$conf" --dbpath "$work/db" --cachedir "$work/cache" \
-        --logfile /dev/null --noconfirm --noprogressbar -Sywdd "${packages[@]}" >&2
-    version=$(cd "$work/cache" && ls ./*.pkg.tar.* | sed 's|^\./||; s|-aarch64\.pkg\.tar\..*||' | sort | tr '\n' '+' | sed 's/+$//')
+    portal_pacman() {
+        pacman --config "$conf" --dbpath "$work/db" --cachedir "$work/cache" \
+            --logfile /dev/null --noconfirm --noprogressbar "$@"
+    }
+    portal_pacman -Sy >&2
+    version=$(portal_pacman -Spdd --print-format '%f' "${packages[@]}" |
+        sed -n 's|-aarch64\.pkg\.tar\..*||p' | sort | tr '\n' '+' | sed 's/+$//')
+    [[ $version =~ ^[A-Za-z0-9._+~-]+$ ]] || { echo "portal-omarchy-gpu: no graphics packages found" >&2; return 1; }
     dest=$base/$version
     if loads "$dest" && loads_ipc "$dest"; then
         chmod 0755 "$dest"
-        ln -sfn "$version" "$base/current.new" && mv -T "$base/current.new" "$base/current"
+        # Nothing newer than what this session or the next one uses.
+        [[ $link == next && $(readlink "$base/current") == "$version" ]] || point "$link" "$version"
         return 0
     fi
+    portal_pacman -Swdd "${packages[@]}" >&2
     rm -rf -- "$dest.partial"
     mkdir -m 0755 -p "$dest.partial"
     for file in "$work"/cache/*.pkg.tar.*; do
@@ -120,31 +169,30 @@ EOF
     mv -T "$dest.partial" "$dest"
     [[ -z $old ]] || rm -rf -- "$old"
     previous=$(readlink "$base/current" 2>/dev/null || true)
-    ln -sfn "$version" "$base/current.new"
-    mv -T "$base/current.new" "$base/current"
-    # Keep the active overlay and the one it replaced.
-    for file in "$base"/*/; do
-        file=${file%/}
-        case ${file##*/} in current | "$version" | "$previous") continue ;; esac
-        rm -rf -- "$file"
-    done
+    point "$link" "$version"
+    # An overlay fetched earlier is not newer than this one.
+    [[ $link == next ]] || rm -f -- "$base/next"
+    drop_old_overlays "$previous"
 }
 
 # Only root may change the overlay; the session runs as the desktop user,
 # whose sudo needs no password.
-if [[ ${1:-} == --install || ${1:-} == --ensure ]] && (( EUID != 0 )); then
-    [[ ${1:-} == --ensure ]] && current_overlay 2>/dev/null && exit 0
+if [[ ${1:-} == --install || ${1:-} == --update || ${1:-} == --ensure ]] && (( EUID != 0 )); then
+    [[ ${1:-} == --ensure && ! -L $base/next ]] && current_overlay 2>/dev/null && exit 0
     exec sudo -n "$0" "$@"
 fi
 
 case ${1:-} in
     --check) current_overlay ;;
-    --install) install_overlay ;;
+    --install) install_overlay current ;;
+    --update) install_overlay next ;;
     --ensure)
+        # In a shell of its own, which releases the lock when it ends.
+        [[ ! -L $base/next ]] || (take_next_overlay)
         current_overlay 2>/dev/null && exit 0
         # A previous graphics-only installation can still boot offline.
         # Run the installer in a separate shell so errexit stays effective.
         "$0" --install || loads "$base/current"
         ;;
-    *) echo "Usage: portal-omarchy-gpu --check | --install | --ensure" >&2; exit 2 ;;
+    *) echo "Usage: portal-omarchy-gpu --check | --install | --update | --ensure" >&2; exit 2 ;;
 esac

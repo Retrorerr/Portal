@@ -51,13 +51,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Built-in release: lfdevs mesa-for-android-container's tag rebuilt with
-/// `patches/mesa/kgsl-layer-26.3.0` (KGSL implicit sync, merged-submit BO
-/// lifetime, wait timeouts in ms and checked error paths, blitter scissor,
-/// EGL displays on the shim's DRM render device, Adreno 740 UBWC flag hint,
-/// 3D-pipe clears on Adreno 8xx, KGSL explicit-sync heuristic off, Adreno 825
-/// tile alignment, texture state ids allocated under a lock) by
-/// `.github/workflows/mesa-kgsl-layer-arm64.yml`. Every
+/// Built-in release (`patches/mesa/README.md`). Every
 /// byte is hard-pinned; any mismatch fails closed and retries later.
 pub const LAYER_VERSION: &str = "26.3.0-20261222";
 pub const LAYER_URL: &str = "https://github.com/Retrorerr/Portal/releases/download/mesa-26.3.0-devel-portal-20261222/mesa-for-android-container_26.3.0-devel-20260824_debian_trixie_arm64.tar.gz";
@@ -155,7 +149,25 @@ pub const LAYER_WANTED: &[&str] = &[
     "usr/lib/aarch64-linux-gnu/libgbm.so",
     "usr/share/vulkan/icd.d",
     "usr/share/drirc.d",
+    crate::core::mesa_layer::RELEASE_DIR,
 ];
+
+/// The installed layer brings its own Vulkan and video drivers.
+pub fn is_complete_driver() -> bool {
+    crate::core::mesa_layer::is_complete_driver(
+        &crate::core::mesa_layer::layer_paths(&files_root()).target,
+    )
+}
+
+/// The installed layer's release file, at the path guest scripts read it
+/// from. `None` for layers from before the driver had one source.
+pub fn release_bind() -> Option<crate::core::runtime::BindMount> {
+    use crate::core::mesa_layer::{layer_paths, RELEASE_DIR};
+    let release = layer_paths(&files_root()).target.join(RELEASE_DIR);
+    release
+        .is_dir()
+        .then(|| crate::core::runtime::BindMount::new(release, format!("/{RELEASE_DIR}")))
+}
 
 fn files_root() -> PathBuf {
     Path::new(crate::core::config::APP_FILES_ROOT).to_path_buf()

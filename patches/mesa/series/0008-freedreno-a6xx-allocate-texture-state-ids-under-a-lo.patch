@@ -1,4 +1,4 @@
-From db28564b6ad64714f5c85418a118b9d19e6e9952 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Retrorerr <116828772+Retrorerr@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 00:45:00 +0000
 Subject: [PATCH] freedreno/a6xx: allocate texture state ids under a lock
@@ -40,10 +40,10 @@ index e27d81aa..b43677e2 100644
     bool tex_cache_needs_invalidate;
  
 diff --git a/src/gallium/drivers/freedreno/a6xx/fd6_texture.cc b/src/gallium/drivers/freedreno/a6xx/fd6_texture.cc
-index 3b589568..bcfdaadc 100644
+index c94b8a80..6658272e 100644
 --- a/src/gallium/drivers/freedreno/a6xx/fd6_texture.cc
 +++ b/src/gallium/drivers/freedreno/a6xx/fd6_texture.cc
-@@ -262,7 +262,7 @@ fd6_sampler_state_create(struct pipe_context *pctx,
+@@ -267,7 +267,7 @@ fd6_sampler_state_create(struct pipe_context *pctx,
        return NULL;
  
     so->base = *cso;
@@ -52,7 +52,7 @@ index 3b589568..bcfdaadc 100644
  
     if (cso->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR)
        miplinear = true;
-@@ -408,7 +408,7 @@ fd6_sampler_state_delete(struct pipe_context *pctx, void *hwcso)
+@@ -413,7 +413,7 @@ fd6_sampler_state_delete(struct pipe_context *pctx, void *hwcso)
  
     fd_screen_unlock(ctx->screen);
  
@@ -61,7 +61,7 @@ index 3b589568..bcfdaadc 100644
  
     free(hwcso);
  }
-@@ -424,7 +424,7 @@ fd6_sampler_view_create(struct pipe_context *pctx, struct pipe_resource *prsc,
+@@ -429,7 +429,7 @@ fd6_sampler_view_create(struct pipe_context *pctx, struct pipe_resource *prsc,
        return NULL;
  
     so->base = *cso;
@@ -70,7 +70,7 @@ index 3b589568..bcfdaadc 100644
     pipe_reference(NULL, &prsc->reference);
     so->base.texture = prsc;
     so->base.reference.count = 1;
-@@ -606,7 +606,7 @@ fd6_sampler_view_destroy(struct pipe_context *pctx,
+@@ -626,7 +626,7 @@ fd6_sampler_view_destroy(struct pipe_context *pctx,
  
     pipe_resource_reference(&view->base.texture, NULL);
  
@@ -79,7 +79,7 @@ index 3b589568..bcfdaadc 100644
  
     free(view);
  }
-@@ -948,7 +948,8 @@ fd6_texture_init(struct pipe_context *pctx) disable_thread_safety_analysis
+@@ -1073,7 +1073,8 @@ fd6_texture_init(struct pipe_context *pctx) disable_thread_safety_analysis
     fd_context_add_private_bo(ctx, fd6_ctx->bcolor_mem);
  
     fd6_ctx->tex_cache = _mesa_hash_table_create(NULL, tex_key_hash, tex_key_equals);
@@ -89,7 +89,7 @@ index 3b589568..bcfdaadc 100644
  }
  FD_GENX(fd6_texture_init);
  
-@@ -966,7 +967,7 @@ fd6_texture_fini(struct pipe_context *pctx)
+@@ -1091,7 +1092,7 @@ fd6_texture_fini(struct pipe_context *pctx)
  
     fd_screen_unlock(ctx->screen);
  
@@ -98,6 +98,3 @@ index 3b589568..bcfdaadc 100644
     ralloc_free(fd6_ctx->tex_cache);
     fd_bo_del(fd6_ctx->bcolor_mem);
     ralloc_free(fd6_ctx->bcolor_cache);
--- 
-2.54.0
-
