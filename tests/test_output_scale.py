@@ -44,6 +44,24 @@ class OutputScaleTests(unittest.TestCase):
         HELPER.apply_size(MONITOR)
         self.assertEqual(HELPER.remembered_scale(), 1.0)
 
+    def test_a_damaged_state_file_starts_over(self):
+        for content in (
+            b"\xff\xfe\x00",
+            b"{",
+            b"[]",
+            b'{"current": 5, "scales": {"5": "big"}}',
+            b'{"current": ["a"], "scales": {}, "short": "x"}',
+            b'{"current": "1272x2772@560", "scales": {"1272x2772@560": null}, "short": []}',
+        ):
+            with self.subTest(content=content):
+                HELPER.STATE_PATH.write_bytes(content)
+                self.assertIsNone(HELPER.remembered_scale())
+                self.live_scale = HELPER.quantized(1.9875)
+                HELPER.apply_size(PHONE)
+                HELPER.apply_size(MONITOR)
+                HELPER.apply_size(PHONE)
+                self.assertEqual(self.live_scale, HELPER.quantized(1.9875))
+
     def test_a_monitor_keeps_the_phones_interface_size(self):
         # Compact on the phone: 0.8 of its density baseline (1.9875).
         self.live_scale = HELPER.quantized(1.9875 * 0.8)

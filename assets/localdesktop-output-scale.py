@@ -142,12 +142,22 @@ def set_scale(output_id, scale):
 
 
 def load_state():
+    """The remembered scales. Anything a damaged file got wrong is dropped."""
     try:
         state = json.loads(STATE_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {"current": None, "scales": {}}
+    except (OSError, ValueError):  # ValueError covers bad JSON and bad UTF-8.
+        state = None
     if not isinstance(state, dict) or not isinstance(state.get("scales"), dict):
         return {"current": None, "scales": {}}
+    state["scales"] = {
+        size: scale
+        for size, scale in state["scales"].items()
+        if isinstance(scale, (int, float)) and not isinstance(scale, bool) and 0.5 <= scale <= 5
+    }
+    if not isinstance(state.get("current"), str):
+        state["current"] = None
+    if not isinstance(state.get("short"), int):
+        state.pop("short", None)
     return state
 
 
@@ -268,8 +278,7 @@ def publish_live_scale():
 def remembered_scale():
     """The scale of the screen the last session ended on, or None."""
     state = load_state()
-    scale = state["scales"].get(state.get("current"))
-    return scale if isinstance(scale, (int, float)) and 0.5 <= scale <= 5 else None
+    return state["scales"].get(state["current"])
 
 
 def main():
