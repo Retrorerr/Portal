@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Retrorerr <116828772+Retrorerr@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 14:03:55 +0000
+Subject: [PATCH] freedreno/a8xx: only use late Z when the shader can affect a
+ test
+
+Every draw without a depth test used LATE_Z, including draws which test
+neither depth nor stencil. On Adreno 840 the GPU hangs when a draw which
+writes stencil in LATE_Z mode follows such draws. Chromium fills paths with
+the stencil buffer, so zooming an Obsidian canvas reset the GPU context
+several times a minute. Using EARLY_Z for either kind of draw avoids it.
+
+Follow turnip: use LATE_Z only when the fragment shader can discard samples
+and that matters to a stencil write or an occlusion query. Older GPUs keep
+the previous behaviour.
+
+The choice now depends on active occlusion queries, so also fix the dirty
+flag that starting and pausing one sets, which was a group number and not
+its bit.
+---
+ .../drivers/freedreno/a6xx/fd6_emit.cc        | 29 +++++++++++++++++--
+ .../drivers/freedreno/a6xx/fd6_query.cc       |  4 +--
+ 2 files changed, 28 insertions(+), 5 deletions(-)
+
+diff --git a/src/gallium/drivers/freedreno/a6xx/fd6_emit.cc b/src/gallium/drivers/freedreno/a6xx/fd6_emit.cc
+index 04ffd0b..5a67bf7 100644
+--- a/src/gallium/drivers/freedreno/a6xx/fd6_emit.cc
++++ b/src/gallium/drivers/freedreno/a6xx/fd6_emit.cc
+@@ -78,12 +78,35 @@ build_vbo_state(struct fd6_emit *emit) assert_dt
+ static enum a6xx_ztest_mode
+ compute_ztest_mode(struct fd6_emit *emit, bool lrz_valid) assert_dt
+ {
+-   if (emit->prog->lrz_mask.z_mode != A6XX_INVALID_ZTEST)
+-      return emit->prog->lrz_mask.z_mode;
+-
+    struct fd_context *ctx = emit->ctx;
+    struct fd6_zsa_stateobj *zsa = fd6_zsa_stateobj(ctx->zsa);
+    const struct ir3_shader_variant *fs = emit->fs;
++   const enum a6xx_ztest_mode prog_z_mode =
++      (enum a6xx_ztest_mode)emit->prog->lrz_mask.z_mode;
++
++   /* On A8XX the GPU can hang when a draw which writes stencil in LATE_Z mode
++    * follows LATE_Z draws which have neither a depth nor a stencil test (a
++    * stencil-then-cover path fill in the middle of 2d rendering, for example).
++    * So, like turnip, only ask for LATE_Z when the fragment shader can affect
++    * the outcome of a test, or of an occlusion query.
++    */
++   if (ctx->screen->info->chip >= A8XX && prog_z_mode != A6XX_EARLY_Z &&
++       !zsa->base.depth_enabled && !zsa->base.depth_bounds_test) {
++      const bool kills = fs->has_kill || fs->writes_smask || zsa->alpha_test ||
++         fd6_blend_stateobj(ctx->blend)->base.alpha_to_coverage;
++
++      if (!zsa->base.stencil[0].enabled) {
++         return (kills && ctx->occlusion_queries_active) ? A6XX_LATE_Z
++                                                         : A6XX_EARLY_Z;
++      }
++
++      if (prog_z_mode == A6XX_INVALID_ZTEST &&
++          !(kills && (zsa->writes_zs || ctx->occlusion_queries_active)))
++         return A6XX_EARLY_Z;
++   }
++
++   if (prog_z_mode != A6XX_INVALID_ZTEST)
++      return prog_z_mode;
+ 
+    if (!zsa->base.depth_enabled) {
+       return A6XX_LATE_Z;
+diff --git a/src/gallium/drivers/freedreno/a6xx/fd6_query.cc b/src/gallium/drivers/freedreno/a6xx/fd6_query.cc
+index bf196aa..68d9aee 100644
+--- a/src/gallium/drivers/freedreno/a6xx/fd6_query.cc
++++ b/src/gallium/drivers/freedreno/a6xx/fd6_query.cc
+@@ -108,7 +108,7 @@ occlusion_resume(struct fd_acc_query *aq, struct fd_batch *batch)
+    /* Just directly bash the gen specific LRZ dirty bit, since we don't
+     * need to re-emit any other LRZ related state:
+     */
+-   ctx->gen_dirty |= FD6_GROUP_LRZ;
++   ctx->gen_dirty |= BIT(FD6_GROUP_LRZ);
+ }
+ 
+ template <chip CHIP>
+@@ -188,7 +188,7 @@ occlusion_pause(struct fd_acc_query *aq, struct fd_batch *batch) assert_dt
+    /* Just directly bash the gen specific LRZ dirty bit, since we don't
+     * need to re-emit any other LRZ related state:
+     */
+-   ctx->gen_dirty |= FD6_GROUP_LRZ;
++   ctx->gen_dirty |= BIT(FD6_GROUP_LRZ);
+ }
+ 
+ static void

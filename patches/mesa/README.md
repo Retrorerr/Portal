@@ -66,6 +66,7 @@ patches that no longer apply, and release as above.
 | 0012 | The driver also loads inside Flatpak sandboxes. |
 | 0013 | The video driver also builds as one file, for Debian and Flatpak. |
 | 0014 | Video decoding support turned off OpenGL 4.4 to 4.6 and a Vulkan extension for every app. |
+| 0015 | Path fills could hang Adreno 8xx, which blanked windows of Chromium-based apps. |
 
 ## Drivers from before this
 
