@@ -3082,7 +3082,13 @@ fn try_upsert_kconfig_value(
     key: &str,
     value: &str,
 ) -> std::io::Result<()> {
-    let content = fs::read_to_string(path).unwrap_or_default();
+    crate::core::user_file::edit(path, |content| {
+        Some(kconfig_with_value(content, group, key, value))
+    })
+    .map(|_| ())
+}
+
+fn kconfig_with_value(content: &str, group: &str, key: &str, value: &str) -> String {
     let mut lines: Vec<String> = content.lines().map(str::to_string).collect();
     let group_header = format!("[{group}]");
     let group_start = lines
@@ -3097,7 +3103,7 @@ fn try_upsert_kconfig_value(
         lines.push(format!("{key}={value}"));
         let mut output = lines.join("\n");
         output.push('\n');
-        return fs::write(path, output);
+        return output;
     };
 
     let group_end = lines
@@ -3139,7 +3145,7 @@ fn try_upsert_kconfig_value(
     }
     let mut output = lines.join("\n");
     output.push('\n');
-    fs::write(path, output)
+    output
 }
 
 /// Map Android density to a whole-number UI scale factor (same baseline as the old LXQt setup).
@@ -3797,17 +3803,10 @@ fn sync_root_fstab_entry(fs_root: &Path) {
     if fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) {
         return;
     }
-    let existing = fs::read_to_string(&path).unwrap_or_default();
-    if let Some(updated) = crate::core::guest_procfs::render_fstab_root(&existing, &source, &fstype)
-    {
-        let temporary = fs_root.join("etc/.fstab.portal-tmp");
-        let result = fs::write(&temporary, updated)
-            .and_then(|()| fs::set_permissions(&temporary, fs::Permissions::from_mode(0o644)))
-            .and_then(|()| fs::rename(&temporary, &path));
-        if let Err(error) = result {
-            let _ = fs::remove_file(&temporary);
-            log::warn!("guest /etc/fstab root entry could not be written: {error}");
-        }
+    if let Err(error) = crate::core::user_file::edit(&path, |existing| {
+        crate::core::guest_procfs::render_fstab_root(existing, &source, &fstype)
+    }) {
+        log::warn!("guest /etc/fstab root entry could not be written: {error}");
     }
 }
 

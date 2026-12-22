@@ -35,16 +35,11 @@ pub fn apply_kwin_tablet_mode(has_desktop_input: bool) {
         .join("home")
         .join(active_desktop_user(rootfs))
         .join(".config/kwinrc");
-    let existing = std::fs::read_to_string(&kwinrc_path).unwrap_or_default();
-    let updated = update_kwinrc_tablet_mode(&existing, mode);
-    if existing == updated {
-        return;
-    }
-    if let Some(parent) = kwinrc_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    match std::fs::write(&kwinrc_path, &updated) {
-        Ok(()) => log::info!("Wrote TabletMode={mode} to {}", kwinrc_path.display()),
+    match crate::core::user_file::edit(&kwinrc_path, |existing| {
+        Some(update_kwinrc_tablet_mode(existing, mode))
+    }) {
+        Ok(true) => log::info!("Wrote TabletMode={mode} to {}", kwinrc_path.display()),
+        Ok(false) => {}
         Err(error) => log::error!("Failed to write {}: {error}", kwinrc_path.display()),
     }
 }
