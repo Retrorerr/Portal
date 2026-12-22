@@ -407,10 +407,15 @@ object FileTransfers {
             expectedModified = file.modified, expectedIdentity = file.identity)
         var started = false
         enqueue(transfer, completed = {
-            if (!started && !directory) runCatching { DocumentsContract.deleteDocument(app.contentResolver, destination) }
+            // The picker made an empty document, unless the user chose to
+            // replace a file they already had, which is still whole here.
+            if (!started && !directory && documentSize(destination) == 0L) {
+                runCatching { DocumentsContract.deleteDocument(app.contentResolver, destination) }
+            }
         }) { item ->
             started = true
             var target: Uri? = null
+            val replaced = if (directory) 0L else documentSize(destination) ?: 0L
             try {
                 target = if (directory) {
                     val parent = DocumentsContract.buildDocumentUriUsingTree(destination, DocumentsContract.getTreeDocumentId(destination))
@@ -437,7 +442,9 @@ object FileTransfers {
                 } ?: error("This Android destination is unavailable")
                 file.name
             } catch (error: Exception) {
-                target?.let { runCatching { DocumentsContract.deleteDocument(app.contentResolver, it) } }
+                // Nothing was written yet to a file that still has its old size.
+                target?.takeUnless { replaced > 0L && documentSize(it) == replaced }
+                    ?.let { runCatching { DocumentsContract.deleteDocument(app.contentResolver, it) } }
                 throw error
             }
         }
@@ -652,12 +659,7 @@ object FileTransfers {
                     val completed = interruptedSaves.filter { item ->
                         val output = (item.output ?: item.destination.takeUnless { it.startsWith("tree:") })
                             ?.let(Uri::parse) ?: return@filter false
-                        val size = runCatching {
-                            app.contentResolver.query(output, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
-                                val index = cursor.getColumnIndex(OpenableColumns.SIZE)
-                                if (cursor.moveToFirst() && index >= 0 && !cursor.isNull(index)) cursor.getLong(index) else null
-                            }
-                        }.getOrNull()?.takeIf { it >= 0 }
+                        val size = documentSize(output)
                         val whole = item.total >= 0 && size == item.total
                         val expected = item.expectedSaveSize
                         if (size != null && expected != null && size < expected) {
@@ -704,6 +706,13 @@ object FileTransfers {
             }
         }
     }
+
+    private fun documentSize(uri: Uri): Long? = runCatching {
+        app.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+            val index = cursor.getColumnIndex(OpenableColumns.SIZE)
+            if (cursor.moveToFirst() && index >= 0 && !cursor.isNull(index)) cursor.getLong(index) else null
+        }
+    }.getOrNull()?.takeIf { it >= 0 }
 
     private fun retainSavePermission(result: Intent?): String? {
         val uri = result?.data ?: return null

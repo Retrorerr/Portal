@@ -244,6 +244,14 @@ class FileTransferTest(unittest.TestCase):
         self.files.export({**entry, "size": refreshed["size"]}, output)
         self.assertEqual(output.getvalue(), b"current")
 
+    def test_export_over_a_longer_file_leaves_nothing_of_the_old_one(self):
+        (self.home / "new").write_bytes(b"short")
+        replaced = self.home / "replaced"
+        replaced.write_bytes(b"a much longer old file")
+        with os.fdopen(os.open(replaced, os.O_WRONLY), "wb") as output:
+            self.files.export({"entry": files.entry_id("new")}, output)
+        self.assertEqual(replaced.read_bytes(), b"short")
+
     def test_export_rejects_a_file_that_changes_during_copy(self):
         original = self.home / "changing"
         original.write_bytes(b"a" * 1024 * 1024)

@@ -214,6 +214,12 @@ class Files:
         with self.open_regular(request["entry"]) as (source, info):
             if any(request.get(k, value) != value for k, value in version(info).items()):
                 raise ValueError("The Linux file changed since you selected it. Refresh Files and try again.")
+            try:
+                # Android opens a file that is being replaced without emptying
+                # it. A longer old one would leave its end behind the new data.
+                os.ftruncate(target.fileno(), 0)
+            except (OSError, ValueError):
+                pass  # a provider's pipe
             count = copy(source, target, info.st_size)
             after = os.fstat(source.fileno())
             if count != info.st_size or version(after) != version(info):
