@@ -597,10 +597,9 @@ pub fn centralize(
             })
         }
 
-        _ => {
-            log::info!("Unhandled event: {:?}", event);
-            CentralizedEvent::Unsupported
-        }
+        // Key repeats, the pen's samples and pinches end here. Never log what
+        // they carry: this log is exported with diagnostics.
+        _ => CentralizedEvent::Unsupported,
     }
 }
 

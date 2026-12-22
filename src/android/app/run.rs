@@ -958,6 +958,9 @@ impl PolarBearApp {
             if let Some(session) = backend.anland.take() {
                 had_cpu_surface = !session.native_window_ptr().is_null();
                 session.stop();
+                // Only KWin's Portal Stylus takes the pen as a pen. Without this
+                // it would do nothing on a desktop drawn by the CPU.
+                winit::platform::android::set_stylus_events(false);
             }
         }
         let old_backend = std::mem::replace(
@@ -1504,10 +1507,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
                 if matches!(event, WindowEvent::CloseRequested) {
                     event_loop.exit();
                 } else {
-                    log::info!(
-                        "Ignoring window event while renderer is suspended: {:?}",
-                        event
-                    );
+                    log::debug!("Ignoring a window event while the renderer is suspended");
                 }
                 return;
             }
@@ -1524,9 +1524,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
                 if matches!(event, WindowEvent::CloseRequested) {
                     event_loop.exit();
                 } else {
-                    log::debug!(
-                        "Ignoring Anland window event while surface is suspended: {event:?}"
-                    );
+                    log::debug!("Ignoring an Anland window event while its surface is suspended");
                 }
                 return;
             }
