@@ -87,7 +87,8 @@ class InputMethodChoiceTests(unittest.TestCase):
         (self.home / ".config/kwinrc").write_text(
             f"[Wayland]\nInputMethod=$HOME/{choice}\n", newline="\n")
         result = self.run_helper(
-            f'cp "$(command -v sleep)" {name}; ./{name} 30 & PID=$!; sleep 0.2; '
+            # Not sleep itself, which may be a multi-call binary that goes by its name.
+            f'cp "$(command -v bash)" {name}; ./{name} -c "sleep 30; :" > /dev/null 2>&1 & PID=$!; sleep 0.2; '
             + self.serve("$PID")
             + 'portal_release_ibus; if [ -n "$(jobs -rp)" ]; then echo alive; kill $PID; fi'
         )
