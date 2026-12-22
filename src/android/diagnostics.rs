@@ -21,7 +21,7 @@ use jni::{
 use log::Record;
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -427,7 +427,7 @@ fn add_file(
 
     // Logs rotate during export. Open once and read from that same file, with
     // a hard limit even if it grows after the metadata check.
-    let file = match OpenOptions::new()
+    let mut file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(source)
@@ -449,15 +449,26 @@ fn add_file(
         return Ok(());
     }
     let meta = file.metadata()?;
-    if !meta.is_file() || meta.len() > limit {
+    if !meta.is_file() {
         return Ok(());
+    }
+    // A rotated log is always over the limit, and its end is what led up to
+    // the report.
+    let skipped = meta.len().saturating_sub(limit);
+    if skipped > 0 {
+        file.seek(SeekFrom::Start(skipped))?;
     }
     // Reports get posted publicly: text is scrubbed, and a binary file could
     // hold anything, so it isn't exported at all.
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    file.take(limit + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > limit || report_privacy::looks_binary(&bytes) {
+    let mut bytes = Vec::with_capacity(meta.len().min(limit) as usize);
+    file.take(limit).read_to_end(&mut bytes)?;
+    if report_privacy::looks_binary(&bytes) {
         return Ok(());
+    }
+    if skipped > 0 {
+        // Half a line could hide an address or a path from the scrubber.
+        let line = bytes.iter().position(|&byte| byte == b'\n');
+        bytes.drain(..line.map_or(bytes.len(), |newline| newline + 1));
     }
     let scrubbed = report_privacy::scrub(&String::from_utf8_lossy(&bytes));
     let end = scrubbed.floor_char_boundary(scrubbed.len().min(limit as usize));
@@ -726,6 +737,8 @@ pub fn export_archive(codecs: &str) -> Result<PathBuf, String> {
     // Both graphics rings as of now: Anland's here, KWin's into the guest
     // state directory collected below.
     crate::android::anland::flight::snapshot_and_wait("export", 1500);
+    // An export that was cut short leaves its archive behind.
+    let _ = fs::remove_dir_all(&paths.archive_dir);
     let _ = fs::create_dir_all(&paths.archive_dir);
     let archive = paths
         .archive_dir
@@ -856,16 +869,16 @@ pub fn export_archive(codecs: &str) -> Result<PathBuf, String> {
 /// be removed by
 /// the user after sharing. Android 10 (API 29) is the minimum API for this
 /// MediaStore publication path; older devices receive an actionable error.
-pub fn export_and_share(android_app: &AndroidApp) -> Result<PathBuf, String> {
+pub fn export_and_share(android_app: &AndroidApp) -> Result<(), String> {
     let codecs = run_in_jvm(hardware_codecs, android_app.clone())
         .unwrap_or_else(|error| format!("hw_codecs=unavailable ({error})"));
     let archive = export_archive(&codecs)?;
-    let path = archive.clone();
-    run_in_jvm(
-        move |env, app| share_file(env, app, &path),
+    let shared = run_in_jvm(
+        |env, app| share_file(env, app, &archive),
         android_app.clone(),
-    )?;
-    Ok(archive)
+    );
+    let _ = fs::remove_file(&archive);
+    shared
 }
 
 static EXPORT_RUNNING: AtomicBool = AtomicBool::new(false);
@@ -884,7 +897,7 @@ pub fn export_and_share_in_background(
     std::thread::spawn(move || {
         let (ok, message) = match export_and_share(&android_app) {
             // The share sheet is open; the archive was also published to Downloads.
-            Ok(_) => (true, "Saved to Download/Portal".to_string()),
+            Ok(()) => (true, "Saved to Download/Portal".to_string()),
             Err(error) => {
                 log::warn!("Failed to export diagnostics: {error}");
                 (false, format!("Export failed: {error}"))
