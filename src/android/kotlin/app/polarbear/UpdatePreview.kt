@@ -111,7 +111,7 @@ object UpdatePreview {
             script += Triple(progress, message, change)
         }
         fun step(kind: String) = steps.first { it.kind == kind }
-        at(1, "Closing Plasma…")
+        at(1, "Closing the desktop…")
         if (has("driver")) {
             at(4, "Downloading the graphics driver…") { step("driver").state = ComposeOverlay.STEP_ACTIVE }
             for (percent in 6..14 step 2) at(percent, "Downloading the graphics driver…")
@@ -146,7 +146,7 @@ object UpdatePreview {
             at(96, "Installing Portal 2.5.0…")
         }
         // Like the coordinator, report the run before returning.
-        publish(ComposeOverlay.SYSTEM_UPDATE_RUNNING, 1, "Closing Plasma…", scenario)
+        publish(ComposeOverlay.SYSTEM_UPDATE_RUNNING, 1, "Closing the desktop…", scenario)
         for (index in 1 until script.size) {
             val (progress, message, change) = script[index]
             main.postDelayed({
@@ -166,7 +166,7 @@ object UpdatePreview {
                     scenario,
                 )
             } else {
-                publish(ComposeOverlay.SYSTEM_UPDATE_COMPLETE, 100, "Restarting Plasma…", Scenario(emptyList(), emptyList()))
+                publish(ComposeOverlay.SYSTEM_UPDATE_COMPLETE, 100, "Restarting the desktop…", Scenario(emptyList(), emptyList()))
             }
         }, script.size * TICK_MS + 600L)
         return true

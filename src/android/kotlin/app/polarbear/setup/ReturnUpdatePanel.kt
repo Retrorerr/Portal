@@ -716,11 +716,11 @@ private fun ReleaseLink(text: String, palette: PortalPalette, onClick: () -> Uni
 /** What happens to the desktop (and to Portal) while the updates install. */
 private fun detailsFootnote(state: ComposeOverlay.SystemUpdateUiState): String = when {
     state.app != null && state.count == 1 ->
-        "Plasma closes, then Android asks to install the update and closes Portal to finish. Open Portal again afterwards."
+        "The desktop closes, then Android asks to install the update and closes Portal to finish. Open Portal again afterwards."
     state.app != null ->
-        "Plasma closes while these install, then opens again. Portal updates last; Android closes it to finish."
-    state.count <= 1 -> "Plasma closes while this installs, then opens again."
-    else -> "Plasma closes while these install, then opens again."
+        "The desktop closes while these install, then opens again. Portal updates last; Android closes it to finish."
+    state.count <= 1 -> "The desktop closes while this installs, then opens again."
+    else -> "The desktop closes while these install, then opens again."
 }
 
 /** The head of the pending Debian list, security fixes first. */
@@ -752,7 +752,7 @@ private fun PackagePreview(
 @Composable
 private fun LowBatteryNote(palette: PortalPalette) {
     Text(
-        text = "Plug in or charge to $MIN_BATTERY_PERCENT% first. An install cut off midway can leave Plasma unable to start.",
+        text = "Plug in or charge to $MIN_BATTERY_PERCENT% first. An install cut off midway can leave the desktop unable to start.",
         fontSize = 11.sp,
         fontWeight = FontWeight.Medium,
         color = palette.accentText,
@@ -1116,7 +1116,7 @@ private fun UpdateRunning(
         Spacer(Modifier.height(12.dp))
         Text(
             text = when {
-                !includedApp -> "Keep Portal open. Plasma returns when this finishes."
+                !includedApp -> "Keep Portal open. The desktop returns when this finishes."
                 state.steps.size <= 1 -> "Android asks to install the update, then closes Portal to finish it."
                 else -> "Keep Portal open. Android asks to update Portal at the end, then closes it to finish."
             },
@@ -1311,7 +1311,7 @@ private fun UpdateComplete(desktopReady: Boolean, palette: PortalPalette) {
             label = "update complete text",
         ) { ready ->
             Text(
-                text = if (ready) "Updates installed" else "Updates installed · restarting Plasma…",
+                text = if (ready) "Updates installed" else "Updates installed · restarting the desktop…",
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 color = palette.textPrimary,
@@ -1348,7 +1348,7 @@ private fun UpdateFailed(
         Spacer(Modifier.height(6.dp))
         Text(
             text = if (steps != null) {
-                "Plasma is back. Whatever finished stays installed; the rest was left as it was."
+                "The desktop is back. Whatever finished stays installed; the rest was left as it was."
             } else {
                 "Nothing was changed."
             },

@@ -144,7 +144,7 @@ fn stop_session() -> Option<Duration> {
 
 fn stop_and_switch(id: &str) -> SwitchResult {
     let Some(stopped) = stop_session() else {
-        return SwitchResult::Failed("Plasma didn't stop, so Portal stayed here.".into());
+        return SwitchResult::Failed("The desktop didn't stop, so Portal stayed here.".into());
     };
     match workspaces::switch_to(
         app_files(),
@@ -583,7 +583,7 @@ fn delete(id: &str) -> Option<String> {
     if !stop_for_restart() {
         // The session still runs; it is the user's to keep.
         return Some(release_restart(
-            "Plasma didn't stop, so nothing was deleted.".into(),
+            "The desktop didn't stop, so nothing was deleted.".into(),
         ));
     }
     match workspaces::delete_running(
@@ -640,7 +640,7 @@ fn delete_open_and_switch(id: &str, next: workspaces::Workspace) -> Option<Strin
         .name("workspace-delete".into())
         .spawn(move || {
             let result = match stop_session() {
-                None => SwitchResult::Failed("Plasma didn't stop, so nothing was deleted.".into()),
+                None => SwitchResult::Failed("The desktop didn't stop, so nothing was deleted.".into()),
                 Some(stopped) => match workspaces::delete_running(
                     app_files(),
                     &deleted,

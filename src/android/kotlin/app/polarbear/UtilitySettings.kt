@@ -79,7 +79,7 @@ internal fun PortalSettingsContent(
         SettingsGroup(palette) {
             SettingsToggle(
                 title = "Hide cursor",
-                subtitle = "Show only the Plasma cursor on the desktop",
+                subtitle = "Show only the Linux cursor on the desktop",
                 checked = host.androidCursorHidden,
                 palette = palette,
                 onChange = host::setHideAndroidCursor,

@@ -624,7 +624,7 @@ pub fn logout() -> anyhow::Result<()> {
     sent?;
     anyhow::ensure!(
         !is_running() && LOGOUT_CONFIRMED.load(Ordering::Acquire),
-        "Plasma logout was cancelled or could not finish. Portal kept this workspace."
+        "Logging out was cancelled or could not finish. Portal kept this workspace."
     );
     compose_overlay::notify_desktop_suspended(&app);
     if uncovered_for_prompt || compose_overlay::is_hidden() {

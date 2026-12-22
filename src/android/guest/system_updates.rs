@@ -1052,7 +1052,7 @@ pub fn begin_update(include_app: bool) -> bool {
         let snapshot = &mut coordinator.snapshot;
         snapshot.status = UpdateStatus::Running;
         snapshot.progress = 1;
-        snapshot.message = "Closing Plasma…".to_owned();
+        snapshot.message = "Closing the desktop…".to_owned();
         snapshot.steps = plan_items(&plan);
         plan
     };
@@ -1729,7 +1729,7 @@ fn finish_update(report: RunReport, fs_root: &Path) {
             UpdateResult::Installed => {
                 snapshot.status = UpdateStatus::Complete;
                 snapshot.progress = 100;
-                snapshot.message = "Restarting Plasma…".to_owned();
+                snapshot.message = "Restarting the desktop…".to_owned();
             }
             UpdateResult::Failed(detail) => {
                 snapshot.status = UpdateStatus::Failed;
