@@ -52,8 +52,9 @@ fn android_main(android_app: AndroidApp) {
     if let Err(error) = std::thread::Builder::new()
         .name("workspace-cleanup".into())
         .spawn(|| {
-            let finished =
-                crate::core::workspaces::finish_deletes(std::path::Path::new(config::APP_FILES_ROOT));
+            let finished = crate::core::workspaces::finish_deletes(std::path::Path::new(
+                config::APP_FILES_ROOT,
+            ));
             if finished > 0 {
                 diagnostics::host_event("workspace", &format!("deletes-finished count={finished}"));
             }

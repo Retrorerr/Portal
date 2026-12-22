@@ -2,9 +2,9 @@
 //! the veil's Workspaces card relies on.
 
 use localdesktop::core::workspaces::{
-    abandon_setup, activate, active_dir, delete, delete_files, delete_running, edit, finish_deletes,
-    normalise_name, registry_path, workspace_dir, workspace_rootfs, AfterDelete, Registry,
-    WorkspaceError, MAIN_ID, MAX_NAME_CHARS,
+    abandon_setup, activate, active_dir, delete, delete_files, delete_running, edit,
+    finish_deletes, normalise_name, registry_path, workspace_dir, workspace_rootfs, AfterDelete,
+    Registry, WorkspaceError, MAIN_ID, MAX_NAME_CHARS,
 };
 use std::{
     fs,
@@ -529,6 +529,9 @@ fn main_install(files: &Path) {
         "portal-runtime.tar.xz.part.offset",
         "portal-install-plan-v1.json",
         "optional-apps-deferred",
+        "arch-setup-apps-v1",
+        "arch-setup-console-v1",
+        "arch-setup-caelestia-hypr-v1",
         "arch-setup-omarchy-v1",
     ] {
         fs::write(files.join(file), "x").unwrap();
@@ -570,6 +573,9 @@ fn assert_main_install_gone(files: &Path) {
         "portal-runtime.tar.xz.part.offset",
         "portal-install-plan-v1.json",
         "optional-apps-deferred",
+        "arch-setup-apps-v1",
+        "arch-setup-console-v1",
+        "arch-setup-caelestia-hypr-v1",
         "arch-setup-omarchy-v1",
         "workspaces/.deleting-main",
     ] {
