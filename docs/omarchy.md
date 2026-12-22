@@ -5,8 +5,8 @@ own root filesystem, home directory and pacman database. Hyprland drives
 Portal's Anland output directly. This experimental desktop requires a
 supported Adreno GPU.
 
-The runtime is still a local test build. The checked-in manifest is a
-placeholder until an ARM64 image is published and pinned.
+The runtime image is published on ArchPortal's releases page and pinned in
+`assets/omarchy-runtime.json`.
 
 ## How the image is built
 
