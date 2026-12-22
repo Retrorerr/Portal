@@ -144,6 +144,20 @@ fn socket_dir() -> PathBuf {
         .join("tmp/termux-va")
 }
 
+/// `dir` through a short link: a socket's path may be 107 bytes long, which
+/// the folder of a workspace with a long name leaves no room for.
+fn short_path(dir: &Path) -> PathBuf {
+    let link = files_root().join("va-run");
+    let _ = fs::remove_file(&link);
+    match std::os::unix::fs::symlink(dir, &link) {
+        Ok(()) => link,
+        Err(error) => {
+            log::warn!("[VideoDecode] link {}: {error}", link.display());
+            dir.to_path_buf()
+        }
+    }
+}
+
 /// Install the pinned driver when it is missing, then start the decode
 /// daemon. Runs in the background; a failed download retries on the next
 /// launch.
@@ -329,7 +343,7 @@ fn spawn_daemon() {
             let mut command = Command::new(&binary);
             command
                 .arg("--sock")
-                .arg(&dir)
+                .arg(short_path(&dir))
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped());
