@@ -87,7 +87,7 @@ Try another distro in [Workspaces → New workspace](docs/user-guide.md#workspac
 ## Plug into a monitor or TV
 
 <p align="center">
-  <img src="docs/screenshots/monitor-touchpad.webp" width="720" alt="A trip-planning board on a monitor, controlled from a phone: a finger drags a photo into place, a pinch zooms in, and the phone’s keyboard adds an item to a list" />
+  <img src="docs/screenshots/monitor-touchpad.webp" width="820" alt="A trip-planning board on a monitor, controlled from a phone: a finger drags a photo into place, a pinch zooms in, and the phone’s keyboard adds an item to a list" />
 </p>
 
 Connect a monitor or TV, then pick it in **Portal settings → External display**. Linux moves to the big screen and your phone or tablet becomes the controls.
