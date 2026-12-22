@@ -605,8 +605,35 @@ static long handle_mprotect(const tawcroot_syscall_args *args, ucontext_t *uc)
 	return rc;
 }
 
+/* Accept RLIMIT_RTTIME without applying it. Android gives apps no realtime
+ * priority, so a guest thread is only ever in the realtime class when the
+ * kernel lends it that, for holding a lock a realtime kernel thread waits
+ * for, as the GPU driver's do. That time still counts, and once it exceeds
+ * the limit the kernel SIGKILLs the whole process. PipeWire's module-rt and
+ * OpenAL set the limit from the realtime portal, which has no RTKit behind
+ * it here and reports 0; larger budgets only run out later. The filter
+ * traps only this resource. */
+static long handle_rttime_limit(const tawcroot_syscall_args *args, ucontext_t *uc)
+{
+	(void)uc;
+	const int prlimit = args->nr == TAWC_SYS_prlimit64;
+	const long wanted = prlimit ? args->c : args->b;
+	uint64_t limit[2];
+
+	if (wanted || !prlimit) {
+		if (tawc_copy_from_guest(limit, sizeof limit,
+					 (void *)(uintptr_t)wanted) < 0)
+			return TAWC_EFAULT;
+		if (limit[0] > limit[1]) return TAWC_EINVAL;
+	}
+	if (!prlimit) return 0;
+	return TAWC_RAW(TAWC_SYS_prlimit64, args->a, args->b, 0, args->d, 0, 0);
+}
+
 void tawcroot_control_register(void)
 {
+	tawcroot_dispatch_install(TAWC_SYS_setrlimit, handle_rttime_limit);
+	tawcroot_dispatch_install(TAWC_SYS_prlimit64, handle_rttime_limit);
 	tawcroot_dispatch_install(TAWC_SYS_mprotect, handle_mprotect);
 	tawcroot_dispatch_install(TAWC_SYS_set_robust_list, handle_set_robust_list);
 	tawcroot_dispatch_install(TAWC_SYS_get_robust_list, handle_get_robust_list);
