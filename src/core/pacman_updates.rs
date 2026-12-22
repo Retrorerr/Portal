@@ -26,6 +26,35 @@ use std::{collections::HashMap, fs, path::Path};
 pub const CHECK_DB_GUEST: &str = "/var/lib/localdesktop/pacman-check";
 /// Guest-relative lock pacman holds for the whole of a transaction.
 pub const LIVE_LOCK_REL: &str = "var/lib/pacman/db.lck";
+
+/// Whether a running process holds the package database lock at `lock`.
+///
+/// libalpm keeps the file open for as long as it holds the lock, whatever the
+/// program using it is called (pacman, yay, Discover's PackageKit). One that is
+/// killed leaves the file behind with nobody holding it. Guest processes run
+/// as Portal's own user, so Portal can see what each has open.
+pub fn lock_is_held(lock: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let wanted = match fs::symlink_metadata(lock) {
+        Ok(metadata) => (metadata.dev(), metadata.ino()),
+        Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
+    };
+    let Ok(processes) = fs::read_dir("/proc") else {
+        return true;
+    };
+    processes.flatten().any(|process| {
+        process
+            .file_name()
+            .to_string_lossy()
+            .bytes()
+            .all(|byte| byte.is_ascii_digit())
+            && fs::read_dir(process.path().join("fd")).is_ok_and(|files| {
+                files.flatten().any(|file| {
+                    fs::metadata(file.path()).is_ok_and(|open| (open.dev(), open.ino()) == wanted)
+                })
+            })
+    })
+}
 /// Guest-relative directory of pacman's installed-package database.
 pub const LOCAL_DB_REL: &str = "var/lib/pacman/local";
 /// The repository Portal's platform packages come from.

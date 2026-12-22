@@ -292,8 +292,8 @@ pub(crate) fn package_work_busy() -> bool {
         return true;
     };
     let root = rootfs();
-    if crate::core::config::active_distro().supports_pacman_updates() {
-        return root.join(LIVE_LOCK_REL).try_exists().unwrap_or(true) || pacman_running();
+    if crate::core::config::active_distro().uses_pacman() {
+        return pacman_updates::lock_is_held(&root.join(LIVE_LOCK_REL)) || pacman_running();
     }
     [
         "var/lib/dpkg/lock-frontend",
@@ -420,28 +420,18 @@ fn pacman_running() -> bool {
     })
 }
 
-/// A Discover/libalpm writer need not have "pacman" in its name. Only
-/// automatically clear a leftover lock from an earlier device boot and
-/// only before starting the desktop. Never unlink a same-boot lock.
+/// Remove a lock whose owner was killed: pacman refuses to start while the
+/// file exists, and so would every install and workspace switch.
 pub fn clear_stale_pacman_lock(fs_root: &Path) -> anyhow::Result<()> {
-    use std::os::unix::fs::MetadataExt;
     let lock = fs_root.join(LIVE_LOCK_REL);
-    let metadata = match fs::symlink_metadata(&lock) {
-        Ok(metadata) => metadata,
+    match fs::symlink_metadata(&lock) {
+        Ok(metadata) => anyhow::ensure!(metadata.is_file(), "{} is not a file", lock.display()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
-    };
-    let mut uptime = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: uptime is a writable timespec, including time in suspend.
-    let known = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut uptime) } == 0;
-    let boot = now_secs().saturating_sub(uptime.tv_sec as u64);
+    }
     anyhow::ensure!(
-        known && metadata.is_file() && metadata.ctime() > 0 && (metadata.ctime() as u64) < boot
-        && !pacman_running() && fs::symlink_metadata(&lock)?.ino() == metadata.ino(),
-        "The package database is locked. Let installations finish. If a previous install was interrupted, restart Android before retrying."
+        !pacman_updates::lock_is_held(&lock) && !pacman_running(),
+        "The package database is locked. Let the running installation finish first."
     );
     fs::remove_file(&lock).with_context(|| format!("could not remove {}", lock.display()))
 }
@@ -739,9 +729,6 @@ fn check_arch(fs_root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Check every source once. Each source is independent: one that fails is
-/// reported and the others still count. Returns an error listing the
-/// failed sources, so the caller retries sooner.
 /// Record what a check found and show it, unless the user's update is running.
 fn apply_findings(
     cache: CachedUpdateSources,
@@ -772,6 +759,9 @@ fn apply_findings(
     Ok(cache)
 }
 
+/// Check every source once. Each source is independent: one that fails is
+/// reported and the others still count. Returns an error listing the
+/// failed sources, so the caller retries sooner.
 fn run_check(
     android_app: &AndroidApp,
     fs_root: &Path,

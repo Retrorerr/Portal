@@ -3,8 +3,9 @@
 
 use localdesktop::core::pacman_updates::{
     broken_local_entries, entry_package_name, held_summary, installed_versions,
-    is_download_failure, is_file_conflict, parse_desc, parse_plan, pending_from_plan, plan_failure,
-    plan_updates_keyring, plan_violations, PacmanProgress, PlannedPackage, PLATFORM_PACKAGES,
+    is_download_failure, is_file_conflict, lock_is_held, parse_desc, parse_plan, pending_from_plan,
+    plan_failure, plan_updates_keyring, plan_violations, PacmanProgress, PlannedPackage,
+    PLATFORM_PACKAGES,
 };
 use std::{collections::HashMap, fs};
 
@@ -217,4 +218,33 @@ fn only_failed_downloads_are_worth_another_run() {
     assert!(!is_download_failure(
         "error: failed retrieving file 'extra.db' from mirrors.dotsrc.org : Operation too slow"
     ));
+}
+
+#[test]
+fn a_lock_is_held_only_while_a_process_has_it_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("db.lck");
+    assert!(!lock_is_held(&lock));
+    // As libalpm takes it: mode 0, open until the transaction ends.
+    let mut holder = std::process::Command::new("sh")
+        .arg("-c")
+        .arg("umask 777; exec 7> \"$1\"; echo held; read -r _")
+        .arg("sh")
+        .arg(&lock)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(holder.stdout.as_mut().unwrap()),
+        &mut line,
+    )
+    .unwrap();
+    assert!(lock_is_held(&lock));
+    // Killed, as Android kills one: the file stays behind.
+    holder.kill().unwrap();
+    holder.wait().unwrap();
+    assert!(lock.exists());
+    assert!(!lock_is_held(&lock));
 }
