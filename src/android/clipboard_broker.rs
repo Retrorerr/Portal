@@ -240,8 +240,10 @@ fn accept_loop(
                 unsafe { libc::poll(&mut fd, 1, 1000) };
             }
             Err(error) => {
+                // A client that hung up first, or too many open files for a
+                // moment: ending here would stop copying for the session.
                 log::warn!("clipdiag broker accept failed: {error}");
-                break;
+                thread::sleep(std::time::Duration::from_secs(1));
             }
         }
     }
