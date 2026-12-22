@@ -113,16 +113,14 @@ fi
 
 # System environment defaults first, then Portal's Wayland IME defaults so
 # Android's soft keyboard owns text-input, then user environment overrides.
-set -a
-for file in /usr/lib/environment.d/*.conf /etc/environment.d/*.conf; do
-    [ -f "$file" ] && . "$file"
-done
+. "$portal/portal-environment.sh"
+portal_environment_d /usr/lib/environment.d /usr/local/lib/environment.d /etc/environment.d
 export QT_IM_MODULE=wayland QT_IM_MODULES=wayland
 unset INPUT_METHOD SDL_IM_MODULE XMODIFIERS
-for file in "${XDG_CONFIG_HOME:-$HOME/.config}"/environment.d/*.conf; do
-    [ -f "$file" ] && . "$file"
-done
-set +a
+export QT_AUTO_SCREEN_SCALE_FACTOR=1 QT_SCALE_FACTOR_ROUNDING_POLICY=PassThrough
+# X11 stays as the fallback for programs built without Wayland.
+export GDK_BACKEND="wayland,x11,*" SDL_VIDEODRIVER="wayland,x11" CLUTTER_BACKEND=wayland
+portal_environment_d "${XDG_CONFIG_HOME:-$HOME/.config}/environment.d"
 
 export XDG_CURRENT_DESKTOP=Hyprland XDG_SESSION_DESKTOP=Hyprland DESKTOP_SESSION=hyprland
 export XDG_SESSION_TYPE=wayland
@@ -138,7 +136,6 @@ if [[ -z ${TERMINAL:-} ]]; then
 fi
 # No systemd user manager in the guest.
 export HYPRLAND_NO_SD_VARS=1 HYPRLAND_NO_SD_NOTIFY=1 HYPRLAND_NO_SD_TARGET=1
-export QT_AUTO_SCREEN_SCALE_FACTOR=1 QT_SCALE_FACTOR_ROUNDING_POLICY=PassThrough
 if [ -x /usr/bin/startplasma-wayland ]; then
     export QT_QPA_PLATFORMTHEME="${QT_QPA_PLATFORMTHEME:-kde}"
     export XDG_MENU_PREFIX="${XDG_MENU_PREFIX:-plasma-}"
@@ -147,9 +144,6 @@ elif [ -r /usr/lib/qt6/plugins/platformthemes/libqgtk3.so ]; then
     # GTK palette bridge on standalone Hyprland, respecting user overrides.
     export QT_QPA_PLATFORMTHEME="${QT_QPA_PLATFORMTHEME:-gtk3}"
 fi
-export GDK_BACKEND="wayland,x11,*"
-export SDL_VIDEODRIVER="wayland"
-export CLUTTER_BACKEND="wayland"
 unset SESSION_MANAGER WAYLAND_SOCKET WAYLAND_DISPLAY
 
 # Direct Anland rendering via Portal's private Aquamarine backend.

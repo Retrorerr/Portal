@@ -605,12 +605,12 @@ fi
             (sys_env / "10-omarchy-fcitx.conf").write_text(
                 "QT_IM_MODULE=fcitx\nSDL_IM_MODULE=fcitx\nXMODIFIERS=@im=fcitx\nINPUT_METHOD=fcitx\n"
             )
-            env_block = session_src.split("set -a\n", 1)[1].split("\nset +a", 1)[0]
+            env_block = session_src.split('. "$portal/portal-environment.sh"\n', 1)[1].split("\nexport OMARCHY_PATH", 1)[0]
             env_block = env_block.replace("/usr/lib/environment.d", str(sys_env))
-            env_block = env_block.replace("/usr/share/uwsm/env.d", str(root / "empty1"))
-            env_block = env_block.replace("/etc/environment.d", str(root / "empty2"))
+            for number, path in enumerate(("/usr/share/uwsm/env.d", "/usr/local/lib/environment.d", "/etc/environment.d")):
+                env_block = env_block.replace(path, str(root / f"empty{number}"))
             probe = (
-                f"set -a\n{env_block}\nset +a\n"
+                f"set -u\n. {ASSETS / 'portal-environment.sh'}\n{env_block}\n"
                 'printf "%s|%s|%s|%s|%s\\n" "$QT_IM_MODULE" "$QT_IM_MODULES" '
                 '"${SDL_IM_MODULE:-}" "${XMODIFIERS:-}" "${INPUT_METHOD:-}"\n'
             )
@@ -621,3 +621,9 @@ fi
             (user_env / "99-user.conf").write_text("QT_IM_MODULE=fcitx\nXMODIFIERS=@im=fcitx\n")
             res = subprocess.run(["bash", "-c", probe], env=base_env, capture_output=True, text=True, check=True)
             self.assertEqual(res.stdout.strip(), "fcitx|wayland||@im=fcitx|")
+
+            # uwsm's own files are shell scripts, which may read what isn't set.
+            (root / "user-cfg/uwsm").mkdir()
+            (root / "user-cfg/uwsm/env").write_text("QT_IM_MODULES=user$NOT_SET\n")
+            res = subprocess.run(["bash", "-c", probe], env=base_env, capture_output=True, text=True, check=True)
+            self.assertEqual(res.stdout.strip(), "fcitx|user||@im=fcitx|")

@@ -2511,6 +2511,10 @@ fn sync_arch_hyprland_session_files(fs_root: &Path) {
             include_str!("../../../assets/portal-hyprland-session.sh"),
         ),
         (
+            "portal-environment.sh",
+            include_str!("../../../assets/portal-environment.sh"),
+        ),
+        (
             "hypr-bin/systemctl",
             include_str!("../../../assets/portal-systemctl.py"),
         ),
@@ -2541,6 +2545,10 @@ fn sync_omarchy_session_files(fs_root: &Path) {
         (
             "portal-omarchy-session",
             include_str!("../../../assets/portal-omarchy-session.sh"),
+        ),
+        (
+            "portal-environment.sh",
+            include_str!("../../../assets/portal-environment.sh"),
         ),
         (
             "portal-omarchy-gpu",

@@ -85,22 +85,17 @@ omarchy_can_run || exit 1
 # then Portal's Wayland IME defaults so Android's keyboard remains the
 # session's input method, and finally the user's own env files so explicit
 # user overrides still win.
-set -a
-for file in /usr/share/uwsm/env.d/* /usr/lib/environment.d/*.conf /etc/environment.d/*.conf; do
-    [ -f "$file" ] && . "$file"
-done
+. "$portal/portal-environment.sh"
+portal_environment_scripts /usr/share/uwsm/env.d/*
+portal_environment_d /usr/lib/environment.d /usr/local/lib/environment.d /etc/environment.d
 # System environment.d may point Qt/SDL/X11 toolkits at a guest daemon that
 # cannot drive Android's software keyboard; keep Wayland text-input active
 # unless the user explicitly overrides it below.
 export QT_IM_MODULE=wayland QT_IM_MODULES=wayland
 unset INPUT_METHOD SDL_IM_MODULE XMODIFIERS
-for file in "${XDG_CONFIG_HOME:-$HOME/.config}"/uwsm/env.d/* \
-    "${XDG_CONFIG_HOME:-$HOME/.config}/uwsm/env" \
-    "${XDG_CONFIG_HOME:-$HOME/.config}/uwsm/env-hyprland" \
-    "${XDG_CONFIG_HOME:-$HOME/.config}"/environment.d/*.conf; do
-    [ -f "$file" ] && . "$file"
-done
-set +a
+user_config=${XDG_CONFIG_HOME:-$HOME/.config}
+portal_environment_scripts "$user_config"/uwsm/env.d/* "$user_config/uwsm/env" "$user_config/uwsm/env-hyprland"
+portal_environment_d "$user_config/environment.d"
 export OMARCHY_PATH=${OMARCHY_PATH:-/usr/share/omarchy}
 export XDG_CURRENT_DESKTOP=Hyprland XDG_SESSION_DESKTOP=Hyprland DESKTOP_SESSION=hyprland
 export XDG_SESSION_TYPE=wayland
