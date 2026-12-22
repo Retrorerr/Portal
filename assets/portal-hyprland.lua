@@ -28,7 +28,18 @@ local function read_transform()
   return math.floor(t)
 end
 
-local scale = tonumber(os.getenv("PORTAL_DESKTOP_SCALE")) or 1
+-- The scale of the screen Portal is on, published by its scale helper, so a
+-- configuration reload on a monitor does not bring back the phone's.
+local function live_scale()
+  local runtime = os.getenv("XDG_RUNTIME_DIR")
+  local f = runtime and io.open(runtime .. "/portal-hyprland-scale", "r")
+  if not f then return nil end
+  local value = tonumber(f:read("*l"))
+  f:close()
+  return value
+end
+
+local scale = live_scale() or tonumber(os.getenv("PORTAL_DESKTOP_SCALE")) or 1
 if scale < 0.5 or scale > 5 then scale = 1 end
 _G.portal_scale = scale
 
@@ -58,17 +69,20 @@ local function current_scale()
   return _G.portal_scale
 end
 
--- Called over Hyprland's IPC when Android rotates the display.
-function _G.portal_set_transform(t)
+-- Called over Hyprland's IPC when the desktop moves to a screen of another
+-- size or refresh rate (a monitor, a foldable's other screen) or rotates.
+function _G.portal_set_output(mode, t)
   t = tonumber(t) or 0
   if t < 0 or t > 3 then t = 0 end
-  hl.monitor({
-    output = "ANLAND-1",
-    mode = "preferred",
-    position = "auto",
-    scale = current_scale(),
-    transform = math.floor(t),
-  })
+  hl.monitor({ output = "ANLAND-1", mode = mode, position = "auto", scale = current_scale(), transform = math.floor(t) })
+end
+
+-- Called by Portal's scale helper: each screen keeps a scale of its own.
+function _G.portal_set_scale(s)
+  s = tonumber(s)
+  if s and s >= 0.5 and s <= 5 then
+    hl.monitor({ output = "ANLAND-1", scale = s })
+  end
 end
 
 -- Start Portal's IME bridge, D-Bus activation env, user units and first-run
@@ -78,7 +92,7 @@ hl.on("hyprland.start", function()
   local wanted = read_transform()
   local monitor = current_monitor()
   if monitor and monitor.transform ~= wanted then
-    _G.portal_set_transform(wanted)
+    _G.portal_set_output("preferred", wanted)
   end
   hl.exec_cmd([[
     echo "$HYPRLAND_INSTANCE_SIGNATURE" > "$XDG_RUNTIME_DIR/portal-hyprland"
@@ -95,6 +109,7 @@ hl.on("hyprland.start", function()
     systemctl --user import-environment
     systemctl --user start graphical-session.target xdg-desktop-autostart.target
     /usr/local/bin/localdesktop-apply-initial-appearance &
+    /usr/local/bin/localdesktop-output-scale &
     wait "$ime_pid"
   ]])
 end)

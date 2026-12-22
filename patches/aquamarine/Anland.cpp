@@ -14,6 +14,7 @@
 #include <poll.h>
 #include <sys/epoll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/timerfd.h>
 #include <sys/un.h>
 #include <sys/mman.h>
@@ -148,17 +149,26 @@ void writeTransformState(uint32_t transform) {
     }
 }
 
-// Sends monitor transform updates over Hyprland's IPC socket from a helper
-// thread so the main compositor loop never blocks waiting on itself.
-struct TransformWorker {
+// The screen Android gives Portal: buffer size, refresh and pre-rotation.
+struct Screenful {
+    unsigned width, height, refresh, transform;
+};
+
+// Sends the screen's size, refresh rate and transform to Hyprland as a monitor
+// rule over its IPC socket, from a helper thread so the main compositor loop
+// never blocks waiting on itself. Hyprland ignores a state event that asks it
+// to apply its rule again on any output not backed by DRM, and treats a rule
+// that differs only in transform as needing no new mode, so the mode has to be
+// named in the rule.
+struct RuleWorker {
     std::mutex mu;
     std::condition_variable cv;
-    std::optional<uint32_t> pending;
+    std::optional<Screenful> pending;
     bool stop = false;
     std::thread worker;
 
-    TransformWorker() : worker([this]() { run(); }) {}
-    ~TransformWorker() {
+    RuleWorker() : worker([this]() { run(); }) {}
+    ~RuleWorker() {
         {
             std::lock_guard lock(mu);
             stop = true;
@@ -166,27 +176,27 @@ struct TransformWorker {
         cv.notify_one();
         if (worker.joinable()) worker.join();
     }
-    void request(uint32_t transform) {
+    void request(const Screenful& screen) {
         {
             std::lock_guard lock(mu);
-            pending = transform;
+            pending = screen;
         }
         cv.notify_one();
     }
     void run() {
         while (true) {
-            uint32_t transform = 0;
+            Screenful screen{};
             {
                 std::unique_lock lock(mu);
                 cv.wait(lock, [this]() { return stop || pending.has_value(); });
                 if (stop) return;
-                transform = *pending;
+                screen = *pending;
                 pending.reset();
             }
-            sendIpc(transform);
+            sendIpc(screen);
         }
     }
-    static void sendIpc(uint32_t transform) {
+    static void sendIpc(const Screenful& s) {
         auto runtime = getenv("XDG_RUNTIME_DIR");
         auto sig = getenv("HYPRLAND_INSTANCE_SIGNATURE");
         if (!runtime || !*runtime || !sig || !*sig) return;
@@ -194,11 +204,12 @@ struct TransformWorker {
         sockaddr_un addr{.sun_family = AF_UNIX};
         if (sockPath.size() >= sizeof(addr.sun_path)) return;
         strcpy(addr.sun_path, sockPath.c_str());
-        char cmd[256];
+        char cmd[384];
         int len = snprintf(cmd, sizeof(cmd),
-            "eval if _G.portal_set_transform then _G.portal_set_transform(%u) "
-            "else hl.monitor({output=\"ANLAND-1\",mode=\"preferred\",position=\"auto\",scale=1,transform=%u}) end",
-            transform, transform);
+            "eval if _G.portal_set_output then _G.portal_set_output(\"%ux%u@%u.%03u\",%u) "
+            "else hl.monitor({output=\"ANLAND-1\",mode=\"%ux%u@%u.%03u\",position=\"auto\",scale=1,transform=%u}) end",
+            s.width, s.height, s.refresh / 1000, s.refresh % 1000, s.transform,
+            s.width, s.height, s.refresh / 1000, s.refresh % 1000, s.transform);
         if (len <= 0 || len >= int(sizeof(cmd))) return;
         for (int attempt = 0; attempt < 10; ++attempt) {
             Fd sock;
@@ -586,7 +597,9 @@ struct Backend final : IBackendImplementation {
     bool connected = false, announced = false, drawn = false;
     bool pointerCaptured = false, hasLastPointer = false;
     Vector2D lastPointer;
-    TransformWorker transformWorker;
+    RuleWorker ruleWorker;
+    timespec scaleStamp{};
+    uint32_t scaleChecked = 0;
     PointerLockProbe pointerLock;
     TouchDragProbe touchDrag;
     Backend(Ref<CBackend> p) : parent(p) {}
@@ -600,7 +613,29 @@ struct Backend final : IBackendImplementation {
         displayTransform = next;
         writeTransformState(displayTransform);
         if (announced && (changed || forceIpc))
-            transformWorker.request(displayTransform);
+            requestRule();
+    }
+    void requestRule() {
+        ruleWorker.request({unsigned(size.x), unsigned(size.y), refresh, displayTransform});
+    }
+    // The scale helper publishes the scale of the screen Portal is on, which
+    // changes when the desktop moves to a monitor and back.
+    void followScale() {
+        const auto now = nowMs();
+        if (scaleChecked && now - scaleChecked < 1000) return;
+        scaleChecked = now ? now : 1;
+        auto runtime = getenv("XDG_RUNTIME_DIR");
+        if (!runtime || !*runtime) return;
+        const auto path = std::string(runtime) + "/portal-hyprland-scale";
+        struct stat info{};
+        if (stat(path.c_str(), &info) ||
+            (info.st_mtim.tv_sec == scaleStamp.tv_sec && info.st_mtim.tv_nsec == scaleStamp.tv_nsec)) return;
+        scaleStamp = info.st_mtim;
+        if (FILE* f = fopen(path.c_str(), "rb")) {
+            double scale = 0;
+            if (fscanf(f, "%lf", &scale) == 1 && scale >= 0.5 && scale <= 5) scrollScale = 1 / scale;
+            fclose(f);
+        }
     }
     void sendConsumerVar(uint32_t var, uint32_t value) {
         if (!connected || channels[2].fd < 0) return;
@@ -677,13 +712,10 @@ struct Backend final : IBackendImplementation {
         output = makeShared<Output>(this);
         output->swapchain = CSwapchain::create(parent->primaryAllocator,self.lock());
     }
-    // Hyprland keeps the mode of the rule it applied. A state event with a
-    // size would pin that size with the rule's default 60 Hz; an empty one
-    // makes Hyprland apply its rule again to the preferred mode below.
+    // The mode Hyprland takes at startup, and the one its rule then names.
     void publishMode() {
         auto mode = makeShared<SOutputMode>(SOutputMode{.pixelSize=size,.refreshRate=refresh,.preferred=true});
         output->modes = {mode};
-        if (announced) output->events.state.emit(IOutput::SStateEvent{});
     }
     bool attach() {
         Header h{};
@@ -722,6 +754,7 @@ struct Backend final : IBackendImplementation {
         const auto previous = size;
         size = buffers[0]->size;
         connected = true;
+        scaleChecked = 0;
         if (!announced) {
             publishMode();
             announced = true;
@@ -733,12 +766,12 @@ struct Backend final : IBackendImplementation {
             parent->events.newTabletTool.emit(stylus.pen);
             parent->events.newTabletTool.emit(stylus.eraser);
             if (displayTransform != 0)
-                transformWorker.request(displayTransform);
+                requestRule();
         } else {
             if (size != previous)
                 publishMode();
-            if (displayTransform != previousTransform)
-                transformWorker.request(displayTransform);
+            if (size != previous || displayTransform != previousTransform)
+                requestRule();
         }
         syncPointerCapture();
         // New buffers hold nothing yet (age 0): repaint all of them.
@@ -786,6 +819,7 @@ struct Backend final : IBackendImplementation {
         return time;
     }
     bool inputs() {
+        followScale();
         for (int limit = 0; limit < 512; ++limit) {
             Input e{};
             auto n = recv(channels[2].fd,&e,sizeof(e),MSG_PEEK | MSG_DONTWAIT);
@@ -928,6 +962,7 @@ struct Backend final : IBackendImplementation {
                     if (a && a != refresh) {
                         refresh = a;
                         publishMode();
+                        requestRule();
                     }
                     break;
                 case INPUT_DISPLAY_TRANSFORM:

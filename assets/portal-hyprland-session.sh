@@ -222,6 +222,12 @@ PY
     fi
 fi
 export PORTAL_DESKTOP_SCALE=$(cat "$scale_file" 2>/dev/null || true)
+rm -f "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/portal-hyprland-scale"
+# Resume at the scale of the screen the last session ended on.
+if [[ ! -r $plan || -e /.portal-runtime-complete ]]; then
+    remembered=$(HYPRLAND_INSTANCE_SIGNATURE=start /usr/local/bin/localdesktop-output-scale --remembered 2>/dev/null || true)
+    [[ -z $remembered ]] || PORTAL_DESKTOP_SCALE=$remembered
+fi
 
 # Fresh user unit state for each session.
 rm -rf "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/portal-systemd"

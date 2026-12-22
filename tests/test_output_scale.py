@@ -36,6 +36,14 @@ class OutputScaleTests(unittest.TestCase):
         self.applied.append(scale)
         self.live_scale = scale
 
+    def test_the_last_screens_scale_is_remembered(self):
+        self.assertIsNone(HELPER.remembered_scale())
+        self.live_scale = HELPER.quantized(1.9875)
+        HELPER.apply_size(PHONE)
+        self.assertEqual(HELPER.remembered_scale(), self.live_scale)
+        HELPER.apply_size(MONITOR)
+        self.assertEqual(HELPER.remembered_scale(), 1.0)
+
     def test_a_monitor_keeps_the_phones_interface_size(self):
         # Compact on the phone: 0.8 of its density baseline (1.9875).
         self.live_scale = HELPER.quantized(1.9875 * 0.8)

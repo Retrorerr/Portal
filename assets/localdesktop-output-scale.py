@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Give each Android screen size its own Plasma scale.
+"""Give each Android screen size its own desktop scale (Plasma or Hyprland).
 
 Portal shows one KWin output whatever Android screen it runs on, and KScreen
 keeps one scale per output. A foldable's cover screen (904 px across on a
@@ -13,6 +13,9 @@ window keeps the same profile. A new display inherits
 the user's interface-size choice relative to the device baseline that setup
 uses (src/core/install_plan.rs): Android's density, held back so the shorter
 side keeps at least 640 logical pixels.
+
+Hyprland keeps no scale of its own between sessions, so its session script asks
+for the last one with --remembered.
 """
 
 import ctypes
@@ -26,7 +29,12 @@ import time
 from pathlib import Path
 
 OUTPUT_STATE = Path("/tmp/localdesktop-output")
-STATE_PATH = Path.home() / ".local/state/portal/output-scales.json"
+HYPRLAND = bool(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"))
+STATE_PATH = Path.home() / (
+    ".local/state/portal/output-scales-hyprland.json"
+    if HYPRLAND
+    else ".local/state/portal/output-scales.json"
+)
 # Keep in step with MIN_LOGICAL_SHORT_SIDE_PX in src/core/install_plan.rs.
 MIN_LOGICAL_SHORT_SIDE_PX = 640
 MAX_REMEMBERED_SIZES = 16
@@ -87,6 +95,14 @@ def scale_text(scale):
 
 def live_output():
     """Return (id, scale) of the single enabled output."""
+    if HYPRLAND:
+        result = subprocess.run(
+            ["hyprctl", "-j", "monitors"], capture_output=True, text=True, timeout=20, check=True
+        )
+        for item in json.loads(result.stdout):
+            if item.get("name") == "ANLAND-1":
+                return int(item["id"]), float(item["scale"])
+        raise RuntimeError("Hyprland has no Portal output yet")
     result = subprocess.run(
         ["kscreen-doctor", "--json"], capture_output=True, text=True, timeout=20, check=True
     )
@@ -104,6 +120,19 @@ def live_output():
 
 
 def set_scale(output_id, scale):
+    if HYPRLAND:
+        subprocess.run(
+            ["hyprctl", "eval", f"_G.portal_set_scale({scale_text(scale)})"],
+            capture_output=True,
+            timeout=20,
+            check=True,
+        )
+        # The rule is applied after the reply.
+        for _ in range(20):
+            time.sleep(0.1)
+            if abs(live_output()[1] - scale) < 0.01:
+                return
+        raise RuntimeError(f"Hyprland did not take scale {scale_text(scale)}")
     subprocess.run(
         ["kscreen-doctor", f"output.{output_id}.scale.{scale_text(scale)}"],
         capture_output=True,
@@ -225,13 +254,30 @@ def watch_fd():
 
 def publish_live_scale():
     output, scale = live_output()
-    path = Path("/run/user/1000/portal-output-scale")
+    if HYPRLAND:
+        path = Path(os.environ["XDG_RUNTIME_DIR"]) / "portal-hyprland-scale"
+        text = f"{scale_text(scale)}\n"
+    else:
+        path = Path("/run/user/1000/portal-output-scale")
+        text = f"{output} {scale}\n"
     temporary = path.with_suffix(".tmp")
-    temporary.write_text(f"{output} {scale}\n")
+    temporary.write_text(text)
     os.replace(temporary, path)
 
 
+def remembered_scale():
+    """The scale of the screen the last session ended on, or None."""
+    state = load_state()
+    scale = state["scales"].get(state.get("current"))
+    return scale if isinstance(scale, (int, float)) and 0.5 <= scale <= 5 else None
+
+
 def main():
+    if sys.argv[1:] == ["--remembered"]:
+        scale = remembered_scale()
+        if scale is not None:
+            print(scale_text(scale))
+        return
     fd = watch_fd()
     deadline = time.monotonic() + SETTLE_SECONDS
     retries = 0
