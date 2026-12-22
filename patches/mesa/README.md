@@ -65,6 +65,7 @@ patches that no longer apply, and release as above.
 | 0011 | Hardware video decoding: H.264, HEVC and AV1 fixes for real streams. |
 | 0012 | The driver also loads inside Flatpak sandboxes. |
 | 0013 | The video driver also builds as one file, for Debian and Flatpak. |
+| 0014 | Video decoding support turned off OpenGL 4.4 to 4.6 and a Vulkan extension for every app. |
 
 ## Drivers from before this
 
