@@ -1865,6 +1865,15 @@ fn collect_window_slots(
             );
             return Ok((Vec::new(), false));
         }
+        if modifier != DRM_FORMAT_MOD_QCOM_COMPRESSED
+            && found.is_empty()
+            && fd_size.is_some()
+            && fd_size < mesa_linear_rgba8888_size(bh as u32, stride_px as u32)
+        {
+            log::warn!(
+                "anland.collect buffer too small for Mesa: {bw}x{bh} stride_px={stride_px} fd_size={fd_size:?} usage=0x{usage:x}"
+            );
+        }
         let fd = fd.map_err(|e| format!("collect dup dma-buf: {e}"))?;
         let info = BufInfo {
             stride: (stride_px as u32).wrapping_mul(4),

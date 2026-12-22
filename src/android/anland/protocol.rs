@@ -208,6 +208,14 @@ pub fn linear_rgba8888_min_size(height: u32, stride_px: u32) -> Option<u64> {
     align_up_u64(u64::from(height).checked_mul(pitch_bytes)?, 4096)
 }
 
+/// Bytes Mesa's `fdl6_layout_image` needs for a linear `RGBA_8888` buffer: it
+/// rounds the rows up to a multiple of 4 and refuses to import a smaller
+/// dma-buf (`EGL_BAD_ALLOC` in KWin, a black desktop).
+pub fn mesa_linear_rgba8888_size(height: u32, stride_px: u32) -> Option<u64> {
+    let pitch_bytes = u64::from(stride_px).checked_mul(4)?;
+    align_up_u64(u64::from(height), 4)?.checked_mul(pitch_bytes)
+}
+
 /// Decide the DRM format modifier for an allocated `ANativeWindowBuffer`.
 ///
 /// Only returns `DRM_FORMAT_MOD_QCOM_COMPRESSED` when UBWC was requested, the
@@ -643,6 +651,14 @@ mod tests {
         assert_eq!(ubwc_rgba8888_expected_size(2400, 3392, 2400), None);
         // Width below Mesa linear fallback threshold rejected.
         assert_eq!(ubwc_rgba8888_expected_size(12, 64, 64), None);
+    }
+
+    #[test]
+    fn mesa_linear_size_needs_whole_blocks_of_four_rows() {
+        // Sizes measured from a Qualcomm allocator that does not pad rows.
+        assert_eq!(mesa_linear_rgba8888_size(904, 2176), Some(7_868_416));
+        assert!(mesa_linear_rgba8888_size(903, 2176) > Some(7_860_224));
+        assert!(mesa_linear_rgba8888_size(1050, 1728) > Some(7_258_112));
     }
 
     #[test]

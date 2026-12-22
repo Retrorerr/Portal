@@ -486,6 +486,15 @@ open class PortalActivity : GameActivity() {
     internal fun moveLockedDesktopPointer(dx: Float, dy: Float, timeNs: Long) =
         nativeCapturedMotion(dx, dy, timeNs)
 
+    override fun createSurfaceView(): InputEnabledSurfaceView = DesktopSurfaceView()
+
+    private inner class DesktopSurfaceView : InputEnabledSurfaceView(this@PortalActivity) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            setMeasuredDimension(desktopSurfaceSide(measuredWidth), desktopSurfaceSide(measuredHeight))
+        }
+    }
+
     /** Where the function-key strip shows: on the monitor while the desktop is presented there. */
     internal fun keyStripHost(): ViewGroup = presentation?.window?.decorView as? ViewGroup ?: overlayHost()
 

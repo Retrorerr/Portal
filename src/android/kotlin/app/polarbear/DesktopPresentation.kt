@@ -28,7 +28,12 @@ internal class DesktopPresentation(
     private val callback: SurfaceHolder.Callback2,
     private val ended: (DesktopPresentation) -> Unit,
 ) : Presentation(host, display) {
-    private val surfaceView = SurfaceView(context)
+    private val surfaceView = object : SurfaceView(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            setMeasuredDimension(desktopSurfaceSide(measuredWidth), desktopSurfaceSide(measuredHeight))
+        }
+    }
 
     val holder: SurfaceHolder get() = surfaceView.holder
 
