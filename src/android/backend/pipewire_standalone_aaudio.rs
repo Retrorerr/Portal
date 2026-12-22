@@ -177,7 +177,11 @@ static CHILDREN_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::At
 
 struct PipewireAaudioEnv {
     home_dir: PathBuf,
+    /// The guest's /tmp, where its clients look for the sockets.
     runtime_dir: PathBuf,
+    /// A link to `runtime_dir`. A socket's path has to fit in 107 bytes, which
+    /// the real one does not when the workspace has a long name.
+    socket_dir: PathBuf,
     config_dir: PathBuf,
     module_dir: PathBuf,
     spa_dir: PathBuf,
@@ -451,6 +455,9 @@ fn ensure_running(android_app: &AndroidApp) -> Result<bool, String> {
         .map_err(|e| format!("mkdir {}: {e}", env.config_dir.display()))?;
     fs::create_dir_all(&env.pulse_dir)
         .map_err(|e| format!("mkdir {}: {e}", env.pulse_dir.display()))?;
+    let _ = fs::remove_file(&env.socket_dir);
+    unix_fs::symlink(&env.runtime_dir, &env.socket_dir)
+        .map_err(|e| format!("link {}: {e}", env.socket_dir.display()))?;
     cleanup_socket(&env.runtime_dir);
     let mut cleanup_on_error = SocketCleanupOnError {
         runtime_dir: env.runtime_dir.clone(),
@@ -466,7 +473,7 @@ fn ensure_running(android_app: &AndroidApp) -> Result<bool, String> {
     if let Err(e) = wait_for_socket(
         "pipewire",
         &mut pipewire,
-        &env.runtime_dir.join(PIPEWIRE_SOCKET_NAME),
+        &env.socket_dir.join(PIPEWIRE_SOCKET_NAME),
     ) {
         kill_child("pipewire", &mut pipewire);
         return Err(e);
@@ -526,7 +533,7 @@ fn ensure_running(android_app: &AndroidApp) -> Result<bool, String> {
         if let Err(e) = wait_for_socket(
             "pipewire-pulse",
             &mut child,
-            &env.runtime_dir.join(PULSE_SOCKET_NAME),
+            &env.socket_dir.join(PULSE_SOCKET_NAME),
         ) {
             kill_child("pipewire-pulse", &mut child);
             kill_child("aaudio-sink", &mut sink);
@@ -743,6 +750,7 @@ fn poll_sink_exit(children: &mut PipewireAaudioChildren) -> Result<Option<String
 
 fn build_pipewire_env(data_dir: &Path, lib_dir: &Path) -> Result<PipewireAaudioEnv, String> {
     let runtime_dir = pipewire_runtime_dir();
+    let socket_dir = data_dir.join("pipewire-run");
     let config_dir = data_dir.join("pipewire-standalone-aaudio/config");
     // Portal's APK packagers extract top-level `.so` files from
     // `assets/libs/<abi>` into nativeLibraryDir. PipeWire modules can stay flat
@@ -758,6 +766,7 @@ fn build_pipewire_env(data_dir: &Path, lib_dir: &Path) -> Result<PipewireAaudioE
     Ok(PipewireAaudioEnv {
         home_dir: data_dir.to_path_buf(),
         runtime_dir,
+        socket_dir,
         config_dir,
         module_dir,
         spa_dir,
@@ -771,14 +780,14 @@ fn build_pipewire_env(data_dir: &Path, lib_dir: &Path) -> Result<PipewireAaudioE
 fn apply_pipewire_env(command: &mut Command, env: &PipewireAaudioEnv) {
     command
         .env("HOME", &env.home_dir)
-        .env("XDG_RUNTIME_DIR", &env.runtime_dir)
-        .env("PIPEWIRE_RUNTIME_DIR", &env.runtime_dir)
+        .env("XDG_RUNTIME_DIR", &env.socket_dir)
+        .env("PIPEWIRE_RUNTIME_DIR", &env.socket_dir)
         .env("PIPEWIRE_CONFIG_DIR", &env.config_dir)
         .env("PIPEWIRE_MODULE_DIR", &env.module_dir)
         .env("SPA_PLUGIN_DIR", &env.spa_dir)
         .env("LD_LIBRARY_PATH", &env.ld_library_path);
 
-    pw_debug!("env", "XDG_RUNTIME_DIR={}", env.runtime_dir.display());
+    pw_debug!("env", "XDG_RUNTIME_DIR={}", env.socket_dir.display());
     pw_debug!("env", "PIPEWIRE_MODULE_DIR={}", env.module_dir.display());
     pw_debug!("env", "SPA_PLUGIN_DIR={}", env.spa_dir.display());
     pw_debug!("env", "LD_LIBRARY_PATH={}", env.ld_library_path);
@@ -1000,7 +1009,7 @@ fn write_pipewire_pulse_config(
     config_dir: &Path,
     env: &PipewireAaudioEnv,
 ) -> Result<PathBuf, String> {
-    let pulse_socket = env.runtime_dir.join(PULSE_SOCKET_NAME);
+    let pulse_socket = env.socket_dir.join(PULSE_SOCKET_NAME);
     let body = format!(
         r#"# Portal PipeWire Pulse compatibility service.
 #
