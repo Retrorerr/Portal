@@ -65,10 +65,13 @@ fi
 # 1. Fetch upstream end-4/dots-hyprland (shallow clone with submodules, left clean for updates).
 if [ "$rebuild" -eq 1 ] || [ ! -f "$II_QML_DIR/shell.qml" ] || [ ! -f "$II_QML_DIR/modules/common/widgets/shapes/material-shapes.js" ]; then
     echo "PORTAL_SHELL_STAGE=cloning"
-    if [ ! -d "$II_SRC/.git" ]; then
-        rm -rf "$II_SRC"
+    if [ ! -d "$II_SRC/.git" ] || [ ! -f "$II_SRC/dots/.config/quickshell/ii/shell.qml" ]; then
+        # Setup can be cut short at any point. Only a finished clone gets the
+        # final name, so what is left of another one never counts.
+        rm -rf "$II_SRC" "$II_SRC.part"
         runuser -u "$DESKTOP_USER" -- env HOME="$DESKTOP_HOME" \
-            git clone --depth 1 --no-tags --recurse-submodules --shallow-submodules "$II_REPO" "$II_SRC"
+            git clone --depth 1 --no-tags --recurse-submodules --shallow-submodules "$II_REPO" "$II_SRC.part"
+        mv "$II_SRC.part" "$II_SRC"
     else
         if [ "$rebuild" -eq 1 ]; then
             runuser -u "$DESKTOP_USER" -- env HOME="$DESKTOP_HOME" \
@@ -80,8 +83,9 @@ if [ "$rebuild" -eq 1 ] || [ ! -f "$II_QML_DIR/shell.qml" ] || [ ! -f "$II_QML_D
 
     echo "PORTAL_SHELL_STAGE=deploying"
     if [ -d "$II_SRC/dots/.config/quickshell/ii" ]; then
-        rm -rf "$II_QML_DIR"
-        cp -a "$II_SRC/dots/.config/quickshell/ii" "$II_QML_DIR"
+        rm -rf "$II_QML_DIR" "$II_QML_DIR.part"
+        cp -a "$II_SRC/dots/.config/quickshell/ii" "$II_QML_DIR.part"
+        mv "$II_QML_DIR.part" "$II_QML_DIR"
     fi
     if [ -d "$II_SRC/dots/.config/hypr" ]; then
         # custom/ holds the user's own settings once it exists.

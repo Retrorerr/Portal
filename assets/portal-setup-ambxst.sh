@@ -66,11 +66,14 @@ fi
 # 1. Shallow clone upstream Ambxst QML shell sources.
 if [ "$rebuild" -eq 1 ] || [ ! -f "$AMBXST_SRC/shell.qml" ]; then
     echo "PORTAL_SHELL_STAGE=cloning"
-    if [ ! -d "$AMBXST_SRC/.git" ]; then
-        rm -rf "$AMBXST_SRC"
+    if [ ! -d "$AMBXST_SRC/.git" ] || [ ! -f "$AMBXST_SRC/shell.qml" ]; then
+        # Setup can be cut short at any point. Only a finished clone gets the
+        # final name, so what is left of another one never counts.
+        rm -rf "$AMBXST_SRC" "$AMBXST_SRC.part"
         runuser -u "$DESKTOP_USER" -- env HOME="$DESKTOP_HOME" \
-            git clone --depth 1 --no-tags "$AMBXST_REPO" "$AMBXST_SRC"
-    elif [ "$rebuild" -eq 1 ]; then
+            git clone --depth 1 --no-tags "$AMBXST_REPO" "$AMBXST_SRC.part"
+        mv "$AMBXST_SRC.part" "$AMBXST_SRC"
+    else
         runuser -u "$DESKTOP_USER" -- env HOME="$DESKTOP_HOME" \
             git -C "$AMBXST_SRC" pull --ff-only || true
     fi
@@ -95,13 +98,10 @@ fi
 if [ "$rebuild" -eq 1 ] || [ ! -x /usr/local/bin/axctl ]; then
     tmp_ax=$(mktemp -d)
     trap 'rm -rf "$tmp_ax"' EXIT
-    ax_url=$(curl -fsSL --retry 2 "https://api.github.com/repos/Axenide/axctl/releases/latest" \
-        | jq -r '.assets[]? | select(.name == "axctl_linux_arm64") | .browser_download_url' 2>/dev/null | head -1 || true)
-    if [ -n "$ax_url" ] && [ "$ax_url" != "null" ]; then
-        if curl -fsSL --retry 3 "$ax_url" -o "$tmp_ax/axctl"; then
-            install -m 0755 "$tmp_ax/axctl" /usr/local/bin/axctl
-        fi
-    fi
+    # Not through GitHub's API: that refuses an address after 60 requests an hour.
+    curl -fsSL --retry 3 "https://github.com/Axenide/axctl/releases/latest/download/axctl_linux_arm64" \
+        -o "$tmp_ax/axctl"
+    install -m 0755 "$tmp_ax/axctl" /usr/local/bin/axctl
     rm -rf "$tmp_ax"
     trap - EXIT
 fi

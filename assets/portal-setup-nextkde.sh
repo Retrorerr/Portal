@@ -72,7 +72,8 @@ if [ "$rebuild" -eq 1 ] || [ ! -x "$KOS_PLATFORM" ] || [ ! -x "$KOS_DATA" ] || [
         chown -R 1000:1000 "$DESKTOP_HOME/.local" 2>/dev/null || true
     fi
     echo "PORTAL_NEXTKDE_STAGE=cloning"
-    if [ ! -d "$KOS_SRC/.git" ]; then
+    # A checkout without a commit was cut short, and may hold a stale git lock.
+    if ! runuser -u "$DESKTOP_USER" -- git -C "$KOS_SRC" rev-parse -q --verify HEAD >/dev/null 2>&1; then
         rm -rf "$KOS_SRC"
         runuser -u "$DESKTOP_USER" -- env HOME="$DESKTOP_HOME" \
             git init -q "$KOS_SRC"
