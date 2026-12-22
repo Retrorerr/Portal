@@ -143,18 +143,30 @@ arch_shell_choice=''
 if [ -r /var/lib/localdesktop/desktop-shell ]; then
     arch_shell_choice=$(tr -d ' \t\r\n' < /var/lib/localdesktop/desktop-shell 2>/dev/null || true)
 fi
+# Run a Hyprland session's own checks. What they print goes to the log, and
+# into the failure marker when there is no other desktop to start: Portal shows
+# that marker, and without it only says that the guest stopped.
+session_check() {
+    local output status
+    output=$("$1" --check 2>&1)
+    status=$?
+    [ -z "$output" ] || printf '%s\n' "$output" >> "$session_log"
+    session_check_detail=${output##*$'\n'}
+    return "$status"
+}
+session_check_failed() {
+    printf 'reason=%s detail=%s renderer=%s attempt=%s timestamp=%s\n' \
+        "$1" "${session_check_detail:-none}" "${ANLAND_SOCKET:+anland}" "$attempt_id" "$(date +%s)" > "$failure_marker"
+    printf 'stage=failed reason=%s\n' "$1" >> "$session_log"
+    exit 1
+}
 # An Omarchy workspace is Omarchy's own root filesystem with no Plasma to fall
 # back to: a failed check goes to recovery, which shows the reason.
 if grep -qsE '^ID="?omarchy"?$' /etc/os-release /usr/lib/os-release; then
     launcher=/usr/local/lib/portal/portal-omarchy-session
     unset WAYLAND_DISPLAY XDG_MENU_PREFIX KDE_FULL_SESSION KDE_SESSION_VERSION KDE_USE_SYSTEMD PLASMA_USE_SYSTEMD
     export XDG_SESSION_DESKTOP=Hyprland XDG_CURRENT_DESKTOP=Hyprland DESKTOP_SESSION=hyprland
-    if ! "$launcher" --check >> "$session_log" 2>&1; then
-        printf 'reason=omarchy-check renderer=%s attempt=%s timestamp=%s\n' \
-            "${ANLAND_SOCKET:+anland}" "$attempt_id" "$(date +%s)" > "$failure_marker"
-        printf 'stage=failed reason=omarchy-check\n' >> "$session_log"
-        exit 1
-    fi
+    session_check "$launcher" || session_check_failed omarchy-check
     printf 'stage=backend compositor=Hyprland session=omarchy launcher=%s\n' "$launcher" >> "$session_log"
 elif [ "$arch_shell_choice" = console ]; then
     launcher=/usr/local/lib/portal/portal-console
@@ -163,16 +175,13 @@ elif [ "$arch_shell_choice" = console ]; then
     printf 'stage=backend session=arch-console launcher=%s\n' "$launcher" >> "$session_log"
 elif [ -x /usr/local/lib/portal/portal-hyprland-session ] \
     && case "$arch_shell_choice" in vanilla|caelestia-hypr|dms|illogical-impulse|ambxst|noctalia-hypr) true ;; *) false ;; esac; then
-    if /usr/local/lib/portal/portal-hyprland-session --check >> "$session_log" 2>&1; then
+    if session_check /usr/local/lib/portal/portal-hyprland-session; then
         launcher=/usr/local/lib/portal/portal-hyprland-session
         unset WAYLAND_DISPLAY XDG_MENU_PREFIX KDE_FULL_SESSION KDE_SESSION_VERSION KDE_USE_SYSTEMD PLASMA_USE_SYSTEMD
         export XDG_SESSION_DESKTOP=Hyprland XDG_CURRENT_DESKTOP=Hyprland DESKTOP_SESSION=hyprland
         printf 'stage=backend compositor=Hyprland session=arch-hyprland shell=%s launcher=%s\n' "$arch_shell_choice" "$launcher" >> "$session_log"
     else
-        if [ ! -x "$launcher" ]; then
-            printf 'stage=hyprland-failed reason=hyprland-check\n' >> "$session_log"
-            exit 1
-        fi
+        [ -x "$launcher" ] || session_check_failed hyprland-check
         printf 'stage=hyprland-fallback shell=%s reason=hyprland-check\n' "$arch_shell_choice" >> "$session_log"
         printf 'stage=backend compositor=kwin_wayland session=plasma-wayland launcher=%s\n' "$launcher" >> "$session_log"
     fi

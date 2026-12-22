@@ -267,6 +267,34 @@ class GuestBoundaries(unittest.TestCase):
         self.assertNotIn(secret, log.getvalue())
         self.assertNotIn(encoded, log.getvalue())
 
+    def test_a_hyprland_session_that_cannot_start_says_why(self):
+        launcher = (ASSETS / "localdesktop-startplasma.sh").read_text()
+        # From the shared checks to the end of the desktop choice.
+        choice = launcher[launcher.index("session_check() {"):launcher.index("# Package versions make")]
+        for os_release, name in (("omarchy", "omarchy-check"), ("archarm", "hyprland-check")):
+            for passes in (True, False):
+                with self.subTest(name=name, passes=passes), tempfile.TemporaryDirectory() as work:
+                    root = Path(work)
+                    check = root / "session"
+                    check.write_text("#!/bin/sh\necho 'first line' >&2\n" + (
+                        "exit 0\n" if passes else f"echo '{name}: a part is missing' >&2\nexit 1\n"))
+                    check.chmod(0o755)
+                    (root / "os-release").write_text(f"ID={os_release}\n")
+                    script = (choice
+                              .replace("/usr/local/lib/portal/portal-omarchy-session", "./session")
+                              .replace("/usr/local/lib/portal/portal-hyprland-session", "./session")
+                              .replace("/etc/os-release /usr/lib/os-release", "./os-release"))
+                    env = dict(os.environ, session_log="log", failure_marker="plasma-failed",
+                               attempt_id="current", ANLAND_SOCKET="socket", arch_shell_choice="vanilla",
+                               launcher="./no-plasma")
+                    result = subprocess.run(["bash", "-c", script], cwd=work, env=env, timeout=5)
+                    self.assertEqual(result.returncode, 0 if passes else 1)
+                    self.assertIn("first line", (root / "log").read_text())
+                    self.assertEqual((root / "plasma-failed").exists(), not passes)
+                    if not passes:
+                        reason = (root / "plasma-failed").read_text()
+                        self.assertTrue(reason.startswith(f"reason={name} detail={name}: a part is missing "), reason)
+
     def test_plasma_exit_requires_current_teardown(self):
         launcher = (ASSETS / "localdesktop-startplasma.sh").read_text()
         # Exercise the actual decision after wait, substituting a distinct
