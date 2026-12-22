@@ -266,12 +266,20 @@ extern "C" fn choreographer_vsync_callback(data: *const FrameCallbackData, state
     let Some(functions) = state.timeline else {
         return;
     };
+    let frame_time_ns = unsafe { (functions.frame_time)(data) }.max(0);
     let preferred = unsafe { (functions.preferred)(data) };
     if preferred >= unsafe { (functions.count)(data) } {
+        // Without a timeline the redraw this callback stands for is still due.
+        let _ = state.proxy.send_event(AppUserEvent::ChoreographerFrame {
+            frame_time_ns,
+            deadline_ns: 0,
+            expected_present_ns: 0,
+            vsync_id: -1,
+        });
         return;
     }
     let _ = state.proxy.send_event(AppUserEvent::ChoreographerFrame {
-        frame_time_ns: unsafe { (functions.frame_time)(data) }.max(0),
+        frame_time_ns,
         deadline_ns: unsafe { (functions.deadline)(data, preferred) }.max(0),
         expected_present_ns: unsafe { (functions.expected_present)(data, preferred) }.max(0),
         vsync_id: unsafe { (functions.vsync_id)(data, preferred) },

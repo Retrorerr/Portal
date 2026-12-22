@@ -157,6 +157,17 @@ struct ReleaseState {
     fence: AtomicI32,
 }
 
+impl Drop for ReleaseState {
+    // Not in CursorBuffer: the buffer on screen is released, with its fence,
+    // only after a cursor of another size has replaced the pool.
+    fn drop(&mut self) {
+        let fence = *self.fence.get_mut();
+        if fence >= 0 {
+            unsafe { libc::close(fence) };
+        }
+    }
+}
+
 extern "C" fn buffer_released(context: *mut c_void, release_fence: i32) {
     if context.is_null() {
         if release_fence >= 0 {
@@ -603,10 +614,6 @@ impl Drop for SurfaceControlCursor {
 
 impl Drop for CursorBuffer {
     fn drop(&mut self) {
-        let fence = self.release.fence.swap(-1, Ordering::AcqRel);
-        if fence >= 0 {
-            unsafe { libc::close(fence) };
-        }
         // The framework owns its own reference while a submitted buffer is in
         // flight; releasing Portal's pool reference is lifecycle-safe.
         unsafe { (self.release_buffer)(self.raw.as_ptr()) };

@@ -242,7 +242,9 @@ impl Broker {
             if let Some(deposit) = ready {
                 let mut duped = [-1 as libc::c_int; HELLO_FD_COUNT];
                 for (i, master) in deposit.fds.iter().enumerate() {
-                    let dup = unsafe { libc::dup(master.as_raw_fd()) };
+                    // Close-on-exec: a guest process started right now must not
+                    // inherit an end of these sockets.
+                    let dup = unsafe { libc::fcntl(master.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
                     if dup < 0 {
                         for &earlier in &duped[..i] {
                             unsafe { libc::close(earlier) };

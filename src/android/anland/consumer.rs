@@ -540,11 +540,7 @@ pub struct AnlandConfig {
 }
 
 fn dup_owned(fd: &OwnedFd) -> std::io::Result<OwnedFd> {
-    let dup = unsafe { libc::dup(fd.as_raw_fd()) };
-    if dup < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    unsafe { Ok(OwnedFd::from_raw_fd(dup)) }
+    fd.try_clone()
 }
 
 fn current_window(inner: &Arc<Inner>) -> Option<*mut c_void> {
