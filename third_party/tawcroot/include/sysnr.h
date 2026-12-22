@@ -144,6 +144,7 @@
 /* close_range emulation (handle_close_range): unshare(CLONE_FILES) for
  * CLOSE_RANGE_UNSHARE, and prlimit64 for the no-/proc fallback loop. */
 # define TAWC_SYS_prlimit64       261
+# define TAWC_SYS_setrlimit       164
 #elif defined(__x86_64__)
 # define TAWC_SYS_set_robust_list  273
 # define TAWC_SYS_get_robust_list  274
@@ -342,6 +343,7 @@
 /* close_range emulation (handle_close_range): unshare(CLONE_FILES) for
  * CLOSE_RANGE_UNSHARE, and prlimit64 for the no-/proc fallback loop. */
 # define TAWC_SYS_prlimit64       302
+# define TAWC_SYS_setrlimit       160
 #else
 # error "unsupported arch"
 #endif
