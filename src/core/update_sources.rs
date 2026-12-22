@@ -329,7 +329,7 @@ pub fn release_summary(notes: &str) -> Option<String> {
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with("```"))
-        .filter(|line| !is_release_title(line))
+        .filter(|line| !is_release_title(line) && !line.starts_with("!["))
         .map(|line| line.trim_start_matches(['-', '*', '+', '>', ' ']))
         .map(|line| line.replace("**", "").replace('`', ""))
         .find(|line| !line.trim().is_empty())?;
@@ -620,6 +620,14 @@ mod tests {
         assert_eq!(
             release_summary("Portal v3.2.1\n\n- Seamless workspace switching\n").as_deref(),
             Some("Seamless workspace switching")
+        );
+        // The notes may open with a picture.
+        assert_eq!(
+            release_summary(
+                "Portal v3.3.0\n\n![Desktops](https://example.com/a.webp)\n\n**Omarchy.** More."
+            )
+            .as_deref(),
+            Some("Omarchy. More.")
         );
         assert_eq!(
             release_summary("Portal gets faster").as_deref(),
