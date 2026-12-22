@@ -70,8 +70,10 @@ pub const VIDEO_DRIVER_REL: &str = "usr/lib/aarch64-linux-gnu/dri/termuxva_drv_v
 /// Whether `layer` is a driver release built from `patches/mesa/source.env`:
 /// OpenGL, Vulkan and video from one source. Older layers (26.3.0) hold only
 /// a matching OpenGL driver and need Portal's separate Vulkan and video ones.
+/// The release file is no test for it: Portal 3.2.1 and earlier leave that out
+/// when they update to such a driver.
 pub fn is_complete_driver(layer: &Path) -> bool {
-    layer.join(RELEASE_DIR).join("release").is_file() && layer.join(VIDEO_DRIVER_REL).is_file()
+    layer.join(VIDEO_DRIVER_REL).is_file()
 }
 
 /// Portal-owned identity file inside every layer root, written at
@@ -776,13 +778,10 @@ mod tests {
     }
 
     #[test]
-    fn only_drivers_with_a_release_file_and_video_replace_the_separate_ones() {
+    fn a_layer_with_its_own_video_driver_replaces_the_separate_ones() {
         let t = tempfile::tempdir().unwrap();
         valid_tree(t.path(), "mesa-kgsl-layer");
         let root = t.path().join("mesa-kgsl-layer");
-        assert!(!is_complete_driver(&root));
-        fs::create_dir_all(root.join(RELEASE_DIR)).unwrap();
-        fs::write(root.join(RELEASE_DIR).join("release"), "version=x").unwrap();
         assert!(!is_complete_driver(&root));
         fs::write(root.join(VIDEO_DRIVER_REL), b"driver").unwrap();
         assert!(is_complete_driver(&root));
