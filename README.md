@@ -87,7 +87,7 @@ Try another distro in [Workspaces → New workspace](docs/user-guide.md#workspac
 ## Plug into a monitor or TV
 
 <p align="center">
-  <img src="docs/screenshots/monitor-controller.webp" width="540" alt="Steam Big Picture on an external display with Portal’s gamepad on the phone" />
+  <img src="docs/screenshots/monitor-touchpad.webp" width="720" alt="A trip-planning board on a monitor, controlled from a phone: a finger drags a photo into place, a pinch zooms in, and the phone’s keyboard adds an item to a list" />
 </p>
 
 Connect a monitor or TV, then pick it in **Portal settings → External display**. Linux moves to the big screen and your phone or tablet becomes the controls.
@@ -104,10 +104,14 @@ Connect a monitor or TV, then pick it in **Portal settings → External display*
 <details>
 <summary><strong>Your phone is the controls</strong> · touchpad, keyboard and gamepad</summary>
 
-- **Touchpad:** move with one finger and tap to click. Use two fingers to scroll or right-click.
+- **Touchpad:** move with one finger, tap to click, and tap then hold to drag. Use two fingers to scroll, pinch or right-click.
 - **Keyboard:** opens over the touchpad when you select a text field.
 - **Controller:** turns the screen sideways into a full gamepad for [compatible games](docs/user-guide.md#games).
 - **Your own gear:** a connected mouse and keyboard control the desktop too.
+
+<p align="center">
+  <img src="docs/screenshots/monitor-controller.webp" width="540" alt="Steam Big Picture on an external display with Portal’s gamepad on the phone" />
+</p>
 
 </details>
 
