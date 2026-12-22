@@ -296,20 +296,63 @@ class LauncherPlanTests(unittest.TestCase):
             self.assertEqual(helper.read_color_scheme(), "BreezeLight")
             helper.wait_for_appearance("org.kde.breeze.desktop", "BreezeLight")
 
+    def test_setup_finishes_without_konsole_and_with_arch_app_names(self):
+        # Arch setup offers Konsole as a choice, and names Thunderbird's entry
+        # differently. Neither may hold the first desktop at 99%.
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            applications = home / "applications"
+            applications.mkdir()
+            (applications / "org.mozilla.Thunderbird.desktop").touch()
+            plan_path = home / "plan"
+            plan_path.write_text(
+                f"version=2\nfingerprint={'c' * 64}\nattempt_id=1-2\n"
+                "appearance=dark\nscale=1.5\napp_ids=thunderbird\n",
+                encoding="ascii",
+            )
+            with mock.patch.multiple(
+                helper,
+                PLAN_PATH=plan_path,
+                APPLICATIONS_DIR=applications,
+                runtime_is_committed=lambda: False,
+                using_omarchy_shell=lambda: False,
+                arch_hyprland_shell=lambda: None,
+                using_caelestia_shell=lambda: True,
+                wait_for_quickshell=lambda: None,
+                apply_caelestia_scheme=lambda _appearance: None,
+                run_checked=lambda *_args, **_kwargs: "",
+                wait_for_appearance=lambda *_args: None,
+                read_live_output=lambda: (1, "ANLAND-1", 1.5),
+                wait_for_scale=lambda *_args: (1, 1.5),
+                read_persisted_scale=lambda _name: 1.5,
+                read_lookandfeel_package=lambda: "org.kde.breezedark.desktop",
+                read_color_scheme=lambda: "BreezeDark",
+            ), mock.patch.object(helper.Path, "home", return_value=home), mock.patch.object(
+                helper, "write_proof"
+            ) as write_proof:
+                helper.apply()
+            write_proof.assert_called_once()
+
     @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the Plasma script mock")
     def test_generated_plasma_script_updates_only_task_managers_and_retries_cleanly(self):
         plan = {"fingerprint": "b" * 64, "attempt_id": "1-2", "app_ids": "gimp,vlc"}
         app_ids = ["gimp", "vlc"]
         result_path = "/home/portal/.local/state/localdesktop/panel-result"
-        script = helper.build_panel_launcher_script(plan, app_ids, result_path)
-        minimal_script = helper.build_panel_launcher_script(
-            dict(plan, app_ids=""), [], result_path
-        )
+        with mock.patch.object(helper, "konsole_installed", return_value=True):
+            script = helper.build_panel_launcher_script(plan, app_ids, result_path)
+            minimal_script = helper.build_panel_launcher_script(
+                dict(plan, app_ids=""), [], result_path
+            )
+        with mock.patch.object(helper, "konsole_installed", return_value=False):
+            no_konsole_script = helper.build_panel_launcher_script(
+                dict(plan, app_ids=""), [], result_path
+            )
         node_source = f"""
 const vm = require('vm');
 const assert = require('assert');
 const script = {json.dumps(script)};
 const minimalScript = {json.dumps(minimal_script)};
+const noKonsoleScript = {json.dumps(no_konsole_script)};
 function widget(id, type, launchers) {{
   return {{
     id, type, currentConfigGroup: [], config: {{launchers}}, writes: 0, reloads: 0,
@@ -370,6 +413,14 @@ assert.deepStrictEqual(Array.from(minimalTaskManager.config.launchers), [
 ]);
 assert.strictEqual(resultEntries.launcher_urls, '');
 assert.strictEqual(resultEntries.widget_ids, '50');
+const noKonsoleTaskManager = widget(60, 'org.kde.plasma.taskmanager', undefined);
+vm.runInNewContext(noKonsoleScript, {{
+  panels: () => [{{widgetIds: [60], widgetById: () => noKonsoleTaskManager}}], ConfigFile
+}});
+assert.deepStrictEqual(Array.from(noKonsoleTaskManager.config.launchers), [
+  'applications:systemsettings.desktop', 'preferred://filemanager', 'preferred://browser'
+]);
+assert.strictEqual(resultEntries.widget_ids, '60');
 let failedResultEntries = {{}};
 function FailedConfigFile() {{ this.writeEntry = (key, value) => {{ failedResultEntries[key] = value; }}; }}
 assert.throws(

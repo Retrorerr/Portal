@@ -176,6 +176,11 @@ def resolve_desktop_file(app_id):
     return default
 
 
+def konsole_installed():
+    """Arch setup lets the user leave Konsole out; Debian images ship it."""
+    return (APPLICATIONS_DIR / "org.kde.konsole.desktop").is_file()
+
+
 def launcher_urls(app_ids):
     return [f"applications:{resolve_desktop_file(app_id)}" for app_id in app_ids]
 
@@ -207,7 +212,11 @@ def merge_launcher_urls(existing, additions):
 
 
 def build_panel_launcher_script(plan, app_ids, result_path):
-    """Pin selections once in every existing Task Manager applet."""
+    """Pin selections once in every existing Task Manager applet.
+
+    Konsole is pinned beside System Settings only when it is installed, and
+    dropped from Plasma's default launchers when it is not.
+    """
     expected_ids = json.dumps(app_ids, separators=(",", ":"))
     expected_urls = json.dumps(launcher_urls(app_ids), separators=(",", ":"))
     result_file = json.dumps(str(result_path), ensure_ascii=True)
@@ -218,6 +227,7 @@ def build_panel_launcher_script(plan, app_ids, result_path):
     var expectedAppIds = {expected_ids};
     var expectedLaunchers = {expected_urls};
     var konsoleLauncher = {json.dumps(KONSOLE_LAUNCHER)};
+    var konsoleCount = {1 if konsole_installed() else 0};
     var widgetIds = [];
 
     function launcherList(value) {{
@@ -265,7 +275,8 @@ def build_panel_launcher_script(plan, app_ids, result_path):
                 merged.push(currentLauncher);
             }}
             var settingsIndex = merged.indexOf("applications:systemsettings.desktop");
-            merged.splice(settingsIndex < 0 ? 0 : settingsIndex + 1, 0, konsoleLauncher);
+            if (konsoleCount)
+                merged.splice(settingsIndex < 0 ? 0 : settingsIndex + 1, 0, konsoleLauncher);
             for (var selectedIndex = 0; selectedIndex < expectedLaunchers.length; selectedIndex++) {{
                 if (seenSelected.indexOf(expectedLaunchers[selectedIndex]) === -1) {{
                     merged.push(expectedLaunchers[selectedIndex]);
@@ -289,8 +300,8 @@ def build_panel_launcher_script(plan, app_ids, result_path):
             }}
 
             var actual = launcherList(widget.readConfig("launchers", []));
-            if (actual.filter(function (launcher) {{ return launcher === konsoleLauncher; }}).length !== 1)
-                throw new Error("Task Manager launcher readback did not contain exactly one Konsole");
+            if (actual.filter(function (launcher) {{ return launcher === konsoleLauncher; }}).length !== konsoleCount)
+                throw new Error("Task Manager launcher readback did not match the installed Konsole");
             for (var verifyIndex = 0; verifyIndex < expectedLaunchers.length; verifyIndex++) {{
                 var occurrences = 0;
                 for (var actualIndex = 0; actualIndex < actual.length; actualIndex++) {{
@@ -776,8 +787,7 @@ def apply():
 
         app_ids = parse_app_ids(plan["app_ids"])
         for app_id in app_ids:
-            desktop_path = Path("/usr/share/applications") / APP_DESKTOP_FILES[app_id]
-            if not desktop_path.is_file():
+            if not (APPLICATIONS_DIR / resolve_desktop_file(app_id)).is_file():
                 raise ApplyError(f"selected app desktop entry is missing: {app_id}")
         if os.environ.get("XDG_CURRENT_DESKTOP") == "PortalConsole":
             wait_for_process("foot", "Arch terminal")
@@ -852,8 +862,6 @@ def apply():
                 raise ApplyError("Hyprland did not report a valid monitor ID")
             write_proof(proof_path, plan, output["id"] + 1, output["scale"], "")
             return
-        if not (Path("/usr/share/applications") / "org.kde.konsole.desktop").is_file():
-            raise ApplyError("Konsole desktop entry is missing")
         caelestia_shell = using_caelestia_shell()
         noctalia_shell = using_noctalia_shell()
         nextkde_shell = using_nextkde_shell()
