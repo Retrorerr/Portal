@@ -3573,7 +3573,6 @@ fn sync_initial_desktop_defaults(fs_root: &Path) {
         .expect("Failed to install desktop cache tools");
     }
     browser::sync_firefox_config(fs_root);
-    seed_plasma_locale(fs_root);
     // Repair Portal's own launcher to use Debian's installed browser/icon name.
     // `firefox` itself stays: it is Mozilla's Firefox once setup installs it,
     // and Debian's firefox-esr wrapper until then.
@@ -3591,7 +3590,17 @@ fn sync_initial_desktop_defaults(fs_root: &Path) {
         }
         sync_debian_package_management(fs_root);
     }
+    sync_initial_plasma_defaults(fs_root);
+}
 
+/// Portal's defaults for a Plasma that hasn't started yet: in a workspace
+/// still being set up, or one where a shell switch has just added Plasma.
+pub(super) fn sync_initial_plasma_defaults(fs_root: &Path) {
+    let distro = crate::core::config::active_distro();
+    let username = crate::core::desktop_account::active_desktop_user(fs_root);
+    let home_dir = chroot_home_dir(fs_root, &username);
+
+    seed_plasma_locale(fs_root);
     // Configure the stock defaults before the first panel exists. Editing only
     // desktop-appletsrc cannot repair a clean install's initial default value.
     // Discover keeps its stock places when the image has it.

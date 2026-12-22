@@ -1827,12 +1827,18 @@ fn run_arch_shell_switch(target: ArchDesktopShell) {
         let fs_root = root();
         crate::android::guest::setup::sync_arch_shell_setup_scripts(&fs_root);
         let needs_install = !target.is_installed(&fs_root);
+        let had_plasma = crate::core::distro::arch_has_plasma(&fs_root);
         if needs_install {
             let progress: SetupAppsProgress = Arc::new(|frac, msg| {
                 let pct = (4.0 + frac.clamp(0.0, 1.0) * 84.0).round() as u16;
                 update_arch_shell_progress(pct, msg);
             });
-            install_arch_modules(false, Some(target), 0, progress)?;
+            let installed = install_arch_modules(false, Some(target), 0, progress);
+            // Plasma may be in place even when the shell on top of it failed.
+            if !had_plasma && crate::core::distro::arch_has_plasma(&fs_root) {
+                crate::android::guest::setup::sync_initial_plasma_defaults(&fs_root);
+            }
+            installed?;
         } else {
             update_arch_shell_progress(35, format!("Configuring {}…", target.display_name()));
             let output = GuestRuntime::active().execute(

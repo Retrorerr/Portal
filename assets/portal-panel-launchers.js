@@ -8,7 +8,9 @@ panels().forEach(panel => panel.widgetIds.forEach(id => {
     widget.currentConfigGroup = ["General"];
     if (String(widget.readConfig("launchers", "")).length > 0)
         return;
-    const launchers = ["systemsettings", "org.kde.konsole", "org.kde.discover"]
+    // Arch workspaces that began as a terminal have Foot and no Konsole.
+    const terminal = applicationExists("org.kde.konsole.desktop") ? "org.kde.konsole" : "foot";
+    const launchers = ["systemsettings", terminal, "org.kde.discover"]
         .filter(app => applicationExists(app + ".desktop"))
         .map(app => "applications:" + app + ".desktop");
     widget.writeConfig("launchers", launchers.concat(["preferred://filemanager", "preferred://browser"]));
