@@ -47,6 +47,11 @@ impl Device for WinitVirtualDevice {
     }
 }
 
+/// The XKB key code of an evdev scancode, which every key given to the seat needs.
+pub(crate) fn keycode(scancode: u32) -> Keycode {
+    (scancode + 8).into()
+}
+
 /// Winit-Backend internal event wrapping `winit`'s types into a [`KeyboardKeyEvent`]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WinitKeyboardInputEvent {
@@ -68,7 +73,7 @@ impl Event<WinitInput> for WinitKeyboardInputEvent {
 
 impl KeyboardKeyEvent<WinitInput> for WinitKeyboardInputEvent {
     fn key_code(&self) -> Keycode {
-        (self.key + 8).into()
+        keycode(self.key)
     }
 
     fn state(&self) -> KeyState {

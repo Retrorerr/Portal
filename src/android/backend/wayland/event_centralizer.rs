@@ -106,7 +106,7 @@ fn reconcile_modifiers(meta_state: u32, time: u32, backend: &mut WaylandBackend)
         let serial = smithay::utils::SERIAL_COUNTER.next_serial();
         backend.compositor.keyboard.input::<(), _>(
             &mut backend.compositor.state,
-            scancode.into(),
+            super::input::keycode(scancode),
             smithay::backend::input::KeyState::Released,
             serial,
             time,

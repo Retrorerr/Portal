@@ -716,9 +716,10 @@ impl Compositor {
             super::text_input_v2::register(&dh);
         }
 
-        // Key repeat rate and delay are in milliseconds: https://wayland-book.com/seat/keyboard.html
+        // The console repeats a held key by itself: 400 ms after the press,
+        // then 25 times a second. KWin has its own settings for a desktop.
         let keyboard = seat
-            .add_keyboard(Default::default(), 1000, 200)
+            .add_keyboard(Default::default(), 400, 25)
             .expect("Failed to add keyboard");
         let touch = seat.add_touch();
         let pointer = seat.add_pointer();

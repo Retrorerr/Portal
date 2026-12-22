@@ -301,7 +301,7 @@ impl WaylandBackend {
             let serial = smithay::utils::SERIAL_COUNTER.next_serial();
             self.compositor.keyboard.input::<(), _>(
                 &mut self.compositor.state,
-                scancode.into(),
+                input::keycode(scancode),
                 smithay::backend::input::KeyState::Released,
                 serial,
                 time,
