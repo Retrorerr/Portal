@@ -88,6 +88,10 @@ while [ "$#" -gt 0 ]; do
             [ "$user_mode" -eq 1 ] || exit 2
             case "$value" in
                 OOMPolicy=continue|Type=exec|ExitType=cgroup) ;;
+                # Ordering against the running session and unit metadata, which
+                # app launchers (app2unit, uwsm) attach to every app. The session
+                # is already up and ends its own programs, so nothing is lost.
+                After=*|Before=*|PartOf=*|SourcePath=*|Description=*|Documentation=*|CollectMode=*|SyslogIdentifier=*) ;;
                 StandardInput=null) stdin_null=1 ;;
                 StandardOutput=null) stdout_null=1 ;;
                 StandardError=null) stderr_null=1 ;;

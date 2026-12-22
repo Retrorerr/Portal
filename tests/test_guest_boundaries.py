@@ -72,6 +72,13 @@ class GuestBoundaries(unittest.TestCase):
             result = run("--scope", "--property=OOMPolicy=continue", "--slice=app-graphical.slice",
                          "--quiet", "--collect", "--same-dir", "--", "printf", "%s", "two words")
             self.assertEqual((result.returncode, result.stdout), (0, "two words"))
+            # The arguments app2unit puts in front of every app it launches.
+            result = run("--scope", "--same-dir", "--property=After=graphical-session.target",
+                         "--property=PartOf=graphical-session.target",
+                         "--property=SourcePath=/usr/share/applications/app.desktop",
+                         "--unit=app-printf-1.scope", "--description=printf", "--quiet", "--collect",
+                         "--", "printf", "%s", "two words")
+            self.assertEqual((result.returncode, result.stdout), (0, "two words"))
             result = run("--scope", "--property=StandardOutput=null", "-p", "StandardError=null", "--",
                          "sh", "-c", "echo out; echo err >&2")
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
