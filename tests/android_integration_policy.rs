@@ -492,8 +492,8 @@ fn mesa_kgsl_layer_is_pinned_and_matches_session_binds() {
     // silently stops engaging.
     for pin in [
         "mesa-for-android-container_26.3.0-devel-20260824_debian_trixie_arm64.tar.gz",
-        "11649454",
-        "f8325921ebb6fe664e90cda4b4fa271339807a0118bbd4572fd6346ccd90b85f",
+        "11647042",
+        "9d22ff6d6166560ffb2356b4fab9a15bf9adb173c97d60e3cb9bb8616c9d28d4",
         "mesa-kgsl-layer.complete",
         "libgallium-",
         "libgbm.so.1",
