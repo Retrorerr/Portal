@@ -65,6 +65,10 @@ class GuestBoundaries(unittest.TestCase):
                                       env=dict(os.environ, XDG_RUNTIME_DIR=work), capture_output=True, text=True)
             self.assertNotEqual(run("--wait", "--working-directory=/missing/directory", "--", "pwd").returncode, 0)
             self.assertNotEqual(run("--", "/does/not/exist").returncode, 0)
+            # A service ignores SIGPIPE (bit 12), a scope keeps the caller's setting.
+            for scope, expected in (([], True), (["--scope"], False)):
+                mask = run("--wait", *scope, "--", "grep", "SigIgn", "/proc/self/status").stdout.split()[1]
+                self.assertEqual(bool(int(mask, 16) & 1 << 12), expected, scope)
             self.assertNotEqual(run("--uid=0", "--", "true").returncode, 0)
             self.assertNotEqual(run("--scope", "--property=User=root", "--", "true").returncode, 0)
             self.assertNotEqual(run("--scope", "-p", "User=root", "--", "true").returncode, 0)

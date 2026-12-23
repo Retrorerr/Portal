@@ -154,6 +154,8 @@ done
 [ "$#" -gt 0 ] || exit 2
 # Set here and inherited, so a missing program is still reported as such.
 [ -z "$nice" ] || renice -n "$nice" -p "$$" >/dev/null 2>&1
+# A service is started with SIGPIPE ignored; a scope is the caller's own child.
+[ "$scope_mode" -eq 1 ] || trap '' PIPE
 if [ "$scope_mode" -eq 1 ] || [ "$wait_mode" -eq 1 ]; then
     [ "$stdin_null" -eq 1 ] && exec </dev/null
     [ "$stdout_null" -eq 1 ] && exec >/dev/null
@@ -166,7 +168,8 @@ fi
 python_bin=/usr/bin/python3
 [ -x "$python_bin" ] || python_bin=$(command -v python3 2>/dev/null || echo /usr/bin/python3)
 exec "$python_bin" -I -c '
-import os, subprocess, sys
+import os, signal, subprocess, sys
+signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
 out_null = sys.argv[1] == "1"
 err_null = sys.argv[2] == "1"
 cmd = sys.argv[3:]
@@ -181,7 +184,7 @@ try:
             output.truncate(0)
     stdout = subprocess.DEVNULL if out_null else output
     stderr = subprocess.DEVNULL if err_null else (output if out_null else subprocess.STDOUT)
-    subprocess.Popen(cmd, start_new_session=True, stdin=subprocess.DEVNULL,
+    subprocess.Popen(cmd, start_new_session=True, restore_signals=False, stdin=subprocess.DEVNULL,
                      stdout=stdout, stderr=stderr)
 except OSError as error:
     print("Portal: launch failed:", error, file=sys.stderr)

@@ -349,8 +349,10 @@ printf 'stage=audio-wait ready=%s waited_ms=%s\n' "$audio_ready" \
     "$(( $(date +%s%3N) - audio_wait_start ))" >> "$session_log"
 
 # A normal dbus-run-session owns the bus for the complete Plasma process tree;
-# no user systemd daemon is started in PRoot.
-dbus-run-session -- /usr/local/bin/portal-logout "$launcher" >> "$session_log" 2>&1 &
+# no user systemd daemon is started in PRoot. systemd starts a desktop with
+# SIGPIPE ignored, and desktops rely on it: a compositor whose configuration
+# writes to a helper program that is gone would otherwise be killed.
+( trap '' PIPE; exec dbus-run-session -- /usr/local/bin/portal-logout "$launcher" ) >> "$session_log" 2>&1 &
 session_pid=$!
 printf 'stage=session-start pid=%s timestamp=%s\n' "$session_pid" "$(date +%s)" >> "$session_log"
 clipboard_bridge_pid=''

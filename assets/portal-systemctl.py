@@ -41,6 +41,13 @@ SEARCH = [CONFIG, Path("/etc/systemd/user"), RUNTIME / "systemd/user", DATA,
           Path("/usr/local/share/systemd/user"), Path("/usr/share/systemd/user"),
           Path("/usr/local/lib/systemd/user"), Path("/usr/lib/systemd/user")]
 ENV_FILE = STATE / "environment"
+# Portal runs the sound server outside the guest and shares its sockets. A
+# second one started here would take over the graph and end all sound, so
+# these are always running and starting, stopping or restarting them does
+# nothing.
+PROVIDED = {f"{unit}.{kind}" for kind in ("service", "socket") for unit in (
+    "pipewire", "pipewire-pulse", "wireplumber", "pipewire-session-manager", "pipewire-media-session",
+    "pulseaudio")}
 UNIT_TYPES = ("service", "socket", "target", "timer", "path", "slice", "scope",
               "mount", "automount", "swap", "device")
 # foo@bar.service: prefix with "@", instance (which may hold dots), suffix.
@@ -208,6 +215,8 @@ def main_pid(name):
 
 
 def status_of(name):
+    if name in PROVIDED:
+        return "active"
     if read_pid(name):
         return "active"
     try:
@@ -223,7 +232,7 @@ def substate_of(name, active):
     if active == "active":
         if name.endswith(".target"):
             return "active"
-        return "running" if read_pid(name) else "exited"
+        return "running" if name in PROVIDED or read_pid(name) else "exited"
     if active == "failed":
         return "failed"
     return "dead"
@@ -448,10 +457,17 @@ def working_directory(service, name):
     return cwd if cwd != "~" and os.path.isdir(cwd) else str(HOME)
 
 
-def null_streams(service):
+def pipe_signal(service):
+    """IgnoreSIGPIPE=, on by default: a closed pipe is then an error to the
+    program instead of its end. Python ignores the signal itself, and its
+    children keep that unless told to restore it."""
+    return {"restore_signals": not truthy(last(service, "IgnoreSIGPIPE", "yes"))}
+
+
+def exec_options(service):
     streams = {"stdin": "StandardInput", "stdout": "StandardOutput", "stderr": "StandardError"}
-    return {stream: subprocess.DEVNULL for stream, key in streams.items()
-            if last(service, key, "") == "null"}
+    nulls = {stream: subprocess.DEVNULL for stream, key in streams.items() if last(service, key, "") == "null"}
+    return nulls | pipe_signal(service)
 
 
 def signal_number(value, default=signal.SIGTERM):
@@ -528,6 +544,7 @@ class Supervisor:
         self.own_group = own_group
         self.stopping = False
         self.child = None
+        self.pipe_signal = {}
         self.wake, wake_end = os.pipe()
         self.ends = (self.wake, wake_end)
         for end in self.ends:
@@ -573,7 +590,7 @@ class Supervisor:
         """Run commands in turn. One that isn't part of the stop itself ends
         early when the service is asked to stop."""
         for argv, ignore in lines:
-            process = self.spawn(argv, env, cwd)
+            process = self.spawn(argv, env, cwd, **self.pipe_signal)
             code = EXIT_EXEC
             if process:
                 def done(process=process):
@@ -630,6 +647,7 @@ class Supervisor:
         if unit is None:
             return self.finish("failed")
         service = unit.get("Service", {})
+        self.pipe_signal = pipe_signal(service)
         env = service_env(unit, name, manager_env())
         if env is None:
             print(f"{name}: a required EnvironmentFile is missing", file=sys.stderr)
@@ -654,7 +672,7 @@ class Supervisor:
             started = time.monotonic()
             if not code and not self.stopping:
                 argv, ignore = lines("ExecStart")[-1]
-                self.child = self.spawn(argv, env, cwd, **null_streams(service))
+                self.child = self.spawn(argv, env, cwd, **exec_options(service))
                 if self.child is None:
                     code = EXIT_EXEC
                 else:
@@ -805,7 +823,7 @@ def launch_entries(dirs, env, log):
             try:
                 cwd = entry.get("Path", "")
                 subprocess.Popen(argv, env=env, cwd=cwd if os.path.isdir(cwd) else str(HOME), stdin=subprocess.DEVNULL,
-                                 stdout=log, stderr=log, start_new_session=True)
+                                 stdout=log, stderr=log, start_new_session=True, restore_signals=False)
             except OSError as error:
                 log.write(f"failed {path}: {error}\n".encode())
 
@@ -815,6 +833,8 @@ def start(name, started=None):
     if name in started:
         return 0
     started.add(name)
+    if name in PROVIDED:
+        return 0
     if name == AUTOSTART_TARGET:
         run_autostart()
     if name.endswith(".target"):
@@ -857,12 +877,12 @@ def start(name, started=None):
             set_status(name, "failed")
             return 1
         cwd = working_directory(service, name)
-        streams = null_streams(service)
-        if run_all(command_lines(unit, "ExecCondition", name, senv), senv, cwd, **streams):
+        options = exec_options(service)
+        if run_all(command_lines(unit, "ExecCondition", name, senv), senv, cwd, **options):
             set_status(name, "inactive")
             return 0
         code = run_all([line for key in ("ExecStartPre", "ExecStart", "ExecStartPost")
-                        for line in command_lines(unit, key, name, senv)], senv, cwd, **streams)
+                        for line in command_lines(unit, key, name, senv)], senv, cwd, **options)
         failed = not clean_exit(service, code)
         remain = truthy(last(service, "RemainAfterExit", "no"))
         set_status(name, "failed" if failed else ("active" if remain else "inactive"))
@@ -882,6 +902,8 @@ def start(name, started=None):
 
 
 def stop(name):
+    if name in PROVIDED:
+        return 0
     if name.endswith(".target"):
         for member in target_members(name):
             stop(member)
@@ -906,7 +928,7 @@ def stop(name):
         env = service_env(unit, name, manager_env()) or manager_env()
         for key in ("ExecStop", "ExecStopPost"):
             run_all(command_lines(unit, key, name, env), env, working_directory(service, name),
-                    **null_streams(service))
+                    **exec_options(service))
     for kind in ("pid", "main"):
         try:
             state_path(name, kind).unlink()
@@ -930,7 +952,7 @@ def reload(name):
     env = service_env(unit, name, manager_env()) or manager_env()
     env["MAINPID"] = str(main_pid(name) or "")
     lines = command_lines(unit, "ExecReload", name, env)
-    return 1 if run_all(lines, env, working_directory(unit["Service"], name)) else 0
+    return 1 if run_all(lines, env, working_directory(unit["Service"], name), **exec_options(unit["Service"])) else 0
 
 
 def is_enabled(name):
@@ -1185,13 +1207,14 @@ def user_main(args):
                 if listed(name):
                     print(f"{name} {is_enabled(name) or 'static'}")
         elif command == "list-units":
+            names = {unit for unit in PROVIDED if find_unit(unit) and not is_masked(unit)}
             if STATE.is_dir():
-                for p in sorted(STATE.glob("*.state")):
-                    name = p.name[:-6]
-                    state = status_of(name)
-                    sub = substate_of(name, state)
-                    if listed(name) and (not states or states & {"loaded", state, sub}):
-                        print(f"{name} loaded {state}")
+                names |= {p.name[:-6] for p in STATE.glob("*.state")}
+            for name in sorted(names):
+                state = status_of(name)
+                sub = substate_of(name, state)
+                if listed(name) and (not states or states & {"loaded", state, sub}):
+                    print(f"{name} loaded {state}")
         return 0
     print(f"systemctl --user {command}: not available without a systemd user manager", file=sys.stderr)
     return 1
@@ -1225,6 +1248,8 @@ def system_main(args):
 
 def main():
     args = sys.argv[1:]
+    # Python ignores this one too, which no service expects to inherit.
+    signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
     if args[:1] == ["--portal-supervise"]:
         # Input ends once the pid file is written.
         sys.stdin.buffer.read()

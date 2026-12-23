@@ -185,6 +185,36 @@ class RealUnits(unittest.TestCase):
         self.main_pid("two")
         self.ctl("stop", "two")
 
+    def test_sound_server_is_portals_and_never_started_here(self):
+        # Portal's own sound server is already running outside the guest.
+        for name in ("pipewire", "pipewire-pulse", "wireplumber"):
+            self.service(f"{name}.service", f"ExecStart=/bin/sh -c 'touch @ROOT@/{name}; sleep 60'",
+                         install="WantedBy=default.target")
+        names = ["wireplumber.service", "pipewire.service", "pipewire-pulse.service"]
+        self.ctl("enable", *names)
+        for command in ("start", "restart", "try-restart", "stop", "kill"):
+            self.assertEqual(self.ctl(command, *names).returncode, 0, command)
+        self.ctl("start", "default.target")
+        self.assertEqual(self.ctl("is-active", *names).stdout.split(), ["active"] * 3)
+        self.assertEqual(self.ctl("show", "-p", "MainPID,SubState", "wireplumber").stdout,
+                         "MainPID=0\nSubState=running\n")
+        self.assertIn("wireplumber.service loaded active", self.ctl("list-units").stdout)
+        self.assertEqual([p for p in ("pipewire", "pipewire-pulse", "wireplumber") if self.text(p) is not None], [])
+        self.assertEqual(list(self.state.glob("*.pid")), [])
+
+    def test_closed_pipes_end_no_service_unless_asked(self):
+        # /proc shows ignored signals as a mask, SIGPIPE being bit 12.
+        ignored = "ExecStart=/bin/sh -c 'grep SigIgn /proc/self/status > @ROOT@/%N'"
+        for name, setting in (("quiet", ""), ("loud", "IgnoreSIGPIPE=no")):
+            self.oneshot(f"{name}.service", ignored, setting)
+            self.service(f"{name}-running.service", ignored, setting)
+            self.ctl("start", name, f"{name}-running")
+            for file in (name, f"{name}-running"):
+                self.assertTrue(eventually(lambda: self.text(file)), file)
+                mask = int(self.text(file).split()[1], 16)
+                self.assertEqual(bool(mask & 1 << 12), name == "quiet", file)
+                self.assertFalse(mask & 1 << 24, "SIGXFSZ is not ignored")
+
     def test_options_take_their_values(self):
         self.assertEqual(self.ctl("-o", "json", "is-active", "none").stdout, "inactive\n")
         self.assertNotIn("10.service", self.ctl("status", "-n", "10", "none").stdout)
