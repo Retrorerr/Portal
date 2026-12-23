@@ -3,8 +3,7 @@
 //!
 //! The guest helper talks to the Android process over loopback TCP.  A Unix
 //! pathname is intentionally not part of this protocol: the pathname visible
-//! to the Android process is not guaranteed to be visible after PRoot changes
-//! the guest root.  The broker therefore authenticates every connection with
+//! to the Android process is not guaranteed to be visible inside the guest.  The broker therefore authenticates every connection with
 //! a per-session 256-bit token and keeps the wire format deliberately small.
 //!
 //! This module contains no Android or Wayland code.  That makes the framing,

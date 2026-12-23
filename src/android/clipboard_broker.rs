@@ -45,7 +45,7 @@ fn active_environment() -> &'static Mutex<Option<BrokerEnvironment>> {
     &ACTIVE_ENVIRONMENT
 }
 
-/// Return the broker variables to inject into the PRoot Plasma process.
+/// Return the broker variables to inject into the Plasma process.
 /// Clipboard contents are never part of this environment; the token is only
 /// the per-session authorization secret.
 pub fn launch_environment() -> Vec<(String, String)> {

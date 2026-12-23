@@ -59,10 +59,10 @@ pub const WAYLAND_SOCKET_NAME: &str = "wayland-0";
 pub const DESKTOP_USER: &str = "desktop";
 pub const DESKTOP_RUNTIME_DIR: &str = "/run/user/1000";
 
-/// PipeWire runtime path as seen from inside the proot guest.
+/// PipeWire runtime path as seen from inside the guest.
 pub const PIPEWIRE_GUEST_RUNTIME_DIR: &str = "/tmp";
 
-/// PipeWire-Pulse socket as seen from inside the proot guest.
+/// PipeWire-Pulse socket as seen from inside the guest.
 pub const PULSE_GUEST_SERVER: &str = "unix:/tmp/pulse/native";
 
 /// Make sure the config keys are all lowercase, and config values are single-line. Use \n for multi-line config values if needed

@@ -272,8 +272,8 @@ impl Rumble {
 /// Size of `struct input_event` on aarch64: timeval, type, code, value.
 pub const INPUT_EVENT_SIZE: usize = 24;
 
-/// Records PRoot writes on a pad's pty about rumble effects (see
-/// `syscall/evdev.c`), shaped like input events with a type past EV_MAX.
+/// Records tawcroot writes on a pad's pty about rumble effects (see
+/// `third_party/tawcroot/src/gamepad.c`), shaped like input events with a type past EV_MAX.
 pub const FF_UPLOAD_RECORD: u16 = 0xffff;
 pub const FF_ERASE_RECORD: u16 = 0xfffe;
 pub const FF_GAIN: u16 = 0x60;
@@ -295,9 +295,9 @@ pub fn encode_events(events: &[EvdevEvent], sec: i64, usec: i64) -> Vec<u8> {
 /// What the guest side of a pad's pty asked for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PadRequest {
-    /// EVIOCSFF stored a rumble effect (relayed by PRoot).
+    /// EVIOCSFF stored a rumble effect (relayed by tawcroot).
     Upload { id: usize, rumble: Rumble },
-    /// EVIOCRMFF removed an effect (relayed by PRoot).
+    /// EVIOCRMFF removed an effect (relayed by tawcroot).
     Erase { id: usize },
     /// The guest wrote EV_FF: start (`count > 0`) or stop an effect.
     Play { id: usize, count: i32 },

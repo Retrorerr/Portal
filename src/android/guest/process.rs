@@ -77,7 +77,7 @@ impl ArchProcess {
     }
 
     /// Run the desktop session: as `run_with_cancel_env_and_binds`, with
-    /// the guest's system services started first in the same PRoot.
+    /// the guest's system services started first in the same guest.
     pub fn run_session<I, B>(self, cancel: Arc<AtomicBool>, environment: I, binds: B) -> Output
     where
         I: IntoIterator<Item = (String, String)>,

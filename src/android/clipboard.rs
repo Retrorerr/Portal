@@ -385,7 +385,7 @@ impl ClipboardBridge {
         }
     }
 
-    /// Inject the authenticated broker variables into the next PRoot Plasma
+    /// Inject the authenticated broker variables into the next Plasma
     /// launch. The guest helper uses these to reach KWin's inner server.
     pub fn broker_environment() -> Vec<(String, String)> {
         clipboard_broker::launch_environment()

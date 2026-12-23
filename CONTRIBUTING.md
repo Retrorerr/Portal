@@ -1,12 +1,12 @@
 # Contributing to Portal
 
-Portal crosses Android, native graphics, Wayland, and a Debian userspace. A useful change identifies which boundary it affects and proves that boundary directly.
+Portal crosses Android, native graphics, Wayland, and a Linux userspace. A useful change identifies which boundary it affects and proves that boundary directly.
 
 ## Before changing code
 
 1. Search the issue tracker and existing pull requests.
 2. Keep the change focused. Avoid mixing runtime behaviour, formatting, generated binaries, and documentation in one commit.
-3. Preserve the compatibility identifiers listed in the README unless a migration plan is part of the change.
+3. Keep existing installs working: package names, on-disk paths and file formats need a migration if they change.
 4. Do not replace the native-Wayland Plasma session with X11 or a remote-desktop path as an implicit fallback.
 
 ## Local checks
@@ -14,8 +14,8 @@ Portal crosses Android, native graphics, Wayland, and a Debian userspace. A usef
 For Rust changes:
 
 ```bash
-cargo fmt --all -- --check
-cargo test --tests
+rustfmt <the files you changed>
+cargo test --tests --locked
 ```
 
 Run relevant syntax checks for modified shell, PowerShell, Python, Java, or XML assets. Android changes should be built for `arm64-v8a`; release candidates also require package, signing, alignment, install, launch, log, and physical-device checks.

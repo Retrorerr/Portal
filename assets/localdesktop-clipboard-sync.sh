@@ -94,7 +94,7 @@ run_guest_watcher &
 push_pid=$!
 
 while :; do
-    # PRoot shares the loopback network namespace with the Android process;
+    # The guest shares the loopback network namespace with the Android process;
     # the random token is the authorization boundary, not the address.
     if ! exec 3<>"/dev/tcp/$host/$port_number"; then
         sleep 1

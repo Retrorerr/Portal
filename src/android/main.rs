@@ -35,7 +35,7 @@ fn android_main(android_app: AndroidApp) {
     );
     // Build the context before touching the persistent diagnostic paths.  The
     // context owns the app-private directory used by diagnostics, and this
-    // call must happen before any setup/PRoot worker can emit guest events.
+    // call must happen before any setup/guest worker can emit guest events.
     ApplicationContext::build(&android_app);
     diagnostics::initialize();
     diagnostics::host_event("workspace", &format!("id={}", workspace.id));

@@ -210,7 +210,7 @@ impl ApplicationContext {
 
     /// Return Android's authoritative IANA timezone identifier.
     ///
-    /// PRoot has no timedated service or hardware clock. Mirroring this value
+    /// The guest has no timedated service or hardware clock. Mirroring this value
     /// on every launch gives libc and Plasma the same wall-clock zone as the
     /// physical tablet without pretending the guest can change Android time.
     pub fn get_timezone_id(&self) -> Option<String> {

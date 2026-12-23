@@ -2,7 +2,7 @@
 //!
 //! The desktop is a nested Wayland session, so a useful bug report needs both
 //! sides of the boundary.  This module deliberately has no dependency on the
-//! compositor event loop: setup, PRoot, Wayland and the Android UI can all
+//! compositor event loop: setup, the guest, Wayland and the Android UI can all
 //! append an event without blocking on one another.  The files are kept in the
 //! app's private data directory and a bounded ZIP is produced on demand.
 

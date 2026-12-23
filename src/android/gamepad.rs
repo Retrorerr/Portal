@@ -33,8 +33,7 @@ pub fn input_dir() -> PathBuf {
     Path::new(crate::core::config::APP_FILES_ROOT).join("fake-input/input")
 }
 
-/// Host directory PRoot reads pad registrations from
-/// (`PROOT_FAKE_EVDEV_DIR`).
+/// Host directory tawcroot reads pad registrations from.
 pub fn registry_dir() -> PathBuf {
     Path::new(crate::core::config::APP_FILES_ROOT).join("fake-input/desc")
 }
@@ -48,7 +47,7 @@ struct PadStream {
 
 struct Pad {
     slot: usize,
-    // Keep the discovery node and its termios alive, including on PRoot.
+    // Keep the discovery node and its termios alive, including under tawcroot.
     _discovery_slave: File,
     discovery: PadStream,
     streams: Vec<PadStream>,
@@ -221,7 +220,7 @@ fn add_pad(hub: &mut Hub, device_id: i32) -> Option<&mut Pad> {
         };
         let slot = free_slot(hub);
         // Register before linking, so a program reacting to the new node
-        // already gets evdev answers from PRoot.
+        // already gets evdev answers from tawcroot.
         if let Err(error) = fs::write(registry_dir().join(pts.to_string()), PAD_NAME) {
             log::warn!("gamepad: could not register pad pty {pts}: {error}");
             return None;

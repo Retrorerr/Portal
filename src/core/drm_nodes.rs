@@ -9,7 +9,7 @@
 //! its dmabuf main device, which those clients then look up through
 //! `/sys/dev/char/<major>:<minor>/device/drm`.
 //!
-//! The tree built here is bound into the guest by PRoot so those lookups
+//! The tree built here is bound into the guest by tawcroot so those lookups
 //! succeed without any per-application flag:
 //!
 //! ```text
@@ -34,7 +34,7 @@
 //! `/sys/class` listing itself; tawcroot lists binds beneath an unreadable
 //! sysfs directory and reports them as sysfs, which sd-device checks.
 //!
-//! PRoot's `--bind=host:guest` splits on the FIRST colon only, so the guest
+//! A `--bind=host:guest` splits on the FIRST colon only, so the guest
 //! half may contain colons (`/sys/dev/char/456:0/...`) unescaped; escaping
 //! them as `\:` yields a literal backslash and a bind that never matches.
 //!

@@ -12,7 +12,7 @@
 //! plus a `.cfg` next to the executable), which sets any preference; the
 //! `policies.json` `Preferences` policy only allows fixed prefixes plus a short
 //! list of `security.*` names (checked in Firefox ESR 140's `Policies.sys.mjs`).
-//! Firefox's sandbox keeps its defaults: PRoot hands its seccomp traps to it and
+//! Firefox's sandbox keeps its defaults: tawcroot hands its seccomp traps to it and
 //! emulates the namespaces it asks for.
 //!
 //! dpkg leaves files it does not own alone on upgrade and reinstall, so these
@@ -205,7 +205,7 @@ fn write_if_changed(path: &Path, contents: &str, mode: Option<u32>) -> io::Resul
     fs::rename(&temporary, path).inspect_err(|_| {
         let _ = fs::remove_file(&temporary);
     })?;
-    // PRoot's fake-root sidecar outranks the host mode for exec, so a stale
+    // The fake-root sidecar outranks the host mode for exec, so a stale
     // record left by an earlier copy would override the mode set above.
     if mode.is_some() {
         if let Some(parent) = path.parent() {

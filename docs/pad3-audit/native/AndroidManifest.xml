@@ -1,6 +1,0 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="app.polarbear.motioncontrol">
-    <uses-sdk android:minSdkVersion="35" android:targetSdkVersion="36" />
-    <application android:debuggable="true" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" android:label="Pad motion control">
-        <activity android:name=".MotionControl" android:exported="true" android:screenOrientation="landscape" />
-    </application>
-</manifest>

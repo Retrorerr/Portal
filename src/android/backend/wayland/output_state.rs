@@ -4,7 +4,7 @@ use crate::core::runtime::LinuxRuntime;
 /// session's output mode and `localdesktop-output-scale`, which gives each
 /// screen size (a foldable's cover and inner screens) its own Plasma scale.
 ///
-/// The file lives in the proot-visible `/tmp` directory and is replaced
+/// The file lives in the guest-visible `/tmp` directory and is replaced
 /// atomically, so a reader woken by inotify never sees half of it.
 pub fn write_guest_output_state(width: i32, height: i32, scale: i32, density_dpi: i32) {
     if width <= 0 || height <= 0 || scale <= 0 || density_dpi <= 0 {
