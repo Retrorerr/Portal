@@ -16,15 +16,6 @@ rust-version = "1.80.1"
 features = ["test_all_features", "libseat/docs_rs"]
 rustdoc-args = ["--cfg", "docsrs"]
 
-[workspace]
-members = [
-    "smithay-drm-extras",
-    "smallvil",
-    "anvil",
-    "wlcs_anvil",
-    "test_clients",
-]
-
 [dependencies]
 appendlist = "1.4"
 ash = { version = "0.38.0", optional = true }
@@ -110,34 +101,6 @@ wayland_frontend = ["wayland-server", "wayland-protocols", "wayland-protocols-wl
 x11rb_event_source = ["x11rb"]
 xwayland = ["encoding_rs", "wayland_frontend", "x11rb/composite", "x11rb/xfixes", "x11rb_event_source", "scopeguard"]
 test_all_features = ["default", "use_system_lib", "renderer_glow", "renderer_test"]
-
-[[example]]
-name = "minimal"
-required-features = ["backend_winit", "renderer_gl", "wayland_frontend"]
-
-[[example]]
-name = "seat"
-required-features = ["wayland_frontend"]
-
-[[example]]
-name = "compositor"
-required-features = ["wayland_frontend"]
-
-[[example]]
-name = "vulkan"
-required-features = ["backend_vulkan"]
-
-[[example]]
-name = "buffer_test"
-required-features = ["backend_drm", "backend_gbm", "backend_egl", "backend_vulkan", "renderer_gl"]
-
-[[bench]]
-name = "benchmark"
-harness = false
-
-[[bench]]
-name = "geometry"
-harness = false
 
 [profile.release-with-debug]
 inherits = "release"
