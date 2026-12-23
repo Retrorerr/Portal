@@ -191,6 +191,12 @@ A quiet **Your desktop is running** notification keeps the Linux session active
 when Portal is in the background. Tap it to return. Logging out or closing
 Portal ends the session and removes the notification.
 
+While Portal is in the background, notifications from Linux apps appear on
+Android too. Turn them off under **Linux apps** in Android's notification
+settings for Portal. Music and videos playing in Linux get Android's media
+controls: the lock screen, quick settings and headset buttons work, and
+unplugging headphones pauses playback.
+
 Open **Files**, beside **Apps**:
 
 - **Add files** opens Android's file picker. Choose one file or a batch to copy

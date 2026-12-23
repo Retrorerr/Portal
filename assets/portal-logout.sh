@@ -77,5 +77,6 @@ if (umask 077; mkfifo "$fifo"); then
     listener=$!
     trap 'kill "$listener" 2>/dev/null || true; rm -f "$fifo"' EXIT
 fi
+portal-desktop-bridge &
 "$@"
 exit $?

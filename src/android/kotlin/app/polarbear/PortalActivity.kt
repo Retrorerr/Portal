@@ -166,6 +166,7 @@ open class PortalActivity : GameActivity() {
         FunctionKeyStrip.attach(this)
         lowLatencyAudio = runCatching { audioOutputFile().readText().trim() == "low-latency" }.getOrDefault(false)
         screenInhibition.start(applicationContext)
+        DesktopBridge.start(this) { onScreen || presentedDisplay != null }
         retireMenuShortcut()
         AndroidBattery.start(this)
         DesktopBrightness.start(this)
@@ -321,6 +322,7 @@ open class PortalActivity : GameActivity() {
         onScreen = true
         SessionService.sync(this)
         SetupService.setPortalVisible(this, true)
+        DesktopBridge.clearNotifications(this)
         DesktopControlActivity.displayChanged()
     }
 

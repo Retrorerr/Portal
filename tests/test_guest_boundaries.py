@@ -796,7 +796,7 @@ class PythonCommandTests(unittest.TestCase):
         setup = (ASSETS.parent / "src/android/guest/setup.rs").read_text(encoding="utf-8")
         self.assertIn("from {module} import main", setup)
         for name in ("portal-systemctl", "portal-ime-bridge", "portal-ibus-engine", "portal-run",
-                     "portal-screen-inhibit", "localdesktop-output-scale"):
+                     "portal-screen-inhibit", "portal-desktop-bridge", "localdesktop-output-scale"):
             self.assertIn(f'"{name.replace("-", "_")}"', setup)
             tree = ast.parse((ASSETS / f"{name}.py").read_text(encoding="utf-8"))
             self.assertIn("main", [n.name for n in tree.body if isinstance(n, ast.FunctionDef)], name)

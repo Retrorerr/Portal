@@ -3038,6 +3038,13 @@ fn sync_screen_inhibition(fs_root: &Path) {
         "portal_screen_inhibit",
         include_str!("../../../assets/portal-screen-inhibit.py"),
     );
+    // Started by portal-logout, inside the session.
+    write_python(
+        fs_root,
+        "usr/local/bin/portal-desktop-bridge",
+        "portal_desktop_bridge",
+        include_str!("../../../assets/portal-desktop-bridge.py"),
+    );
     let services = fs_root.join("usr/local/share/dbus-1/services");
     for name in [
         "org.freedesktop.ScreenSaver",

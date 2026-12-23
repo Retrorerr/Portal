@@ -488,6 +488,11 @@ pub fn launch() {
             "PORTAL_SCREEN_INHIBIT_SOCKET".into(),
             format!("portal-screen-inhibit.{}", std::process::id()),
         ));
+        // And the one owned by DesktopBridge.
+        extra_env.push((
+            "PORTAL_DESKTOP_BRIDGE_SOCKET".into(),
+            format!("portal-desktop-bridge.{}", std::process::id()),
+        ));
         let files = Path::new(crate::core::config::APP_FILES_ROOT);
         let registry = crate::core::workspaces::Registry::load(files);
         let app = crate::android::utils::application_context::get_application_context().android_app;

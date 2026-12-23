@@ -1,0 +1,417 @@
+#!/usr/bin/python3 -I
+"""Linux notifications and media players for Android, from the session bus.
+
+Portal's Android side listens on the abstract socket PORTAL_DESKTOP_BRIDGE_SOCKET.
+Both directions carry frames: a 4-byte big-endian length, then a JSON object.
+
+To Android:   notify (id, app, title, body, critical, progress, icon)
+              closed (id)
+              player (null, or what plays: title, artist, album, status, ...)
+From Android: media (command, and position_ms for a seek)
+
+The desktop's own notification server stays in charge. This only watches the
+calls made to it, so every desktop and every app is covered the same way.
+"""
+
+import base64
+import html
+import json
+import os
+import re
+import socket
+import struct
+import threading
+import urllib.parse
+import zlib
+
+
+BUS = "org.freedesktop.DBus"
+BUS_PATH = "/org/freedesktop/DBus"
+PROPERTIES = BUS + ".Properties"
+NOTIFICATIONS = "org.freedesktop.Notifications"
+MPRIS = "org.mpris.MediaPlayer2"
+MPRIS_PATH = "/org/mpris/MediaPlayer2"
+PLAYER = MPRIS + ".Player"
+# Repeats another player rather than being one.
+PROXIES = (MPRIS + ".playerctld",)
+
+EXPIRED = 1
+MAX_FRAME = 4 << 20
+MAX_IMAGE = 2 << 20
+MAX_TEXT = 2000
+ICON_SIZES = ("128x128", "96x96", "64x64", "256x256", "72x72", "48x48", "512x512")
+
+
+class Link:
+    """The connection to Android. Losing it ends the bridge's work, not the session's."""
+
+    def __init__(self, address):
+        self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.socket.connect(address)
+        self.lock = threading.Lock()
+
+    def send(self, message):
+        data = json.dumps(message, separators=(",", ":")).encode()
+        if len(data) > MAX_FRAME:
+            return
+        with self.lock:
+            self.socket.sendall(struct.pack(">I", len(data)) + data)
+
+    def read(self, length):
+        data = b""
+        while len(data) < length:
+            part = self.socket.recv(length - len(data))
+            if not part:
+                raise EOFError
+            data += part
+        return data
+
+    def receive(self):
+        length, = struct.unpack(">I", self.read(4))
+        if length > MAX_FRAME:
+            raise EOFError
+        return json.loads(self.read(length))
+
+
+def plain_text(markup):
+    """The specification allows a little HTML in a body; Android gets text."""
+    text = re.sub(r"<br\s*/?>|</p>", "\n", markup, flags=re.IGNORECASE)
+    text = re.sub(r"</?(?:b|i|u|a|p|img|span|tt|em|strong)\b[^>]*>", "", text, flags=re.IGNORECASE)
+    return html.unescape(text).strip()[:MAX_TEXT]
+
+
+def read_image(path):
+    """A picture file's bytes, when it is one Android can show."""
+    try:
+        with open(path, "rb") as file:
+            data = file.read(MAX_IMAGE + 1)
+    except (OSError, ValueError):
+        return None
+    known = (data.startswith((b"\x89PNG", b"\xff\xd8\xff", b"GIF8"))
+             or data[:4] == b"RIFF" and data[8:12] == b"WEBP")
+    return data if known and len(data) <= MAX_IMAGE else None
+
+
+def image_from(location):
+    """A picture named by a path, a file: address or a data: address."""
+    if location.startswith("data:"):
+        head, _, data = location.partition(",")
+        if not head.endswith(";base64") or len(data) > MAX_IMAGE * 4 // 3:
+            return None
+        try:
+            return base64.b64decode(data)
+        except ValueError:
+            return None
+    if location.startswith("file://"):
+        location = urllib.parse.unquote(urllib.parse.urlsplit(location).path)
+    return read_image(location) if location.startswith("/") else None
+
+
+def icon_named(name):
+    """An app's icon by theme name. Every app installs one in hicolor."""
+    if not name or "/" in name:
+        return None
+    home = os.path.expanduser("~/.local/share")
+    roots = [home, *os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":")]
+    for root in roots:
+        for size in ICON_SIZES:
+            data = read_image(f"{root}/icons/hicolor/{size}/apps/{name}.png")
+            if data:
+                return data
+    return read_image(f"/usr/share/pixmaps/{name}.png")
+
+
+def png(width, height, stride, channels, pixels):
+    """A PNG of the raw picture a notification can carry."""
+    if (channels not in (3, 4) or not 0 < width <= 1024 or not 0 < height <= 1024
+            or stride < width * channels or len(pixels) < stride * (height - 1) + width * channels):
+        return None
+    rows = b"".join(b"\0" + pixels[y * stride:y * stride + width * channels] for y in range(height))
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2 if channels == 3 else 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(rows, 1)) + chunk(b"IEND", b""))
+
+
+def encoded(image):
+    return base64.b64encode(image).decode() if image else None
+
+
+def notification(app, icon, title, body, hints, image=None):
+    """What to tell Android about a Notify call, or None for one not worth it.
+
+    `hints` holds the plain values; `image` is the picture the call carried.
+    """
+    # Low and transient ones are for someone looking at the desktop: a volume
+    # change, the next song.
+    if hints.get("urgency") == 0 or hints.get("transient") or not (title or body):
+        return None
+    if any(name in hints for name in ("synchronous", "x-canonical-private-synchronous")):
+        return None
+    for source in (hints.get("image-path"), hints.get("image_path"), icon, hints.get("desktop-entry")):
+        if image:
+            break
+        if isinstance(source, str) and source:
+            image = image_from(source) or icon_named(source)
+    progress = hints.get("value")
+    return {
+        "type": "notify",
+        "app": app[:80],
+        "title": title.strip()[:200],
+        "body": plain_text(body),
+        "critical": hints.get("urgency") == 2,
+        "progress": max(0, min(100, progress)) if isinstance(progress, int) else None,
+        "icon": encoded(image),
+    }
+
+
+class NotificationWatch:
+    """Follows the calls to the desktop's notification server.
+
+    A monitor connection sees every message its rules match and can send none.
+    """
+
+    def __init__(self, connection, link, Gio, GLib):
+        self.link = link
+        self.call = Gio.DBusMessageType.METHOD_CALL
+        self.reply = Gio.DBusMessageType.METHOD_RETURN
+        self.waiting = {}  # (caller, serial) -> message for Android
+        connection.add_filter(self.message)
+        rules = [
+            f"type='method_call',interface='{NOTIFICATIONS}',member='Notify'",
+            f"type='method_return',sender='{NOTIFICATIONS}'",
+            f"type='signal',interface='{NOTIFICATIONS}',member='NotificationClosed'",
+        ]
+        connection.call_sync(BUS, BUS_PATH, BUS + ".Monitoring", "BecomeMonitor",
+                             GLib.Variant("(asu)", (rules, 0)), None, Gio.DBusCallFlags.NONE, 5000, None)
+
+    def message(self, connection, message, incoming):
+        if not incoming:
+            return message
+        body = message.get_body()
+        try:
+            if message.get_message_type() == self.call:
+                if message.get_member() == "Notify" and body.get_type_string() == "(susssasa{sv}i)":
+                    self.notify((message.get_sender(), message.get_serial()), body)
+            elif message.get_message_type() == self.reply:
+                sent = self.waiting.pop((message.get_destination(), message.get_reply_serial()), None)
+                if sent is not None and body is not None and body.get_type_string() == "(u)":
+                    self.link.send({**sent, "id": body.unpack()[0]})
+                elif sent is None:
+                    return message
+            elif message.get_member() == "NotificationClosed":
+                number, reason = body.unpack()
+                # Expired only means its popup went away. Nobody has read it.
+                if reason != EXPIRED:
+                    self.link.send({"type": "closed", "id": number})
+        except OSError:
+            os._exit(0)
+        # Answering another app's call, as Gio would, ends a monitor connection.
+        return None
+
+    def notify(self, key, body):
+        hints, image = {}, None
+        values = body.get_child_value(6)
+        for index in range(values.n_children()):
+            entry = values.get_child_value(index)
+            name = entry.get_child_value(0).get_string()
+            value = entry.get_child_value(1).get_variant()
+            kind = value.get_type_string()
+            if kind == "(iiibiiay)" and name in ("image-data", "image_data", "icon_data"):
+                width, height, stride, _, bits, channels = (
+                    value.get_child_value(part).unpack() for part in range(6))
+                if bits == 8:
+                    image = png(width, height, stride, channels,
+                                value.get_child_value(6).get_data_as_bytes().get_data())
+            elif kind in ("s", "b", "y", "i", "u"):
+                hints[name] = value.unpack()
+        app, _, icon, title, text = (body.get_child_value(part).unpack() for part in range(5))
+        if len(self.waiting) > 64:  # No server answered.
+            self.waiting.clear()
+        sent = notification(app, icon, title, text, hints, image)
+        if sent is not None:
+            self.waiting[key] = sent
+
+
+def track(properties, position_us):
+    """What Android shows for a player with these MPRIS properties."""
+    metadata = properties.get("Metadata") or {}
+
+    def text(name):
+        value = metadata.get(name)
+        if isinstance(value, (list, tuple)):
+            value = ", ".join(str(item) for item in value)
+        return str(value)[:200] if value else ""
+
+    length = metadata.get("mpris:length")
+    return {
+        "title": text("xesam:title"),
+        "artist": text("xesam:artist"),
+        "album": text("xesam:album"),
+        "status": properties.get("PlaybackStatus", "Stopped"),
+        "position_ms": max(0, position_us // 1000),
+        "duration_ms": length // 1000 if isinstance(length, int) and length > 0 else 0,
+        "rate": properties.get("Rate") or 1.0,
+        "can_pause": bool(properties.get("CanPause", True)),
+        "can_next": bool(properties.get("CanGoNext")),
+        "can_previous": bool(properties.get("CanGoPrevious")),
+        "can_seek": bool(properties.get("CanSeek")),
+    }
+
+
+class Players:
+    """The media players on the bus, and the one Android's controls act on."""
+
+    def __init__(self, bus, link, Gio, GLib):
+        self.bus, self.link, self.Gio, self.GLib = bus, link, Gio, GLib
+        self.players = {}  # unique name -> [bus name, properties]
+        self.current = None
+        self.art = (None, None)
+        self.sent = None
+        self.pending = 0
+        bus.signal_subscribe(BUS, BUS, "NameOwnerChanged", BUS_PATH, MPRIS,
+                             Gio.DBusSignalFlags.MATCH_ARG0_NAMESPACE, self.owner_changed)
+        bus.signal_subscribe(None, PROPERTIES, "PropertiesChanged", MPRIS_PATH, PLAYER,
+                             Gio.DBusSignalFlags.NONE, self.changed)
+        bus.signal_subscribe(None, PLAYER, "Seeked", MPRIS_PATH, None,
+                             Gio.DBusSignalFlags.NONE, lambda *_: self.update_soon())
+        for name in self.call(BUS, BUS_PATH, BUS, "ListNames", None)[0]:
+            if name.startswith(MPRIS + "."):
+                self.added(name, self.call(BUS, BUS_PATH, BUS, "GetNameOwner",
+                                           GLib.Variant("(s)", (name,)))[0])
+
+    def call(self, name, path, interface, method, args, timeout=2000):
+        return self.bus.call_sync(name, path, interface, method, args, None,
+                                  self.Gio.DBusCallFlags.NO_AUTO_START, timeout, None).unpack()
+
+    def added(self, name, owner):
+        if name in PROXIES:
+            return
+        try:
+            properties, = self.call(owner, MPRIS_PATH, PROPERTIES, "GetAll",
+                                    self.GLib.Variant("(s)", (PLAYER,)))
+        except self.GLib.Error:
+            properties = {}
+        self.players[owner] = [name, properties]
+        self.choose(owner)
+
+    def owner_changed(self, connection, sender, path, interface, signal, args):
+        name, old, new = args.unpack()
+        if old and self.players.get(old, (None,))[0] == name:
+            del self.players[old]
+            self.choose(None)
+        if new:
+            self.added(name, new)
+
+    def changed(self, connection, sender, path, interface, signal, args):
+        player = self.players.get(sender)
+        if player is None:
+            return
+        _, values, dropped = args.unpack()
+        player[1].update(values)
+        for name in dropped:
+            try:
+                player[1][name], = self.call(sender, MPRIS_PATH, PROPERTIES, "Get",
+                                             self.GLib.Variant("(ss)", (PLAYER, name)))
+            except self.GLib.Error:
+                player[1].pop(name, None)
+        self.choose(sender)
+
+    def playing(self, owner):
+        return self.players[owner][1].get("PlaybackStatus") == "Playing"
+
+    def choose(self, owner):
+        """Controls stay with what plays. `owner` is the player that just changed."""
+        if owner is not None and self.playing(owner) or self.current not in self.players:
+            candidates = [owner] if owner is not None else list(self.players)
+            self.current = next((name for name in candidates if self.playing(name)),
+                                candidates[-1] if candidates else None)
+        elif not self.playing(self.current):
+            self.current = next((name for name in self.players if self.playing(name)), self.current)
+        self.update_soon()
+
+    def update_soon(self):
+        # A new track arrives as several changes at once.
+        if not self.pending:
+            self.pending = self.GLib.timeout_add(150, self.update)
+
+    def update(self):
+        self.pending = 0
+        message = None
+        player = self.players.get(self.current)
+        if player is not None and player[1].get("PlaybackStatus") in ("Playing", "Paused"):
+            try:
+                position, = self.call(self.current, MPRIS_PATH, PROPERTIES, "Get",
+                                      self.GLib.Variant("(ss)", (PLAYER, "Position")))
+            except self.GLib.Error:
+                position = 0
+            message = track(player[1], position if isinstance(position, int) else 0)
+            address = (player[1].get("Metadata") or {}).get("mpris:artUrl")
+            if address != self.art[0]:
+                self.art = address, encoded(image_from(address)) if isinstance(address, str) else None
+            message["art"] = self.art[1]
+        if message != self.sent:
+            self.sent = message
+            try:
+                self.link.send({"type": "player", "player": message})
+            except OSError:
+                os._exit(0)
+        return False
+
+    def command(self, message):
+        """A press on Android's controls, a headset button or a watch."""
+        owner = self.current
+        if owner not in self.players:
+            return
+        method = {"play": "Play", "pause": "Pause", "next": "Next",
+                  "previous": "Previous", "stop": "Stop"}.get(message.get("command"))
+        args = None
+        if message.get("command") == "seek":
+            metadata = self.players[owner][1].get("Metadata") or {}
+            method = "SetPosition"
+            args = self.GLib.Variant("(ox)", (str(metadata.get("mpris:trackid") or "/"),
+                                              int(message.get("position_ms", 0)) * 1000))
+        if method:
+            self.bus.call(owner, MPRIS_PATH, PLAYER, method, args, None,
+                          self.Gio.DBusCallFlags.NO_AUTO_START, 2000, None, None)
+
+
+def main():
+    address = os.environ.get("PORTAL_DESKTOP_BRIDGE_SOCKET")
+    if not address:
+        return
+    from gi.repository import Gio, GLib
+
+    try:
+        link = Link("\0" + address)
+    except OSError:
+        return  # Portal was closed since.
+    session = Gio.dbus_address_get_for_bus_sync(Gio.BusType.SESSION, None)
+    flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
+    bus = Gio.DBusConnection.new_for_address_sync(session, flags, None, None)
+    bus.set_exit_on_close(True)
+    players = Players(bus, link, Gio, GLib)
+    monitor = Gio.DBusConnection.new_for_address_sync(session, flags, None, None)
+    try:
+        watch = NotificationWatch(monitor, link, Gio, GLib)
+    except GLib.Error as error:
+        print(f"portal-desktop-bridge: notifications are not watched: {error.message}", flush=True)
+
+    def listen():
+        try:
+            while True:
+                message = link.receive()
+                if message.get("type") == "media":
+                    GLib.idle_add(lambda message=message: players.command(message))
+        except (OSError, EOFError, ValueError):
+            os._exit(0)
+
+    threading.Thread(target=listen, daemon=True).start()
+    GLib.MainLoop().run()
+
+
+if __name__ == "__main__":
+    main()
