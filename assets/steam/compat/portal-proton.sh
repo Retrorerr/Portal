@@ -87,9 +87,15 @@ if [ -z "$proton" ] || [ ! -f "$proton" ]; then
     esac
     case "$PORTAL_PROTON" in
         ""|experimental)
-            # Steam does not pull Proton in for a custom tool (only
-            # require_tool_appid would, and that wraps it outside us), so
-            # open Steam's install dialog for Proton 11.0 (ARM64) ourselves.
+            # Portal queues Proton at Steam's first start, but a small game
+            # can finish downloading first. Steam pauses downloads while a
+            # game runs, so leave the game's ID with the launcher, which
+            # starts it once Proton is there, and exit.
+            play_later="$HOME/.steam/portal-play-later"
+            if [ -p "$play_later" ] && timeout 5 sh -c 'printf "%s\n" "$1" >"$2"' sh \
+                "${SteamGameId:-${STEAM_COMPAT_APP_ID:-$SteamAppId}}" "$play_later"; then
+                exit 0
+            fi
             steam steam://install/4628740 >/dev/null 2>&1 &
             message "Proton for ARM64 is not installed yet. Portal opened Steam's install dialog for \"Proton 11.0 (ARM64)\".\n\nInstall it, then start the game again once the download finishes." ;;
         stable)

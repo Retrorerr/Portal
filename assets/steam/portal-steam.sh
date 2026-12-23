@@ -169,13 +169,34 @@ if ! flock -n 9; then
 fi
 touch "$lock"
 
-# x86 Linux games go through Portal's Box64 tool rather than Valve's FEX +
-# Steam Linux Runtime chain, which cannot start under PRoot.
-python3 /usr/local/lib/portal/steam/portal-steam-compat.py "$STEAM_ROOT" 2>/dev/null
+# Has Steam fetch Proton, and sends x86 Linux games through Portal's Box64
+# tool rather than Valve's FEX + Steam Linux Runtime chain, which cannot
+# start here.
+compat=/usr/local/lib/portal/steam/portal-steam-compat.py
+python3 "$compat" "$STEAM_ROOT" 2>/dev/null
+
+# A Windows game started before Proton has arrived leaves its ID here (see
+# portal-proton) and exits; this waits for Proton and starts it again. The
+# reader sleeps in open() until then.
+play_later="$HOME/.steam/portal-play-later"
+play_reader=
+rm -f "$play_later"
+if mkfifo -m 600 "$play_later" 2>/dev/null; then
+    (
+        exec 9>&-
+        while IFS= read -r game <"$play_later"; do
+            python3 "$compat" --play-when-ready "$STEAM_ROOT" "$game"
+        done
+    ) &
+    play_reader=$!
+fi
 
 while :; do
     "$CLIENT" "$@"
     status=$?
     # 42: an update was installed and the client asks to be restarted.
-    [ "$status" -eq 42 ] || exit "$status"
+    [ "$status" -eq 42 ] || break
 done
+[ -z "$play_reader" ] || kill "$play_reader" 2>/dev/null
+rm -f "$play_later"
+exit "$status"

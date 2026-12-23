@@ -2,9 +2,8 @@
 # Managed by Portal: runs x86-64 Linux games with Box64.
 #
 # On ARM64 Steam maps native Linux titles to Steam Linux Runtime and slots
-# Valve's FEX tool under it. That chain needs SteamOS's x86 rootfs and a
-# bwrap container, neither of which exists under PRoot, so the game exits
-# at once. This tool drops those layers and runs the game's own binary
+# Valve's FEX tool under it. That chain needs SteamOS's x86 rootfs and
+# container, which don't work here, so the game exits at once. This tool drops those layers and runs the game's own binary
 # through Box64, which calls the guest's native GL, Vulkan, SDL and ALSA.
 #
 # Per-game launch options (Properties > General > Launch Options):
@@ -211,7 +210,8 @@ case "$kind" in
         exec "$@"
         ;;
     i386)
-        message "This game is a 32-bit x86 Linux build, which Portal cannot run yet.\n\nIn Properties > Compatibility, force \"Portal Proton (ARM64 + FEX)\" to run its Windows version instead, if it has one."
+        # portal-steam-compat gives such a game to Proton at Steam's next start.
+        message "This game's Linux version is 32-bit, which cannot run here. Its Windows version can.\n\nClose Steam from its menu and open it again. Portal then switches the game over and Steam downloads what it needs."
         exit 1
         ;;
 esac

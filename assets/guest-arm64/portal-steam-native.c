@@ -54,6 +54,7 @@ static bool linux_game_file(const char *path, const char *install)
     bool inside = game && strncmp(game, directory, length) == 0 && game[length] == '/';
     free(directory);
 
+    // Both ELF classes keep the identification and machine at the same offsets.
     Elf64_Ehdr header;
     ssize_t count = 0;
     if (inside) {
@@ -67,11 +68,13 @@ static bool linux_game_file(const char *path, const char *install)
     }
     free(game);
 
-    // A Linux game's own launch script can also start the x86 binary.
+    // A Linux game's own launch script can also start the x86 binary. Portal's
+    // tool explains what to do about a 32-bit one.
     return (count >= 2 && header.e_ident[0] == '#' && header.e_ident[1] == '!')
         || (count == (ssize_t)sizeof header && memcmp(header.e_ident, ELFMAG, SELFMAG) == 0
-            && header.e_ident[EI_CLASS] == ELFCLASS64 && header.e_ident[EI_DATA] == ELFDATA2LSB
-            && header.e_machine == EM_X86_64);
+            && header.e_ident[EI_DATA] == ELFDATA2LSB
+            && ((header.e_ident[EI_CLASS] == ELFCLASS64 && header.e_machine == EM_X86_64)
+                || (header.e_ident[EI_CLASS] == ELFCLASS32 && header.e_machine == EM_386)));
 }
 
 static bool use_box64(const char *file, char *const argv[])
