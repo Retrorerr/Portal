@@ -92,7 +92,6 @@ libc = "0.2"
 [dependencies] # Deps used for both target
 regex = "1"
 anyhow = "1.0.68"
-android-sdkmanager-rs = "0.5.0"
 flate2 = "1.0"
 log = { version = "0.4", features = ["release_max_level_warn"] }
 reqwest = { version = "0.12.20", default-features = false, features = [
