@@ -605,6 +605,49 @@ static long handle_mprotect(const tawcroot_syscall_args *args, ucontext_t *uc)
 	return rc;
 }
 
+#define TAWC_MAP_FIXED           0x10L
+#define TAWC_MAP_FIXED_NOREPLACE 0x100000L
+#define TAWC_VA39_END            (1L << 39)
+#define TAWC_RESERVE_STEP        (4L << 30)
+
+/* The filter traps only mappings of 4 GiB or more whose address hint lies
+ * past a 39-bit address space, which is what Android kernels give apps.
+ *
+ * Desktop programs assume 48 bits. V8 reserves part of its 1 TiB sandbox at
+ * such a hint and later maps every shared buffer above the reservation. The
+ * kernel ignores a hint it cannot meet and places the reservation at the top,
+ * so only the sliver between it and the mmap base is left for those buffers
+ * and they start failing after a few hundred megabytes.
+ *
+ * Put such a reservation in the lowest hole that holds it instead: the caller
+ * has already accepted any address, and the space above stays usable. */
+static long handle_mmap(const tawcroot_syscall_args *args, ucontext_t *uc)
+{
+	(void)uc;
+	const long len = args->b, flags = args->d;
+	const long at = TAWC_RAW(TAWC_SYS_mmap, args->a, len, args->c, flags,
+				 args->e, args->f);
+
+	/* A failure, an exact answer, real memory, and a kernel with a larger
+	 * address space all keep the kernel's own answer. */
+	if (at < 0 || at == args->a || at >= TAWC_VA39_END || args->c != 0 ||
+	    (flags & (TAWC_MAP_FIXED | TAWC_MAP_FIXED_NOREPLACE)))
+		return at;
+
+	/* The reservation itself may cover the hole it should move down in. */
+	if (TAWC_RAW(TAWC_SYS_munmap, at, len, 0, 0, 0, 0) < 0) return at;
+	for (long low = TAWC_RESERVE_STEP; low < at; low += TAWC_RESERVE_STEP) {
+		const long got = TAWC_RAW(TAWC_SYS_mmap, low, len, args->c,
+					  flags | TAWC_MAP_FIXED_NOREPLACE,
+					  args->e, args->f);
+		if (got == low) return got;
+		/* Kernels before 4.17 take the flag for a plain hint. */
+		if (got >= 0) (void)TAWC_RAW(TAWC_SYS_munmap, got, len, 0, 0, 0, 0);
+	}
+	return TAWC_RAW(TAWC_SYS_mmap, args->a, len, args->c, flags, args->e,
+			args->f);
+}
+
 /* Accept RLIMIT_RTTIME without applying it. Android gives apps no realtime
  * priority, so a guest thread is only ever in the realtime class when the
  * kernel lends it that, for holding a lock a realtime kernel thread waits
@@ -635,6 +678,7 @@ void tawcroot_control_register(void)
 	tawcroot_dispatch_install(TAWC_SYS_setrlimit, handle_rttime_limit);
 	tawcroot_dispatch_install(TAWC_SYS_prlimit64, handle_rttime_limit);
 	tawcroot_dispatch_install(TAWC_SYS_mprotect, handle_mprotect);
+	tawcroot_dispatch_install(TAWC_SYS_mmap, handle_mmap);
 	tawcroot_dispatch_install(TAWC_SYS_set_robust_list, handle_set_robust_list);
 	tawcroot_dispatch_install(TAWC_SYS_get_robust_list, handle_get_robust_list);
 	/* Some Android 4.19 kernels backport pidfd_open but not P_PIDFD
