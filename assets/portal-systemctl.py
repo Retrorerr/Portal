@@ -41,13 +41,14 @@ SEARCH = [CONFIG, Path("/etc/systemd/user"), RUNTIME / "systemd/user", DATA,
           Path("/usr/local/share/systemd/user"), Path("/usr/share/systemd/user"),
           Path("/usr/local/lib/systemd/user"), Path("/usr/lib/systemd/user")]
 ENV_FILE = STATE / "environment"
-# Portal runs the sound server outside the guest and shares its sockets. A
-# second one started here would take over the graph and end all sound, so
-# these are always running and starting, stopping or restarting them does
-# nothing.
+# Portal runs the sound server outside the guest and shares its sockets, and
+# starts the session bus with the desktop. A second sound server started here
+# would take over the graph and end all sound, and a second bus would split
+# the session, so these are always running and starting, stopping or
+# restarting them does nothing.
 PROVIDED = {f"{unit}.{kind}" for kind in ("service", "socket") for unit in (
     "pipewire", "pipewire-pulse", "wireplumber", "pipewire-session-manager", "pipewire-media-session",
-    "pulseaudio")}
+    "pulseaudio", "dbus", "dbus-broker")}
 UNIT_TYPES = ("service", "socket", "target", "timer", "path", "slice", "scope",
               "mount", "automount", "swap", "device")
 # foo@bar.service: prefix with "@", instance (which may hold dots), suffix.
@@ -204,10 +205,30 @@ def read_pid(name):
         return None
 
 
+def bus_pid(name):
+    """The process that owns a service's BusName=. The session bus starts most
+    of these itself, where systemd would have it start the unit."""
+    if not name.endswith(".service") or name in PROVIDED:
+        return None
+    names = (parse_unit(name) or {}).get("Service", {}).get("BusName")
+    if not names:
+        return None
+    try:
+        reply = subprocess.run(
+            ["dbus-send", "--session", "--print-reply=literal", "--reply-timeout=2000",
+             "--dest=org.freedesktop.DBus", "/org/freedesktop/DBus",
+             "org.freedesktop.DBus.GetConnectionUnixProcessID", f"string:{specifiers(names[-1], name)}"],
+            env=manager_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, timeout=5).stdout.split()
+        return int(reply[-1]) if reply else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
 def main_pid(name):
     """The service's own process, which callers signal, not its supervisor."""
     if not read_pid(name):
-        return None
+        return bus_pid(name)
     try:
         return int(state_path(name, "main").read_text())
     except (OSError, ValueError):
@@ -217,7 +238,7 @@ def main_pid(name):
 def status_of(name):
     if name in PROVIDED:
         return "active"
-    if read_pid(name):
+    if read_pid(name) or bus_pid(name):
         return "active"
     try:
         state = state_path(name, "state").read_text().strip() or "inactive"
@@ -232,7 +253,7 @@ def substate_of(name, active):
     if active == "active":
         if name.endswith(".target"):
             return "active"
-        return "running" if name in PROVIDED or read_pid(name) else "exited"
+        return "running" if name in PROVIDED or read_pid(name) or bus_pid(name) else "exited"
     if active == "failed":
         return "failed"
     return "dead"
@@ -855,7 +876,7 @@ def start(name, started=None):
     service = unit.get("Service", {})
     kind = last(service, "Type", "simple")
     # A oneshot with RemainAfterExit=yes stays active without a process.
-    if read_pid(name) or (kind == "oneshot" and status_of(name) == "active"):
+    if read_pid(name) or bus_pid(name) or (kind == "oneshot" and status_of(name) == "active"):
         return 0
     for v in unit.get("Unit", {}).get("Conflicts", []):
         for other in v.split():
@@ -923,6 +944,14 @@ def stop(name):
                 os.killpg(pid, signal.SIGKILL)
             except OSError:
                 pass
+    elif owner := bus_pid(name):
+        # The bus started it, so no supervisor will end it.
+        send_signal([owner], signal.SIGTERM)
+        deadline = time.monotonic() + stop_timeout(service)
+        while bus_pid(name) == owner and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if bus_pid(name) == owner:
+            send_signal([owner], signal.SIGKILL)
     elif status_of(name) == "active" and service:
         # An active oneshot has no process, only commands that undo it.
         env = service_env(unit, name, manager_env()) or manager_env()
@@ -1096,6 +1125,11 @@ def user_main(args):
     if not rest:
         rest = ["list-units"]
     command, units = rest[0], [unit_name(u) for u in rest[1:]]
+    if not command.startswith("list-"):
+        # Patterns name the units that are loaded.
+        loaded = sorted(PROVIDED | {p.name[:-6] for p in STATE.glob("*.state")})
+        units = [match for u in units for match in (
+            fnmatch.filter(loaded, u) if any(c in u for c in "*?[") else [u])]
     if command in ("start", "restart", "reload-or-restart", "try-restart", "reload", "try-reload-or-restart"):
         code = 0
         for u in units:

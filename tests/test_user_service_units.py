@@ -5,6 +5,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -201,6 +202,34 @@ class RealUnits(unittest.TestCase):
         self.assertIn("wireplumber.service loaded active", self.ctl("list-units").stdout)
         self.assertEqual([p for p in ("pipewire", "pipewire-pulse", "wireplumber") if self.text(p) is not None], [])
         self.assertEqual(list(self.state.glob("*.pid")), [])
+
+    def test_services_the_bus_started_are_known_and_restarted(self):
+        # Stands in for the bus: the name belongs to the process in "owner".
+        bus = self.root / "bin/dbus-send"
+        bus.parent.mkdir()
+        bus.write_text(f"""#!/bin/sh
+case "$*" in *string:org.example.Demo) ;; *) exit 1 ;; esac
+pid=$(cat {self.root}/owner) && kill -0 "$pid" 2>/dev/null && echo "   uint32 $pid"
+""")
+        bus.chmod(0o755)
+        self.env["PATH"] = f"{bus.parent}:/usr/bin:/bin"
+        self.service("demo.service", "Type=dbus", "BusName=org.example.Demo",
+                     "ExecStart=/bin/sh -c 'echo $$$$ > @ROOT@/owner; exec sleep 60'")
+        self.assertEqual(self.active("demo"), "inactive")
+        first = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(first.kill)
+        (self.root / "owner").write_text(str(first.pid))
+        self.assertEqual(self.main_pid("demo"), first.pid)
+        self.ctl("start", "demo")
+        self.assertEqual(list(self.state.glob("*.pid")), [], "no second copy")
+        # Reaped as the bus would, or the ended process still seems to be there.
+        threading.Thread(target=first.wait, daemon=True).start()
+        self.ctl("try-restart", "demo")
+        self.assertTrue(eventually(lambda: first.poll() is not None))
+        self.assertTrue(eventually(lambda: self.text("owner").strip() not in ("", str(first.pid))))
+        self.assertEqual(self.active("demo"), "active")
+        self.ctl("stop", "dem*")
+        self.assertEqual(self.active("demo"), "inactive")
 
     def test_closed_pipes_end_no_service_unless_asked(self):
         # /proc shows ignored signals as a mask, SIGPIPE being bit 12.
