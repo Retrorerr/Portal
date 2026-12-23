@@ -33,6 +33,13 @@ if [[ -n "$initial_gate" ]] && rmdir "$initial_gate" 2>/dev/null; then
     exit 0
 fi
 
+# A password manager marks its copies, and Android would show and keep them.
+# Sensitive clips stay on their side in the other direction too.
+if [[ "${CLIPBOARD_STATE:-}" == sensitive ]]; then
+    cat > /dev/null
+    exit 0
+fi
+
 tmp_root=${TMPDIR:-/tmp}/localdesktop-clipboard
 mkdir -p "$tmp_root"
 chmod 700 "$tmp_root"
