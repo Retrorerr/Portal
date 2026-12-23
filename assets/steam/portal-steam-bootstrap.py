@@ -13,10 +13,13 @@ Progress lines on stdout: "PROGRESS <done> <total>" then "DONE <version>".
 
 import argparse
 import hashlib
-import io
+import http.client
 import os
+import shutil
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -27,6 +30,10 @@ MANIFESTS = {
 }
 PLATFORM = "linuxarm64"
 USER_AGENT = "Valve/Steam HTTP Client 1.0"
+ATTEMPTS = 6
+RETRY_DELAY = 3
+# What the client takes once its own updater has run, with room to unpack.
+CLIENT_BYTES = 2_500_000_000
 
 
 def parse_vdf(text):
@@ -79,20 +86,76 @@ def parse_vdf(text):
     return parsed
 
 
-def fetch(url, base=0, overall=0):
-    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        buf = io.BytesIO()
-        done = 0
-        while True:
-            chunk = response.read(1 << 16)
-            if not chunk:
-                break
-            buf.write(chunk)
-            done += len(chunk)
-            if overall:
-                print(f"PROGRESS {base + done} {overall}", flush=True)
-        return buf.getvalue()
+class DownloadError(Exception):
+    """The server's answer is not the file the manifest names."""
+
+
+def attempts(action):
+    """Run `action`, again after a pause while the connection fails."""
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            return action()
+        except (OSError, http.client.HTTPException, DownloadError) as error:
+            refused = isinstance(error, urllib.error.HTTPError) and error.code in (403, 404, 410)
+            if refused or attempt == ATTEMPTS:
+                raise SystemExit(f"the download failed: {error}") from error
+            time.sleep(RETRY_DELAY)
+
+
+def fetch_text(url):
+    def once():
+        request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return response.read(16 << 20).decode("utf-8")
+    return attempts(once)
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as source:
+        while chunk := source.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def fetch_package(url, path, size, sha256, base, overall):
+    """Download into `path`, continuing what an earlier try or run left."""
+    def once():
+        have = os.path.getsize(path) if os.path.exists(path) else 0
+        if have > size:
+            os.unlink(path)
+            have = 0
+        if have < size:
+            headers = {"User-Agent": USER_AGENT}
+            if have:
+                headers["Range"] = f"bytes={have}-"
+            request = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(request, timeout=60) as response:
+                resumed = have and response.status == 206
+                if resumed and not (response.headers.get("Content-Range") or "").startswith(f"bytes {have}-"):
+                    raise DownloadError("the server resumed at another place")
+                done = have if resumed else 0
+                with open(path, "ab" if resumed else "wb") as out:
+                    while done <= size:
+                        chunk = response.read(1 << 16)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+                        done += len(chunk)
+                        print(f"PROGRESS {min(base + done, overall)} {overall}", flush=True)
+            if done < size:
+                raise DownloadError(f"got {done} of {size} bytes")
+        if os.path.getsize(path) != size or file_sha256(path) != sha256:
+            os.unlink(path)
+            raise DownloadError("the file does not match Valve's checksum")
+    attempts(once)
+
+
+def check_free_space(root):
+    free = shutil.disk_usage(root).free
+    if free < CLIENT_BYTES:
+        raise SystemExit(
+            f"Steam needs {CLIENT_BYTES / 1e9:.1f} GB of free storage and {free / 1e9:.1f} GB is free")
 
 
 SEED_PACKAGE = f"bins_{PLATFORM}_{PLATFORM}"
@@ -118,7 +181,9 @@ def is_executable(data):
 
 
 def install(root, channel, full=False):
-    manifest_text = fetch(CDN + MANIFESTS[channel]).decode("utf-8")
+    os.makedirs(root, exist_ok=True)
+    check_free_space(root)
+    manifest_text = fetch_text(CDN + MANIFESTS[channel])
     platform = parse_vdf(manifest_text).get(PLATFORM)
     if not isinstance(platform, dict):
         raise SystemExit(f"manifest has no {PLATFORM} section")
@@ -126,17 +191,24 @@ def install(root, channel, full=False):
     if not any(name.startswith("bins_") for name, _ in packages):
         raise SystemExit("manifest has no ARM64 client binaries")
     total = sum(int(entry["size"]) for _, entry in packages)
-    os.makedirs(root, exist_ok=True)
+    downloads = os.path.join(root, ".portal-download")
+    os.makedirs(downloads, exist_ok=True)
+    # What an interrupted run left half unpacked, and packages since replaced.
+    for name in os.listdir(root):
+        if name.startswith(".portal-install-"):
+            shutil.rmtree(os.path.join(root, name), ignore_errors=True)
+    current = {entry["sha2"].lower() for _, entry in packages}
+    for name in os.listdir(downloads):
+        if name not in current:
+            os.unlink(os.path.join(downloads, name))
     staging = tempfile.mkdtemp(prefix=".portal-install-", dir=root)
     done = 0
     for name, entry in packages:
-        data = fetch(CDN + entry["file"], done, total)
-        done += len(data)
-        if len(data) != int(entry["size"]):
-            raise SystemExit(f"{name}: size mismatch")
-        if hashlib.sha256(data).hexdigest() != entry["sha2"].lower():
-            raise SystemExit(f"{name}: SHA-256 mismatch")
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        sha256 = entry["sha2"].lower()
+        package = os.path.join(downloads, sha256)
+        fetch_package(CDN + entry["file"], package, int(entry["size"]), sha256, done, total)
+        done += int(entry["size"])
+        with zipfile.ZipFile(package) as archive:
             for info in archive.infolist():
                 # Some of Valve's zips store Windows separators.
                 name_in_zip = os.path.normpath(info.filename.replace("\\", "/"))
@@ -162,10 +234,11 @@ def install(root, channel, full=False):
         rel = os.path.relpath(dirpath, staging)
         target_dir = os.path.normpath(os.path.join(root, rel))
         os.makedirs(target_dir, exist_ok=True)
-        for filename in filenames:
+        links = [name for name in dirnames if os.path.islink(os.path.join(dirpath, name))]
+        for filename in filenames + links:
             os.replace(os.path.join(dirpath, filename), os.path.join(target_dir, filename))
-    for dirpath, dirnames, filenames in os.walk(staging, topdown=False):
-        os.rmdir(dirpath)
+    shutil.rmtree(staging)
+    shutil.rmtree(downloads)
     if full:
         # Tells the client's updater the whole set is in place. A seed must
         # not claim that, or the updater would skip the rest of the client.
