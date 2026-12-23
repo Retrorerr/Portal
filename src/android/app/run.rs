@@ -859,7 +859,6 @@ impl PolarBearApp {
                 // The old QPainter compositor still owns the guest Wayland
                 // listener while the Return veil is up; the relaunch drops
                 // that backend before constructing Anland.
-                crate::android::guest::setup::mark_anland_repair_handoff_active();
                 let relaunched = self.relaunch_committed_plasma(
                     event_loop,
                     "Portal is switching to accelerated graphics…",

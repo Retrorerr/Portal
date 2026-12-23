@@ -567,7 +567,7 @@ fn run_pacman_lines_once(
             .map(|lines| lines.iter().cloned().collect::<Vec<_>>().join(" | "))
             .unwrap_or_default();
         anyhow::bail!(
-            "pacman exited with status {:?} {tail}; see {OPTIONAL_APPS_LOG}",
+            "the installer exited with status {:?} {tail}; see {OPTIONAL_APPS_LOG}",
             output.status.code()
         );
     }
@@ -1841,23 +1841,7 @@ fn run_arch_shell_switch(target: ArchDesktopShell) {
             installed?;
         } else {
             update_arch_shell_progress(35, format!("Configuring {}…", target.display_name()));
-            let output = GuestRuntime::active().execute(
-                ProcessSpec::new(target.setup_script())
-                    .with_env("HOME", "/root")
-                    .with_env(
-                        "PATH",
-                        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-                    ),
-                None,
-                None,
-            );
-            anyhow::ensure!(
-                output.status.success(),
-                "{} exited with {}: {}",
-                target.setup_script(),
-                output.status,
-                log_tail(&output.stderr)
-            );
+            run_shell_setup(target, |_, _| {})?;
         }
         drop(_apt);
         update_arch_shell_progress(92, format!("Restarting into {}…", target.display_name()));
@@ -2495,12 +2479,42 @@ pub fn install_arch_modules(
         }
         ArchDesktopShell::Plasma => {}
     }
-    if packages.is_empty() {
-        if desktop.is_some() {
-            run_pacman_lines(shell.setup_script(), |_| {})?;
-        }
-        return Ok(());
+    if !packages.is_empty() {
+        install_arch_packages(&label, &packages, shell, &report)?;
     }
+    if need_plasma {
+        super::setup::sync_kwin_wrapper(&root());
+        anyhow::ensure!(
+            crate::core::distro::arch_has_plasma(&root()),
+            "KWin or Plasma is missing after the install"
+        );
+    }
+    if let Some(shell) = desktop {
+        let steps = report.clone();
+        run_shell_setup(shell, move |done, message| steps(done, message))?;
+        anyhow::ensure!(
+            shell.is_installed(&root()),
+            "{} is incomplete",
+            shell.display_name()
+        );
+    }
+    report(
+        1.0,
+        format!(
+            "{} ready",
+            desktop.map_or("AUR", ArchDesktopShell::display_name)
+        ),
+    );
+    Ok(())
+}
+
+/// Installs `packages`, reporting pacman's download and install progress.
+fn install_arch_packages(
+    label: &str,
+    packages: &[&str],
+    shell: ArchDesktopShell,
+    report: &SetupAppsProgress,
+) -> anyhow::Result<()> {
     // Reserve extra progress room for shells that fetch external assets or build
     // from source so the bar advances steadily after pacman completes.
     let (dl_start, dl_span, inst_start, inst_span) = match shell {
@@ -2651,294 +2665,86 @@ pub fn install_arch_modules(
     });
     finished.store(true, Ordering::Relaxed);
     let _ = poller.join();
-    pacman_result?;
-    let installed = installed_pacman_packages(&root().join("var/lib/pacman/local"));
-    if need_plasma {
-        super::setup::sync_kwin_wrapper(&root());
-        anyhow::ensure!(
-            crate::core::distro::arch_has_plasma(&root()),
-            "KWin or Plasma is missing after the install"
-        );
-    }
-    if install_aur {
-        for required in ["base-devel", "fakeroot", "git", "yay"] {
-            anyhow::ensure!(
-                installed.contains(required),
-                "Arch AUR package {required} is not installed after pacman completed"
-            );
-        }
-    }
-    match shell {
-        ArchDesktopShell::Caelestia => {
-            for required in ["caelestia-kde", "quickshell"] {
-                anyhow::ensure!(
-                    installed.contains(required),
-                    "Caelestia package {required} is not installed after pacman completed"
-                );
-            }
-            report(0.92, "Configuring Caelestia Shell".to_owned());
-            let output = GuestRuntime::active().execute(
-                ProcessSpec::new("/usr/local/lib/portal/portal-setup-caelestia")
-                    .with_env("HOME", "/root")
-                    .with_env(
-                        "PATH",
-                        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-                    ),
-                None,
-                None,
-            );
-            anyhow::ensure!(
-                output.status.success(),
-                "portal-setup-caelestia exited with {}: {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-        ArchDesktopShell::Noctalia => {
-            anyhow::ensure!(
-                installed.contains("noctalia"),
-                "Noctalia package noctalia is not installed after pacman completed"
-            );
-            report(0.92, "Configuring Noctalia Shell".to_owned());
-            let output = GuestRuntime::active().execute(
-                ProcessSpec::new("/usr/local/lib/portal/portal-setup-noctalia")
-                    .with_env("HOME", "/root")
-                    .with_env(
-                        "PATH",
-                        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-                    ),
-                None,
-                None,
-            );
-            anyhow::ensure!(
-                output.status.success(),
-                "portal-setup-noctalia exited with {}: {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-        ArchDesktopShell::NextKde => {
-            for required in [
-                "quickshell",
-                "cmake",
-                "ninja",
-                "go",
-                "pkgconf",
-                "extra-cmake-modules",
-            ] {
-                anyhow::ensure!(
-                    installed.contains(required),
-                    "NextKde build dependency {required} is not installed after pacman completed"
-                );
-            }
-            report(0.45, "Building NextKde Shell".to_owned());
-            let build_report = report.clone();
-            let build_frac = Arc::new(Mutex::new(0.45_f32));
-            let build_frac_cb = Arc::clone(&build_frac);
-            let output = GuestRuntime::active().execute(
-                ProcessSpec::new("/usr/local/lib/portal/portal-setup-nextkde")
-                    .with_env("HOME", "/root")
-                    .with_env(
-                        "PATH",
-                        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-                    ),
-                Some(Arc::new(move |line: String| {
-                    let trimmed = line.trim();
-                    if trimmed == "PORTAL_NEXTKDE_STAGE=cloning" {
-                        if let Ok(mut f) = build_frac_cb.lock() {
-                            *f = f.max(0.46);
-                            build_report(*f, "Downloading NextKde Shell".to_owned());
-                        }
-                    } else if trimmed == "PORTAL_NEXTKDE_STAGE=building" {
-                        if let Ok(mut f) = build_frac_cb.lock() {
-                            *f = f.max(0.50);
-                            build_report(*f, "Building NextKde Shell".to_owned());
-                        }
-                    } else if trimmed == "PORTAL_NEXTKDE_STAGE=configuring" {
-                        if let Ok(mut f) = build_frac_cb.lock() {
-                            *f = f.max(0.95);
-                            build_report(*f, "Configuring NextKde Shell".to_owned());
-                        }
-                    } else if let Some((done, total)) = parse_ninja_step_progress(trimmed) {
-                        if let Ok(mut f) = build_frac_cb.lock() {
-                            let next = 0.50 + 0.43 * (done as f32 / total.max(1) as f32);
-                            if next > *f + 0.01 {
-                                *f = next;
-                                build_report(
-                                    *f,
-                                    format!("Building NextKde Shell: {done} of {total}"),
-                                );
-                            }
-                        }
-                    }
-                })),
-                None,
-            );
-            anyhow::ensure!(
-                output.status.success(),
-                "portal-setup-nextkde exited with {}: {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-        ArchDesktopShell::Console if desktop.is_none() => {}
-        ArchDesktopShell::Console | ArchDesktopShell::CaelestiaHypr | ArchDesktopShell::Plasma => {
-            run_pacman_lines(shell.setup_script(), |_| {})?;
-        }
-        ArchDesktopShell::Vanilla | ArchDesktopShell::Dms => {
-            let required_packages = if shell == ArchDesktopShell::Vanilla {
-                ["hyprland", "waybar", "nwg-drawer"]
-            } else {
-                ["hyprland", "dux-shell", "quickshell"]
-            };
-            for required in required_packages {
-                anyhow::ensure!(
-                    installed.contains(required),
-                    "{} package {required} is not installed after pacman completed",
-                    shell.display_name()
-                );
-            }
-            report(0.92, format!("Configuring {}", shell.display_name()));
-            let output = GuestRuntime::active().execute(
-                ProcessSpec::new(shell.setup_script())
-                    .with_env("HOME", "/root")
-                    .with_env(
-                        "PATH",
-                        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-                    ),
-                None,
-                None,
-            );
-            anyhow::ensure!(
-                output.status.success(),
-                "{} exited with {}: {}",
-                shell.setup_script(),
-                output.status,
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-        ArchDesktopShell::IllogicalImpulse => {
-            for required in ["hyprland", "quickshell", "git"] {
-                anyhow::ensure!(
-                    installed.contains(required),
-                    "Illogical Impulse package {required} is not installed after pacman completed"
-                );
-            }
-            report(0.74, "Downloading Illogical Impulse".to_owned());
-            let stage_report = report.clone();
-            let output = GuestRuntime::active().execute(
-                ProcessSpec::new("/usr/local/lib/portal/portal-setup-illogical-impulse")
-                    .with_env("HOME", "/root")
-                    .with_env(
-                        "PATH",
-                        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-                    ),
-                Some(Arc::new(move |line: String| match line.trim() {
-                    "PORTAL_SHELL_STAGE=cloning" => {
-                        stage_report(0.76, "Downloading Illogical Impulse".to_owned())
-                    }
-                    "PORTAL_SHELL_STAGE=deploying" => {
-                        stage_report(0.82, "Installing Illogical Impulse files".to_owned())
-                    }
-                    "PORTAL_SHELL_STAGE=fonts" => {
-                        stage_report(0.86, "Installing Material Symbols fonts".to_owned())
-                    }
-                    "PORTAL_SHELL_STAGE=python" => {
-                        stage_report(0.90, "Setting up dynamic color theming".to_owned())
-                    }
-                    "PORTAL_SHELL_STAGE=configuring" => {
-                        stage_report(0.95, "Configuring Illogical Impulse".to_owned())
-                    }
-                    _ => {}
-                })),
-                None,
-            );
-            anyhow::ensure!(
-                output.status.success(),
-                "portal-setup-illogical-impulse exited with {}: {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-        ArchDesktopShell::Ambxst => {
-            for required in ["hyprland", "quickshell", "git", "curl", "unzip"] {
-                anyhow::ensure!(
-                    installed.contains(required),
-                    "Ambxst package {required} is not installed after pacman completed"
-                );
-            }
-            report(0.74, "Downloading Ambxst".to_owned());
-            let stage_report = report.clone();
-            let output = GuestRuntime::active().execute(
-                ProcessSpec::new("/usr/local/lib/portal/portal-setup-ambxst")
-                    .with_env("HOME", "/root")
-                    .with_env(
-                        "PATH",
-                        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-                    ),
-                Some(Arc::new(move |line: String| match line.trim() {
-                    "PORTAL_SHELL_STAGE=cloning" => {
-                        stage_report(0.76, "Downloading Ambxst shell".to_owned())
-                    }
-                    "PORTAL_SHELL_STAGE=binaries" => {
-                        stage_report(0.83, "Downloading Ambxst ARM64 binaries".to_owned())
-                    }
-                    "PORTAL_SHELL_STAGE=fonts" => {
-                        stage_report(0.90, "Installing Phosphor Icons fonts".to_owned())
-                    }
-                    "PORTAL_SHELL_STAGE=configuring" => {
-                        stage_report(0.95, "Configuring Ambxst".to_owned())
-                    }
-                    _ => {}
-                })),
-                None,
-            );
-            anyhow::ensure!(
-                output.status.success(),
-                "portal-setup-ambxst exited with {}: {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-        ArchDesktopShell::NoctaliaHypr => {
-            for required in ["hyprland", "noctalia"] {
-                anyhow::ensure!(
-                    installed.contains(required),
-                    "Noctalia (Hyprland) package {required} is not installed after pacman completed"
-                );
-            }
-            report(0.92, "Configuring Noctalia (Hyprland)".to_owned());
-            let output = GuestRuntime::active().execute(
-                ProcessSpec::new("/usr/local/lib/portal/portal-setup-noctalia-hypr")
-                    .with_env("HOME", "/root")
-                    .with_env(
-                        "PATH",
-                        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-                    ),
-                None,
-                None,
-            );
-            anyhow::ensure!(
-                output.status.success(),
-                "portal-setup-noctalia-hypr exited with {}: {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-    }
-    if let Some(target) = desktop {
-        anyhow::ensure!(
-            target.is_installed(&root()),
-            "{} is incomplete",
-            target.display_name()
-        );
-    }
-    report(
-        1.0,
-        format!(
-            "{} ready",
-            desktop.map_or("AUR", ArchDesktopShell::display_name)
-        ),
+    pacman_result
+}
+
+/// Runs a shell's setup script as root. The ones that download or build
+/// report their steps through `report`; everything they print goes to the
+/// optional-apps log.
+fn run_shell_setup(
+    shell: ArchDesktopShell,
+    report: impl Fn(f32, String) + Send + Sync + 'static,
+) -> anyhow::Result<()> {
+    let name = shell.display_name();
+    let start = match shell {
+        ArchDesktopShell::NextKde => 0.45,
+        ArchDesktopShell::IllogicalImpulse | ArchDesktopShell::Ambxst => 0.74,
+        _ => 0.92,
+    };
+    report(start, format!("Configuring {name}"));
+    let reached = Mutex::new(start);
+    let command = format!(
+        "HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin {}",
+        shell.setup_script()
     );
-    Ok(())
+    run_pacman_lines(&command, move |line| {
+        let Some((next, message)) = shell_setup_step(shell, line.trim()) else {
+            return;
+        };
+        if let Ok(mut reached) = reached.lock() {
+            // A long build prints a line per file.
+            if next > *reached + 0.01 {
+                *reached = next;
+                report(next, message);
+            }
+        }
+    })
+    .with_context(|| format!("Could not set up {name}"))
+}
+
+/// The progress a line of a shell's setup script stands for.
+fn shell_setup_step(shell: ArchDesktopShell, line: &str) -> Option<(f32, String)> {
+    let name = shell.display_name();
+    if shell == ArchDesktopShell::NextKde {
+        if let Some((done, total)) = parse_ninja_step_progress(line) {
+            let built = done as f32 / total.max(1) as f32;
+            return Some((
+                0.50 + 0.43 * built,
+                format!("Building {name}: {done} of {total}"),
+            ));
+        }
+    }
+    let (progress, action) = match line.split_once("_STAGE=")?.1 {
+        "cloning" if shell == ArchDesktopShell::NextKde => (0.47, "Downloading"),
+        "cloning" => (0.76, "Downloading"),
+        "building" => (0.50, "Building"),
+        "deploying" | "binaries" => (0.82, "Installing"),
+        "fonts" => (0.88, "Installing fonts for"),
+        "python" => (0.90, "Setting up colors for"),
+        "configuring" => (0.95, "Configuring"),
+        _ => return None,
+    };
+    Some((progress, format!("{action} {name}")))
+}
+
+/// What setup installs when the chosen desktop can't be: the plain desktop of
+/// the same kind, from Arch's own packages.
+pub(super) fn fallback_arch_shell(shell: ArchDesktopShell) -> Option<ArchDesktopShell> {
+    match shell {
+        ArchDesktopShell::Plasma | ArchDesktopShell::Console => None,
+        ArchDesktopShell::Vanilla => Some(ArchDesktopShell::Plasma),
+        shell if shell.uses_hyprland() => Some(ArchDesktopShell::Vanilla),
+        _ => Some(ArchDesktopShell::Plasma),
+    }
+}
+
+/// Leaves a note in the shell picker after setup used the fallback.
+pub(super) fn note_arch_shell_fallback(wanted: ArchDesktopShell, used: ArchDesktopShell) {
+    if let Ok(mut state) = arch_shell_state().lock() {
+        state.error = Some(format!(
+            "{} couldn't be installed, so Portal set up {}. You can try it again here.",
+            wanted.display_name(),
+            used.display_name()
+        ));
+    }
 }

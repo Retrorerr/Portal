@@ -966,7 +966,6 @@ pub fn anland_repair_failed() -> bool {
 /// per-launch sync; the token is consumed before the guest starts, and every
 /// later launch uses the normal repair path again.
 static PREPARED_ANLAND_LAUNCH: AtomicBool = AtomicBool::new(false);
-static ANLAND_REPAIR_HANDOFF_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub fn take_prepared_anland_launch() -> bool {
     PREPARED_ANLAND_LAUNCH.swap(false, Ordering::AcqRel)
@@ -974,18 +973,6 @@ pub fn take_prepared_anland_launch() -> bool {
 
 pub fn cancel_prepared_anland_launch() {
     PREPARED_ANLAND_LAUNCH.store(false, Ordering::Release);
-}
-
-/// Mark the first Plasma launch after a successful repair as a committed
-/// runtime launch. If the guest exits asynchronously after `resume_wayland`
-/// has returned, the event loop must still use the committed-install Retry
-/// Plasma page rather than the unfinished-setup path.
-pub fn mark_anland_repair_handoff_active() {
-    ANLAND_REPAIR_HANDOFF_ACTIVE.store(true, Ordering::Release);
-}
-
-pub fn anland_repair_handoff_active() -> bool {
-    ANLAND_REPAIR_HANDOFF_ACTIVE.load(Ordering::Acquire)
 }
 
 fn setup_debian_runtime(options: &SetupOptions) -> StageOutput {
@@ -1126,26 +1113,62 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
                     ));
                 });
             return Some(thread::spawn(move || -> anyhow::Result<()> {
-                let mut result = super::optional_apps::install_arch_modules(
-                    want_aur,
-                    Some(shell),
-                    apps,
-                    extras_report.clone(),
-                );
-                if let Err(error) = &result {
-                    log::warn!("Arch extras setup failed, trying once more: {error:#}");
-                    thread::sleep(Duration::from_secs(3));
-                    result = super::optional_apps::install_arch_modules(
-                        want_aur,
+                let install = |aur, shell, apps| {
+                    super::optional_apps::install_arch_modules(
+                        aur,
                         Some(shell),
                         apps,
-                        extras_report,
+                        extras_report.clone(),
+                    )
+                };
+                let first = install(want_aur, shell, apps);
+                let Err(error) = first else {
+                    return Ok(());
+                };
+                log::warn!("Arch extras setup failed, trying once more: {error:#}");
+                thread::sleep(Duration::from_secs(3));
+                let Err(error) = install(want_aur, shell, apps) else {
+                    return Ok(());
+                };
+                // Something upstream broke must not leave a system that can
+                // never start: drop the extras first, then the shell. Without
+                // a network this fails too, and the request stays for the
+                // next try.
+                let without_extras = (want_aur || apps != 0).then_some(shell);
+                let fallback = super::optional_apps::fallback_arch_shell(shell);
+                for used in without_extras.into_iter().chain(fallback) {
+                    log::error!("Arch setup continues with {} alone", used.id());
+                    if used != shell {
+                        extras_report(
+                            0.0,
+                            format!(
+                                "{} couldn't be installed. Setting up {} instead",
+                                shell.display_name(),
+                                used.display_name()
+                            ),
+                        );
+                    }
+                    if let Err(error) = install(false, used, 0) {
+                        log::error!("{} failed too: {error:#}", used.id());
+                        continue;
+                    }
+                    crate::android::diagnostics::host_event(
+                        "arch-setup-fallback",
+                        &format!("wanted={} used={} {error:#}", shell.id(), used.id()),
                     );
+                    if used != shell {
+                        super::optional_apps::note_arch_shell_fallback(shell, used);
+                        // An interrupted setup must resume with what is installed.
+                        if let Some(marker) = used.setup_marker() {
+                            fs::write(workspace.join(marker), "1\n")?;
+                        }
+                        if let Some(marker) = shell.setup_marker() {
+                            let _ = fs::remove_file(workspace.join(marker));
+                        }
+                    }
+                    return Ok(());
                 }
-                // Keep the request through every retry until the complete
-                // installation (including first presentation) is durable.
-                result?;
-                Ok(())
+                Err(error)
             }));
         }
     }
