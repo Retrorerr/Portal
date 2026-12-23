@@ -13,16 +13,22 @@ import sys
 def main(scripts):
     from gi.repository import Gio, GLib
 
-    bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
-    bus.set_exit_on_close(True)
+    address = Gio.dbus_address_get_for_bus_sync(Gio.BusType.SYSTEM, None)
+    flags = (Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
+             | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION)
     services = []
     for script in scripts:
         # One that can't start must not take the others with it.
         try:
-            services.append(runpy.run_path(script)["start"](bus, Gio, GLib))
+            # A connection each. The bus applies its rules for every name a
+            # connection owns, so on a shared one the restrictions on login1
+            # would also refuse calls to the battery.
+            bus = Gio.DBusConnection.new_for_address_sync(address, flags, None, None)
+            bus.set_exit_on_close(True)
+            services.append((bus, runpy.run_path(script)["start"](bus, Gio, GLib)))
         except Exception as error:
             print(f"portal-bus: {script} did not start: {error!r}", file=sys.stderr)
-    if any(services):
+    if any(started for _, started in services):
         GLib.MainLoop().run()
 
 
