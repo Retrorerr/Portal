@@ -28,6 +28,9 @@ const FACES: &[(&str, &str)] = &[
     ("zh-hk", "HK"),
     ("zh-mo", "HK"),
 ];
+/// A pattern that asks for any monospace font in one of these languages would
+/// get Android's proportional one, as fontconfig puts the language first.
+const MONOSPACE: &[&str] = &["Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono"];
 /// Where Debian's and Arch's packages put theirs.
 const PACKAGED: &[&str] = &[
     "usr/share/fonts/opentype/noto",
@@ -51,12 +54,25 @@ fn rules() -> String {
     let mut rules = String::from(
         "<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">\n<fontconfig>\n",
     );
+    // One edit for all of a pattern's families: separate ones end up in reverse.
+    let append = |families: &[&str]| {
+        let families: String = families
+            .iter()
+            .map(|family| format!("<string>{family}</string>"))
+            .collect();
+        format!("<edit name=\"family\" mode=\"append\" binding=\"strong\">{families}</edit>\n")
+    };
     for (language, face) in FACES {
         rules.push_str(&format!(
             "  <match target=\"pattern\">\n    \
              <test name=\"lang\"><string>{language}</string></test>\n    \
-             <edit name=\"family\" mode=\"append\" binding=\"strong\"><string>Noto Sans CJK {face}</string></edit>\n  \
-             </match>\n"
+             <test name=\"family\"><string>monospace</string></test>\n    \
+             {}  </match>\n  \
+             <match target=\"pattern\">\n    \
+             <test name=\"lang\"><string>{language}</string></test>\n    \
+             {}  </match>\n",
+            append(MONOSPACE),
+            append(&[&format!("Noto Sans CJK {face}")])
         ));
     }
     rules + "</fontconfig>\n"
@@ -70,13 +86,18 @@ pub fn sync(rootfs: &Path, android_fonts: &Path) -> io::Result<()> {
     let rules_file = rootfs.join(RULES);
     let linked = link.symlink_metadata().is_ok();
     let wanted = android_fonts.join(FONT).is_file() && !has_packaged(rootfs);
+    if wanted {
+        let rules = rules();
+        if rules_file.parent().is_some_and(Path::is_dir)
+            && !fs::read_to_string(&rules_file).is_ok_and(|current| current == rules)
+        {
+            fs::write(&rules_file, rules)?;
+        }
+    }
     if wanted == linked {
         return Ok(());
     }
     if wanted {
-        if rules_file.parent().is_some_and(Path::is_dir) {
-            fs::write(&rules_file, rules())?;
-        }
         fs::create_dir_all(&directory)?;
         symlink(Path::new(GUEST_FONTS).join(FONT), &link)
     } else {
@@ -113,6 +134,9 @@ mod tests {
 
         let rules = fs::read_to_string(rootfs.join(RULES)).unwrap();
         assert!(rules.contains("<string>ja</string>") && rules.contains("Noto Sans CJK JP"));
+        fs::write(rootfs.join(RULES), "from an older Portal").unwrap();
+        sync(&rootfs, &android).unwrap();
+        assert_eq!(fs::read_to_string(rootfs.join(RULES)).unwrap(), rules);
 
         let packaged = rootfs.join("usr/share/fonts/noto-cjk");
         fs::create_dir_all(&packaged).unwrap();
