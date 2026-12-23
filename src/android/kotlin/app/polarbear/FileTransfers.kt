@@ -9,6 +9,7 @@ import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.AtomicFile
+import android.widget.Toast
 import android.view.DragEvent
 import android.webkit.MimeTypeMap
 import androidx.activity.result.contract.ActivityResultContracts
@@ -130,7 +131,7 @@ object FileTransfers {
     private val busyState = derivedStateOf { records.any { it.phase.inProgress } }
     val busy: Boolean get() = busyState.value
     internal val blocksWorkspaceSwitch: Boolean
-        get() = busy || pendingImportWorkspace != null || pendingSave.isNotEmpty()
+        get() = busy || shared.isNotEmpty() || pendingImportWorkspace != null || pendingSave.isNotEmpty()
 
     fun attach(host: PortalActivity) {
         app = host.applicationContext
@@ -179,6 +180,7 @@ object FileTransfers {
     }
 
     internal fun resetWorkspaceBrowser() {
+        dropShared()
         listingGeneration++
         initializing = false
         home = ""
@@ -193,7 +195,7 @@ object FileTransfers {
     }
 
     // Shared before Portal knew the desktop's Downloads folder.
-    private var shared = emptyList<Uri>()
+    private var shared by mutableStateOf(emptyList<Uri>())
 
     /**
      * Files from Android's share sheet, into Downloads. [host] opens the Files
@@ -206,6 +208,14 @@ object FileTransfers {
         open()
         importWaiting()
         return true
+    }
+
+    /** They cannot be copied: say so, as their app is likely in front, and end the wait for them. */
+    private fun dropShared() {
+        if (shared.isEmpty()) return
+        shared = emptyList()
+        TransferService.sync(app, busy)
+        Toast.makeText(app, "Portal could not copy the shared files. Open the desktop and share them again.", Toast.LENGTH_LONG).show()
     }
 
     private fun importWaiting() {
@@ -237,7 +247,10 @@ object FileTransfers {
                     importLabel = it.optString("label", "Downloads")
                     importWaiting()
                     browse(importDirectory)
-                }.onFailure { message = it.message ?: "Could not open desktop files" }
+                }.onFailure {
+                    message = it.message ?: "Could not open desktop files"
+                    dropShared()
+                }
             }
         }
     }
