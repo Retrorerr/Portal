@@ -12,7 +12,7 @@ fn desktop_portal_is_provisioned_before_plasma_and_not_globally_disabled() {
         assert!(ROOTFS.contains(package));
         assert!(SETUP.contains(package));
     }
-    assert!(SETUP.contains("ensure_desktop_services(&rootfs())?"));
+    assert!(SETUP.contains("ensure_desktop_services(&rootfs(), stop.clone())?"));
     assert!(PLASMA_LAUNCHER.contains("launcher=/usr/bin/startplasma-wayland"));
     assert!(PLASMA_LAUNCHER.contains("launcher=/usr/local/lib/portal/portal-omarchy-session"));
     assert!(
