@@ -247,6 +247,27 @@ class SteamRemovalShellSafetyTests(unittest.TestCase):
             output = (root / 'portal-box64-preload-test.log').read_text().splitlines()
             self.assertIn(f'native={keep}', output)
 
+    def test_box64_gives_a_launch_script_the_runtime_it_checks_for(self):
+        with tempfile.TemporaryDirectory(prefix='portal-box64-runtime-') as tmp:
+            root = Path(tmp)
+            bwrap = root / 'bwrap'
+            bwrap.write_text('#!/bin/sh\nwhile [ "$1" != -- ]; do\n'
+                             '    [ "$1" != --ro-bind ] || cat "$2"\n    shift\ndone\nshift\nexec "$@"\n')
+            bwrap.chmod(0o700)
+            script = root / 'game.sh'
+            script.write_text('#!/bin/sh\necho started\n')
+            script.chmod(0o700)
+            env = dict(os.environ, PATH=f'{root}:{os.environ["PATH"]}', TMPDIR=tmp, XDG_RUNTIME_DIR=tmp,
+                       SteamAppId='runtime-test')
+            soldier = '/steam/SteamLinuxRuntime_soldier/_v2-entry-point'
+            # Steam names no runtime for a game already mapped to this tool.
+            for layers, codename in (([], 'sniper'), ([soldier, '--verb=run', '--'], 'soldier')):
+                subprocess.run(['sh', str(BOX64_TOOL), 'run', '--', *layers, str(script)], env=env,
+                               capture_output=True, text=True, timeout=15, check=True)
+                output = (root / 'portal-box64-runtime-test.log').read_text().splitlines()
+                self.assertIn(f'VERSION_CODENAME={codename}', output)
+                self.assertIn('started', output)
+
     def test_proton_syncs_wine_dpi_for_unscaled_xwayland_and_respects_overrides(self):
         with tempfile.TemporaryDirectory(prefix='portal-proton-dpi-') as tmp:
             root = Path(tmp)

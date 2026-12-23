@@ -180,6 +180,10 @@ repair_preload
 # /etc/os-release). Portal runs them on Debian instead, so give the game's
 # process tree that runtime's identity through a bwrap overlay of
 # os-release; everything else is the guest's own tree.
+#
+# Once Portal has mapped a game to this tool, Steam no longer says which
+# runtime it wanted. Only launch scripts look, and Valve's want sniper.
+[ -n "$runtime$kind" ] || runtime=sniper
 case "$runtime" in
     sniper|soldier|medic|steamrt[0-9]*)
         if command -v bwrap >/dev/null 2>&1; then
