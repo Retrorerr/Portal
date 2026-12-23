@@ -192,6 +192,29 @@ object FileTransfers {
         closeSave()
     }
 
+    // Shared before Portal knew the desktop's Downloads folder.
+    private var shared = emptyList<Uri>()
+
+    /**
+     * Files from Android's share sheet, into Downloads. [host] opens the Files
+     * card to show them. False when Portal has no activity to copy for.
+     */
+    fun importShared(host: PortalActivity?, uris: List<Uri>): Boolean {
+        if (host == null && activity.get() == null) return false
+        shared = shared + uris
+        host?.let(SessionControls::requestFiles)
+        open()
+        importWaiting()
+        return true
+    }
+
+    private fun importWaiting() {
+        if (shared.isEmpty() || importDirectory.isEmpty()) return
+        val uris = shared
+        shared = emptyList()
+        importUris(uris)
+    }
+
     fun open() {
         cleanInterruptedImports()
         if (home.isNotEmpty()) {
@@ -212,6 +235,7 @@ object FileTransfers {
                     home = it.getString("home")
                     importDirectory = it.getString("downloads")
                     importLabel = it.optString("label", "Downloads")
+                    importWaiting()
                     browse(importDirectory)
                 }.onFailure { message = it.message ?: "Could not open desktop files" }
             }

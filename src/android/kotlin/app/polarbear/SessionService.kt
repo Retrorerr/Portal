@@ -138,7 +138,7 @@ class SessionService : Service() {
         private var instance: SessionService? = null
         private var startPending = false
 
-        private fun isActive(): Boolean = synchronized(ownership) { ownership.active }
+        fun isActive(): Boolean = synchronized(ownership) { ownership.active }
 
         /** UI thread: expose the tablet handle whenever a running desktop moves away. */
         internal fun refreshNotification() {

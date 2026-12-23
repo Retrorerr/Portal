@@ -12,6 +12,7 @@ To Android:   notify (id, app, title, body, critical, progress) and its icon
               image, a picture copied in Linux
 From Android: media (command, and position_ms for a seek)
               image, a picture copied in Android, always PNG
+              open (address), a web page shared with Portal
 
 Copied text travels separately: see localdesktop-clipboard-sync.
 
@@ -387,6 +388,30 @@ class Players:
                           self.Gio.DBusCallFlags.NO_AUTO_START, 2000, None, None)
 
 
+def desktop_environment(runtime):
+    """For a program that opens a window. The desktop's sockets appear after this process starts."""
+    display = next((os.path.basename(path) for path in sorted(glob.glob(f"{runtime}/wayland-[0-9]*"))
+                    if not path.endswith(".lock")), None)
+    if display is None:
+        return None
+    environment = {**os.environ, "WAYLAND_DISPLAY": display}
+    for path in sorted(glob.glob("/tmp/.X11-unix/X[0-9]*")):
+        environment.setdefault("DISPLAY", ":" + os.path.basename(path)[1:])
+    return environment
+
+
+def open_page(address, runtime):
+    """In the desktop's own browser, once there is a desktop to show it."""
+    if not re.match(r"https?://", address):
+        return
+    for _ in range(120):
+        environment = desktop_environment(runtime)
+        if environment is not None:
+            subprocess.run(["xdg-open", address], env=environment, stdin=subprocess.DEVNULL, check=False)
+            return
+        time.sleep(1)
+
+
 class Pictures:
     """Copied pictures, both ways.
 
@@ -412,16 +437,9 @@ class Pictures:
         self.from_android = None
         self.owners = []
 
-    def environment(self):
-        """The desktop's Wayland socket, which appears after this process starts."""
-        for path in sorted(glob.glob(f"{self.runtime}/wayland-[0-9]*")):
-            if not path.endswith(".lock"):
-                return {**os.environ, "WAYLAND_DISPLAY": os.path.basename(path)}
-        return None
-
     def watch(self):
         while True:
-            environment = self.environment()
+            environment = desktop_environment(self.runtime)
             if environment is not None:
                 watcher = subprocess.Popen(
                     ["wl-paste", "--type", "image/png", "--watch", "sh", "-c", self.WATCH,
@@ -448,7 +466,7 @@ class Pictures:
 
     def offer(self, data):
         """Make Android's picture the desktop's selection, for as long as it stays that."""
-        environment = self.environment()
+        environment = desktop_environment(self.runtime)
         self.owners = [owner for owner in self.owners if owner.poll() is None]
         if environment is None or not data.startswith(b"\x89PNG"):
             return
@@ -482,7 +500,8 @@ def main():
     except GLib.Error as error:
         print(f"portal-desktop-bridge: notifications are not watched: {error.message}", flush=True)
 
-    pictures = Pictures(link, os.environ["XDG_RUNTIME_DIR"])
+    runtime = os.environ["XDG_RUNTIME_DIR"]
+    pictures = Pictures(link, runtime)
 
     def until_closed(work):
         try:
@@ -497,6 +516,9 @@ def main():
                 GLib.idle_add(lambda message=message: players.command(message))
             elif message.get("type") == "image":
                 pictures.offer(picture)
+            elif message.get("type") == "open":
+                threading.Thread(target=open_page, args=(str(message.get("address")), runtime),
+                                 daemon=True).start()
 
     for work in (listen, pictures.watch):
         threading.Thread(target=until_closed, args=(work,), daemon=True).start()

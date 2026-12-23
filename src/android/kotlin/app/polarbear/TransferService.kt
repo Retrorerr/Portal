@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -27,7 +28,9 @@ class TransferService : Service() {
             wanted = false
             stopSelf()
         }
-        return START_NOT_STICKY
+        // Android takes back the right to read shared files once a start is
+        // done with, which for this answer is when the service stops.
+        return if (intent?.clipData != null) START_REDELIVER_INTENT else START_NOT_STICKY
     }
     override fun onDestroy() { if (instance === this) instance = null; super.onDestroy() }
     override fun onTimeout(startId: Int, fgsType: Int) {
@@ -58,6 +61,17 @@ class TransferService : Service() {
             } catch (error: Exception) {
                 Log.w(TAG, "file transfers may stop in the background", error)
                 wanted = false
+            }
+        }
+        /** For files another app shared: they stay readable while transfers run. */
+        fun keepReadable(context: Context, files: ClipData) {
+            wanted = true
+            val intent = Intent(context, TransferService::class.java).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            intent.clipData = files
+            try {
+                context.startForegroundService(intent)
+            } catch (error: Exception) {
+                Log.w(TAG, "shared files may become unreadable", error)
             }
         }
         private fun notification(context: Context): Notification {

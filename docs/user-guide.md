@@ -201,6 +201,9 @@ Open **Files**, beside **Apps**:
 
 - **Add files** opens Android's file picker. Choose one file or a batch to copy
   into Linux **Downloads**.
+- From any Android app, share files, a link or text to **Portal**. Files are
+  copied into **Downloads** while you stay in that app, a link opens in the
+  Linux browser, and other text is ready to paste.
 - **Save files** opens a compact desktop file chooser, starting in Downloads.
   Select files, then choose **Save to Android**. Android asks where to save
   them. A batch uses Android's destination-folder picker; Android restricts

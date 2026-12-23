@@ -120,11 +120,11 @@ class PictureTests(unittest.TestCase):
         self.assertEqual(self.sent, [PICTURE])
 
     def test_the_desktop_socket(self):
-        self.assertIsNone(self.pictures.environment())
+        self.assertIsNone(BRIDGE.desktop_environment(str(self.directory)))
         (self.directory / "wayland-1.lock").touch()
-        self.assertIsNone(self.pictures.environment())
+        self.assertIsNone(BRIDGE.desktop_environment(str(self.directory)))
         (self.directory / "wayland-1").touch()
-        self.assertEqual(self.pictures.environment()["WAYLAND_DISPLAY"], "wayland-1")
+        self.assertEqual(BRIDGE.desktop_environment(str(self.directory))["WAYLAND_DISPLAY"], "wayland-1")
 
 
 if __name__ == "__main__":

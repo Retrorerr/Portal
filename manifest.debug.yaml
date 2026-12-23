@@ -52,6 +52,20 @@ android:
           config_changes: "orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|uiMode"
           exported: false
           theme: "@style/PortalDesktopControlTheme"
+        - name: app.polarbear.ShareActivity
+          # Android's share sheet. Never in Portal's own task.
+          task_affinity: app.polarbear.share
+          exclude_from_recents: true
+          exported: true
+          theme: "@android:style/Theme.NoDisplay"
+          intent_filters:
+            - actions:
+                - android.intent.action.SEND
+                - android.intent.action.SEND_MULTIPLE
+              categories:
+                - android.intent.category.DEFAULT
+              data:
+                - mime_type: "*/*"
       services:
         - name: app.polarbear.SessionService
           # The user-started Linux session remains active when its Android surface is suspended.

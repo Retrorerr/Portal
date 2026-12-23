@@ -178,6 +178,7 @@ open class PortalActivity : GameActivity() {
         DesktopControlActivity.bindDesktop(this)
         FileTransfers.attach(this)
         if (intent.getBooleanExtra("portal_open_files", false)) SessionControls.requestFiles(this)
+        ShareActivity.receive(this, intent)
         applyImmersive("onCreate")
         activityDisplayId = currentDisplay()?.displayId
         GamepadBridge.attach(this)
@@ -258,6 +259,7 @@ open class PortalActivity : GameActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (ShareActivity.receive(this, intent)) return
         if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             rawFinger = intent.getBooleanExtra("portal_raw_finger", rawFinger)
         }

@@ -78,6 +78,7 @@ internal object DesktopBridge {
             if (socket.peerCredentials.uid != Process.myUid()) return
             connection = socket
             ClipboardPictures.androidMayHaveCopied(context)
+            sendLink()
             val input = DataInputStream(socket.inputStream.buffered())
             while (true) {
                 val length = input.readInt()
@@ -128,6 +129,20 @@ internal object DesktopBridge {
         var sample = 1
         while (maxOf(options.outWidth, options.outHeight) / (sample * 2) >= pixels) sample *= 2
         return BitmapFactory.decodeByteArray(data, 0, data.size, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+
+    // Shared before the desktop was up to open it.
+    @Volatile private var waitingLink: String? = null
+
+    fun openLink(address: String) {
+        waitingLink = address
+        if (connected) sendLink()
+    }
+
+    private fun sendLink() {
+        val address = waitingLink ?: return
+        waitingLink = null
+        send(JSONObject().put("type", "open").put("address", address))
     }
 
     val connected: Boolean get() = connection != null
