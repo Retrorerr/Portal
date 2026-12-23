@@ -31,13 +31,14 @@ static CURRENT_LOGGED: AtomicBool = AtomicBool::new(false);
 pub fn sync(rootfs: &Path) {
     if let Ok(latest) = LATEST.lock() {
         if let Some((battery, system)) = latest.as_ref() {
-            write(rootfs, GUEST_FILE, battery);
-            write(rootfs, "run/portal/android-system", system);
+            write_reading(rootfs, GUEST_FILE, battery);
+            write_reading(rootfs, "run/portal/android-system", system);
         }
     }
 }
 
-fn write(rootfs: &Path, relative: &str, text: &str) {
+/// Replace a reading in the guest in one step, unless it is unchanged.
+pub(super) fn write_reading(rootfs: &Path, relative: &str, text: &str) {
     // Never create a rootfs that setup has not unpacked yet.
     if !rootfs.join("etc").is_dir() {
         return;
@@ -52,7 +53,7 @@ fn write(rootfs: &Path, relative: &str, text: &str) {
         .and_then(|()| fs::write(&temporary, text))
         .and_then(|()| fs::rename(&temporary, &path));
     if let Err(error) = result {
-        log::debug!("Battery reading not written: {error}");
+        log::debug!("{relative} not written: {error}");
     }
 }
 

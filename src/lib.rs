@@ -63,6 +63,7 @@ pub mod android {
     pub mod gamepad;
     pub mod guest_procfs;
     pub mod ime;
+    pub mod network;
     pub mod steam_processes;
     pub mod tablet_mode_manager;
     pub mod update_net;

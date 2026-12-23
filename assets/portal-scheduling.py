@@ -1,4 +1,3 @@
-#!/usr/bin/python3 -I
 """Publish Portal's unprivileged scheduling policy on the guest system bus.
 
 Android grants no realtime priority. A privileged Linux scheduling broker
@@ -36,11 +35,7 @@ def scheduling_limits(hard_timeout):
     }
 
 
-def main():
-    from gi.repository import Gio, GLib
-
-    bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
-    bus.set_exit_on_close(True)
+def start(bus, Gio, GLib):
     limits = scheduling_limits(resource.getrlimit(resource.RLIMIT_RTTIME)[1])
 
     def get_property(connection, sender, path, interface, name):
@@ -55,9 +50,4 @@ def main():
     result = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus",
                            "org.freedesktop.DBus", "RequestName", GLib.Variant("(su)", (NAME, 4)),
                            None, Gio.DBusCallFlags.NONE, -1, None)
-    if result.unpack()[0] == 1:
-        GLib.MainLoop().run()
-
-
-if __name__ == "__main__":
-    main()
+    return result.unpack()[0] == 1

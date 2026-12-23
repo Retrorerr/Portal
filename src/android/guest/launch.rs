@@ -451,6 +451,7 @@ pub fn launch() {
         let username = crate::core::desktop_account::active_desktop_user(runtime.rootfs_path());
         crate::android::guest::setup::sync_guest_network_config(runtime.rootfs_path());
         crate::android::battery::sync(runtime.rootfs_path());
+        crate::android::network::sync(runtime.rootfs_path());
 
         let started = Instant::now();
         let broker_environment = crate::android::clipboard::ClipboardBridge::broker_environment();

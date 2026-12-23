@@ -1,15 +1,13 @@
-#!/usr/bin/python3 -I
 """The Android battery as org.freedesktop.UPower on the guest's system bus.
 
 Android denies apps /sys/class/power_supply, so upowerd finds no battery in
 Portal. Portal writes each Android battery reading to /run/portal/battery
 (src/core/battery.rs); this service publishes it the way upowerd would, so
 Plasma's battery indicator (Solid's UPower backend) and `upower -d` show it.
-portal-system-services starts it with the system bus.
+portal-bus runs it.
 """
 
 import os
-import sys
 import time
 
 READING = "/run/portal/battery"
@@ -294,20 +292,14 @@ class Service:
             self.properties_changed(UPOWER_PATH, BUS_NAME, {"OnBattery": self.manager_variant("OnBattery")})
 
 
-def main():
-    try:
-        from gi.repository import Gio, GLib
-    except ImportError:
-        print("portal-upower: python3-gi is missing; the battery stays hidden", file=sys.stderr)
-        return 1
-
-    bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
-    bus.set_exit_on_close(True)
+def start(bus, Gio, GLib):
+    """Publish the battery. Returns what must stay referenced, or None when
+    another service has the name."""
     # DO_NOT_QUEUE: a running upowerd keeps the name.
     reply = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
                           GLib.Variant("(su)", (BUS_NAME, 4)), None, Gio.DBusCallFlags.NONE, -1, None)
     if reply.unpack()[0] != 1:
-        return 0
+        return None
 
     service = Service(bus, GLib, Gio.DBusNodeInfo.new_for_xml(INTROSPECTION))
     service.start()
@@ -322,9 +314,4 @@ def main():
         return True
 
     GLib.timeout_add_seconds(POLL_SECONDS, poll)
-    GLib.MainLoop().run()
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+    return service, monitor

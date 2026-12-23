@@ -90,6 +90,7 @@ android:
     uses_permission:
       - name: android.permission.INTERNET
       - name: android.permission.ACCESS_NETWORK_STATE
+      - name: android.permission.ACCESS_WIFI_STATE
       - name: android.permission.POST_NOTIFICATIONS
       - name: android.permission.FOREGROUND_SERVICE
       - name: android.permission.FOREGROUND_SERVICE_DATA_SYNC

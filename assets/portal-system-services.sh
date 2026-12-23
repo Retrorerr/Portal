@@ -5,15 +5,14 @@
 # with polkit, PackageKit, UDisks and the rest started on demand through
 # it, as on a native Plasma install (Discover, System Settings' admin
 # pages and pkexec need them). There is no systemd, so Portal starts the
-# bus itself, as root, inside the desktop session's PRoot: D-Bus and
-# polkit identify clients by SO_PEERCRED, which PRoot fakes only between
-# processes it traces, so the bus must share the session's instance.
-# "stop" ends the bus and whatever it started, so the instance exits with
-# the session.
+# bus itself, as root, with the desktop session. "stop" ends the bus and
+# whatever it started, so nothing outlives the session.
 
 pidfile=/run/dbus/pid
 socket=/run/dbus/system_bus_socket
 log=/var/log/portal-system-services.log
+portal_lib=/usr/local/lib/portal
+portal_bus=$portal_lib/portal-bus
 
 # os-release names the distribution; dpkg alone does not (Arch packages it).
 arch_guest() {
@@ -36,18 +35,16 @@ stop() {
 	done
 	# Its name is longer than the 15 characters pkill -x compares.
 	pkill -f flatpak-system-helper 2>/dev/null
-	pkill -f /usr/local/bin/portal-upower 2>/dev/null
-	pkill -f /usr/local/bin/portal-scheduling 2>/dev/null
-	if pkill -f /usr/local/bin/portal-login 2>/dev/null; then
+	if pkill -f "$portal_bus" 2>/dev/null; then
 		# Wait briefly so the previous daemon releases its abstract .sleep
 		# socket before start() launches a replacement.
 		i=0
-		while pgrep -f /usr/local/bin/portal-login >/dev/null 2>&1 && [ $i -lt 20 ]; do
+		while pgrep -f "$portal_bus" >/dev/null 2>&1 && [ $i -lt 20 ]; do
 			sleep 0.05
 			i=$((i + 1))
 		done
-		pgrep -f /usr/local/bin/portal-login >/dev/null 2>&1 &&
-			pkill -KILL -f /usr/local/bin/portal-login 2>/dev/null
+		pgrep -f "$portal_bus" >/dev/null 2>&1 &&
+			pkill -KILL -f "$portal_bus" 2>/dev/null
 	fi
 	rm -f "$pidfile" "$socket"
 }
@@ -108,7 +105,7 @@ start() {
 		sleep 0.1
 		i=$((i + 1))
 	done
-	start_upower
+	start_portal_bus
 	# Privileged service management uses sudo's system path instead of
 	# the session PATH. Leave any administrator-provided command alone.
 	control=/usr/local/lib/portal/portal-systemctl
@@ -119,13 +116,6 @@ start() {
 		[ ! -e /usr/local/bin/systemctl ] && [ ! -L /usr/local/bin/systemctl ] &&
 		[ ! -e /usr/local/sbin/systemctl ] && [ ! -L /usr/local/sbin/systemctl ]; then
 		ln -s "$control" /usr/local/sbin/systemctl
-	fi
-	# Android owns the display. Start with the per-process socket name
-	# inherited from the launcher and the distribution's login1 policy.
-	if [ -n "${PORTAL_SCREEN_INHIBIT_SOCKET:-}" ] &&
-		[ -f /usr/share/dbus-1/system.d/org.freedesktop.login1.conf ] &&
-		[ -x /usr/local/bin/portal-login ]; then
-		/usr/local/bin/portal-login </dev/null >/dev/null 2>>"$log" &
 	fi
 	# System services the user enabled, like sshd. In the background, so one
 	# that hangs or fails can't hold up the desktop.
@@ -165,22 +155,37 @@ prepare_scheduling() {
 	activation=/usr/local/share/dbus-1/system-services/$service
 	if grep -Eq '^Max realtime priority +0 +0 ' /proc/self/limits &&
 		[ -f "/usr/share/dbus-1/system-services/$service" ] &&
-		[ -x /usr/local/bin/portal-scheduling ]; then
-		[ ! -e "$activation" ] && [ ! -L "$activation" ] || return 0
+		[ -x "$portal_bus" ]; then
+		# One that isn't Portal's is the user's.
+		if [ -e "$activation" ] || [ -L "$activation" ]; then
+			grep -qs '^Exec=.*/portal-scheduling' "$activation" || return 0
+		fi
 		tmp=$(mktemp "$activation.XXXXXX") || return 1
 		printf '%s\n' '[D-BUS Service]' 'Name=org.freedesktop.RealtimeKit1' \
-			'Exec=/usr/local/bin/portal-scheduling' 'User=root' >"$tmp" &&
+			"Exec=$portal_bus $portal_lib/portal-scheduling.py" 'User=root' >"$tmp" &&
 			chmod 0644 "$tmp" && mv "$tmp" "$activation" || rm -f "$tmp"
-	elif grep -qsx 'Exec=/usr/local/bin/portal-scheduling' "$activation"; then
+	elif grep -qs '^Exec=.*/portal-scheduling' "$activation"; then
 		rm -f "$activation"
 	fi
 }
 
-# The Android battery for Plasma (portal-upower), started before anything
-# could D-Bus-activate an installed upowerd, which would find no battery.
-start_upower() {
-	[ -x /usr/local/bin/portal-upower ] && command -v python3 >/dev/null || return 0
-	/usr/local/bin/portal-upower </dev/null >/dev/null 2>>"$log" &
+# Android's battery, network, display and scheduling policy for the desktop,
+# started before anything could D-Bus-activate an installed upowerd, which
+# would find no battery.
+start_portal_bus() {
+	[ -x "$portal_bus" ] && command -v python3 >/dev/null || return 0
+	set -- "$portal_lib/portal-upower.py" "$portal_lib/portal-network.py"
+	# Android owns the display: this needs the per-process socket name
+	# inherited from the launcher and the distribution's login1 policy.
+	if [ -n "${PORTAL_SCREEN_INHIBIT_SOCKET:-}" ] &&
+		[ -f /usr/share/dbus-1/system.d/org.freedesktop.login1.conf ]; then
+		set -- "$@" "$portal_lib/portal-login.py"
+	fi
+	if grep -qs '^Exec=.*/portal-scheduling' \
+		/usr/local/share/dbus-1/system-services/org.freedesktop.RealtimeKit1.service; then
+		set -- "$@" "$portal_lib/portal-scheduling.py"
+	fi
+	"$portal_bus" "$@" </dev/null >/dev/null 2>>"$log" &
 }
 
 # The session's Mesa variables name drivers only Portal's own Mesa has;

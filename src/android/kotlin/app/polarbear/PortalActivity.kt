@@ -334,15 +334,7 @@ open class PortalActivity : GameActivity() {
     // The native session worker coalesces these hints and rereads the active
     // default network. No paths are captured across workspace changes.
     private fun watchEnvironment() {
-        runCatching {
-            getSystemService(android.net.ConnectivityManager::class.java)?.registerDefaultNetworkCallback(
-                object : android.net.ConnectivityManager.NetworkCallback() {
-                    override fun onAvailable(network: android.net.Network) = nativeEnvironmentChanged()
-                    override fun onLost(network: android.net.Network) = nativeEnvironmentChanged()
-                    override fun onLinkPropertiesChanged(network: android.net.Network, properties: android.net.LinkProperties) =
-                        nativeEnvironmentChanged()
-                })
-        }.onFailure { Log.w(TAG, "Using periodic network checks", it) }
+        AndroidNetwork.start(this, AndroidBattery.handler) { nativeEnvironmentChanged() }
         applicationContext.registerReceiver(object : android.content.BroadcastReceiver() {
             override fun onReceive(context: android.content.Context, intent: android.content.Intent) = nativeEnvironmentChanged()
         }, android.content.IntentFilter(android.content.Intent.ACTION_TIMEZONE_CHANGED))

@@ -50,7 +50,7 @@ internal object AndroidBattery {
     private var receiver: BroadcastReceiver? = null
     private var lastBroadcast: Intent? = null
     // Keep binder calls and guest file writes off the UI thread.
-    private val handler by lazy {
+    val handler by lazy {
         Handler(HandlerThread("portal-battery").apply { start() }.looper)
     }
 

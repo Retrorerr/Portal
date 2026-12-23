@@ -85,13 +85,13 @@ class StaleBusPidTests(unittest.TestCase):
                 res = subprocess.run(['/bin/sh', '-c', script], capture_output=True, text=True)
                 self.assertEqual(res.returncode, expected, distro)
 
-    def test_stop_waits_for_portal_login_to_exit(self):
+    def test_stop_waits_for_portal_bus_to_exit(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             marker = directory / 'exited'
-            # Stub pkill/pgrep to simulate portal-login taking ~150 ms to release its socket.
+            # Stub pkill/pgrep to simulate portal-bus taking ~150 ms to release its socket.
             (directory / 'pkill').write_text(
-                f'#!/bin/sh\ncase "$*" in */usr/local/bin/portal-login*) (sleep 0.15; touch "{marker}") & exit 0 ;; esac\nexit 1\n'
+                f'#!/bin/sh\ncase "$*" in */usr/local/lib/portal/portal-bus*) (sleep 0.15; touch "{marker}") & exit 0 ;; esac\nexit 1\n'
             )
             (directory / 'pgrep').write_text(
                 f'#!/bin/sh\n[ ! -e "{marker}" ]\n'

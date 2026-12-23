@@ -1,4 +1,3 @@
-#!/usr/bin/python3 -I
 """Expose Android display inhibition and the desktop session on the guest system bus.
 
 The guest has one login and no machine to turn off. Power Off, Restart and
@@ -305,12 +304,8 @@ class SleepEvents:
         return client
 
 
-def main():
-    from gi.repository import Gio, GLib
-
+def start(bus, Gio, GLib):
     address = "\0" + os.environ["PORTAL_SCREEN_INHIBIT_SOCKET"]
-    bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
-    bus.set_exit_on_close(True)
     events = SleepEvents(address, bus, GLib, android_lock_only)
     session = Session(bus, GLib, android_lock_only)
 
@@ -362,9 +357,4 @@ def main():
     result = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus",
                            "org.freedesktop.DBus", "RequestName", GLib.Variant("(su)", (NAME, 4)),
                            None, Gio.DBusCallFlags.NONE, -1, None)
-    if result.unpack()[0] == 1:
-        GLib.MainLoop().run()
-
-
-if __name__ == "__main__":
-    main()
+    return result.unpack()[0] == 1 and (events, session)

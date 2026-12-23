@@ -2661,22 +2661,24 @@ fn remove_retired_app_installers(fs_root: &Path) {
     }
 }
 
-/// Lets `portal-upower` (started by portal-system-services) own UPower's
-/// name on the system bus. An installed upower package ships the same rules.
+/// Lets `portal-bus` (started by portal-system-services) own UPower's and
+/// NetworkManager's names on the system bus. The packages ship the same rules.
 const PORTAL_UPOWER_BUS_POLICY: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig>
   <policy user="root">
     <allow own="org.freedesktop.UPower"/>
+    <allow own="org.freedesktop.NetworkManager"/>
   </policy>
   <policy context="default">
     <allow send_destination="org.freedesktop.UPower"/>
+    <allow send_destination="org.freedesktop.NetworkManager"/>
   </policy>
 </busconfig>
 "#;
 
 const PORTAL_UPOWER_ACTIVATION: &str =
-    "[D-BUS Service]\nName=org.freedesktop.UPower\nExec=/usr/local/bin/portal-upower\nUser=root\n";
+    "[D-BUS Service]\nName=org.freedesktop.UPower\nExec=/usr/local/lib/portal/portal-bus /usr/local/lib/portal/portal-upower.py\nUser=root\n";
 
 /// Answers the desktop's clock settings and `timedatectl`. systemd's own
 /// daemon is only ever started by systemd.
@@ -2689,18 +2691,31 @@ fn sync_system_services(fs_root: &Path) {
         &fs_root.join("usr/local/sbin/portal-system-services"),
         PORTAL_SYSTEM_SERVICES,
     );
-    write_executable(
-        &fs_root.join("usr/local/bin/portal-upower"),
-        include_str!("../../../assets/portal-upower.py"),
-    );
-    write_executable(
-        &fs_root.join("usr/local/bin/portal-scheduling"),
-        include_str!("../../../assets/portal-scheduling.py"),
-    );
-    write_executable(
-        &fs_root.join("usr/local/bin/portal-login"),
-        include_str!("../../../assets/portal-login.py"),
-    );
+    for (name, contents) in [
+        ("portal-bus", include_str!("../../../assets/portal-bus.py")),
+        (
+            "portal-upower.py",
+            include_str!("../../../assets/portal-upower.py"),
+        ),
+        (
+            "portal-network.py",
+            include_str!("../../../assets/portal-network.py"),
+        ),
+        (
+            "portal-scheduling.py",
+            include_str!("../../../assets/portal-scheduling.py"),
+        ),
+        (
+            "portal-login.py",
+            include_str!("../../../assets/portal-login.py"),
+        ),
+    ] {
+        write_executable(&fs_root.join("usr/local/lib/portal").join(name), contents);
+    }
+    // Each was a program of its own until portal-bus.
+    for retired in ["portal-upower", "portal-scheduling", "portal-login"] {
+        let _ = fs::remove_file(fs_root.join("usr/local/bin").join(retired));
+    }
     for command in ["portal-timedate", "timedatectl"] {
         write_executable(
             &fs_root.join("usr/local/bin").join(command),
