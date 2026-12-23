@@ -494,9 +494,9 @@ fn mesa_kgsl_layer_is_pinned_and_matches_session_binds() {
     // set must stay identical to what session_binds mounts, or the layer
     // silently stops engaging.
     for pin in [
-        "mesa-for-android-container_27.0.0-20261225_debian_trixie_arm64.tar.gz",
-        "14847966",
-        "043bd9937d15b93164866e23c83c894484b2b63fd7d1379e3770cecf9918b7cb",
+        "mesa-for-android-container_27.0.0-20261226_debian_trixie_arm64.tar.gz",
+        "14854901",
+        "6ddf66c4ed6f0ed6beb48a62aaa168ff7ec90633d08ecd94f43439378d9cc966",
         "libgallium-",
         "libgbm.so.1",
         "libEGL_mesa.so.0",
