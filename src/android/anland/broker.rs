@@ -105,6 +105,12 @@ impl Broker {
         rx
     }
 
+    /// End `serve`'s wait for a producer, after its shutdown flag was set.
+    pub fn wake(&self) {
+        let _ = std::os::unix::net::UnixStream::connect(&self.socket_path);
+        self.deposit_ready.notify_all();
+    }
+
     /// Serve the handshake until `shutdown` fires. Runs on its own thread.
     pub fn serve(self: Arc<Self>, shutdown: Arc<std::sync::atomic::AtomicBool>) -> io::Result<()> {
         let _ = std::fs::remove_file(&self.socket_path);
@@ -134,7 +140,13 @@ impl Broker {
                     std::thread::spawn(move || broker.serve_producer(stream, worker_shutdown));
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    let mut pfd = libc::pollfd {
+                        fd: std::os::fd::AsRawFd::as_raw_fd(&listener),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    };
+                    // SAFETY: one live pollfd. `wake` ends the wait early.
+                    unsafe { libc::poll(&mut pfd, 1, 1000) };
                 }
                 Err(e) => {
                     log::warn!("anland.broker accept error: {e}");
@@ -266,9 +278,12 @@ impl Broker {
             // fallback episode and poll non-blockingly for FDS_READY, while
             // older clients (KWin 6.3.6) retry PICKUP_FDS after their read
             // timeout and are drained cleanly below.
+            // Without a consumer (Portal in the background) only a producer
+            // that left needs noticing.
+            let recheck = if slot.deposit.is_some() { 100 } else { 500 };
             let (slot, _) = self
                 .deposit_ready
-                .wait_timeout(slot, std::time::Duration::from_millis(100))
+                .wait_timeout(slot, std::time::Duration::from_millis(recheck))
                 .map_err(|_| io::Error::other("broker slot poisoned"))?;
             drop(slot);
             drain_pending_pickups(fd)?;

@@ -697,10 +697,9 @@ pub fn sync_network_routes(routes: &[procfs::NetworkRoute]) {
     }
 }
 
-/// Only the refinement of CPU estimates for cores without an idle exit
-/// needs /proc/PID/task/TID/stat. Keep the process, Steam, uptime, network
-/// and thermal samplers independent of this optional extra work.
-pub fn thread_sampling() -> impl FnMut() -> bool {
+/// Whether something in the guest read the CPU files in the last seconds, so
+/// that keeping them live is worth the walks. True when that can't be told.
+pub fn cpu_readers() -> impl FnMut() -> bool {
     let mut readers = None;
     let mut enabled = crate::android::anland::consumer::tuning_value("watch_cpu") != Some(0);
     move || {
@@ -709,10 +708,17 @@ pub fn thread_sampling() -> impl FnMut() -> bool {
         }
         // Session setup creates the files after this thread starts.
         if readers.is_none() {
-            readers = readers::Readers::watch(&directory()).ok();
+            match readers::Readers::watch(&directory()) {
+                Ok(watch) => readers = Some(watch),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+                Err(_) => {}
+            }
         }
-        match readers.as_mut().map(|r| r.due(std::time::Instant::now())) {
-            Some(Ok(due)) => due,
+        match readers
+            .as_mut()
+            .map(|watch| watch.active(std::time::Instant::now()))
+        {
+            Some(Ok(active)) => active,
             _ => {
                 enabled = false;
                 readers = None;

@@ -1,5 +1,5 @@
-//! Reader interest in the two generated files that use per-thread CPU
-//! estimates. An inotify failure always restores the full sampling cadence.
+//! Whether anything in the guest reads the generated CPU files. An inotify
+//! failure always restores the full sampling cadence.
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Read};
@@ -8,10 +8,14 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+/// How long one read keeps the files live. Longer than the walk interval of
+/// an unread desktop, so two reads further apart than this still see an
+/// update between them.
+const ACTIVE_FOR: Duration = Duration::from_secs(6);
+
 pub(super) struct Readers {
     events: File,
     active_until: Instant,
-    last_walk: Instant,
 }
 
 impl Readers {
@@ -22,7 +26,7 @@ impl Readers {
             return Err(io::Error::last_os_error());
         }
         let events = unsafe { File::from_raw_fd(fd) };
-        for name in ["stat", "uptime"] {
+        for name in ["stat", "uptime", "loadavg"] {
             let path = CString::new(dir.join(name).as_os_str().as_bytes())?;
             // IN_ACCESS covers reads from an existing open fd. Our own
             // in-place writes do not count as demand.
@@ -31,17 +35,14 @@ impl Readers {
                 return Err(io::Error::last_os_error());
             }
         }
-        let now = Instant::now();
         Ok(Self {
             events,
-            active_until: now + Duration::from_secs(6),
-            last_walk: now,
+            active_until: Instant::now() + ACTIVE_FOR,
         })
     }
 
-    pub(super) fn due(&mut self, now: Instant) -> io::Result<bool> {
-        // File watches carry no name. Drain once per process scan, never
-        // wake the monitor on a read. Any invalidation or overflow fails open.
+    pub(super) fn active(&mut self, now: Instant) -> io::Result<bool> {
+        // File watches carry no name. Any invalidation or overflow fails open.
         let mut buf = [0u8; 4096];
         match self.events.read(&mut buf) {
             Ok(n) => {
@@ -67,20 +68,12 @@ impl Readers {
                 if n == 0 {
                     return Err(io::ErrorKind::UnexpectedEof.into());
                 }
-                self.active_until = now + Duration::from_secs(6);
+                self.active_until = now + ACTIVE_FOR;
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
             Err(e) => return Err(e),
         }
-        // Bound the gap even on an unread desktop. CPU residency itself
-        // continues to be sampled every 500 ms.
-        if now <= self.active_until || now.duration_since(self.last_walk) >= Duration::from_secs(10)
-        {
-            self.last_walk = now;
-            Ok(true)
-        } else {
-            Ok(false)
-        }
+        Ok(now <= self.active_until)
     }
 }
 
@@ -96,26 +89,24 @@ mod tests {
         let uptime = dir.join("uptime");
         std::fs::write(&stat, b"old").unwrap();
         std::fs::write(&uptime, b"0").unwrap();
+        std::fs::write(dir.join("loadavg"), b"0").unwrap();
         let mut reader = File::open(&stat).unwrap();
         let mut monitor = Readers::watch(&dir).unwrap();
         let now = Instant::now();
-        assert!(monitor.due(now).unwrap());
+        assert!(monitor.active(now).unwrap());
         let later = |secs| now + Duration::from_secs(secs);
         std::fs::write(&stat, b"new").unwrap();
-        assert!(!monitor.due(later(8)).unwrap());
-        assert!(monitor.due(later(10)).unwrap());
-        assert!(!monitor.due(later(12)).unwrap());
+        assert!(!monitor.active(later(8)).unwrap());
         reader.read_exact(&mut [0u8; 3]).unwrap();
-        assert!(monitor.due(later(14)).unwrap());
-        assert!(monitor.due(later(18)).unwrap());
-        assert!(!monitor.due(later(22)).unwrap());
+        assert!(monitor.active(later(14)).unwrap());
+        assert!(monitor.active(later(18)).unwrap());
+        assert!(!monitor.active(later(22)).unwrap());
         std::fs::read(&uptime).unwrap();
-        assert!(monitor.due(later(23)).unwrap());
+        assert!(monitor.active(later(23)).unwrap());
         drop(reader);
         std::fs::rename(&stat, dir.join("moved")).unwrap();
-        assert!(monitor.due(later(25)).is_err());
+        assert!(monitor.active(later(25)).is_err());
         std::fs::remove_file(dir.join("moved")).unwrap();
-        std::fs::remove_file(uptime).unwrap();
-        std::fs::remove_dir(dir).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

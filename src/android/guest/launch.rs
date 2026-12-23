@@ -205,7 +205,8 @@ fn spawn_failure_monitor(cancel: Arc<AtomicBool>) -> JoinHandle<()> {
         let mut last_net_sync = Instant::now();
         let mut last_procfs = Instant::now();
         let mut last_cpu = Instant::now();
-        let mut sample_threads = crate::android::guest_procfs::thread_sampling();
+        let mut last_threads = Instant::now();
+        let mut cpu_readers = crate::android::guest_procfs::cpu_readers();
         while !cancel.load(Ordering::Acquire) {
             if let Some(reason) = recorded_failure(runtime.rootfs_path()) {
                 report_failure(reason);
@@ -220,14 +221,26 @@ fn spawn_failure_monitor(cancel: Arc<AtomicBool>) -> JoinHandle<()> {
                 crate::android::guest::setup::sync_android_timezone(runtime.rootfs_path());
             }
             // A presentation keeps the desktop surface attached. Only reduce
-            // sampling when that surface has actually been suspended.
-            if last_procfs.elapsed() >= Duration::from_secs(if hidden { 10 } else { 2 }) {
+            // sampling when that surface has actually been suspended, or
+            // while nothing reads the results. The kernel's counters are
+            // cumulative, so a longer interval loses nothing.
+            let read = cpu_readers();
+            let walk_secs = match (hidden, read) {
+                (true, _) => 10,
+                (false, true) => 2,
+                (false, false) => 5,
+            };
+            if last_procfs.elapsed() >= Duration::from_secs(walk_secs) {
                 last_procfs = Instant::now();
                 // A full snapshot already includes fresh CPU counters.
                 last_cpu = last_procfs;
                 let _trace = crate::android::anland::sys::trace::section(c"portal.procfs");
-                crate::android::guest_procfs::refresh(sample_threads());
-            } else if !hidden && last_cpu.elapsed() >= Duration::from_millis(500) {
+                let threads = read || last_threads.elapsed() >= Duration::from_secs(10);
+                if threads {
+                    last_threads = last_procfs;
+                }
+                crate::android::guest_procfs::refresh(threads);
+            } else if !hidden && read && last_cpu.elapsed() >= Duration::from_millis(500) {
                 last_cpu = Instant::now();
                 crate::android::guest_procfs::refresh_cpu();
             }
