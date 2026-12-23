@@ -278,14 +278,13 @@ fn mark_plasma_frame_presented_with_evidence(
     );
 }
 
-/// Record a process output line while preserving the original command log.
+/// Record a process output line. The command only names its source: a package
+/// install's runs to kilobytes, and its output to thousands of lines.
 pub fn guest_process_line(command: &str, user: &str, stream: &str, line: &str) {
+    let short: String = command.chars().take(80).collect();
     guest_event(
         "process",
-        &format!(
-            "user={user} stream={stream} command={} line={line}",
-            command
-        ),
+        &format!("user={user} stream={stream} command={short} line={line}"),
     );
 }
 

@@ -856,6 +856,7 @@ fn pump_thread_choreo(
         });
         let holder_ptr = Box::into_raw(holder) as *mut libc::c_void;
         let mut last_count: u64 = 0;
+        let mut logged_callbacks = true;
         let mut last_log_ns = now_ns();
         while running.load(Ordering::Acquire) {
             // Disarmed (nothing to present): no callback, so the display's
@@ -886,10 +887,12 @@ fn pump_thread_choreo(
             let now = now_ns();
             if now.wrapping_sub(last_log_ns) >= 5_000_000_000 {
                 let total = (*(holder_ptr as *mut TickHolder)).count;
-                log::info!(
-                    "anland.vsync alive callbacks_5s={} poll_last={r}",
-                    total.wrapping_sub(last_count)
-                );
+                let callbacks = total.wrapping_sub(last_count);
+                // An idle desktop logs that once, not every five seconds.
+                if callbacks != 0 || logged_callbacks {
+                    log::info!("anland.vsync alive callbacks_5s={callbacks} poll_last={r}");
+                }
+                logged_callbacks = callbacks != 0;
                 last_count = total;
                 last_log_ns = now;
             }

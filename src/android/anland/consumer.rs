@@ -1728,6 +1728,7 @@ impl AnlandSession {
         inner.running.store(false, Ordering::Release);
         if let Some(h) = self.broker_thread.take() {
             inner.broker_stop.store(true, Ordering::Release);
+            inner.broker.wake();
             join_surface_thread(h, "broker");
         }
         if let Some(h) = self.damage_thread.take() {
@@ -1753,6 +1754,7 @@ fn cleanup_failed_session(inner: &Arc<Inner>) {
     inner.running.store(false, Ordering::Release);
     inner.window_live.store(false, Ordering::Release);
     inner.broker_stop.store(true, Ordering::Release);
+    inner.broker.wake();
     inner.rebind_active.store(false, Ordering::Release);
     inner.rebind_request.lock().unwrap().take();
     if let Ok(mut vsync) = inner.vsync.lock() {
@@ -2538,22 +2540,12 @@ fn render_loop(inner: Arc<Inner>) {
     let mut last_select_ns: u64 = 0;
     // Start and latest rendered frame of the current animation.
     let mut frame_streak: (u64, u64) = (0, 0);
-    let mut win_start_ns = sys::now_ns();
-    let mut win_frames: u64 = 0;
-    let mut win_comp_us: u64 = 0;
-    let mut win_comp_max_us: u64 = 0;
-    let mut win_gpu_us: u64 = 0;
-    let mut win_gpu_max_us: u64 = 0;
-    let mut win_gpu_count: u64 = 0;
-    let mut win_skips: u64 = 0;
-    let mut win_stalls: u64 = 0;
-    let mut win_acq_us: u64 = 0;
-    let mut win_acq_max_us: u64 = 0;
-    let mut win_acq_ready: u64 = 0;
+    let mut stats = FrameWindow::new();
     // Temporary gate tracing (demand-tuning build): first decisions + alive.
     let mut iters: u64 = 0;
     let mut selects: u64 = 0;
     let mut alive_ns = sys::now_ns();
+    let mut alive_frames: u64 = 0;
     // Per-sink 1 Hz rate limiters (monotonic ns of last log per sink).
     let mut log_stall_ns: u64 = 0;
     let mut log_unknown_ns: u64 = 0;
@@ -2677,9 +2669,7 @@ fn render_loop(inner: Arc<Inner>) {
             deadline_ns,
             expected_present_ns,
             period_ns,
-            &mut win_gpu_us,
-            &mut win_gpu_max_us,
-            &mut win_gpu_count,
+            &mut stats,
             &mut last_gpu_done_ns,
         );
         follow_transform_hint(&inner, sys::now_ns());
@@ -2755,29 +2745,17 @@ fn render_loop(inner: Arc<Inner>) {
                 inner.fallback_count.load(Ordering::Relaxed),
                 inner.frames_skipped.load(Ordering::Relaxed),
             );
-            log::info!(
-                "anland.render alive iters={iters} selects={selects} queued={q} fenced={f} bare={b} skipped={sk} deferred={defers} drained={drains} fallbacks={fb}"
-            );
+            if q + fb != alive_frames {
+                alive_frames = q + fb;
+                log::info!(
+                    "anland.render alive iters={iters} selects={selects} queued={q} fenced={f} bare={b} skipped={sk} deferred={defers} drained={drains} fallbacks={fb}"
+                );
+            }
             alive_ns = now;
         }
         if !want {
-            win_skips += 1;
-            log_fps_window(
-                &inner,
-                &mut win_start_ns,
-                &mut win_frames,
-                &mut win_comp_us,
-                &mut win_comp_max_us,
-                &mut win_gpu_us,
-                &mut win_gpu_max_us,
-                &mut win_gpu_count,
-                pacer.present_slips(),
-                &mut win_skips,
-                &mut win_stalls,
-                &mut win_acq_us,
-                &mut win_acq_max_us,
-                &mut win_acq_ready,
-            );
+            stats.skips += 1;
+            stats.log(&inner, pacer.present_slips());
             continue;
         }
         // Producer gate: only select once THIS generation completed its
@@ -2789,23 +2767,8 @@ fn render_loop(inner: Arc<Inner>) {
         // could render; the working generation was always 2). Generation 0
         // (no producer by design) still flows to the idle path below.
         if cur_gen != 0 && inner.connected_gen.lock().unwrap().as_ref() != Some(&cur_gen) {
-            win_skips += 1;
-            log_fps_window(
-                &inner,
-                &mut win_start_ns,
-                &mut win_frames,
-                &mut win_comp_us,
-                &mut win_comp_max_us,
-                &mut win_gpu_us,
-                &mut win_gpu_max_us,
-                &mut win_gpu_count,
-                pacer.present_slips(),
-                &mut win_skips,
-                &mut win_stalls,
-                &mut win_acq_us,
-                &mut win_acq_max_us,
-                &mut win_acq_ready,
-            );
+            stats.skips += 1;
+            stats.log(&inner, pacer.present_slips());
             continue;
         }
         if inner.rebind_active.load(Ordering::Acquire) {
@@ -2934,7 +2897,7 @@ fn render_loop(inner: Arc<Inner>) {
             // into scanout-active memory (GPU hang, proven). Cancel instead.
             if !acquire_ready {
                 if sys::wait_fence(&fence, ACQUIRE_WAIT_MS).is_err() {
-                    win_stalls += 1;
+                    stats.stalls += 1;
                     let now = sys::now_ns();
                     if now.wrapping_sub(log_stall_ns) >= 1_000_000_000 {
                         log::warn!(
@@ -3292,7 +3255,7 @@ fn render_loop(inner: Arc<Inner>) {
                 crate::android::utils::compose_overlay::notify_desktop_ready_cached();
             }
             let n = inner.frames_queued.load(Ordering::Relaxed);
-            if n == 1 || n.is_multiple_of(120) {
+            if n == 1 || n.is_multiple_of(7200) {
                 let f = inner.frames_fenced.load(Ordering::Relaxed);
                 log::info!(
                     "anland.frame queued={n} fenced={f} bare={} (zero-copy, fence->SurfaceFlinger)",
@@ -3305,33 +3268,14 @@ fn render_loop(inner: Arc<Inner>) {
             // so a latency threshold can never distinguish idle from busy.
             // Video/animation protection comes from the client-CPU sampler.
             let comp_ns = sys::now_ns().wrapping_sub(t_select_ns);
-            win_frames += 1;
-            // Per presented frame, like the rate they are averaged over.
-            win_acq_ready += u64::from(acquire_ready);
-            win_acq_us += acq_us;
-            win_acq_max_us = win_acq_max_us.max(acq_us);
-            win_comp_us += comp_ns / 1000;
-            win_comp_max_us = win_comp_max_us.max(comp_ns / 1000);
+            stats.acquires_ready += u64::from(acquire_ready);
+            stats.acquire.add(acq_us);
+            stats.composite.add(comp_ns / 1000);
             // Rate-limit from the start of the frame. Counting composition
             // time as part of the wait skips an extra vsync when a frame is
             // expensive, making damage-driven animation fluctuate in rate.
             last_select_ns = t_select_ns;
-            log_fps_window(
-                &inner,
-                &mut win_start_ns,
-                &mut win_frames,
-                &mut win_comp_us,
-                &mut win_comp_max_us,
-                &mut win_gpu_us,
-                &mut win_gpu_max_us,
-                &mut win_gpu_count,
-                pacer.present_slips(),
-                &mut win_skips,
-                &mut win_stalls,
-                &mut win_acq_us,
-                &mut win_acq_max_us,
-                &mut win_acq_ready,
-            );
+            stats.log(&inner, pacer.present_slips());
         }
     }
     log::info!("anland.render thread stopped");
@@ -3347,9 +3291,7 @@ fn reap_inflight_gpu_fences(
     deadline_ns: u64,
     expected_present_ns: u64,
     period_ns: u64,
-    win_gpu_us: &mut u64,
-    win_gpu_max_us: &mut u64,
-    win_gpu_count: &mut u64,
+    stats: &mut FrameWindow,
     last_gpu_done_ns: &mut u64,
 ) {
     let mut record_busy = |queued_ns: u64, done_ns: u64| {
@@ -3374,16 +3316,12 @@ fn reap_inflight_gpu_fences(
             );
             record_busy(queued_ns, gpu_done_ns);
             let gpu_us = gpu_done_ns.saturating_sub(queued_ns) / 1000;
-            *win_gpu_us += gpu_us;
-            *win_gpu_max_us = (*win_gpu_max_us).max(gpu_us);
-            *win_gpu_count += 1;
+            stats.gpu.add(gpu_us);
         } else if matches!(sys::poll_readable(&fd, 0), Ok(true)) {
             pacer.frame_gpu_completed(seq, now_ns, deadline_ns, expected_present_ns, period_ns);
             record_busy(queued_ns, now_ns);
             let gpu_us = now_ns.saturating_sub(queued_ns) / 1000;
-            *win_gpu_us += gpu_us;
-            *win_gpu_max_us = (*win_gpu_max_us).max(gpu_us);
-            *win_gpu_count += 1;
+            stats.gpu.add(gpu_us);
         } else if now_ns.saturating_sub(queued_ns) < 500_000_000 {
             pacer.note_gpu_pending(seq, now_ns, deadline_ns, expected_present_ns, period_ns);
             inflight.push_back((seq, queued_ns, fd));
@@ -3474,61 +3412,89 @@ fn wait_for_input_batch(
     }
 }
 
-/// Emit `anland.fps` once per window: present rate, KWin composite latency
-/// (signal->fence), skip share (demand gating working set), acquire stalls.
-#[allow(clippy::too_many_arguments)]
-fn log_fps_window(
-    inner: &Arc<Inner>,
-    win_start_ns: &mut u64,
-    win_frames: &mut u64,
-    win_comp_us: &mut u64,
-    win_comp_max_us: &mut u64,
-    win_gpu_us: &mut u64,
-    win_gpu_max_us: &mut u64,
-    win_gpu_count: &mut u64,
-    present_slips: u64,
-    win_skips: &mut u64,
-    win_stalls: &mut u64,
-    win_acq_us: &mut u64,
-    win_acq_max_us: &mut u64,
-    win_acq_ready: &mut u64,
-) {
-    let now = sys::now_ns();
-    if now.wrapping_sub(*win_start_ns) < FPS_WINDOW_NS {
-        return;
+/// Count, total and maximum of a duration in microseconds.
+#[derive(Default)]
+struct Timing {
+    count: u64,
+    total_us: u64,
+    max_us: u64,
+}
+
+impl Timing {
+    fn add(&mut self, us: u64) {
+        self.count += 1;
+        self.total_us += us;
+        self.max_us = self.max_us.max(us);
     }
-    let elapsed_ns = now.wrapping_sub(*win_start_ns).max(1);
-    let frames = *win_frames;
-    let skips = *win_skips;
-    let hz = frames as f64 * 1_000_000_000.0 / elapsed_ns as f64;
-    let avg_us = win_comp_us.checked_div(frames).unwrap_or(0);
-    let gpu_avg_us = win_gpu_us.checked_div(*win_gpu_count).unwrap_or(0);
-    let acq_avg_us = win_acq_us.checked_div(frames).unwrap_or(0);
-    let acq_ready_pct = *win_acq_ready * 100 / frames.max(1);
-    let skip_pct = skips * 100 / (frames + skips).max(1);
-    let demanding = inner.demand_until_ns.load(Ordering::Acquire) > now;
-    // KWin repaint requests per second: the rate guest content changes.
-    let hint_hz =
-        inner.damage_hints.swap(0, Ordering::Relaxed) as f64 * 1_000_000_000.0 / elapsed_ns as f64;
-    log::info!(
-        "anland.fps hz={hz:.1} hint_hz={hint_hz:.1} comp_avg_us={avg_us} comp_max_us={} gpu_avg_us={gpu_avg_us} gpu_max_us={} slips={present_slips} acq_avg_us={acq_avg_us} acq_max_us={} acq_ready_pct={acq_ready_pct} skip_pct={skip_pct} acquire_stalls={} demanding={demanding}",
-        *win_comp_max_us,
-        *win_gpu_max_us,
-        *win_acq_max_us,
-        *win_stalls,
-    );
-    *win_start_ns = now;
-    *win_frames = 0;
-    *win_comp_us = 0;
-    *win_comp_max_us = 0;
-    *win_gpu_us = 0;
-    *win_gpu_max_us = 0;
-    *win_gpu_count = 0;
-    *win_skips = 0;
-    *win_stalls = 0;
-    *win_acq_us = 0;
-    *win_acq_max_us = 0;
-    *win_acq_ready = 0;
+
+    fn avg_us(&self) -> u64 {
+        self.total_us.checked_div(self.count).unwrap_or(0)
+    }
+}
+
+/// What the render loop did since the last `anland.fps` line. `composite`
+/// (signal to fence) and `acquire` count once per presented frame.
+struct FrameWindow {
+    start_ns: u64,
+    composite: Timing,
+    gpu: Timing,
+    acquire: Timing,
+    acquires_ready: u64,
+    skips: u64,
+    stalls: u64,
+    /// The previous window presented nothing; more of them stay unlogged.
+    was_idle: bool,
+}
+
+impl FrameWindow {
+    fn new() -> Self {
+        Self {
+            start_ns: sys::now_ns(),
+            composite: Timing::default(),
+            gpu: Timing::default(),
+            acquire: Timing::default(),
+            acquires_ready: 0,
+            skips: 0,
+            stalls: 0,
+            was_idle: false,
+        }
+    }
+
+    /// Log the window once it is over: present rate, latencies, the share of
+    /// skipped wakes and acquire stalls.
+    fn log(&mut self, inner: &Inner, present_slips: u64) {
+        let now = sys::now_ns();
+        let elapsed_ns = now.wrapping_sub(self.start_ns).max(1);
+        if elapsed_ns < FPS_WINDOW_NS {
+            return;
+        }
+        let frames = self.composite.count;
+        let per_sec = |count: u64| count as f64 * 1_000_000_000.0 / elapsed_ns as f64;
+        // KWin repaint requests per second: the rate guest content changes.
+        let hints = inner.damage_hints.swap(0, Ordering::Relaxed);
+        let idle = frames == 0 && hints == 0 && self.stalls == 0;
+        if !(idle && self.was_idle) {
+            log::info!(
+                "anland.fps hz={:.1} hint_hz={:.1} comp_avg_us={} comp_max_us={} gpu_avg_us={} gpu_max_us={} slips={present_slips} acq_avg_us={} acq_max_us={} acq_ready_pct={} skip_pct={} acquire_stalls={} demanding={}",
+                per_sec(frames),
+                per_sec(hints),
+                self.composite.avg_us(),
+                self.composite.max_us,
+                self.gpu.avg_us(),
+                self.gpu.max_us,
+                self.acquire.avg_us(),
+                self.acquire.max_us,
+                self.acquires_ready * 100 / frames.max(1),
+                self.skips * 100 / (frames + self.skips).max(1),
+                self.stalls,
+                inner.demand_until_ns.load(Ordering::Acquire) > now,
+            );
+        }
+        *self = Self {
+            was_idle: idle,
+            ..Self::new()
+        };
+    }
 }
 
 enum RefreshDone {
