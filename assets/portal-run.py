@@ -178,8 +178,10 @@ def main():
             Path(environment['STEAM_COMPAT_DATA_PATH']).mkdir(mode=0o700, parents=True, exist_ok=True)
         os.execvpe(command[0], command, environment)
     except (Unsupported, OSError) as error:
+        print(f'Portal: {error}', file=sys.stderr)
         message = str(error)
-        print('Portal: ' + message, file=sys.stderr)
+        if isinstance(error, OSError):
+            message = f'{Path(args.application).name} could not be opened: {error.strerror or error}.'
         if args.gui:
             if shutil.which('kdialog'):
                 subprocess.run(['kdialog', '--title', 'Open application', '--error', message])
