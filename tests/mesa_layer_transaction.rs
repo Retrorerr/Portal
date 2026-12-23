@@ -477,9 +477,9 @@ fn validation_covers_session_binds_runtime_chain() {
     // Pinned identity must not drift.
     let android_src = include_str!("../src/android/guest/mesa_layer.rs");
     for pin in [
-        "27.0.0-20261224",
-        "14846885",
-        "1692a36ec9cb7786870def88866f42a7e73934291eb678960893a5d90fd64e6f",
+        "27.0.0-20261225",
+        "14847966",
+        "043bd9937d15b93164866e23c83c894484b2b63fd7d1379e3770cecf9918b7cb",
         ".portal-mesa-identity",
         "write_identity",
     ] {
