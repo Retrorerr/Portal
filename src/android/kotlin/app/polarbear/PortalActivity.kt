@@ -168,6 +168,7 @@ open class PortalActivity : GameActivity() {
         screenInhibition.start(applicationContext)
         retireMenuShortcut()
         AndroidBattery.start(this)
+        DesktopBrightness.start(this)
         watchEnvironment()
         applyScreenTimeout()
         applyDesktopPointerIcon()

@@ -53,6 +53,16 @@ class LoginSessionTests(unittest.TestCase):
                 self.assertEqual(os.path.exists(os.path.join(LOGIN.RUNTIME, "portal-restart-requested")),
                                  method.startswith("Reboot"))
 
+    def test_brightness_reaches_only_a_backlight_that_exists(self):
+        backlight = Path(LOGIN.RUNTIME) / "backlight"
+        (backlight / "portal").mkdir(parents=True)
+        with patch.object(LOGIN, "BACKLIGHT", str(backlight)):
+            self.assertEqual(self.session.call("SetBrightness", ("backlight", "portal", 40)), ())
+            self.assertEqual((backlight / "portal/brightness").read_text(), "40\n")
+            for subsystem, name in (("leds", "portal"), ("backlight", "../portal"), ("backlight", "..")):
+                with self.subTest(subsystem=subsystem, name=name), self.assertRaises(OSError):
+                    self.session.call("SetBrightness", (subsystem, name, 1))
+
     def test_without_a_desktop_the_caller_gets_an_error(self):
         with self.assertRaises(OSError):
             self.session.call("PowerOff", (False,))

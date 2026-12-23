@@ -8,6 +8,7 @@ locking until the user sets a password: a guest lock screen could then only
 trap them, since some lockers reject an empty password.
 """
 
+import errno
 import os
 import pwd
 import socket
@@ -21,6 +22,7 @@ MANAGER = NAME + ".Manager"
 DELAY_MS = 5000
 UID = 1000
 RUNTIME = f"/run/user/{UID}"
+BACKLIGHT = "/sys/class/backlight"
 SESSION_ID = "1"
 SESSION = NAME + ".Session"
 SESSION_PATH = PATH + "/session/_31"
@@ -93,6 +95,9 @@ INTERFACE = f"""<node>
     <method name="Terminate"/>
     <method name="Lock"/>
     <method name="Unlock"/>
+    <method name="SetBrightness">
+      <arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="u" direction="in"/>
+    </method>
     <method name="SetIdleHint"><arg type="b" direction="in"/></method>
     <method name="SetLockedHint"><arg type="b" direction="in"/></method>
   </interface>
@@ -162,6 +167,13 @@ class Session:
             return ()
         if method in ("Unlock", "UnlockSession", "UnlockSessions"):
             self.signal("Unlock")
+            return ()
+        if method == "SetBrightness":
+            subsystem, name, value = arguments
+            if subsystem != "backlight" or name not in os.listdir(BACKLIGHT):
+                raise FileNotFoundError(errno.ENODEV, f"No device {subsystem}:{name}")
+            with open(os.path.join(BACKLIGHT, name, "brightness"), "w") as file:
+                file.write(f"{value}\n")
             return ()
         if method in ("SetIdleHint", "SetLockedHint"):
             name = method[3:]
@@ -327,7 +339,8 @@ def start(bus, Gio, GLib):
                 return
             except OSError as error:
                 invocation.return_dbus_error("org.freedesktop.DBus.Error.Failed",
-                                             f"The desktop session is not running: {error.strerror}")
+                                             error.strerror if method == "SetBrightness"
+                                             else f"The desktop session is not running: {error.strerror}")
                 return
             invocation.return_value(None if reply == () else reply)
             return

@@ -137,6 +137,11 @@ pub fn session_binds() -> Vec<BindMount> {
     if !native_power_supply() && fs::create_dir_all(&supply).is_ok() {
         binds.push(BindMount::new(supply, "/sys/class/power_supply"));
     }
+    // DesktopBrightness.kt answers what the desktop writes here.
+    let backlight = sys_directory().join("backlight");
+    if backlight.join("portal/brightness").is_file() {
+        binds.push(BindMount::new(backlight, "/sys/class/backlight"));
+    }
     if let Some(bind) = prepare_hwmon_bind() {
         binds.push(bind);
     }
