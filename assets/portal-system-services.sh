@@ -111,7 +111,10 @@ start() {
 	start_upower
 	# Privileged service management uses sudo's system path instead of
 	# the session PATH. Leave any administrator-provided command alone.
-	control=/usr/local/lib/portal/omarchy-bin/systemctl
+	control=/usr/local/lib/portal/portal-systemctl
+	# Where Portal kept it before Plasma had it too.
+	[ "$(readlink /usr/local/sbin/systemctl)" != /usr/local/lib/portal/omarchy-bin/systemctl ] ||
+		rm -f /usr/local/sbin/systemctl
 	if [ -x "$control" ] && [ -x /usr/bin/busctl ] &&
 		[ ! -e /usr/local/bin/systemctl ] && [ ! -L /usr/local/bin/systemctl ] &&
 		[ ! -e /usr/local/sbin/systemctl ] && [ ! -L /usr/local/sbin/systemctl ]; then
@@ -123,6 +126,11 @@ start() {
 		[ -f /usr/share/dbus-1/system.d/org.freedesktop.login1.conf ] &&
 		[ -x /usr/local/bin/portal-login ]; then
 		/usr/local/bin/portal-login </dev/null >/dev/null 2>>"$log" &
+	fi
+	# System services the user enabled, like sshd. In the background, so one
+	# that hangs or fails can't hold up the desktop.
+	if [ -x "$control" ]; then
+		"$control" --system --portal-start </dev/null >/dev/null 2>>"$log" &
 	fi
 	probe_bwrap
 	refresh_ld_cache
@@ -413,7 +421,10 @@ app_store() {
 
 case "$1" in
 start) start ;;
-stop) stop ;;
+stop)
+	[ ! -d /run/portal-systemd ] || /usr/local/lib/portal/portal-systemctl --system --portal-stop 2>/dev/null
+	stop
+	;;
 flatpak-gl) flatpak_gl_portal || exit 1 ;;
 *) echo "usage: $0 start|stop|flatpak-gl" >&2; exit 2 ;;
 esac

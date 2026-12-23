@@ -107,7 +107,7 @@ hl.on("hyprland.start", function()
     done
     dbus-update-activation-environment --all
     systemctl --user import-environment
-    systemctl --user start graphical-session.target xdg-desktop-autostart.target
+    systemctl --user start default.target graphical-session.target xdg-desktop-autostart.target
     /usr/local/bin/localdesktop-apply-initial-appearance &
     /usr/local/bin/localdesktop-output-scale &
     wait "$ime_pid"

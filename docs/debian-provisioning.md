@@ -166,6 +166,8 @@ bridges and session directories. In particular:
 - The session restores the Breeze splash once and waits for Portal's single
   audio bridge before starting Plasma. It does not start another audio server.
 
+- The timezone follows Android's until the user picks one in the guest, which
+  `portal-timedate.py` notes in `/var/lib/localdesktop/timezone`.
 - Portal's own Wayland seat uses the keymap in `assets/portal-keymap.xkb`. It never
   reads a workspace's keyboard data, which updates replace.
 - `tmp/.X11-unix` and `tmp/.ICE-unix` are created by Portal because systemd-tmpfiles

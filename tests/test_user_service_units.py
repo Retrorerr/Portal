@@ -21,8 +21,9 @@ def eventually(condition, seconds=5):
     return bool(condition())
 
 
-@unittest.skipUnless(sys.platform == "linux", "needs /proc and process groups")
-class RealUnits(unittest.TestCase):
+class UnitTestCase(unittest.TestCase):
+    """Unit files and state in a temporary folder."""
+
     def setUp(self):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
@@ -70,6 +71,9 @@ class RealUnits(unittest.TestCase):
         path = self.root / name
         return path.read_text() if path.exists() else None
 
+
+@unittest.skipUnless(sys.platform == "linux", "needs /proc and process groups")
+class RealUnits(UnitTestCase):
     def test_stop_ends_every_process_at_once(self):
         self.service("tree.service", "ExecStart=/bin/sh -c 'sleep 60 & echo $! > @ROOT@/child; wait'")
         self.ctl("start", "tree")

@@ -273,6 +273,20 @@ const KWALLET_UNLOCK_AUTOSTART: &str = concat!(
     "X-KDE-autostart-phase=1\n",
     "NoDisplay=true\n",
 );
+/// `systemctl` for guests, which have no systemd: user services in every
+/// session and, through sudo, system services. `systemd-run` keeps its timers
+/// with it.
+const PORTAL_SYSTEMCTL: &str = include_str!("../../../assets/portal-systemctl.py");
+/// Starts the user's enabled units with Plasma. Hyprland's config does it there.
+const USER_SERVICES_AUTOSTART: &str = concat!(
+    "[Desktop Entry]\n",
+    "Name=Portal User Services\n",
+    "Type=Application\n",
+    "Exec=/usr/local/lib/portal/portal-systemctl --portal-start\n",
+    "OnlyShowIn=KDE;\n",
+    "X-KDE-autostart-after=panel\n",
+    "NoDisplay=true\n",
+);
 const CLIPBOARD_SYNC: &str = include_str!("../../../assets/localdesktop-clipboard-sync.sh");
 const CLIPBOARD_PUSH: &str = include_str!("../../../assets/localdesktop-clipboard-push.sh");
 const WL_COPY_BINARY: &[u8] = include_bytes!("../../../assets/guest-arm64/wl-copy");
@@ -1618,11 +1632,12 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
         &fs_root.join("usr/local/bin/portal-logout"),
         include_str!("../../../assets/portal-logout.sh"),
     );
+    write_executable(
+        &fs_root.join("usr/local/lib/portal/portal-systemctl"),
+        PORTAL_SYSTEMCTL,
+    );
     for (name, script) in [
-        (
-            "systemctl",
-            include_str!("../../../assets/portal-kde-systemctl.sh"),
-        ),
+        ("systemctl", PORTAL_SYSTEMCTL),
         (
             "loginctl",
             include_str!("../../../assets/portal-loginctl.sh"),
@@ -1740,6 +1755,13 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
         0o644,
     ) {
         log::warn!("Wallet unlock autostart not installed: {error}");
+    }
+    if let Err(error) = sync_guest_asset(
+        &fs_root.join("etc/xdg/autostart/portal-user-services.desktop"),
+        USER_SERVICES_AUTOSTART.as_bytes(),
+        0o644,
+    ) {
+        log::warn!("User services autostart not installed: {error}");
     }
     if crate::core::config::active_distro().uses_apk_binary_overlays() {
         // Debian Trixie's locked runtime still carries wl-clipboard 2.2.1,
@@ -2508,10 +2530,7 @@ fn sync_arch_hyprland_session_files(fs_root: &Path) {
             "portal-hyprland-kept.sh",
             include_str!("../../../assets/portal-hyprland-kept.sh"),
         ),
-        (
-            "hypr-bin/systemctl",
-            include_str!("../../../assets/portal-systemctl.py"),
-        ),
+        ("hypr-bin/systemctl", PORTAL_SYSTEMCTL),
         (
             "hypr-bin/loginctl",
             include_str!("../../../assets/portal-loginctl.sh"),
@@ -2556,10 +2575,7 @@ fn sync_omarchy_session_files(fs_root: &Path) {
             "portal-omarchy-gpu",
             include_str!("../../../assets/portal-omarchy-gpu.sh"),
         ),
-        (
-            "omarchy-bin/systemctl",
-            include_str!("../../../assets/portal-systemctl.py"),
-        ),
+        ("omarchy-bin/systemctl", PORTAL_SYSTEMCTL),
         (
             "omarchy-bin/loginctl",
             include_str!("../../../assets/portal-loginctl.sh"),
@@ -2631,6 +2647,11 @@ const PORTAL_UPOWER_BUS_POLICY: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedes
 const PORTAL_UPOWER_ACTIVATION: &str =
     "[D-BUS Service]\nName=org.freedesktop.UPower\nExec=/usr/local/bin/portal-upower\nUser=root\n";
 
+/// Answers the desktop's clock settings and `timedatectl`. systemd's own
+/// daemon is only ever started by systemd.
+const PORTAL_TIMEDATE_ACTIVATION: &str =
+    "[D-BUS Service]\nName=org.freedesktop.timedate1\nExec=/usr/local/bin/portal-timedate\nUser=root\n";
+
 /// Also run at every session start, like `sync_bwrap_shim`.
 fn sync_system_services(fs_root: &Path) {
     write_executable(
@@ -2649,6 +2670,12 @@ fn sync_system_services(fs_root: &Path) {
         &fs_root.join("usr/local/bin/portal-login"),
         include_str!("../../../assets/portal-login.py"),
     );
+    for command in ["portal-timedate", "timedatectl"] {
+        write_executable(
+            &fs_root.join("usr/local/bin").join(command),
+            include_str!("../../../assets/portal-timedate.py"),
+        );
+    }
     let flatpak_service = flatpak_system_helper_service(fs_root);
     for (relative, contents) in [
         (
@@ -2668,6 +2695,10 @@ fn sync_system_services(fs_root: &Path) {
         (
             "usr/local/share/dbus-1/system-services/org.freedesktop.UPower.service",
             PORTAL_UPOWER_ACTIVATION,
+        ),
+        (
+            "usr/local/share/dbus-1/system-services/org.freedesktop.timedate1.service",
+            PORTAL_TIMEDATE_ACTIVATION,
         ),
     ] {
         let path = fs_root.join(relative);

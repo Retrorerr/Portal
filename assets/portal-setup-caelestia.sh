@@ -268,10 +268,9 @@ fi
 
 # Caelestia's startup task (06-kde-desktop-mode.sh) switches Plasma's desktop
 # containments to the layout it wants and, if anything changed, restarts
-# plasmashell. Portal runs Caelestia instead of plasmashell and Plasma sessions
-# have no user service manager, so that restart falls back to `kstart
-# plasmashell` and a second shell with Plasma's panel appears on the first
-# Caelestia session. Write the same layout here so the task finds nothing to
+# plasmashell. Portal runs Caelestia instead of plasmashell, so that restart
+# starts a second shell and Plasma's panel appears on the first Caelestia
+# session. Write the same layout here so the task finds nothing to
 # change. Mirrors upstream sync-kde-wallpaper-layout.sh.
 if command -v python3 >/dev/null 2>&1; then
     python3 -I - "$DESKTOP_HOME/.config" "$shell_json" <<'EOF' || true

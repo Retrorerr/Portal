@@ -295,7 +295,9 @@ display geometry stays fixed for the clip.
 
 ## Guest command compatibility
 
-Without a systemd manager, Portal's `systemd-run` wrapper supports launching commands, a working directory, environment variables, niceness and foreground waiting. Unit and slice names are labels. Memory, CPU and other cgroup limits are reported as not applied, as Android manages resources. Isolation, credential and timer options fail. A detached launch confirms that the executable started. Use `--wait` for the command's exit status. This wrapper provides no persistent service manager.
+Without a systemd manager, Portal's `systemd-run` wrapper supports launching commands, a working directory, environment variables, niceness and foreground waiting. Unit and slice names are labels. Memory, CPU and other cgroup limits are reported as not applied, as Android manages resources. Isolation and credential options fail. A detached launch confirms that the executable started. Use `--wait` for the command's exit status. `--on-active`, `--on-calendar` and the other timer options create a timer that `systemctl list-timers` shows and `systemctl stop` removes.
+
+`systemctl --user`, `sudo systemctl` and `timedatectl` work in every desktop through `assets/portal-systemctl.py` and `assets/portal-timedate.py`. The table in [omarchy.md](omarchy.md#differences-from-a-laptop-installation) lists what they cover.
 
 ## Measuring KDE file dialogs
 

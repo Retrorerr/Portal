@@ -113,7 +113,7 @@ hl.on("hyprland.start", function()
     done
     dbus-update-activation-environment --all
     systemctl --user import-environment
-    systemctl --user start graphical-session.target xdg-desktop-autostart.target
+    systemctl --user start default.target graphical-session.target xdg-desktop-autostart.target
     # Portal's first-run check that the chosen display scale took effect.
     /usr/local/bin/localdesktop-apply-initial-appearance &
     /usr/local/bin/localdesktop-output-scale &

@@ -132,6 +132,11 @@ export LOCALDESKTOP_ATTEMPT_ID="$attempt_id"
 rm -f "$ready_marker" "$failure_marker" "$crash_marker" "$logout_marker" \
     "$XDG_RUNTIME_DIR/portal-logout-requested" "$XDG_RUNTIME_DIR/portal-logout-declined" \
     "$XDG_RUNTIME_DIR/portal-logout-cancel"
+# Start with fresh user unit state, as a new user manager would. A retry after
+# a crash first ends the services the last attempt left running.
+if [ -d "$XDG_RUNTIME_DIR/portal-systemd" ]; then
+    timeout 10 /usr/local/lib/portal/portal-systemctl --portal-reset || rm -rf "$XDG_RUNTIME_DIR/portal-systemd"
+fi
 
 started=$(date +%s)
 printf 'stage=launch timestamp=%s attempt=%s mode=classic-dbus-run-session\n' \

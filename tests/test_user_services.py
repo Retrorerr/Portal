@@ -46,7 +46,7 @@ class UserServices(unittest.TestCase):
         services.system_main(["--system", "-q", "daemon-reload"])
         self.assertEqual(execute.call_args.args[0], "/usr/bin/busctl")
         self.assertEqual(execute.call_args.args[1][-1], "ReloadConfig")
-        for args in (["restart", "demo"], ["--host=remote", "daemon-reload"],
+        for args in (["list-jobs"], ["--host=remote", "daemon-reload"],
                      ["--root=/tmp/image", "daemon-reload"], ["daemon-reload", "extra"]):
             services.system_main(args)
             execute.assert_called_with(services.REAL, [services.REAL, *args])

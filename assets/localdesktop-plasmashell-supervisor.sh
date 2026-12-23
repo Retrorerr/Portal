@@ -364,6 +364,31 @@ pause() {
     child=
 }
 
+# This script stands in for the shell's user units: `systemctl --user` shows
+# them running, stopping one ends the script and starting it runs it again.
+claim_units() {
+    units=$XDG_RUNTIME_DIR/portal-systemd
+    case "$shell_kind" in
+        caelestia) claimed=caelestia-shell.service ;;
+        noctalia) claimed=noctalia.service ;;
+        nextkde) claimed="plasma-plasmashell.service kos-shell.service kos-platform.service kos-data.service" ;;
+        *) claimed=plasma-plasmashell.service ;;
+    esac
+    for unit in $claimed; do
+        mkdir -p "$units/transient/$unit.d" || return
+        # Named to come after the unit's own drop-ins. Apps started from the
+        # shell belong to themselves, so only this script is stopped.
+        printf '%s\n' '[Service]' Type=simple BusName= Restart=no KillMode=process ExecStartPre= ExecStart= \
+            ExecStart=/usr/local/bin/localdesktop-plasmashell-supervisor > "$units/transient/$unit.d/zz-portal.conf"
+        # Started as the unit, its supervisor keeps this state instead.
+        [ "${MANAGERPID:-}" != "$PPID" ] || continue
+        echo "$$" > "$units/$unit.pid"
+        echo active > "$units/$unit.state"
+    done
+    : > "$units/shell"
+}
+[ -z "${XDG_RUNTIME_DIR:-}" ] || claim_units 2>/dev/null
+
 delay=1
 start_nextkde_services
 while [ -S "$socket" ] && [ "$stopping" -eq 0 ]; do

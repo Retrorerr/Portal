@@ -95,21 +95,28 @@ class LoginSessionTests(unittest.TestCase):
 
 @unittest.skipIf(sys.platform == "win32" or Path("/run/systemd/system").is_dir(), "requires no systemd")
 class PlasmaSystemctlTests(unittest.TestCase):
-    SCRIPT = Path(__file__).resolve().parents[1] / "assets/portal-kde-systemctl.sh"
+    SCRIPT = Path(__file__).resolve().parents[1] / "assets/portal-systemctl.py"
 
     def bus_call(self, *arguments, script=SCRIPT):
         with tempfile.TemporaryDirectory() as directory:
             busctl = Path(directory) / "busctl"
             busctl.write_text('#!/bin/sh\necho "$@"\n')
             busctl.chmod(0o755)
-            return subprocess.run(["sh", str(script), *arguments], text=True, capture_output=True,
-                                  env={"PATH": f"{directory}:/usr/bin:/bin"}).stdout
+            environment = {"PATH": f"{directory}:/usr/bin:/bin", "XDG_RUNTIME_DIR": directory,
+                           "HOME": directory, "XDG_CURRENT_DESKTOP": "KDE"}
+            if script.suffix == ".py":
+                # Its power verbs name busctl by its full path.
+                code = script.read_text().replace('"/usr/bin/busctl"', repr(str(busctl)))
+                script = Path(directory) / "systemctl"
+                script.write_text(code)
+            return subprocess.run([sys.executable if script.name == "systemctl" else "sh", str(script), *arguments],
+                                  text=True, capture_output=True, env=environment).stdout
 
     def test_power_menus_end_the_desktop(self):
         self.assertIn("Manager PowerOff b false", self.bus_call("poweroff"))
         self.assertIn("Manager Reboot b false", self.bus_call("reboot"))
-        self.assertIn("Manager TerminateSession", self.bus_call(
-            "--user", "--no-block", "stop", "graphical-session.target"))
+        for target in ("graphical-session.target", "plasma-workspace.target"):
+            self.assertIn("Manager TerminateSession", self.bus_call("--user", "--no-block", "stop", target))
 
     def test_uwsm_ends_the_desktop(self):
         uwsm = self.SCRIPT.with_name("portal-uwsm.sh")
@@ -118,7 +125,7 @@ class PlasmaSystemctlTests(unittest.TestCase):
             with self.subTest(arguments=arguments):
                 self.assertNotIn("login1", self.bus_call(*arguments, script=uwsm))
 
-    def test_other_units_are_left_to_the_real_client(self):
+    def test_other_units_do_not_end_the_desktop(self):
         for arguments in (("--user", "restart", "plasma-plasmashell"), ("--user", "poweroff"),
                           ("--root=/mnt", "poweroff"), ("stop", "graphical-session.target")):
             with self.subTest(arguments=arguments):

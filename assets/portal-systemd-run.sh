@@ -1,11 +1,13 @@
 #!/bin/sh
 # Portal systemd-run compatibility wrapper for systemd-free guest sessions.
 # Delegates to /usr/bin/systemd-run whenever a live systemd manager is
-# reachable; otherwise support a limited set of user launches.
+# reachable; otherwise support a limited set of user launches. Timers go to
+# the `systemctl` stand-in, which keeps them.
 
 user_mode=0
 scope_mode=0
 wait_mode=0
+timer_mode=0
 
 # First pass: determine whether the caller targeted --user or --system,
 # whether it requested foreground execution (--scope/--wait), and handle
@@ -19,6 +21,8 @@ while [ "$i" -le "$n" ]; do
         --user) user_mode=1 ;;
         --scope) scope_mode=1 ;;
         --wait|--pty|--pty-late|--pipe|--shell) wait_mode=1 ;;
+        --on-*=*|--timer-property=*|--on-clock-change|--on-timezone-change) timer_mode=1 ;;
+        --on-*|--timer-property) timer_mode=1; i=$((i + 1)) ;;
         -h|--help|--version)
             if [ -x /usr/bin/systemd-run ]; then
                 exec /usr/bin/systemd-run "$@"
@@ -53,6 +57,12 @@ if [ "$user_mode" -eq 1 ]; then
     fi
 elif [ -d /run/systemd/system ] && [ -x /usr/bin/systemd-run ]; then
     exec /usr/bin/systemd-run "$@"
+fi
+
+if [ "$timer_mode" -eq 1 ]; then
+    scope=--system
+    [ "$user_mode" -eq 0 ] || scope=''
+    exec /usr/bin/python3 -I /usr/local/lib/portal/portal-systemctl $scope --portal-run-timer "$@"
 fi
 
 # No manager. Do not pretend to enforce properties, credentials or isolation.
