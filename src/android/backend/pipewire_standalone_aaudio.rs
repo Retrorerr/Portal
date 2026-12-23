@@ -1,7 +1,7 @@
 //! Experimental PipeWire standalone-client AAudio backend.
 //!
 //! This proof of concept runs a PipeWire daemon in the Android app context,
-//! exposes its native socket to the proot guest, and bridges playback through a
+//! exposes its native socket to the guest, and bridges playback through a
 //! separate normal PipeWire client that registers an `Audio/Sink`. That client
 //! sends what the graph plays back to this process, which owns the AAudio
 //! stream (`aaudio_player`), so Android counts the sound as the app's.
@@ -597,7 +597,10 @@ fn ensure_running(android_app: &AndroidApp) -> Result<bool, String> {
 
 fn spawn_child_monitor(runtime_dir: PathBuf, android_app: AndroidApp, generation: u64) {
     thread::spawn(move || {
+        // A sink that starts and soon dies backs off like one that won't start.
+        const SINK_SETTLED: Duration = Duration::from_secs(10);
         let mut sink_failures: u32 = 0;
+        let mut sink_started = Instant::now();
         let mut next_sink_attempt = Instant::now();
         let mut capture_failures = [0u32; 2];
         let mut next_capture_attempt = [Instant::now(); 2];
@@ -636,10 +639,21 @@ fn spawn_child_monitor(runtime_dir: PathBuf, android_app: AndroidApp, generation
                         // route changes by itself.)
                         match poll_sink_exit(children) {
                             Ok(Some(reason)) => {
-                                pw_warn!("monitor", "{reason}; restarting the AAudio sink");
                                 if let Some(mut sink) = children.sink.take() {
                                     kill_child("aaudio-sink", &mut sink);
                                 }
+                                let delay = if sink_started.elapsed() < SINK_SETTLED {
+                                    sink_failures = sink_failures.saturating_add(1);
+                                    Duration::from_secs(1 << sink_failures.min(5))
+                                } else {
+                                    Duration::ZERO
+                                };
+                                next_sink_attempt = Instant::now() + delay;
+                                pw_warn!(
+                                    "monitor",
+                                    "{reason}; restarting the AAudio sink in {}s",
+                                    delay.as_secs()
+                                );
                             }
                             Ok(None) => {}
                             Err(e) => pw_error!("monitor", "failed to poll sink state: {e}"),
@@ -650,12 +664,17 @@ fn spawn_child_monitor(runtime_dir: PathBuf, android_app: AndroidApp, generation
                             &mut next_capture_attempt,
                         );
                         if children.sink.is_some() {
-                            sink_failures = 0;
+                            if sink_started.elapsed() >= SINK_SETTLED {
+                                sink_failures = 0;
+                            }
                         } else if AAUDIO_WANTED.load(Ordering::SeqCst)
                             && Instant::now() >= next_sink_attempt
                         {
                             match start_sink(&children.sink_bin, &children.env) {
-                                Ok(sink) => children.sink = Some(sink),
+                                Ok(sink) => {
+                                    children.sink = Some(sink);
+                                    sink_started = Instant::now();
+                                }
                                 Err(e) => {
                                     sink_failures = sink_failures.saturating_add(1);
                                     let delay = Duration::from_secs(1 << sink_failures.min(5));
