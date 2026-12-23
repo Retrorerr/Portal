@@ -2526,6 +2526,10 @@ fn sync_arch_hyprland_session_files(fs_root: &Path) {
             "hypr-bin/loginctl",
             include_str!("../../../assets/portal-loginctl.sh"),
         ),
+        (
+            "hypr-bin/uwsm",
+            include_str!("../../../assets/portal-uwsm.sh"),
+        ),
     ] {
         write_executable(&base.join(name), script);
     }
@@ -2569,6 +2573,10 @@ fn sync_omarchy_session_files(fs_root: &Path) {
         (
             "omarchy-bin/loginctl",
             include_str!("../../../assets/portal-loginctl.sh"),
+        ),
+        (
+            "omarchy-bin/uwsm",
+            include_str!("../../../assets/portal-uwsm.sh"),
         ),
     ] {
         write_executable(&base.join(name), script);

@@ -97,12 +97,12 @@ class LoginSessionTests(unittest.TestCase):
 class PlasmaSystemctlTests(unittest.TestCase):
     SCRIPT = Path(__file__).resolve().parents[1] / "assets/portal-kde-systemctl.sh"
 
-    def bus_call(self, *arguments):
+    def bus_call(self, *arguments, script=SCRIPT):
         with tempfile.TemporaryDirectory() as directory:
             busctl = Path(directory) / "busctl"
             busctl.write_text('#!/bin/sh\necho "$@"\n')
             busctl.chmod(0o755)
-            return subprocess.run(["sh", str(self.SCRIPT), *arguments], text=True, capture_output=True,
+            return subprocess.run(["sh", str(script), *arguments], text=True, capture_output=True,
                                   env={"PATH": f"{directory}:/usr/bin:/bin"}).stdout
 
     def test_power_menus_end_the_desktop(self):
@@ -110,6 +110,13 @@ class PlasmaSystemctlTests(unittest.TestCase):
         self.assertIn("Manager Reboot b false", self.bus_call("reboot"))
         self.assertIn("Manager TerminateSession", self.bus_call(
             "--user", "--no-block", "stop", "graphical-session.target"))
+
+    def test_uwsm_ends_the_desktop(self):
+        uwsm = self.SCRIPT.with_name("portal-uwsm.sh")
+        self.assertIn("Manager TerminateSession", self.bus_call("stop", script=uwsm))
+        for arguments in (("app", "foot"), ("check", "is-active"), ("stop", "--help")):
+            with self.subTest(arguments=arguments):
+                self.assertNotIn("login1", self.bus_call(*arguments, script=uwsm))
 
     def test_other_units_are_left_to_the_real_client(self):
         for arguments in (("--user", "restart", "plasma-plasmashell"), ("--user", "poweroff"),
