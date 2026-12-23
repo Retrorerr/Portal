@@ -168,15 +168,18 @@ long tawcroot_build_filter(struct sock_filter *prog, size_t prog_cap,
 			continue;
 		}
 		/* setrlimit(resource, ...) and prlimit64(pid, resource, ...):
-		 * only RLIMIT_RTTIME (see handle_rttime_limit). */
+		 * only RLIMIT_RTTIME (see handle_rttime_limit).
+		 * ptrace(request, ...): only PTRACE_ATTACH (see handle_ptrace). */
 		if (trap_nrs[t] == TAWC_SYS_setrlimit ||
-		    trap_nrs[t] == TAWC_SYS_prlimit64) {
+		    trap_nrs[t] == TAWC_SYS_prlimit64 ||
+		    trap_nrs[t] == TAWC_SYS_ptrace) {
 			EMIT_OR_FAIL(TAWC_BPF_J(BPF_JMP | BPF_JEQ | BPF_K,
 					(uint32_t)trap_nrs[t], 0, 4));
 			EMIT_OR_FAIL(TAWC_BPF_S(BPF_LD | BPF_W | BPF_ABS,
-					trap_nrs[t] == TAWC_SYS_setrlimit ? 16 : 24));
+					trap_nrs[t] == TAWC_SYS_prlimit64 ? 24 : 16));
 			EMIT_OR_FAIL(TAWC_BPF_J(BPF_JMP | BPF_JEQ | BPF_K,
-					15 /* RLIMIT_RTTIME */, 0, 1));
+					trap_nrs[t] == TAWC_SYS_ptrace ?
+					16 /* PTRACE_ATTACH */ : 15 /* RLIMIT_RTTIME */, 0, 1));
 			EMIT_OR_FAIL(TAWC_BPF_S(BPF_RET | BPF_K, SECCOMP_RET_TRAP));
 			EMIT_OR_FAIL(TAWC_BPF_S(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
 			EMIT_OR_FAIL(TAWC_BPF_S(BPF_LD | BPF_W | BPF_ABS, 0));

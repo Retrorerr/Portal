@@ -23,6 +23,8 @@
 #include <linux/prctl.h>
 #include <linux/seccomp.h>
 #include <sys/mount.h>
+#include <sys/ptrace.h>
+#include <sys/wait.h>
 #include "path.h"
 #include "path_scratch.h"
 #include "io.h"
@@ -673,8 +675,40 @@ static long handle_rttime_limit(const tawcroot_syscall_args *args, ucontext_t *u
 	return TAWC_RAW(TAWC_SYS_prlimit64, args->a, args->b, 0, args->d, 0, 0);
 }
 
+/* PTRACE_ATTACH stops a thread with SIGSTOP, but the first stop it reports is
+ * for whatever signal comes first, and here that is often the SIGSYS of a
+ * trapped syscall. Debuggers cope. Crash reporters that pause their own
+ * process to describe it (Breakpad before 2023, as in Steam and many games)
+ * take the first stop for the SIGSTOP: once they detach, the SIGSYS is lost
+ * and the SIGSTOP that is still to come freezes the whole process for good.
+ * So hand on what comes first, and return with the SIGSTOP next to be read.
+ * The filter traps only this request. */
+static long handle_ptrace(const tawcroot_syscall_args *args, ucontext_t *uc)
+{
+	(void)uc;
+	const long result = TAWC_RAW(TAWC_SYS_ptrace, args->a, args->b, args->c,
+				     args->d, 0, 0);
+	if (result) return result;
+	for (;;) {
+		siginfo_t info;
+		info.si_code = 0;
+		const long waited = TAWC_RAW(TAWC_SYS_waitid, P_PID, args->b, (long)&info,
+					     WSTOPPED | WEXITED | WNOWAIT | __WALL, 0, 0);
+		if (waited == TAWC_EINTR) continue;
+		/* The caller's own wait reports a thread that ended meanwhile. */
+		if (waited || info.si_code != CLD_TRAPPED || info.si_status == SIGSTOP)
+			return 0;
+		if (TAWC_RAW(TAWC_SYS_waitid, P_PID, args->b, (long)&info,
+			     WSTOPPED | WNOHANG | __WALL, 0, 0) ||
+		    TAWC_RAW(TAWC_SYS_ptrace, PTRACE_CONT, args->b, 0,
+			     info.si_status & 0x7f, 0, 0))
+			return 0;
+	}
+}
+
 void tawcroot_control_register(void)
 {
+	tawcroot_dispatch_install(TAWC_SYS_ptrace, handle_ptrace);
 	tawcroot_dispatch_install(TAWC_SYS_setrlimit, handle_rttime_limit);
 	tawcroot_dispatch_install(TAWC_SYS_prlimit64, handle_rttime_limit);
 	tawcroot_dispatch_install(TAWC_SYS_mprotect, handle_mprotect);
