@@ -72,7 +72,13 @@ class GuestBoundaries(unittest.TestCase):
             self.assertNotEqual(run("--uid=0", "--", "true").returncode, 0)
             self.assertNotEqual(run("--scope", "--property=User=root", "--", "true").returncode, 0)
             self.assertNotEqual(run("--scope", "-p", "User=root", "--", "true").returncode, 0)
-            self.assertNotEqual(run("--property=RuntimeMaxSec=30s", "--", "true").returncode, 0)
+            # Omarchy's log out, reboot and shut down run with a time limit.
+            for limit in ("30s", "infinity", "1min 30s", "90", "500ms"):
+                self.assertEqual(run("--wait", f"--property=RuntimeMaxSec={limit}", "--", "true").returncode, 0, limit)
+            for limit in ("soon", "", "5 parsecs", "0"):
+                self.assertNotEqual(run("--wait", f"--property=RuntimeMaxSec={limit}", "--", "true").returncode, 0, limit)
+            self.assertEqual(run("--wait", "-pRuntimeMaxSec=1", "sleep", "20").returncode, 124)
+            self.assertEqual(run("-pRuntimeMaxSec=30s", "/does/not/exist").returncode, 127)
             result = run("--scope", "--property=OOMPolicy=continue", "--slice=app-graphical.slice",
                          "--quiet", "--collect", "--same-dir", "--", "printf", "%s", "two words")
             self.assertEqual((result.returncode, result.stdout), (0, "two words"))

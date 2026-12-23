@@ -57,8 +57,36 @@ fi
 
 # No manager. Do not pretend to enforce properties, credentials or isolation.
 # Unit names here are labels only, as used by desktop launchers.
+# A systemd time span ("90", "30s", "1min 30s") in seconds. Under one second is
+# rounded up, so that it stays a limit.
+seconds() {
+    printf '%s\n' "$1" | awk '
+        BEGIN {
+            split("ms:0.001 msec:0.001 s:1 sec:1 second:1 seconds:1 m:60 min:60 minute:60 minutes:60 " \
+                  "h:3600 hr:3600 hour:3600 hours:3600 d:86400 day:86400 days:86400", list, " ")
+            for (i in list) { split(list[i], pair, ":"); unit[pair[1]] = pair[2] }
+        }
+        {
+            text = $0
+            while (match(text, /^ *[0-9]+ *[a-z]*/)) {
+                part = substr(text, 1, RLENGTH)
+                text = substr(text, RLENGTH + 1)
+                name = part; gsub(/[0-9 ]/, "", name)
+                if (name == "") name = "s"
+                if (!(name in unit)) exit 1
+                total += part * unit[name]
+                found = 1
+            }
+            if (!found || text !~ /^ *$/ || total == 0) exit 1
+            print int(total) + (total > int(total))
+            ok = 1
+        }
+        END { exit !ok }'
+}
+
 option=""
 nice=""
+max_time=""
 shell_mode=0
 stdin_null=0
 stdout_null=0
@@ -125,6 +153,9 @@ while [ "$#" -gt 0 ]; do
                 Nice=*)
                     nice=${value#*=}
                     case "${nice#[-+]}" in ''|*[!0-9]*) exit 2 ;; esac ;;
+                RuntimeMaxSec=*)
+                    max_time=${value#*=}
+                    case "$max_time" in infinity) max_time="" ;; *) max_time=$(seconds "$max_time") || exit 2 ;; esac ;;
                 WorkingDirectory=*) option=--working-directory; value=${value#*=}; value=${value#-} ;;
                 Environment=*) option=--setenv; value=${value#*=} ;;
                 # systemd also ignores cgroup limits whose controllers it was
@@ -154,6 +185,14 @@ done
 [ "$#" -gt 0 ] || exit 2
 # Set here and inherited, so a missing program is still reported as such.
 [ -z "$nice" ] || renice -n "$nice" -p "$$" >/dev/null 2>&1
+if [ -n "$max_time" ]; then
+    # Behind `timeout`, a missing program would look like one that started.
+    command -v -- "$1" >/dev/null 2>&1 || { echo "Portal: launch failed: $1 not found" >&2; exit 127; }
+    foreground=""
+    # One the caller waits for keeps the caller's terminal.
+    if [ "$scope_mode" -eq 1 ] || [ "$wait_mode" -eq 1 ]; then foreground=--foreground; fi
+    set -- timeout $foreground -k 10 "$max_time" "$@"
+fi
 # A service is started with SIGPIPE ignored; a scope is the caller's own child.
 [ "$scope_mode" -eq 1 ] || trap '' PIPE
 if [ "$scope_mode" -eq 1 ] || [ "$wait_mode" -eq 1 ]; then
