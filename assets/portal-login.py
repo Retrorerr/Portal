@@ -30,6 +30,11 @@ SEAT_PATH = PATH + "/seat/seat0"
 # Clients may name their own session without looking up its ID.
 SESSION_PATHS = (SESSION_PATH, PATH + "/session/self", PATH + "/session/auto")
 END = ("PowerOff", "Reboot", "Halt")
+# Everything a program may ask login1 to hold back. Android owns the lid, the
+# power keys and turning the device off, so locks on those are granted and
+# hold nothing, as on a computer without a lid.
+LOCKS = {"shutdown", "sleep", "idle", "handle-power-key", "handle-suspend-key",
+         "handle-hibernate-key", "handle-reboot-key", "handle-lid-switch"}
 UNAVAILABLE = ("Suspend", "Hibernate", "HybridSleep", "SuspendThenHibernate", "Sleep")
 
 
@@ -194,6 +199,21 @@ def android_lock_only():
         return False
 
 
+def lock_effect(what, mode):
+    """What an inhibitor lock does here: "display" keeps the screen on,
+    "delay" is told before sleep, "none" is granted without effect, and None
+    means login1 would refuse it too."""
+    wanted = set(what.split(":"))
+    if not wanted <= LOCKS or mode not in ("block", "block-weak", "delay"):
+        return None
+    if mode == "delay":
+        # login1 only delays shutdown and sleep.
+        if not wanted <= {"shutdown", "sleep"}:
+            return None
+        return "delay" if "sleep" in wanted else "none"
+    return "display" if wanted & {"idle", "sleep"} else "none"
+
+
 class SleepEvents:
     """Wait for holders present at screen-off, bounded by the broadcast budget."""
 
@@ -317,16 +337,16 @@ def main():
             invocation.return_value(None if reply == () else reply)
             return
         what, who, why, mode = parameters.unpack()
-        delay = mode == "delay" and what == "sleep"
-        if not delay and (mode != "block" or not set(what.split(":")) <= {"idle", "sleep"}):
-            invocation.return_dbus_error("org.freedesktop.DBus.Error.NotSupported",
-                                         "Only display inhibition and sleep preparation are available")
+        effect = lock_effect(what, mode)
+        if effect is None:
+            invocation.return_dbus_error("org.freedesktop.DBus.Error.InvalidArgs",
+                                         f"Invalid inhibitor lock: {what} {mode}")
             return
         try:
             # The returned descriptor owns the Android connection. Even a
             # crashed or exec'd client releases it on the last close.
-            with events.delay() if delay else socket.socket(socket.AF_UNIX) as sock:
-                if not delay:
+            with events.delay() if effect == "delay" else socket.socket(socket.AF_UNIX) as sock:
+                if effect == "display":
                     sock.connect(address)
                 fds = Gio.UnixFDList.new()
                 index = fds.append(sock.fileno())

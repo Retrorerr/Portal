@@ -61,6 +61,14 @@ class LoginSessionTests(unittest.TestCase):
         self.assertEqual(self.session.call("CanPowerOff", ()), ("(s)", ("yes",)))
         self.assertEqual(self.session.call("CanSuspend", ()), ("(s)", ("na",)))
 
+    def test_inhibitor_locks_login1_accepts_are_granted(self):
+        for what, mode, effect in (
+                ("idle", "block", "display"), ("sleep:idle:handle-lid-switch", "block", "display"),
+                ("handle-power-key", "block", "none"), ("shutdown", "block", "none"),
+                ("sleep", "delay", "delay"), ("shutdown:sleep", "delay", "delay"), ("shutdown", "delay", "none"),
+                ("idle", "delay", None), ("", "block", None), ("coffee", "block", None), ("idle", "maybe", None)):
+            self.assertEqual(LOGIN.lock_effect(what, mode), effect, (what, mode))
+
     def test_lock_requests_reach_the_shells_locker(self):
         self.session.call("LockSession", ("1",))
         self.session.call("UnlockSessions", ())
