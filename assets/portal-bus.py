@@ -6,8 +6,16 @@ one process: each on its own would load the same 11 MB of libraries again.
 portal-system-services starts it with the system bus.
 """
 
-import runpy
+import importlib.util
 import sys
+
+
+def load(script):
+    """The script as a module, whose bytecode Python keeps for next time."""
+    spec = importlib.util.spec_from_file_location(script.rsplit("/", 1)[-1][:-3], script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def main(scripts):
@@ -25,7 +33,7 @@ def main(scripts):
             # would also refuse calls to the battery.
             bus = Gio.DBusConnection.new_for_address_sync(address, flags, None, None)
             bus.set_exit_on_close(True)
-            services.append((bus, runpy.run_path(script)["start"](bus, Gio, GLib)))
+            services.append((bus, load(script).start(bus, Gio, GLib)))
         except Exception as error:
             print(f"portal-bus: {script} did not start: {error!r}", file=sys.stderr)
     if any(started for _, started in services):

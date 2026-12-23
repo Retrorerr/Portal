@@ -20,6 +20,18 @@ extern int strncmp(const char *, const char *, unsigned long);
 extern const char *strrchr(const char *, int);
 extern char *getenv(const char *);
 extern int atoi(const char *);
+extern int unsetenv(const char *);
+
+/* The shell supervisor limits the shell's own malloc arenas, which glibc has
+ * read by now. Apps the shell starts inherit its environment, and threaded
+ * ones allocate up to 13 times slower with so few. */
+__attribute__((constructor)) static void keep_arena_limit_here(void)
+{
+    if (getenv("PORTAL_SHELL_ARENAS")) {
+        unsetenv("PORTAL_SHELL_ARENAS");
+        unsetenv("MALLOC_ARENA_MAX");
+    }
+}
 
 #define CORE_EXEC "_ZN16QCoreApplication4execEv"
 #define GUI_EXEC "_ZN15QGuiApplication4execEv"

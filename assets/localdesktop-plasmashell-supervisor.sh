@@ -268,12 +268,12 @@ start_nextkde_services() {
                 started_at=$(date +%s)
                 if can_nice; then
                     QS_DISABLE_FILE_WATCHER=1 \
-                    MALLOC_ARENA_MAX=2 \
+                    MALLOC_ARENA_MAX=2 PORTAL_SHELL_ARENAS=1 \
                     QML2_IMPORT_PATH="$kos_home/.config/quickshell/kos:$kos_home/.local/lib/qt6/qml" \
                         nice -n -5 "$kos_qs" --no-duplicate -c kos >> "$shell_log" 2>&1
                 else
                     QS_DISABLE_FILE_WATCHER=1 \
-                    MALLOC_ARENA_MAX=2 \
+                    MALLOC_ARENA_MAX=2 PORTAL_SHELL_ARENAS=1 \
                     QML2_IMPORT_PATH="$kos_home/.config/quickshell/kos:$kos_home/.local/lib/qt6/qml" \
                         "$kos_qs" --no-duplicate -c kos >> "$shell_log" 2>&1
                 fi
@@ -340,11 +340,11 @@ start_shell() {
         else
             "$shell_bin" >> "$shell_log" 2>&1 &
         fi
-    elif [ "$shell_kind" = nextkde ]; then
-        start_nextkde_services
-        /usr/bin/plasmashell &
     else
-        /usr/bin/plasmashell &
+        [ "$shell_kind" != nextkde ] || start_nextkde_services
+        # Its 25 threads otherwise get an arena each, ~20 MB of mostly free
+        # memory. qt-anim-rate.so keeps the limit from the apps it starts.
+        MALLOC_ARENA_MAX=2 PORTAL_SHELL_ARENAS=1 /usr/bin/plasmashell &
     fi
     child=$!
 }

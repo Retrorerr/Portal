@@ -278,25 +278,7 @@ hl.bind("SUPER + mouse:272", hl.dsp.window.drag(), { mouse = true })
 hl.bind("SUPER + mouse:273", hl.dsp.window.resize(), { mouse = true })
 
 hl.on("hyprland.start", function()
-  hl.exec_cmd([[
-    state_dir=/var/lib/localdesktop/session
-    mkdir -p "$state_dir"
-    log="$state_dir/noctalia-shell.log"
-    (
-      delay=1
-      while [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; do
-        started=$(date +%s)
-        /usr/bin/noctalia >> "$log" 2>&1
-        rc=$?
-        [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] || break
-        [ "$rc" -eq 0 ] && break
-        now=$(date +%s)
-        [ $((now - started)) -ge 60 ] && delay=1
-        sleep "$delay"
-        [ "$delay" -ge 8 ] || delay=$((delay * 2))
-      done
-    ) &
-  ]])
+  hl.exec_cmd("/usr/local/lib/portal/portal-run-shell noctalia /usr/bin/noctalia")
 end)
 EOF
     chmod 0644 "$HYPR_DIR/hyprland.lua"

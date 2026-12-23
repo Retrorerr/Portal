@@ -4,6 +4,7 @@ import contextlib
 import io
 import runpy
 import shutil
+import socket
 import struct
 from unittest.mock import Mock, patch
 import os
@@ -759,3 +760,43 @@ fi
             (root / "user-cfg/uwsm/env").write_text("QT_IM_MODULES=user$NOT_SET\n")
             res = subprocess.run(["bash", "-c", probe], env=base_env, capture_output=True, text=True, check=True)
             self.assertEqual(res.stdout.strip(), "fcitx|user||@im=fcitx|")
+
+
+class RunShellTests(unittest.TestCase):
+    """portal-run-shell restarts a crashed shell, not one that was closed."""
+
+    def run_shell(self, script, display="wayland-0"):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            text = (ASSETS / "portal-run-shell.sh").read_text()
+            helper = root / "run"
+            helper.write_text(text.replace("/var/lib/localdesktop/session", directory)
+                              .replace("delay=1\n", "delay=0\n"))
+            with socket.socket(socket.AF_UNIX) as server:
+                server.bind(str(root / "wayland-0"))
+                subprocess.run(["sh", helper, "test", "sh", "-c", script], cwd=root, timeout=20,
+                               check=True, env={**os.environ, "XDG_RUNTIME_DIR": directory,
+                                                "WAYLAND_DISPLAY": display})
+            log = root / "test-shell.log"
+            return log.read_text() if log.exists() else ""
+
+    def test_a_crash_restarts_and_a_clean_exit_does_not(self):
+        self.assertEqual(self.run_shell("echo run; mkdir once 2>/dev/null && exit 1; exit 0"),
+                         "run\nrun\n")
+
+    def test_nothing_restarts_once_hyprland_is_gone(self):
+        self.assertEqual(self.run_shell("echo run; rm wayland-0; exit 1"), "run\n")
+        self.assertEqual(self.run_shell("echo run", display="gone"), "")
+
+
+class PythonCommandTests(unittest.TestCase):
+    """setup.rs runs these through a stub that imports them and calls main()."""
+
+    def test_every_installed_program_has_a_main_and_no_import_effects(self):
+        setup = (ASSETS.parent / "src/android/guest/setup.rs").read_text(encoding="utf-8")
+        self.assertIn("from {module} import main", setup)
+        for name in ("portal-systemctl", "portal-ime-bridge", "portal-ibus-engine", "portal-run",
+                     "portal-screen-inhibit", "localdesktop-output-scale"):
+            self.assertIn(f'"{name.replace("-", "_")}"', setup)
+            tree = ast.parse((ASSETS / f"{name}.py").read_text(encoding="utf-8"))
+            self.assertIn("main", [n.name for n in tree.body if isinstance(n, ast.FunctionDef)], name)

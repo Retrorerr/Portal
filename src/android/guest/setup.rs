@@ -1662,22 +1662,12 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
         &fs_root.join("usr/local/bin/portal-logout"),
         include_str!("../../../assets/portal-logout.sh"),
     );
+    write_systemctl(fs_root, "usr/local/lib/portal/portal-systemctl");
+    write_systemctl(fs_root, "usr/local/lib/portal/kde-bin/systemctl");
     write_executable(
-        &fs_root.join("usr/local/lib/portal/portal-systemctl"),
-        PORTAL_SYSTEMCTL,
+        &fs_root.join("usr/local/lib/portal/kde-bin/loginctl"),
+        include_str!("../../../assets/portal-loginctl.sh"),
     );
-    for (name, script) in [
-        ("systemctl", PORTAL_SYSTEMCTL),
-        (
-            "loginctl",
-            include_str!("../../../assets/portal-loginctl.sh"),
-        ),
-    ] {
-        write_executable(
-            &fs_root.join("usr/local/lib/portal/kde-bin").join(name),
-            script,
-        );
-    }
     write_executable(
         &fs_root.join("etc/xdg/plasma-workspace/shutdown/portal-logout.sh"),
         include_str!("../../../assets/portal-logout-approved.sh"),
@@ -1762,8 +1752,10 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
         &fs_root.join("usr/local/bin/localdesktop-clipboard-push"),
         CLIPBOARD_PUSH,
     );
-    write_executable(
-        &fs_root.join("usr/local/bin/localdesktop-output-scale"),
+    write_python(
+        fs_root,
+        "usr/local/bin/localdesktop-output-scale",
+        "localdesktop_output_scale",
         OUTPUT_SCALE_HELPER,
     );
     // Started by Plasma's session so it inherits the session bus and KWin's
@@ -1832,8 +1824,10 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
     for name in ["portal_ime.log", "portal_ibus_engine.log"] {
         let _ = fs::remove_file(fs_root.join("tmp").join(name));
     }
-    write_executable(
-        &fs_root.join("usr/local/bin/portal-ime-bridge"),
+    write_python(
+        fs_root,
+        "usr/local/bin/portal-ime-bridge",
+        "portal_ime_bridge",
         PORTAL_IME_BRIDGE,
     );
     write_executable(
@@ -1848,8 +1842,10 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
     // editable focus and host commits into GTK clients (proven: Firefox URL
     // bar/input/textarea/contenteditable, exact Unicode). Synced idempotently
     // like the ime bridge (size-gated rewrite).
-    write_executable(
-        &fs_root.join("usr/local/bin/portal-ibus-engine"),
+    write_python(
+        fs_root,
+        "usr/local/bin/portal-ibus-engine",
+        "portal_ibus_engine",
         PORTAL_IBUS_ENGINE,
     );
     // Non-blocking autostart launcher for the IBus daemon/engine (see
@@ -1894,8 +1890,10 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
     sync_guest_host_path_alias(fs_root);
     sync_chromium_entries(fs_root);
     retire_libreoffice_launchers(fs_root);
-    write_executable(
-        &fs_root.join("usr/local/bin/portal-run"),
+    write_python(
+        fs_root,
+        "usr/local/bin/portal-run",
+        "portal_run",
         include_str!("../../../assets/portal-run.py"),
     );
     // A newer entry makes the system-services launcher rebuild mimeinfo.cache.
@@ -2445,7 +2443,7 @@ User=root\n"
 }
 
 /// The system bus and what it starts (polkit, PackageKit, Flatpak's
-/// helper), run by the desktop session's PRoot before the user's session
+/// helper), run by the desktop session's engine before the user's session
 /// (see `ProcessSpec::system_services`).
 fn setup_system_services(_: &SetupOptions) -> StageOutput {
     sync_system_services(&rootfs());
@@ -2462,54 +2460,42 @@ pub(crate) fn sync_arch_shell_setup_scripts(fs_root: &Path) {
     } else if distro == crate::core::distro::GuestDistro::ArchArm {
         sync_arch_hyprland_session_files(fs_root);
     }
-    write_executable(
-        &fs_root.join("usr/local/lib/portal/portal-setup-console"),
-        include_str!("../../../assets/portal-setup-console.sh"),
-    );
-    write_executable(
-        &fs_root.join("usr/local/lib/portal/portal-console"),
-        include_str!("../../../assets/portal-console.sh"),
-    );
-    write_executable(
-        &fs_root.join("usr/local/lib/portal/portal-setup-caelestia-hypr"),
-        include_str!("../../../assets/portal-setup-caelestia-hypr.sh"),
-    );
-    write_executable(
-        &fs_root.join("usr/local/lib/portal/portal-setup-plasma"),
-        PORTAL_SETUP_PLASMA,
-    );
-    write_executable(
-        &fs_root.join("usr/local/lib/portal/portal-setup-caelestia"),
-        PORTAL_SETUP_CAELESTIA,
-    );
-    write_executable(
-        &fs_root.join("usr/local/lib/portal/portal-setup-noctalia"),
-        PORTAL_SETUP_NOCTALIA,
-    );
-    write_executable(
-        &fs_root.join("usr/local/lib/portal/portal-setup-nextkde"),
-        PORTAL_SETUP_NEXTKDE,
-    );
-    write_executable(
-        &fs_root.join("usr/local/lib/portal/portal-setup-vanilla"),
-        include_str!("../../../assets/portal-setup-vanilla.sh"),
-    );
-    write_executable(
-        &fs_root.join("usr/local/lib/portal/portal-setup-dms"),
-        PORTAL_SETUP_DMS,
-    );
-    write_executable(
-        &fs_root.join("usr/local/lib/portal/portal-setup-illogical-impulse"),
-        PORTAL_SETUP_ILLOGICAL_IMPULSE,
-    );
-    write_executable(
-        &fs_root.join("usr/local/lib/portal/portal-setup-ambxst"),
-        PORTAL_SETUP_AMBXST,
-    );
-    write_executable(
-        &fs_root.join("usr/local/lib/portal/portal-setup-noctalia-hypr"),
-        PORTAL_SETUP_NOCTALIA_HYPR,
-    );
+    let base = fs_root.join("usr/local/lib/portal");
+    for (name, script) in [
+        (
+            "portal-setup-console",
+            include_str!("../../../assets/portal-setup-console.sh"),
+        ),
+        (
+            "portal-console",
+            include_str!("../../../assets/portal-console.sh"),
+        ),
+        (
+            "portal-run-shell",
+            include_str!("../../../assets/portal-run-shell.sh"),
+        ),
+        (
+            "portal-setup-caelestia-hypr",
+            include_str!("../../../assets/portal-setup-caelestia-hypr.sh"),
+        ),
+        ("portal-setup-plasma", PORTAL_SETUP_PLASMA),
+        ("portal-setup-caelestia", PORTAL_SETUP_CAELESTIA),
+        ("portal-setup-noctalia", PORTAL_SETUP_NOCTALIA),
+        ("portal-setup-nextkde", PORTAL_SETUP_NEXTKDE),
+        (
+            "portal-setup-vanilla",
+            include_str!("../../../assets/portal-setup-vanilla.sh"),
+        ),
+        ("portal-setup-dms", PORTAL_SETUP_DMS),
+        (
+            "portal-setup-illogical-impulse",
+            PORTAL_SETUP_ILLOGICAL_IMPULSE,
+        ),
+        ("portal-setup-ambxst", PORTAL_SETUP_AMBXST),
+        ("portal-setup-noctalia-hypr", PORTAL_SETUP_NOCTALIA_HYPR),
+    ] {
+        write_executable(&base.join(name), script);
+    }
 }
 
 /// The private Aquamarine backend is shared by Arch and Omarchy. Its display
@@ -2542,16 +2528,10 @@ fn sync_anland_backend(base: &Path) {
     .expect("Failed to install the Anland display library license");
 }
 
-/// Shared direct-Anland Hyprland runtime files for Arch Linux ARM workspaces:
-/// Portal's private Aquamarine Anland backend, `systemctl --user` stand-in,
-/// and the thin Hyprland session launcher + Lua entry config.
-fn sync_arch_hyprland_session_files(fs_root: &Path) {
-    let base = fs_root.join("usr/local/lib/portal");
+/// What every Hyprland session needs, with the systemd stand-ins in `bin`.
+fn sync_hyprland_session_files(fs_root: &Path, base: &Path, bin: &str) {
+    write_systemctl(fs_root, &format!("usr/local/lib/portal/{bin}/systemctl"));
     for (name, script) in [
-        (
-            "portal-hyprland-session",
-            include_str!("../../../assets/portal-hyprland-session.sh"),
-        ),
         (
             "portal-environment.sh",
             include_str!("../../../assets/portal-environment.sh"),
@@ -2560,25 +2540,37 @@ fn sync_arch_hyprland_session_files(fs_root: &Path) {
             "portal-hyprland-kept.sh",
             include_str!("../../../assets/portal-hyprland-kept.sh"),
         ),
-        ("hypr-bin/systemctl", PORTAL_SYSTEMCTL),
-        (
-            "hypr-bin/loginctl",
-            include_str!("../../../assets/portal-loginctl.sh"),
-        ),
-        (
-            "hypr-bin/uwsm",
-            include_str!("../../../assets/portal-uwsm.sh"),
-        ),
     ] {
         write_executable(&base.join(name), script);
     }
+    for (name, script) in [
+        (
+            "loginctl",
+            include_str!("../../../assets/portal-loginctl.sh"),
+        ),
+        ("uwsm", include_str!("../../../assets/portal-uwsm.sh")),
+    ] {
+        write_executable(&base.join(bin).join(name), script);
+    }
+    sync_anland_backend(base);
+}
+
+/// Shared direct-Anland Hyprland runtime files for Arch Linux ARM workspaces:
+/// Portal's private Aquamarine Anland backend, `systemctl --user` stand-in,
+/// and the thin Hyprland session launcher + Lua entry config.
+fn sync_arch_hyprland_session_files(fs_root: &Path) {
+    let base = fs_root.join("usr/local/lib/portal");
+    write_executable(
+        &base.join("portal-hyprland-session"),
+        include_str!("../../../assets/portal-hyprland-session.sh"),
+    );
     sync_guest_asset(
         &base.join("portal-hyprland.lua"),
         normalize_guest_text(include_str!("../../../assets/portal-hyprland.lua")).as_bytes(),
         0o644,
     )
     .expect("Failed to install the Arch Hyprland session configuration");
-    sync_anland_backend(&base);
+    sync_hyprland_session_files(fs_root, &base, "hypr-bin");
 }
 
 /// What an Omarchy workspace needs from Portal on every launch: the Anland
@@ -2588,35 +2580,14 @@ fn sync_arch_hyprland_session_files(fs_root: &Path) {
 fn sync_omarchy_session_files(fs_root: &Path) {
     use crate::core::omarchy;
     let base = fs_root.join("usr/local/lib/portal");
-    for (name, script) in [
-        (
-            "portal-omarchy-session",
-            include_str!("../../../assets/portal-omarchy-session.sh"),
-        ),
-        (
-            "portal-environment.sh",
-            include_str!("../../../assets/portal-environment.sh"),
-        ),
-        (
-            "portal-hyprland-kept.sh",
-            include_str!("../../../assets/portal-hyprland-kept.sh"),
-        ),
-        (
-            "portal-omarchy-gpu",
-            include_str!("../../../assets/portal-omarchy-gpu.sh"),
-        ),
-        ("omarchy-bin/systemctl", PORTAL_SYSTEMCTL),
-        (
-            "omarchy-bin/loginctl",
-            include_str!("../../../assets/portal-loginctl.sh"),
-        ),
-        (
-            "omarchy-bin/uwsm",
-            include_str!("../../../assets/portal-uwsm.sh"),
-        ),
-    ] {
-        write_executable(&base.join(name), script);
-    }
+    write_executable(
+        &base.join("portal-omarchy-session"),
+        include_str!("../../../assets/portal-omarchy-session.sh"),
+    );
+    write_executable(
+        &base.join("portal-omarchy-gpu"),
+        include_str!("../../../assets/portal-omarchy-gpu.sh"),
+    );
     write_executable(
         &base.join("portal-pacman-sandbox"),
         &omarchy::pacman_sandbox_helper(),
@@ -2627,7 +2598,7 @@ fn sync_omarchy_session_files(fs_root: &Path) {
         0o644,
     )
     .expect("Failed to install the Omarchy session configuration");
-    sync_anland_backend(&base);
+    sync_hyprland_session_files(fs_root, &base, "omarchy-bin");
 
     let conf = fs_root.join("etc/pacman.conf");
     if let Some(updated) = fs::read_to_string(&conf)
@@ -2836,6 +2807,31 @@ fn sync_guest_asset(path: &Path, contents: &[u8], mode: u32) -> anyhow::Result<b
     Ok(true)
 }
 
+fn write_systemctl(fs_root: &Path, command: &str) {
+    write_python(fs_root, command, "portal_systemctl", PORTAL_SYSTEMCTL);
+}
+
+/// Install a Python command: a stub that imports the program, so Python keeps
+/// its bytecode instead of compiling the source at every start. For the
+/// `systemctl` stand-in that is a third of a call's time and 6 MB a process.
+fn write_python(fs_root: &Path, command: &str, module: &str, source: &str) {
+    sync_guest_asset(
+        &fs_root.join(format!("{PYTHON_MODULES}/{module}.py")),
+        normalize_guest_text(source).as_bytes(),
+        0o644,
+    )
+    .expect("Failed to install Python program");
+    write_executable(
+        &fs_root.join(command),
+        &format!(
+            "#!/usr/bin/python3 -I\nimport sys\nsys.path.append(\"/{PYTHON_MODULES}\")\n\
+             from {module} import main\nsys.exit(main())\n"
+        ),
+    );
+}
+
+const PYTHON_MODULES: &str = "usr/local/lib/portal/python";
+
 fn write_executable(path: &Path, contents: &str) {
     // A guest kernel interprets the shebang literally: normalize Windows
     // line endings before comparing or installing the script.
@@ -3029,8 +3025,10 @@ fn sync_screen_inhibition(fs_root: &Path) {
             }
         }
     }
-    write_executable(
-        &fs_root.join("usr/local/bin/portal-screen-inhibit"),
+    write_python(
+        fs_root,
+        "usr/local/bin/portal-screen-inhibit",
+        "portal_screen_inhibit",
         include_str!("../../../assets/portal-screen-inhibit.py"),
     );
     let services = fs_root.join("usr/local/share/dbus-1/services");

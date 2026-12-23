@@ -1262,7 +1262,7 @@ class TimerSupervisor(Supervisor):
             if persistent:
                 self.touch_stamp()
             self.note(None, last_wall)
-            job = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__),
+            job = subprocess.Popen([sys.executable, "-I", os.path.abspath(sys.argv[0]),
                                     *([] if SYSTEM else ["--user"]), "start", service],
                                    stdin=subprocess.DEVNULL, start_new_session=True)
             self.wait_until(lambda: self.stopping or job.poll() is not None)

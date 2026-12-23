@@ -244,6 +244,9 @@ trim_log() {
     fi
 }
 
+# The Hyprland shells append to their own logs across sessions.
+for shell_log in "$state_dir"/*-shell.log; do trim_log "$shell_log"; done
+
 signal_tree() {
     local pid="$1"
     local signal="$2"

@@ -43,17 +43,7 @@ for i = 1, 10 do
 end
 hl.on("hyprland.start", function()
   -- Bring the shell back if it crashes.
-  hl.exec_cmd([[
-    log=/var/lib/localdesktop/session/caelestia-hypr-shell.log
-    delay=1
-    while [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; do
-      started=$(date +%s)
-      quickshell -n -p /opt/caelestia-hypr/quickshell/caelestia > "$log" 2>&1 && break
-      [ $(($(date +%s) - started)) -ge 60 ] && delay=1
-      sleep "$delay"
-      [ "$delay" -ge 8 ] || delay=$((delay * 2))
-    done
-  ]])
+  hl.exec_cmd("/usr/local/lib/portal/portal-run-shell caelestia-hypr quickshell -n -p /opt/caelestia-hypr/quickshell/caelestia")
 end)
 LUA
     chown "$user:" "$tmp"

@@ -444,6 +444,8 @@ object Workspaces {
     fun onOverlayRemoved() {
         main.removeCallbacks(clearOpening)
         settledFrost.value = null
+        // Megabytes each, and [refresh] reads them again for the next veil.
+        previews.clear()
         logoutBlocked.value = false
         if (!returnAfterSwitch.get()) {
             opening.value = null
@@ -571,16 +573,18 @@ object Workspaces {
     }
 
     private fun loadPreviews(ids: List<String>) {
-        val dir = previewDir ?: return
+        // Without a veil nothing shows them; it refreshes when it comes down.
+        val dir = previewDir?.takeIf { ComposeOverlay.isShowing() } ?: return
         val missing = ids.filter { it !in previews && loadingPreviews.add(it) }
         if (missing.isEmpty()) return
+        // Straight into graphics memory, without a second copy in the app's.
+        val hardware = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.HARDWARE }
         io.execute {
             for (id in missing) {
                 try {
                     val file = File(dir, "$id.jpg")
                     if (!file.isFile) continue
-                    val bitmap = BitmapFactory.decodeFile(file.path) ?: continue
-                    bitmap.prepareToDraw()
+                    val bitmap = BitmapFactory.decodeFile(file.path, hardware) ?: continue
                     main.post { if (id !in previews) previews[id] = bitmap.asImageBitmap() }
                 } finally {
                     loadingPreviews.remove(id)

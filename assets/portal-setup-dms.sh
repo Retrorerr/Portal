@@ -207,27 +207,11 @@ hl.bind("SUPER + mouse:273", hl.dsp.window.resize(), { mouse = true })
 -- Start DMS daemon + clipboard watchers cleanly under supervision.
 hl.on("hyprland.start", function()
   hl.exec_cmd([[
-    state_dir=/var/lib/localdesktop/session
-    mkdir -p "$state_dir"
-    log="$state_dir/dms-shell.log"
     if command -v wl-paste >/dev/null 2>&1 && command -v cliphist >/dev/null 2>&1; then
       wl-paste --type text --watch cliphist store >/dev/null 2>&1 &
       wl-paste --type image --watch cliphist store >/dev/null 2>&1 &
     fi
-    (
-      delay=1
-      while [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; do
-        started=$(date +%s)
-        dms run >> "$log" 2>&1
-        rc=$?
-        [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] || break
-        [ "$rc" -eq 0 ] && break
-        now=$(date +%s)
-        [ $((now - started)) -ge 60 ] && delay=1
-        sleep "$delay"
-        [ "$delay" -ge 8 ] || delay=$((delay * 2))
-      done
-    ) &
+    exec /usr/local/lib/portal/portal-run-shell dms dms run
   ]])
 end)
 EOF

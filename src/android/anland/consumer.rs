@@ -663,12 +663,17 @@ fn configure_window(
 ) -> Result<(u32, u32, usize, u32, bool), String> {
     unsafe { anw::acquire(window, anw) };
     let result = (|| {
+        let (win_w, win_h) = unsafe { (anw::get_width(window, anw), anw::get_height(window, anw)) };
         // Connect to the CPU API via the lock/unlock ritual (see anw.rs):
         // the in-object perform() slot is not trusted for indirect calls
         // (its supposed address disagrees with every dlsym'd entry on this
         // device), while the dlsym'd dequeue/queue path is proven working.
-        unsafe { anw.connect_cpu_ritual(window)? };
-        let (win_w, win_h) = unsafe { (anw::get_width(window, anw), anw::get_height(window, anw)) };
+        // The buffer it leaves in the queue is kept, so it is a tiny one.
+        unsafe {
+            let (side, format) = (TINY_BUFFER, anw::FORMAT_RGBA_8888);
+            anw::set_buffers_geometry(window, anw, side, side, format);
+            anw.connect_cpu_ritual(window)?;
+        }
         let (w, h) = if win_w > 0 && win_h > 0 {
             (win_w as u32, win_h as u32)
         } else {
@@ -1895,6 +1900,29 @@ fn collect_window_slots(
     Ok((found, requested_ubwc))
 }
 
+/// Side of a buffer nothing is drawn into.
+const TINY_BUFFER: i32 = 64;
+
+/// Hold one slot dequeued as the stop-time spare: with it in our hands,
+/// stop() can always cancelBuffer to unblock a stuck dequeue. It never
+/// reaches the producer and is never queued mid-run, so it is allocated tiny
+/// (a full one is ~32 MB at 3392x2400); taken before the producer's slots,
+/// it cannot be one of those.
+fn take_spare(anw: &AnwApi, window: *mut c_void, width: u32, height: u32) -> Option<Spare> {
+    let geometry =
+        |w, h| unsafe { anw::set_buffers_geometry(window, anw, w, h, anw::FORMAT_RGBA_8888) };
+    geometry(TINY_BUFFER, TINY_BUFFER);
+    let spare = unsafe { anw.dequeue(window) };
+    geometry(width as i32, height as i32);
+    match spare {
+        Ok((anb, fence)) => Some(Spare { anb, fence }),
+        Err(r) => {
+            log::warn!("anland.collect no spare slot available ({r}); stop may block briefly");
+            None
+        }
+    }
+}
+
 /// Dequeue/rotate all window slots, dup their dma-buf fds, and hold one
 /// spare dequeued (in our hands, never queued) for stop-time unblocking.
 fn collect_buffers(
@@ -1913,23 +1941,32 @@ fn collect_buffers(
         height,
         inner.buffer_transform.load(Ordering::Acquire),
     );
-    let (found, ubwc_active) =
-        match collect_window_slots(inner, window, total, width, height, requested_ubwc)? {
-            (slots, true) => (slots, true),
-            (slots, false) if !requested_ubwc => (slots, false),
-            (_, false) => {
-                UBWC_FALLBACK_LINEAR.store(true, Ordering::Release);
-                request_buffer_usage(&inner.anw, window, false, "fallback");
-                let r = unsafe { inner.anw.set_buffer_count(window, total) };
-                if r != 0 {
-                    return Err(format!(
-                        "ANativeWindow_setBufferCount({total}) linear fallback failed: {r}"
-                    ));
-                }
-                let (slots, _) = collect_window_slots(inner, window, total, width, height, false)?;
-                (slots, false)
+    let spare = take_spare(&inner.anw, window, width, height);
+    let collected = (|| {
+        let (slots, compressed) =
+            collect_window_slots(inner, window, total, width, height, requested_ubwc)?;
+        if compressed || !requested_ubwc {
+            return Ok((slots, compressed));
+        }
+        UBWC_FALLBACK_LINEAR.store(true, Ordering::Release);
+        request_buffer_usage(&inner.anw, window, false, "fallback");
+        let r = unsafe { inner.anw.set_buffer_count(window, total) };
+        if r != 0 {
+            return Err(format!(
+                "ANativeWindow_setBufferCount({total}) linear fallback failed: {r}"
+            ));
+        }
+        collect_window_slots(inner, window, total, width, height, false)
+    })();
+    let (found, ubwc_active) = match collected {
+        Ok(collected) => collected,
+        Err(error) => {
+            if let Some(Spare { anb, fence }) = spare {
+                unsafe { inner.anw.cancel(window, anb, fence) };
             }
-        };
+            return Err(error);
+        }
+    };
     inner.ubwc_active.store(ubwc_active, Ordering::Release);
     log::info!(
         "anland.ubwc active={ubwc_active} bufs={} size={}x{}",
@@ -1937,20 +1974,6 @@ fn collect_buffers(
         width,
         height
     );
-    // Hold one extra slot dequeued as the stop-time spare: with it in our
-    // hands, stop() can always cancelBuffer to unblock a stuck dequeue.
-    // The spare never reaches the producer and is never queued mid-run; if
-    // the render loop dequeues it at runtime it is handed straight back.
-    let spare = match unsafe { inner.anw.dequeue(window) } {
-        Ok((anb, fence)) => {
-            log::info!("anland.collect spare held dequeued (stop-time unblock)");
-            Some(Spare { anb, fence })
-        }
-        Err(r) => {
-            log::warn!("anland.collect no spare slot available ({r}); stop may block briefly");
-            None
-        }
-    };
     *inner.buffers.lock().unwrap() = found;
     *inner.spare.lock().unwrap() = spare;
     Ok(())
