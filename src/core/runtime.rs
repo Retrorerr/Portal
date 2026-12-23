@@ -76,15 +76,6 @@ impl ProcessSpec {
     }
 }
 
-/// Represents an A/B or versioned runtime slot.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RuntimeSlot {
-    pub id: String,
-    pub rootfs_path: PathBuf,
-    pub distro_name: String,
-    pub is_active: bool,
-}
-
 /// A Linux guest that runs processes: tawcroot (`GuestRuntime`).
 pub trait LinuxRuntime: Send + Sync {
     /// Path to the guest root filesystem on host storage.
@@ -98,45 +89,6 @@ pub trait LinuxRuntime: Send + Sync {
         log: Option<LogCallback>,
         cancel: Option<Arc<AtomicBool>>,
     ) -> Output;
-}
-
-/// Layout of versioned runtime slots and shared storage.
-#[derive(Debug, Clone)]
-pub struct RuntimeLayout {
-    pub base_dir: PathBuf,
-    pub platform_state: PathBuf,
-}
-
-impl RuntimeLayout {
-    pub fn new(base_dir: impl Into<PathBuf>) -> Self {
-        let base = base_dir.into();
-        Self {
-            platform_state: base.join("platform-state"),
-            base_dir: base,
-        }
-    }
-
-    pub fn slot_b(&self) -> RuntimeSlot {
-        RuntimeSlot {
-            id: "slot-b".to_string(),
-            rootfs_path: self.base_dir.join("runtime-B"),
-            distro_name: "Debian 13 (Trixie) ARM64".to_string(),
-            is_active: false,
-        }
-    }
-
-    /// Debian is the production runtime even on fresh app data or old Arch installs.
-    pub fn active_slot(&self) -> RuntimeSlot {
-        let mut slot = self.slot_b();
-        slot.is_active = true;
-        slot
-    }
-
-    pub fn set_active_slot(&self, slot_id: &str) -> std::io::Result<()> {
-        std::fs::create_dir_all(&self.platform_state)?;
-        let state_file = self.platform_state.join("active-slot");
-        std::fs::write(state_file, slot_id)
-    }
 }
 
 #[cfg(test)]
@@ -153,17 +105,5 @@ mod tests {
         assert_eq!(spec.user.as_deref(), Some("desktop"));
         assert_eq!(spec.env.get("DISPLAY").map(|s| s.as_str()), Some(":0"));
         assert!(spec.extra_binds.is_empty());
-    }
-
-    #[test]
-    fn runtime_layout_defaults_to_debian() {
-        let temp_dir = std::env::temp_dir().join(format!("portal-test-{}", std::process::id()));
-        let layout = RuntimeLayout::new(&temp_dir);
-        let active = layout.active_slot();
-        assert_eq!(active.id, "slot-b");
-        assert_eq!(active.distro_name, "Debian 13 (Trixie) ARM64");
-        assert!(active.is_active);
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

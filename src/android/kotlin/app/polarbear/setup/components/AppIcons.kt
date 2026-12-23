@@ -5,8 +5,8 @@ package app.polarbear.setup.components
 // icon for the rest (res/drawable-nodpi/portal_app_*.png, 144px).
 //
 // Icons decode off the main thread as soon as setup composes, so the picker
-// never decodes on its first expansion. Resolved by name, like ps_noise, so
-// no generated R class is involved.
+// never decodes on its first expansion. Resolved by name, so no generated
+// R class is involved.
 
 import android.graphics.BitmapFactory
 import androidx.compose.runtime.Composable

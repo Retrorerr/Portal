@@ -216,40 +216,6 @@ pub fn setup_stage(index: usize, name: &str, event: &str) {
     );
 }
 
-/// Record a successful host presentation of a guest surface.
-///
-/// This compatibility entry point is retained for callers that do not have a
-/// readiness generation. New Wayland callers should use
-/// [`mark_plasma_frame_presented_for_generation`] so a stale marker cannot be
-/// confused with a later KWin connection attempt.
-pub fn mark_plasma_frame_presented(surface_count: usize, client_count: usize) {
-    mark_plasma_frame_presented_with_evidence(
-        surface_count,
-        client_count,
-        None,
-        "egl-swap-buffers",
-        None,
-    );
-}
-
-/// Record readiness evidence tied to one identified KWin client/surface
-/// generation. The marker is consumed by the Plasma launcher; it is written
-/// only after the Android EGL swap succeeds and the same KWin surface supplied
-/// a Wayland presentation-feedback request.
-pub fn mark_plasma_frame_presented_for_generation(
-    surface_count: usize,
-    client_count: usize,
-    generation: u64,
-) {
-    mark_plasma_frame_presented_for_generation_with_evidence(
-        surface_count,
-        client_count,
-        generation,
-        "egl-swap-and-wayland-feedback",
-        None,
-    );
-}
-
 /// Record readiness evidence with an explicit proof source. A physical
 /// Android display-present timestamp is stronger than a successful EGL swap;
 /// callers must label fallback evidence accordingly rather than claiming
@@ -356,25 +322,6 @@ pub fn desktop_exit(status: Option<i32>, elapsed_ms: u128, stopped_on_purpose: b
             &format!("status={status_text} elapsed_ms={elapsed_ms}"),
         );
     }
-}
-
-/// Best-effort KWin crash metadata.  The wrapper installed by setup records a
-/// real debugger trace when `gdb`/`coredumpctl` are available; this fallback
-/// preserves the command, environment and signal even on minimal guests.
-pub fn kwin_crash_metadata(args: &str, status: i32, pid: Option<i32>) {
-    let path = guest_session_state_dir().join("kwin-backtrace.log");
-    let text = format!(
-        "timestamp_ms={} status={} pid={} args={}\nbacktrace=best-effort wrapper metadata; no debugger available\n",
-        now_ms(),
-        status,
-        pid.map(|value| value.to_string()).unwrap_or_else(|| "unknown".into()),
-        args.replace('\n', "\\n")
-    );
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let _ = fs::write(path, &text);
-    guest_event("kwin-backtrace", text.trim_end());
 }
 
 /// A `log` facade wrapper that persists every host log line before forwarding

@@ -107,8 +107,6 @@ object RecoveryScreen {
 
     /** Plasma failed after installation: Retry Plasma and Export diagnostics. */
     const val KIND_RUNTIME = 0
-    /** The device or profile cannot run the guest: Export diagnostics only. */
-    const val KIND_UNSUPPORTED = 1
 
     init {
         try {

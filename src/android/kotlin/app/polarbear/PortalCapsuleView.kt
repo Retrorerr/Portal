@@ -9,7 +9,6 @@ import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.widget.FrameLayout
-import androidx.annotation.RequiresApi
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.spring
@@ -296,7 +295,6 @@ internal class PortalCapsuleView(
     }
 
     fun reveal() { changePage(UtilityPage.Menu) }
-    fun showGameOptions() { changePage(UtilityPage.Gaming) }
     fun dismiss(): Boolean {
         if (page == UtilityPage.Dock) return false
         pendingAction = null

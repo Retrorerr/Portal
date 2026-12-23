@@ -46,7 +46,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 object ComposeOverlay {
     private const val TAG = "PortalComposeOverlay"
     const val STATE_IDLE = "Idle"
-    const val STATE_STARTING = "Starting"
     const val STATE_READY = "Desktop ready"
     const val STATE_ERROR = "Error"
 
@@ -352,25 +351,10 @@ object ComposeOverlay {
     // A Files request after the final reveal commits has no veil left to open
     // in, so removeNow issues it again once the overlay is gone.
     private var filesAfterReveal = false
-    // A guest switch belongs to one uninterrupted visit to the Workspaces panel.
-    private var switchGeneration = 0L
-    private var veilDrawn = false
-    internal fun interruptWorkspaceSwitch() { switchGeneration++ }
-
-    internal fun workspaceSwitchGuard(): (() -> Boolean)? {
-        val view = composeView ?: return null
-        if (!controlsVisible() || activePanel != "workspaces" || revealCommitted.get()) return null
-        val generation = ++switchGeneration
-        return {
-            generation == switchGeneration && composeView === view && veilDrawn && view.isShown &&
-                view.hasWindowFocus() && desktopIsReady() && !revealCommitted.get() && !removalRequested.get()
-        }
-    }
 
     var activePanel: String?
         get() = activePanelState.value
         set(value) {
-            if (value != "workspaces") interruptWorkspaceSwitch()
             if (value != "files") filesAfterReveal = false
             else if (revealCommitted.get() && composeView != null && FileTransfers.filesRequested) filesAfterReveal = true
             activePanelState.value = value; SessionControls.overlayChanged()
@@ -387,7 +371,6 @@ object ComposeOverlay {
     }
 
     fun requestReturnToDesktop(gentle: Boolean = false) {
-        interruptWorkspaceSwitch()
         if (desktopReadyLatched.get()) {
             dismissGentle.value = gentle
             dismissSignal.value++
@@ -909,9 +892,6 @@ object ComposeOverlay {
         }
     }
 
-    /** Whether Android lets Portal install its own update right now. */
-    fun canInstallAppUpdate(): Boolean = appContext?.let(AppUpdateInstaller::canInstall) ?: false
-
     /** Persist and start exactly the immutable first-run plan accepted by the user. */
     @JvmStatic fun beginInstall(plan: InstallPlan): Boolean = try {
         nativeBeginInstall(plan.toNativeJson())
@@ -1111,14 +1091,7 @@ object ComposeOverlay {
                             playIntro = !sessionMode && !launchIntroResolved,
                             splashRemoved = systemSplashRemovedState.value,
                             desktopReady = desktopReadyState.value,
-                            onContentPreDraw = {
-                                markFirstFrameReady()
-                                if (Build.VERSION.SDK_INT >= 29 && view.isHardwareAccelerated) {
-                                    view.viewTreeObserver.registerFrameCommitCallback {
-                                        if (composeView === view) veilDrawn = true
-                                    }
-                                } else if (composeView === view) veilDrawn = true
-                            },
+                            onContentPreDraw = { markFirstFrameReady() },
                             onIntroResolved = { launchIntroResolved = true },
                             onReadyPreludeChanged = { active ->
                                 val changed = readyPreludeActive.getAndSet(active) != active
@@ -1154,7 +1127,6 @@ object ComposeOverlay {
             frame.addView(view)
             view.requestFocus()
             container = frame
-            veilDrawn = false
             composeView = view
             SessionControls.overlayChanged()
             (activity as? PortalActivity)?.let { portal ->

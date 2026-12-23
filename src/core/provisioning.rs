@@ -196,24 +196,6 @@ pub enum InstallOperationState {
     Complete,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum InstallStart {
-    Start,
-    Attach,
-    Noop,
-}
-
-pub fn begin_installation(state: &mut InstallOperationState) -> InstallStart {
-    match *state {
-        InstallOperationState::Idle | InstallOperationState::Failed => {
-            *state = InstallOperationState::Running;
-            InstallStart::Start
-        }
-        InstallOperationState::Running => InstallStart::Attach,
-        InstallOperationState::Complete => InstallStart::Noop,
-    }
-}
-
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 pub struct RuntimeArtifactPart {
     pub url: String,

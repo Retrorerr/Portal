@@ -41,8 +41,6 @@ use winit::platform::android::activity::AndroidApp;
 
 /// Overlay state strings shown in the overlay UI (must match the Kotlin side).
 pub const STATE_IDLE: &str = "Idle";
-pub const STATE_STARTING: &str = "Starting";
-pub const STATE_READY: &str = "Desktop ready";
 pub const STATE_ERROR: &str = "Error";
 
 /// Dotted class name used with the Activity class loader (see [`overlay_class`]).

@@ -2,8 +2,9 @@ package app.polarbear.setup.components
 
 // Portal-orange atmospheric border glow around primary action pills.
 //
-// Driven by the same Northern-lights pulsing-border geometry and spot
-// accumulation as ../vendor/papershaders/PulsingBorderAgsl.kt, specialized for
+// Derived from PulsingBorderAgsl.kt in AndreFrelicot/paper-shaders-android,
+// tag 0.0.3 (Apache License 2.0,
+// https://github.com/AndreFrelicot/paper-shaders-android), specialized for
 // Portal's monochrome orange halo:
 //   - rendered into a quarter-resolution GraphicsLayer (16x fewer pixels for a
 //     fully soft bloom),
@@ -37,7 +38,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.delay
-import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos

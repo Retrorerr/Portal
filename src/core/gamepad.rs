@@ -78,20 +78,6 @@ const KEYCODE_BUTTON_START: i32 = 108;
 const KEYCODE_BUTTON_SELECT: i32 = 109;
 const KEYCODE_BUTTON_MODE: i32 = 110;
 
-/// Android MotionEvent axes Kotlin sends, in this order.
-pub const ANDROID_AXES: [i32; 10] = [
-    0,  // AXIS_X: left stick X
-    1,  // AXIS_Y: left stick Y
-    11, // AXIS_Z: right stick X
-    14, // AXIS_RZ: right stick Y
-    17, // AXIS_LTRIGGER
-    18, // AXIS_RTRIGGER
-    23, // AXIS_BRAKE (left trigger on some pads)
-    22, // AXIS_GAS (right trigger on some pads)
-    15, // AXIS_HAT_X
-    16, // AXIS_HAT_Y
-];
-
 /// One evdev event.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EvdevEvent {

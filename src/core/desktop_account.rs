@@ -16,7 +16,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const DESKTOP_UID: &str = "1000";
-pub const DESKTOP_HOME: &str = "/home/desktop";
 pub const DEFAULT_DESKTOP_USER: &str = "desktop";
 /// Durable per-workspace file recording the active Linux login for UID 1000.
 pub const DESKTOP_USER_FILE_REL: &str = "var/lib/localdesktop/desktop-user";

@@ -825,15 +825,3 @@ pub extern "system" fn Java_app_polarbear_SoftKeyboardBridge_nativeOnInputDevice
         crate::android::tablet_mode_manager::apply_kwin_tablet_mode(has_desktop_input);
     }
 }
-
-/// Backward-compatible JNI callback for older callers or tests.
-#[no_mangle]
-pub extern "system" fn Java_app_polarbear_SoftKeyboardBridge_nativeOnHardwareKeyboardChanged(
-    env: JNIEnv,
-    bridge: JObject,
-    present: jni::sys::jboolean,
-) {
-    Java_app_polarbear_SoftKeyboardBridge_nativeOnInputDevicesChanged(
-        env, bridge, present, present,
-    );
-}

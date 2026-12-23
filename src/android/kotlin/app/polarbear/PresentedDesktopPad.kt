@@ -71,7 +71,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.lerp
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -115,7 +114,6 @@ import app.polarbear.setup.components.PortalEmphasized
 import app.polarbear.setup.components.PortalEmphasizedAccelerate
 import app.polarbear.setup.components.PortalEmphasizedDecelerate
 import app.polarbear.setup.components.PortalGlyph
-import app.polarbear.setup.components.PortalIcon
 import app.polarbear.setup.components.PortalUiDensity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -628,7 +626,6 @@ internal class PresentedDesktopPad(
         private const val TAG = "PortalTouchpad"
         /** The corner buttons' size: small, still an easy tap. */
         private val CornerButton = 40.dp
-        private const val MM_PER_INCH = 25.4f
         /** Longest the desktop's return waits for its first frame on this screen. */
         private const val REVEAL_WAIT_MS = 1_500L
 

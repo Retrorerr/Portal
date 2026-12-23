@@ -7,7 +7,6 @@ package app.polarbear
 // the panel, which plasmashell draws a second or so after the wallpaper.
 
 import android.graphics.Bitmap
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock

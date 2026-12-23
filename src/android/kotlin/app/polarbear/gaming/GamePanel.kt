@@ -1,26 +1,19 @@
 package app.polarbear.gaming
 
-// The quick game panel and the controller edit bar: small Compose cards
-// over a running game, in the setup screens' visual language (charcoal
+// The game settings page and the controller edit bar, over a running game, in the setup screens' visual language (charcoal
 // glass, ivory type, one orange accent), with rows grouped like a
 // settings list and Portal's own slim switches and sliders. Controller state lives in
 // TouchControls; game settings live in the files GameSettings writes.
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,7 +23,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.horizontalDrag
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -39,7 +31,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -69,10 +60,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -98,15 +86,11 @@ import app.polarbear.SettingsRowText
 import app.polarbear.SettingsSectionHeading
 import app.polarbear.SettingsToggle
 import app.polarbear.UtilitySettingsCard
-import app.polarbear.UtilitySettingsWidth
 import app.polarbear.TouchControls
 import app.polarbear.deviceNoun
 import app.polarbear.setup.PortalColors
 import app.polarbear.setup.PortalPalette
 import app.polarbear.setup.rememberSurfaceBrush
-import app.polarbear.setup.components.PortalEmphasized
-import app.polarbear.setup.components.PortalEmphasizedAccelerate
-import app.polarbear.setup.components.PortalEmphasizedDecelerate
 import app.polarbear.setup.components.SlidingSegmentedControl
 import kotlinx.coroutines.delay
 import kotlin.math.min
@@ -126,68 +110,6 @@ private fun Modifier.gameCard(palette: PortalPalette, shape: RoundedCornerShape)
     .background(Color(0xF0191B1C))
     .background(palette.rememberSurfaceBrush())
     .border(1.dp, palette.surfaceBorder, shape)
-
-@Composable
-fun GamePanel(onClosed: () -> Unit) {
-    val palette = GamePalette
-    val closing by TouchControls.panelClosing
-    val visible = remember { MutableTransitionState(false) }
-    visible.targetState = !closing
-    LaunchedEffect(visible.currentState, visible.isIdle, closing) {
-        if (closing && visible.isIdle && !visible.currentState) onClosed()
-    }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val cardWidth = minOf((maxWidth - 32.dp).coerceAtLeast(1.dp), UtilitySettingsWidth)
-        val maxCardHeight = (maxHeight - 24.dp).coerceAtLeast(1.dp)
-        AnimatedVisibility(
-            visibleState = visible,
-            enter = fadeIn(tween(220)),
-            exit = fadeOut(tween(200)),
-        ) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Color(0x59000000))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClickLabel = "Close",
-                        onClick = { TouchControls.closePanel() },
-                    ),
-            )
-        }
-        AnimatedVisibility(
-            visibleState = visible,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)),
-            enter = slideInVertically(tween(420, easing = PortalEmphasized)) { -it / 5 } +
-                fadeIn(tween(260, easing = PortalEmphasizedDecelerate)) +
-                scaleIn(tween(420, easing = PortalEmphasized), initialScale = 0.96f),
-            exit = slideOutVertically(tween(220, easing = PortalEmphasizedAccelerate)) { -it / 6 } +
-                fadeOut(tween(180, easing = PortalEmphasizedAccelerate)) +
-                scaleOut(tween(220, easing = PortalEmphasizedAccelerate), targetScale = 0.97f),
-        ) {
-            val shape = remember { RoundedCornerShape(CardCorner) }
-            Box(
-                Modifier
-                    .padding(top = 12.dp, start = 16.dp, end = 16.dp, bottom = 12.dp)
-                    .widthIn(max = UtilitySettingsWidth)
-                    .fillMaxWidth()
-                    .heightIn(max = maxCardHeight)
-                    .gameCard(palette, shape),
-            ) {
-                GameSettingsContent(
-                    palette,
-                    cardWidth,
-                    maxCardHeight,
-                    onBack = { TouchControls.closePanel() },
-                    onEditController = { TouchControls.startEditing() },
-                )
-            }
-        }
-    }
-}
 
 @Composable
 internal fun GameSettingsContent(palette: PortalPalette, width: Dp, maxHeight: Dp, onBack: () -> Unit, onEditController: () -> Unit) {

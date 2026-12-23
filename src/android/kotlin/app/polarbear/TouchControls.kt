@@ -17,7 +17,6 @@ import androidx.compose.ui.platform.ComposeView
 import app.polarbear.gaming.Control
 import app.polarbear.gaming.ControllerLayout
 import app.polarbear.gaming.EditBar
-import app.polarbear.gaming.GamePanel
 import app.polarbear.gaming.Gamepad
 import app.polarbear.gaming.LayoutStore
 import app.polarbear.gaming.PadColors
@@ -29,7 +28,7 @@ import app.polarbear.setup.components.PortalGlyph
 import java.util.concurrent.Executors
 
 /**
- * On-screen controller and the quick game panel.
+ * On-screen controller and its edit bar.
  *
  * A small Portal capsule recalls the session controls. It remembers where
  * it is dragged and adds controller and game options only when relevant.
@@ -59,7 +58,7 @@ object TouchControls {
     private const val PREF_HANDLE_Y = "handle_y"
     private const val POLL_MS = 2500L
 
-    // Compose-observable state, read by the game panel and the edit bar.
+    // Compose-observable state, read by the game settings and the edit bar.
     val gameRunning = mutableStateOf(false)
     val steamRunning = mutableStateOf(false)
     val appId = mutableStateOf<String?>(null)
@@ -74,7 +73,6 @@ object TouchControls {
     val selectedState = mutableStateOf<Control?>(null)
     val layout = mutableStateOf(ControllerLayout())
     val appLayout = mutableStateOf(false)
-    val panelClosing = mutableStateOf(false)
 
     /** The desktop is on a monitor and this screen is its touchpad page. */
     val presenting = mutableStateOf(false)
@@ -89,7 +87,6 @@ object TouchControls {
     private var root: FrameLayout? = null
     private var handle: PortalCapsuleView? = null
     private var editBar: ComposeView? = null
-    private var panel: ComposeView? = null
     private val retiringViews = mutableSetOf<View>()
     /** The floating controller, while it has been needed. */
     private var gamepad: Gamepad? = null
@@ -308,7 +305,7 @@ object TouchControls {
             overlay.addOnLayoutChangeListener(rootLayoutListener)
         }
         syncControls()
-        val wantHandle = ComposeOverlay.desktopIsReady() && !editingState.value && panel == null
+        val wantHandle = ComposeOverlay.desktopIsReady() && !editingState.value
         if (wantHandle && handle == null) addHandle(host, overlay)
         if (!wantHandle && handle != null) removeView(handle).also { handle = null }
         if (editingState.value && editBar == null) addEditBar(host, overlay)
@@ -394,9 +391,6 @@ object TouchControls {
         handle = null
         removeView(editBar)
         editBar = null
-        removeView(panel)
-        panel = null
-        panelClosing.value = false
         lastMode = Mode.NONE
     }
 
@@ -482,7 +476,6 @@ object TouchControls {
             screenPadUsed = false
         }
         if (editingState.value) stopEditing()
-        closePanel(immediately = true)
         activity?.let(::refresh)
     }
 
@@ -608,7 +601,6 @@ object TouchControls {
         cancelInput()
         selectedState.value = null
         editingState.value = true
-        closePanel(immediately = true)
         activity?.let(::refresh)
         SessionControls.displaySetupChanged()
     }
@@ -621,41 +613,6 @@ object TouchControls {
         SessionControls.displaySetupChanged()
         // Usually called from the edit bar's own click: drop it after the event.
         main.post { activity?.let { refresh(it) } }
-    }
-
-    fun openPanel() {
-        handle?.let { it.showGameOptions(); return }
-        val host = activity ?: return
-        val overlay = root ?: return
-        if (panel != null) return
-        panelClosing.value = false
-        val view = ComposeView(host).apply {
-            setContent { app.polarbear.setup.PortalTheme { app.polarbear.setup.components.PortalUiDensity { GamePanel(onClosed = { closePanel(immediately = true) }) } } }
-        }
-        overlay.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        panel = view
-        refresh(host)
-        SessionControls.displaySetupChanged()
-    }
-
-    /**
-     * Start the panel's exit animation, or drop it at once. Removal waits
-     * for the next main-loop turn: callers are the panel's own clicks and
-     * effects, which must not detach their view mid-dispatch.
-     */
-    fun closePanel(immediately: Boolean = false) {
-        if (panel == null) return
-        if (!immediately) {
-            panelClosing.value = true
-            return
-        }
-        main.post {
-            removeView(panel)
-            panel = null
-            panelClosing.value = false
-            activity?.let { refresh(it) }
-            SessionControls.displaySetupChanged()
-        }
     }
 
     /** From the handle: act after its touch event finishes dispatching. */
@@ -725,10 +682,9 @@ object TouchControls {
     fun openVeilFromUtility() { handle?.openVeil() }
 
     internal fun hasBackTarget(): Boolean =
-        panel != null || editingState.value || (presenting.value && screenController.value)
+        editingState.value || (presenting.value && screenController.value)
 
     internal fun handleBack(): Boolean = when {
-        panel != null -> { closePanel(); true }
         editingState.value -> { stopEditing(); true }
         presenting.value && screenController.value -> { setScreenController(false); true }
         else -> false
@@ -743,15 +699,14 @@ object TouchControls {
         return true
     }
 
-    /** Back closes the panel, finishes editing or brings the touchpad back before reaching the guest. */
+    /** Back finishes editing or brings the touchpad back before reaching the guest. */
     fun onBackKey(event: KeyEvent): Boolean {
         if (dispatchUtilityKey(event)) return true
         if (event.keyCode != KeyEvent.KEYCODE_BACK) return false
         val screen = presenting.value && screenController.value
-        if (panel == null && !editingState.value && !screen) return false
+        if (!editingState.value && !screen) return false
         if (event.action == KeyEvent.ACTION_UP) {
             when {
-                panel != null -> closePanel()
                 editingState.value -> stopEditing()
                 else -> setScreenController(false)
             }

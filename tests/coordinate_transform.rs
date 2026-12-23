@@ -135,15 +135,12 @@ fn authoritative_display_state_configure_size_invariant_under_observed_size() {
     // Baseline density scale is 420/160 = 2.625
     // configure_size() derives logical dimensions: (round(3392/2.625), round(2400/2.625)) = (1292, 914)
     assert_eq!(state.configure_size(), (1292, 914));
-    assert_eq!(state.presentation_scale(), (1.0, 1.0));
 
     // KWin commits with scale 2.0 (surface size 1696x1200)
     let changed = state.update_observed_surface_size((1696.0, 1200.0));
     assert!(changed);
     // Crucial invariant: configure_size MUST remain (1292, 914), NEVER polluted by observed surface!
     assert_eq!(state.configure_size(), (1292, 914));
-    assert_near(state.presentation_scale().0, 2.0);
-    assert_near(state.presentation_scale().1, 2.0);
 
     // Update to authoritative Plasma scale 2.0
     state.update_kwin_scale(2.0);

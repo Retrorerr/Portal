@@ -480,7 +480,6 @@ fn validation_covers_session_binds_runtime_chain() {
         "27.0.0-20261224",
         "14846885",
         "1692a36ec9cb7786870def88866f42a7e73934291eb678960893a5d90fd64e6f",
-        "mesa-kgsl-layer.complete",
         ".portal-mesa-identity",
         "write_identity",
     ] {

@@ -290,7 +290,6 @@ fn diagnostics_export_keeps_rotated_logs_and_guest_absence_metadata() {
     assert!(DIAGNOSTICS.contains("rotated_log_path"));
     assert!(DIAGNOSTICS.contains("host/host.log.1"));
     assert!(DIAGNOSTICS.contains("host/guest.log.1"));
-    assert!(DIAGNOSTICS.contains("mark_plasma_frame_presented_for_generation"));
 }
 
 #[test]

@@ -497,7 +497,6 @@ fn mesa_kgsl_layer_is_pinned_and_matches_session_binds() {
         "mesa-for-android-container_27.0.0-20261224_debian_trixie_arm64.tar.gz",
         "14846885",
         "1692a36ec9cb7786870def88866f42a7e73934291eb678960893a5d90fd64e6f",
-        "mesa-kgsl-layer.complete",
         "libgallium-",
         "libgbm.so.1",
         "libEGL_mesa.so.0",
@@ -900,8 +899,6 @@ fn anland_repair_handoff_restarts_the_session_and_routes_failures_to_runtime_rec
     assert!(ANDROID_SETUP_RUN_SOURCE.contains("build_committed_wayland_backend"));
     assert!(ANDROID_SETUP_RUN_SOURCE.contains("!resume_wayland"));
     assert!(ANDROID_SETUP_RUN_SOURCE.contains("cancel_prepared_anland_launch"));
-    assert!(ANDROID_SETUP_RUN_SOURCE.contains("mark_anland_repair_handoff_active"));
-    assert!(ANDROID_SETUP_RUN_SOURCE.contains("anland_repair_handoff_active"));
     assert!(ANDROID_SETUP_RUN_SOURCE.contains("enter_committed_install_runtime_error"));
     // The worker result is consumed by the event loop, not by a setup/UI
     // coroutine, and the repair worker never publishes installation Complete.

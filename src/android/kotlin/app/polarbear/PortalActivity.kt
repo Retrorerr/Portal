@@ -376,7 +376,6 @@ open class PortalActivity : GameActivity() {
     }
 
     override fun onPause() {
-        ComposeOverlay.interruptWorkspaceSwitch()
         SessionControls.reset()
         TouchControls.pause()
         GamepadBridge.releaseAll()
@@ -434,7 +433,6 @@ open class PortalActivity : GameActivity() {
             if (DisplaySetup.blocksInput()) overlayInputChanged() else applyPointerCapture()
             SessionControls.focused()
         } else {
-            ComposeOverlay.interruptWorkspaceSwitch()
             TouchControls.cancelInput()
             GamepadBridge.releaseAll()
             FunctionKeyStrip.hide()

@@ -15,8 +15,7 @@ mod core {
 mod update_net;
 
 use provisioning::{
-    begin_installation, InstallOperationState, InstallStart, ProvisioningPhase,
-    ProvisioningSnapshot, RuntimeArtifact, RuntimeArtifactPart, IMAGE_MARKER, IMAGE_READY_MARKER,
+    ProvisioningPhase, ProvisioningSnapshot, RuntimeArtifact, RuntimeArtifactPart, IMAGE_MARKER, IMAGE_READY_MARKER,
     PARTIAL_ARCHIVE, READY_MARKER,
 };
 use sha2::{Digest, Sha256};
@@ -289,19 +288,6 @@ fn fixture(directory: &Path, version: &str) -> (RuntimeArtifact, std::path::Path
 }
 
 #[test]
-fn clean_and_legacy_selection_are_always_debian() {
-    let temp = tempfile::tempdir().unwrap();
-    let layout = runtime::RuntimeLayout::new(temp.path());
-    assert_eq!(
-        layout.active_slot().rootfs_path,
-        temp.path().join("runtime-B")
-    );
-    fs::create_dir(temp.path().join("arch")).unwrap();
-    layout.set_active_slot("slot-a").unwrap();
-    assert_eq!(layout.active_slot().id, "slot-b");
-}
-
-#[test]
 fn interrupted_extraction_is_not_ready_and_retries_from_staging() {
     let temp = tempfile::tempdir().unwrap();
     let (artifact, archive) = fixture(temp.path(), "test-v1");
@@ -315,20 +301,6 @@ fn interrupted_extraction_is_not_ready_and_retries_from_staging() {
     assert!(!staging.join(READY_MARKER).exists());
     assert!(!artifact.is_bootable(&staging));
     assert!(!temp.path().join("runtime-B").exists());
-}
-
-#[test]
-fn duplicate_begin_calls_attach_and_retry_is_the_only_restart() {
-    let mut state = InstallOperationState::Idle;
-    assert_eq!(begin_installation(&mut state), InstallStart::Start);
-    assert_eq!(state, InstallOperationState::Running);
-    assert_eq!(begin_installation(&mut state), InstallStart::Attach);
-    state = InstallOperationState::Failed;
-    assert_eq!(begin_installation(&mut state), InstallStart::Start);
-    assert_eq!(begin_installation(&mut state), InstallStart::Attach);
-    state = InstallOperationState::Complete;
-    assert_eq!(begin_installation(&mut state), InstallStart::Noop);
-    assert_eq!(state, InstallOperationState::Complete);
 }
 
 #[test]

@@ -951,5 +951,4 @@ public final class SoftKeyboardBridge {
     private static native boolean nativeIsPreeditSupported();
     private static native boolean nativeWantsSoftKeyboard();
     private static native void nativeOnInputDevicesChanged(boolean hasPhysicalKeyboard, boolean hasDesktopInput);
-    private static native void nativeOnHardwareKeyboardChanged(boolean present);
 }

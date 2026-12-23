@@ -75,31 +75,6 @@ impl CoordinateTransform {
             })
     }
 
-    pub fn identity(width: i32, height: i32) -> Self {
-        let width = width.max(1) as f64;
-        let height = height.max(1) as f64;
-        Self::new(
-            PhysicalRect {
-                x: 0.0,
-                y: 0.0,
-                width,
-                height,
-            },
-            LogicalRect {
-                x: 0.0,
-                y: 0.0,
-                width,
-                height,
-            },
-            ViewportTransform::Normal,
-        )
-        .expect("positive identity viewport")
-    }
-
-    pub fn physical_destination(&self) -> PhysicalRect {
-        self.physical_destination
-    }
-
     pub fn logical_source(&self) -> LogicalRect {
         self.logical_source
     }
@@ -524,12 +499,6 @@ impl AuthoritativeDisplayState {
         true
     }
 
-    /// Explicit physical dimensions of the Android host surface.
-    #[inline]
-    pub fn physical_size(&self) -> (i32, i32) {
-        self.physical_size
-    }
-
     /// Baseline density scale factor from Android DPI (160 DPI = 1.0)
     #[inline]
     pub fn baseline_density_scale(&self) -> f64 {
@@ -616,24 +585,6 @@ impl AuthoritativeDisplayState {
             .round()
             .max(1.0) as i32;
         (w_mm, h_mm)
-    }
-
-    /// Effective presentation scale (W_phys / W_surf, H_phys / H_surf).
-    /// Used ONLY for render presentation scaling of the committed buffer texture.
-    /// Kept for backwards compatibility; new code must use
-    /// [`Self::uniform_presentation_scale`] (single aspect-preserving scale,
-    /// no anisotropic stretch, allows <1 for downscaling).
-    pub fn presentation_scale(&self) -> (f64, f64) {
-        if let Some((surf_w, surf_h)) = self.observed_surface_size {
-            if surf_w > 0.0 && surf_h > 0.0 && surf_w.is_finite() && surf_h.is_finite() {
-                let sx = self.physical_size.0 as f64 / surf_w;
-                let sy = self.physical_size.1 as f64 / surf_h;
-                if sx > 0.0 && sy > 0.0 && sx.is_finite() && sy.is_finite() {
-                    return (sx, sy);
-                }
-            }
-        }
-        (1.0, 1.0)
     }
 
     /// Single uniform aspect-preserving presentation scale:

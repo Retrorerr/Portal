@@ -509,26 +509,6 @@ impl InstallPlan {
         self.appearance
     }
 
-    pub const fn committed_appearance(&self) -> AppliedAppearance {
-        self.committed_appearance
-    }
-
-    pub const fn interface_size(&self) -> InterfaceSize {
-        self.interface_size
-    }
-
-    pub const fn density_dpi(&self) -> u32 {
-        self.density_dpi
-    }
-
-    pub const fn logical_width_px(&self) -> u32 {
-        self.logical_width_px
-    }
-
-    pub const fn logical_height_px(&self) -> u32 {
-        self.logical_height_px
-    }
-
     /// The device-derived baseline required by Portal's presentation path.
     /// Size-choice multipliers belong to the Plasma/KScreen applicator.
     pub fn device_baseline_scale(&self) -> f64 {

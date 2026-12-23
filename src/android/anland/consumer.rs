@@ -1516,16 +1516,6 @@ impl AnlandSession {
         }
     }
 
-    /// Current proof counters: (queued, fenced, bare, fallbacks).
-    pub fn stats(&self) -> (u64, u64, u64, u64) {
-        (
-            self.inner.frames_queued.load(Ordering::Relaxed),
-            self.inner.frames_fenced.load(Ordering::Relaxed),
-            self.inner.frames_bare.load(Ordering::Relaxed),
-            self.inner.fallback_count.load(Ordering::Relaxed),
-        )
-    }
-
     pub fn screen_size(&self) -> (u32, u32) {
         *self.inner.screen.lock().unwrap()
     }
