@@ -2543,6 +2543,13 @@ fn sync_hyprland_session_files(fs_root: &Path, base: &Path, bin: &str) {
     ] {
         write_executable(&base.join(name), script);
     }
+    sync_guest_asset(
+        &base.join("portal-hyprland-windows.lua"),
+        normalize_guest_text(include_str!("../../../assets/portal-hyprland-windows.lua"))
+            .as_bytes(),
+        0o644,
+    )
+    .expect("Failed to install the Hyprland window placement");
     for (name, script) in [
         (
             "loginctl",

@@ -72,12 +72,17 @@ local function current_scale()
   return _G.portal_scale
 end
 
+-- Brings floating windows back into view after the screen changed size.
+local fits, fit_windows = pcall(dofile, "/usr/local/lib/portal/portal-hyprland-windows.lua")
+if not fits then fit_windows = function() end end
+
 -- Called over Hyprland's IPC when the desktop moves to a screen of another
 -- size or refresh rate (a monitor, a foldable's other screen) or rotates.
 function _G.portal_set_output(mode, t)
   t = tonumber(t) or 0
   if t < 0 or t > 3 then t = 0 end
   hl.monitor({ output = OUTPUT, mode = mode, position = "auto", scale = current_scale(), transform = math.floor(t) })
+  fit_windows(OUTPUT)
 end
 
 -- Called by Portal's scale helper: each screen keeps a scale of its own.
@@ -85,6 +90,7 @@ function _G.portal_set_scale(s)
   s = tonumber(s)
   if s and s >= 0.5 and s <= 5 then
     hl.monitor({ output = OUTPUT, scale = s })
+    fit_windows(OUTPUT)
   end
 end
 
@@ -137,3 +143,6 @@ hl.on("hyprland.start", function()
     wait "$ime_pid"
   ]])
 end)
+
+-- Remember this screen, for the first change and after a reload.
+fit_windows(OUTPUT)
