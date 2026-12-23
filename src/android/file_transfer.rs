@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::os::fd::FromRawFd;
-use std::sync::{atomic::AtomicBool, Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use jni::{
     objects::{JClass, JString, JValue},
@@ -14,10 +14,11 @@ use serde_json::{json, Value};
 
 use super::runtime::guest::GuestRuntime;
 use crate::core::runtime::{LogCallback, ProcessSpec};
+use crate::core::signal::Signal;
 use crate::core::{config, workspaces};
 
-fn jobs() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
-    static JOBS: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
+fn jobs() -> &'static Mutex<HashMap<String, Arc<Signal>>> {
+    static JOBS: OnceLock<Mutex<HashMap<String, Arc<Signal>>>> = OnceLock::new();
     JOBS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -81,9 +82,9 @@ pub extern "system" fn Java_app_polarbear_FileTransfers_nativeRun(
             .lock()
             .map_err(|e| e.to_string())?
             .entry(job.clone())
-            .or_insert_with(|| Arc::new(AtomicBool::new(false)))
+            .or_insert_with(|| Arc::new(Signal::new()))
             .clone();
-        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+        if cancel.is_raised() {
             if let Ok(mut jobs) = jobs().lock() {
                 jobs.remove(&job);
             }
@@ -179,8 +180,8 @@ pub extern "system" fn Java_app_polarbear_FileTransfers_nativeCancel(
     if let Ok(job) = env.get_string(&job) {
         if let Ok(mut jobs) = jobs().lock() {
             jobs.entry(job.to_string_lossy().into_owned())
-                .or_insert_with(|| Arc::new(AtomicBool::new(false)))
-                .store(true, std::sync::atomic::Ordering::Release);
+                .or_insert_with(|| Arc::new(Signal::new()))
+                .raise();
         }
     };
 }

@@ -5,7 +5,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -19,7 +18,8 @@ use crate::android::utils::thread::spawn_named;
 use crate::core::config;
 use crate::core::guest_fonts;
 use crate::core::runtime::output::GuestOutput;
-use crate::core::runtime::{LinuxRuntime, LogCallback, ProcessSpec};
+use crate::core::runtime::{LogCallback, ProcessSpec};
+use crate::core::signal::{self, Signal};
 use winit::platform::android::activity::AndroidApp;
 
 pub(super) const SUPPORT_CHECK_BINARY: &str = "ld-linux-aarch64.so.1";
@@ -95,56 +95,6 @@ impl GuestRuntime {
     }
 }
 
-/// Tells the output readers to stop. The eventfd stays readable once
-/// raised, so a reader blocked in `poll` wakes at once instead of the
-/// readers waking on a timer.
-struct ReaderStop {
-    raised: AtomicBool,
-    event: Option<OwnedFd>,
-}
-
-impl ReaderStop {
-    fn new() -> Self {
-        let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
-        Self {
-            raised: AtomicBool::new(false),
-            // SAFETY: a fresh descriptor this struct alone owns.
-            event: (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) }),
-        }
-    }
-
-    fn raise(&self) {
-        self.raised.store(true, Ordering::Release);
-        if let Some(event) = &self.event {
-            let one = 1u64.to_ne_bytes();
-            unsafe { libc::write(event.as_raw_fd(), one.as_ptr().cast(), one.len()) };
-        }
-    }
-
-    fn is_raised(&self) -> bool {
-        self.raised.load(Ordering::Acquire)
-    }
-
-    /// Block until `fd` has data (or hangs up) or the stop is raised.
-    fn wait_readable(&self, fd: RawFd) {
-        let mut fds = [
-            libc::pollfd {
-                fd,
-                events: libc::POLLIN,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: self.event.as_ref().map_or(-1, AsRawFd::as_raw_fd),
-                events: libc::POLLIN,
-                revents: 0,
-            },
-        ];
-        // Without an eventfd the stop is only seen on a timeout.
-        let timeout = if self.event.is_some() { -1 } else { 50 };
-        unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
-    }
-}
-
 /// A pidfd for `pid` when the platform allows them (Android 12+; older
 /// app seccomp filters kill the process on unknown syscalls).
 #[cfg(target_os = "android")]
@@ -164,21 +114,19 @@ fn open_pidfd(_pid: u32) -> Option<OwnedFd> {
 
 /// Sleep until the child may have exited: on its pidfd, which the exit
 /// wakes, or else on a poll that slows down once the command has run a
-/// while. Use a timeout on the pidfd only when cancellation needs polling.
-fn wait_for_exit(pidfd: Option<&OwnedFd>, running: Duration, cancelable: bool) {
-    match pidfd {
-        Some(pidfd) => {
-            let mut fd = libc::pollfd {
-                fd: pidfd.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            let timeout = if cancelable { 250 } else { -1 };
-            unsafe { libc::poll(&mut fd, 1, timeout) };
-        }
-        None if running < Duration::from_secs(2) => thread::sleep(Duration::from_millis(20)),
-        None => thread::sleep(Duration::from_millis(250)),
-    }
+/// while. `stop` and `limit` end the sleep too.
+fn wait_for_exit(
+    pidfd: Option<&OwnedFd>,
+    running: Duration,
+    stop: Option<&Signal>,
+    limit: Option<Duration>,
+) {
+    let Some(pidfd) = pidfd else {
+        let quick = running < Duration::from_secs(2);
+        thread::sleep(Duration::from_millis(if quick { 20 } else { 250 }));
+        return;
+    };
+    signal::wait(stop.as_slice(), &[pidfd.as_raw_fd()], limit);
 }
 
 fn drain_stream<R>(
@@ -188,7 +136,7 @@ fn drain_stream<R>(
     stream: &'static str,
     log_lines: bool,
     callback: Option<LogCallback>,
-    stop: Arc<ReaderStop>,
+    stop: Arc<Signal>,
 ) -> Vec<u8>
 where
     R: Read + AsRawFd + Send + 'static,
@@ -213,7 +161,7 @@ where
             }
             // An incomplete line stays buffered until the next successful read.
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                stop.wait_readable(fd);
+                signal::wait(&[&stop], &[fd], None);
                 continue;
             }
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
@@ -269,22 +217,23 @@ fn bind(src: &str, dst: Option<&str>) -> [String; 2] {
     ["-b".to_string(), format!("{src}:{}", dst.unwrap_or(src))]
 }
 
-impl LinuxRuntime for GuestRuntime {
-    fn rootfs_path(&self) -> &Path {
+impl GuestRuntime {
+    /// The guest's root directory on Android's storage.
+    pub fn rootfs_path(&self) -> &Path {
         &self.rootfs
     }
 
-    fn execute(
+    /// Run a guest command to its end and collect its output, which `log`
+    /// also gets line by line. Raising `cancel` ends it early.
+    pub fn execute(
         &self,
         spec: ProcessSpec,
         log: Option<LogCallback>,
-        cancel: Option<Arc<AtomicBool>>,
+        cancel: Option<Arc<Signal>>,
     ) -> Output {
         self.execute_with_streams(spec, None, None, log, None, cancel)
     }
-}
 
-impl GuestRuntime {
     /// Execute through the selected engine with binary stdin/stdout. Control
     /// messages stay on stderr; binary output never reaches the line logger.
     pub fn execute_with_streams(
@@ -294,7 +243,7 @@ impl GuestRuntime {
         output: Option<std::fs::File>,
         log: Option<LogCallback>,
         progress: Option<LogCallback>,
-        cancel: Option<Arc<AtomicBool>>,
+        cancel: Option<Arc<Signal>>,
     ) -> Output {
         let context = get_application_context();
         let user = spec.user.as_deref().unwrap_or("root");
@@ -548,7 +497,7 @@ impl GuestRuntime {
                 log::warn!("Failed to make guest stderr nonblocking: {error}");
             }
         }
-        let reader_stop = Arc::new(ReaderStop::new());
+        let reader_stop = Arc::new(Signal::new());
         let stdout_command = command.clone();
         let stdout_user = user.clone();
         let stdout_callback = log;
@@ -588,9 +537,7 @@ impl GuestRuntime {
         let mut terminate_deadline = None;
         let mut terminating = false;
         let status = loop {
-            let cancelled = cancel
-                .as_ref()
-                .is_some_and(|cancel| cancel.load(Ordering::Acquire));
+            let cancelled = cancel.as_ref().is_some_and(|cancel| cancel.is_raised());
             let overdue = spec
                 .time_limit
                 .is_some_and(|limit| started.elapsed() >= limit);
@@ -677,11 +624,16 @@ impl GuestRuntime {
                         );
                         terminate_deadline = None;
                     }
-                    wait_for_exit(
-                        exit_fd.as_ref(),
-                        started.elapsed(),
-                        cancel.is_some() || spec.time_limit.is_some(),
-                    );
+                    let running = started.elapsed();
+                    if terminating {
+                        // Until it is killed, or has gone after that.
+                        let left = terminate_deadline
+                            .map(|deadline| deadline.saturating_duration_since(Instant::now()));
+                        wait_for_exit(exit_fd.as_ref(), running, None, left);
+                    } else {
+                        let left = spec.time_limit.map(|limit| limit.saturating_sub(running));
+                        wait_for_exit(exit_fd.as_ref(), running, cancel.as_deref(), left);
+                    }
                 }
                 Err(error) => {
                     log::error!("Failed to poll guest command {command}: {error}");

@@ -1,7 +1,10 @@
 use crate::android::utils::thread::spawn_named;
 use crate::android::{diagnostics, utils::webview_handoff};
-use crate::core::runtime::{BindMount, LinuxRuntime, ProcessSpec};
+use crate::core::directory_watch::DirectoryWatch;
+use crate::core::runtime::{BindMount, ProcessSpec};
+use crate::core::signal::{self, Signal};
 use std::fs;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -10,21 +13,27 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 static DISPLAY_PAUSED: AtomicBool = AtomicBool::new(false);
-static NETWORK_CHANGED: AtomicBool = AtomicBool::new(false);
+
+/// Raised when the monitor should look again at once: Android reported another
+/// network, or the desktop is in view again.
+fn environment_changed() -> &'static Signal {
+    static CHANGED: OnceLock<Signal> = OnceLock::new();
+    CHANGED.get_or_init(Signal::new)
+}
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_PortalActivity_nativeEnvironmentChanged(
     _env: jni::JNIEnv,
     _class: jni::objects::JClass,
 ) {
-    NETWORK_CHANGED.store(true, Ordering::Release);
+    environment_changed().raise();
 }
 
 static LAUNCH_RUNNING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Default)]
 struct LaunchState {
-    cancel: Option<Arc<AtomicBool>>,
+    cancel: Option<Arc<Signal>>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -103,7 +112,7 @@ fn clear_failure_markers() {
 pub fn set_display_paused(paused: bool) {
     DISPLAY_PAUSED.store(paused, Ordering::Release);
     if !paused {
-        NETWORK_CHANGED.store(true, Ordering::Release);
+        environment_changed().raise();
     }
     let runtime = crate::android::runtime::guest::GuestRuntime::active();
     let marker = runtime
@@ -186,10 +195,16 @@ fn recorded_failure(rootfs: &Path) -> Option<String> {
         .map(|(path, name)| marker_reason(&path, name))
 }
 
+const NETWORK_SYNC: Duration = Duration::from_secs(30);
+/// How often the CPU files change while something reads them.
+const LIVE_CPU: Duration = Duration::from_millis(500);
+/// How often a walk includes threads while nothing reads the results.
+const UNREAD_THREADS: Duration = Duration::from_secs(10);
+
 /// Watch the guest's durable crash/failure markers independently of Wayland redraws. The monitor
 /// wakes the waiting winit loop as soon as a KWin startup attempt enters graphical recovery, so a
 /// blank/suspended surface cannot hide the actionable Android error page.
-fn spawn_failure_monitor(cancel: Arc<AtomicBool>) -> JoinHandle<()> {
+fn spawn_failure_monitor(cancel: Arc<Signal>) -> JoinHandle<()> {
     spawn_named("portal-monitor", move || {
         let runtime = crate::android::runtime::guest::GuestRuntime::active();
         // Network and clock sync call into Java. Stay attached for the
@@ -201,20 +216,28 @@ fn spawn_failure_monitor(cancel: Arc<AtomicBool>) -> JoinHandle<()> {
             let _ = vm.attach_current_thread_permanently();
             crate::android::utils::thread::restore_name();
         }
+        let session_dir = runtime.rootfs_path().join("var/lib/localdesktop/session");
+        let _ = fs::create_dir_all(&session_dir);
+        let mut markers = DirectoryWatch::new(&session_dir)
+            .inspect_err(|error| log::warn!("session markers are polled: {error}"))
+            .ok();
+        let mut readers = crate::android::guest_procfs::CpuReaders::default();
         let mut last_net_sync = Instant::now();
-        let mut last_procfs = Instant::now();
+        let mut last_walk = Instant::now();
         let mut last_cpu = Instant::now();
         let mut last_threads = Instant::now();
-        let mut cpu_readers = crate::android::guest_procfs::cpu_readers();
-        while !cancel.load(Ordering::Acquire) {
+        let mut was_hidden = false;
+        while !cancel.is_raised() {
+            let changed = environment_changed().take();
+            if let Some(markers) = &mut markers {
+                markers.drain();
+            }
             if let Some(reason) = recorded_failure(runtime.rootfs_path()) {
                 report_failure(reason);
             }
-            let hidden = DISPLAY_PAUSED.load(Ordering::Acquire);
             // Android reports network changes; the timer is only for the time zone
             // and a change it missed.
-            let changed = NETWORK_CHANGED.swap(false, Ordering::AcqRel);
-            if changed || last_net_sync.elapsed() >= Duration::from_secs(30) {
+            if changed || last_net_sync.elapsed() >= NETWORK_SYNC {
                 last_net_sync = Instant::now();
                 crate::android::guest::setup::sync_guest_network_config(runtime.rootfs_path());
                 crate::android::guest::setup::sync_android_timezone(runtime.rootfs_path());
@@ -223,29 +246,47 @@ fn spawn_failure_monitor(cancel: Arc<AtomicBool>) -> JoinHandle<()> {
             // sampling when that surface has actually been suspended, or
             // while nothing reads the results. The kernel's counters are
             // cumulative, so a longer interval loses nothing.
-            let read = cpu_readers();
-            let walk_secs = match (hidden, read) {
-                (true, _) => 10,
+            let hidden = DISPLAY_PAUSED.load(Ordering::Acquire);
+            let returned = was_hidden && !hidden;
+            was_hidden = hidden;
+            let read = readers.active();
+            let walk_every = Duration::from_secs(match (hidden, read) {
+                (true, false) => 60,
+                (true, true) => 10,
                 (false, true) => 2,
                 (false, false) => 5,
-            };
-            if last_procfs.elapsed() >= Duration::from_secs(walk_secs) {
-                last_procfs = Instant::now();
+            });
+            let live = read && !hidden;
+            if returned || last_walk.elapsed() >= walk_every {
+                last_walk = Instant::now();
                 // A full snapshot already includes fresh CPU counters.
-                last_cpu = last_procfs;
+                last_cpu = last_walk;
                 let _trace = crate::android::anland::sys::trace::section(c"portal.procfs");
-                let threads = read || last_threads.elapsed() >= Duration::from_secs(10);
+                let threads = read || (!hidden && last_threads.elapsed() >= UNREAD_THREADS);
                 if threads {
-                    last_threads = last_procfs;
+                    last_threads = last_walk;
                 }
                 crate::android::guest_procfs::refresh(threads);
-            } else if !hidden && read && last_cpu.elapsed() >= Duration::from_millis(500) {
+            } else if live && last_cpu.elapsed() >= LIVE_CPU {
                 last_cpu = Instant::now();
                 crate::android::guest_procfs::refresh_cpu();
             }
-            // Markers only need noticing promptly, not within 100 ms; stay
-            // well under STOP_JOIN_BUDGET so a stop still joins cleanly.
-            thread::park_timeout(Duration::from_millis(if hidden { 1000 } else { 250 }));
+
+            let mut next = NETWORK_SYNC
+                .saturating_sub(last_net_sync.elapsed())
+                .min(walk_every.saturating_sub(last_walk.elapsed()));
+            if live {
+                next = next.min(LIVE_CPU.saturating_sub(last_cpu.elapsed()));
+            }
+            let mut descriptors = Vec::with_capacity(2);
+            match &markers {
+                Some(markers) => descriptors.push(markers.as_raw_fd()),
+                None => next = next.min(Duration::from_secs(1)),
+            }
+            if !read {
+                descriptors.extend(readers.descriptor());
+            }
+            signal::wait(&[&cancel, environment_changed()], &descriptors, Some(next));
         }
         crate::android::guest_procfs::forget_steam();
     })
@@ -255,13 +296,13 @@ static NEXT_SESSION_OWNER: AtomicI64 = AtomicI64::new(1);
 
 struct LaunchRunningGuard {
     owner: i64,
-    cancel: Arc<AtomicBool>,
+    cancel: Arc<Signal>,
     failure_monitor: Option<JoinHandle<()>>,
     maintenance: Option<JoinHandle<()>>,
 }
 
 impl LaunchRunningGuard {
-    fn new(cancel: Arc<AtomicBool>) -> Self {
+    fn new(cancel: Arc<Signal>) -> Self {
         let owner = NEXT_SESSION_OWNER.fetch_add(1, Ordering::Relaxed);
         let app = crate::android::utils::application_context::get_application_context().android_app;
         crate::android::utils::ndk::set_desktop_session_active(&app, owner, true);
@@ -276,15 +317,11 @@ impl LaunchRunningGuard {
 
 impl Drop for LaunchRunningGuard {
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Release);
+        self.cancel.raise();
         if let Some(worker) = self.maintenance.take() {
-            worker.thread().unpark();
             if worker.join().is_err() {
                 log::warn!("Session maintenance stopped unexpectedly");
             }
-        }
-        if let Some(monitor) = &self.failure_monitor {
-            monitor.thread().unpark();
         }
         join_bounded(self.failure_monitor.take(), "guest failure monitor");
         let app = crate::android::utils::application_context::get_application_context().android_app;
@@ -386,18 +423,18 @@ pub fn launch() {
     }
     // Claim foreground importance while the launch is still eligible, and
     // publish cancellation before releasing the registry lock to stop().
-    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel = Arc::new(Signal::new());
     let guard = LaunchRunningGuard::new(cancel.clone());
     state.cancel = Some(cancel.clone());
 
     let thread_cancel = cancel;
     let handle = spawn_named("desktop-launch", move || {
         let mut guard = guard;
-        if thread_cancel.load(Ordering::Acquire) {
+        if thread_cancel.is_raised() {
             return;
         }
         let prepared = prepare_session_runtime();
-        if thread_cancel.load(Ordering::Acquire) {
+        if thread_cancel.is_raised() {
             return;
         }
         let (committed, library_overlay_binds) = match prepared {
@@ -423,7 +460,9 @@ pub fn launch() {
         diagnostics::host_event("desktop-launch", "starting configured Plasma session");
 
         let login_start = Instant::now();
-        if let Err(error) = crate::android::guest::setup::prepare_desktop_login(committed) {
+        if let Err(error) =
+            crate::android::guest::setup::prepare_desktop_login(committed, thread_cancel.clone())
+        {
             log::error!("Refusing graphical launch: {error:#}");
             report_failure(format!(
                 "Portal could not prepare the Linux desktop user: {error:#}"
@@ -543,7 +582,7 @@ pub fn launch() {
         let requested = LOGOUT_REQUESTED.load(Ordering::Acquire);
         let logout_exit =
             requested && crate::core::workspaces::logout_confirmed(runtime.rootfs_path(), &id);
-        let stopped_on_purpose = thread_cancel.load(Ordering::Acquire) || logout_exit;
+        let stopped_on_purpose = thread_cancel.is_raised() || logout_exit;
         diagnostics::desktop_exit(status, started.elapsed().as_millis(), stopped_on_purpose);
         let planned = stopped_on_purpose || (!requested && output.status.success());
         if let Some(session) = session.filter(|_| planned) {
@@ -561,20 +600,20 @@ pub fn launch() {
             started.elapsed(),
             status
         );
-        if logout_exit && !thread_cancel.load(Ordering::Acquire) {
+        if logout_exit && !thread_cancel.is_raised() {
             clear_failure_markers();
             LOGOUT_CONFIRMED.store(true, Ordering::Release);
             return;
         }
         // A session ended by `stop()` was ended on purpose (Retry Plasma, a
         // graphics repair, a system update); its signal exit is no failure.
-        if !planned && !thread_cancel.load(Ordering::Acquire) {
+        if !planned && !thread_cancel.is_raised() {
             // It can end before the monitor next looks for the reason it gave.
             report_failure(
                 recorded_failure(runtime.rootfs_path())
                     .unwrap_or_else(|| format!("Desktop session exited with status {status:?}")),
             );
-        } else if output.status.success() && !thread_cancel.load(Ordering::Acquire) {
+        } else if output.status.success() && !thread_cancel.is_raised() {
             // The launcher exits 0 only when the user ended the session
             // (Log out / Restart / Shut down): close Portal or start it again.
             SESSION_ENDED.store(true, Ordering::Release);
@@ -682,7 +721,7 @@ pub fn logout() -> anyhow::Result<()> {
 pub fn stop() {
     let handle = if let Ok(mut state) = launch_state().lock() {
         if let Some(cancel) = state.cancel.take() {
-            cancel.store(true, Ordering::Release);
+            cancel.raise();
         }
         state.handle.take()
     } else {

@@ -4,7 +4,6 @@
 //! of external keyboard/pointer hardware on Android.
 
 use crate::core::desktop_account::active_desktop_user;
-use crate::core::runtime::LinuxRuntime;
 use crate::core::tablet_mode::update_kwinrc_tablet_mode;
 
 pub fn apply_kwin_tablet_mode(has_desktop_input: bool) {

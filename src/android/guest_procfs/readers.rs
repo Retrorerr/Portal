@@ -3,7 +3,7 @@
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Read};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -39,6 +39,11 @@ impl Readers {
             events,
             active_until: Instant::now() + ACTIVE_FOR,
         })
+    }
+
+    /// Readable once something reads the files.
+    pub(super) fn descriptor(&self) -> RawFd {
+        self.events.as_raw_fd()
     }
 
     pub(super) fn active(&mut self, now: Instant) -> io::Result<bool> {

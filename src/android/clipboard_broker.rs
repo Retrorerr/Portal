@@ -150,6 +150,12 @@ fn random_token() -> Option<AuthToken> {
 }
 
 impl BrokerHandle {
+    /// End the listener's wait for a client, after its stop flag was set.
+    fn wake(&self) {
+        let address = std::net::SocketAddr::from(([127, 0, 0, 1], self.environment.port));
+        let _ = TcpStream::connect_timeout(&address, std::time::Duration::from_millis(100));
+    }
+
     pub fn state(&self) -> Arc<Mutex<BrokerState>> {
         Arc::clone(&self.state)
     }
@@ -190,6 +196,7 @@ impl BrokerHandle {
 
 impl Drop for BrokerHandle {
     fn drop(&mut self) {
+        self.wake();
         if let Ok(mut active) = active_environment().lock() {
             if active.as_ref() == Some(&self.environment) {
                 *active = None;
@@ -210,9 +217,16 @@ fn accept_loop(
     next_subscriber: Arc<AtomicUsize>,
     on_guest_change: GuestClipboardCallback,
 ) {
+    let waiting = Arc::new(AtomicUsize::new(0));
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _address)) => {
+                // Every app on the device can connect here. Strangers get a
+                // few seconds and a few places, and never the clipboard.
+                let Some(place) = Place::take(&waiting) else {
+                    log::warn!("clipdiag broker refused a client: too many are waiting");
+                    continue;
+                };
                 let _ = stream.set_nodelay(true);
                 let state = Arc::clone(&state);
                 let host_echo = Arc::clone(&host_echo);
@@ -220,9 +234,9 @@ fn accept_loop(
                 let next_subscriber = Arc::clone(&next_subscriber);
                 let on_guest_change = Arc::clone(&on_guest_change);
                 let expected_token = expected_token.clone();
-                thread::spawn(move || {
+                let spawned = thread::Builder::new().spawn(move || {
                     handle_client(
-                        stream,
+                        (stream, place),
                         expected_token,
                         state,
                         host_echo,
@@ -231,17 +245,21 @@ fn accept_loop(
                         on_guest_change,
                     )
                 });
+                if let Err(error) = spawned {
+                    log::warn!("clipdiag broker client thread failed: {error}");
+                    thread::sleep(std::time::Duration::from_secs(1));
+                }
             }
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                // Sleep until a client connects; the timeout only rechecks
-                // `stop`. A 25 ms park woke this thread 40 times a second.
+                // Sleep until a client connects, which `BrokerHandle::wake`
+                // does too. The timeout is for one that couldn't.
                 use std::os::fd::AsRawFd;
                 let mut fd = libc::pollfd {
                     fd: listener.as_raw_fd(),
                     events: libc::POLLIN,
                     revents: 0,
                 };
-                unsafe { libc::poll(&mut fd, 1, 1000) };
+                unsafe { libc::poll(&mut fd, 1, 30_000) };
             }
             Err(error) => {
                 // A client that hung up first, or too many open files for a
@@ -253,8 +271,31 @@ fn accept_loop(
     }
 }
 
+/// A connection that has not proved yet that it is Portal's own.
+struct Place(Arc<AtomicUsize>);
+
+impl Place {
+    const COUNT: usize = 16;
+    const HELLO_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+    fn take(waiting: &Arc<AtomicUsize>) -> Option<Self> {
+        waiting
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < Self::COUNT).then_some(count + 1)
+            })
+            .ok()
+            .map(|_| Self(waiting.clone()))
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 fn handle_client(
-    stream: TcpStream,
+    (stream, place): (TcpStream, Place),
     expected_token: AuthToken,
     state: Arc<Mutex<BrokerState>>,
     host_echo: Arc<Mutex<HostEchoSuppressor>>,
@@ -269,6 +310,10 @@ fn handle_client(
             return;
         }
     };
+    if let Err(error) = stream.set_read_timeout(Some(Place::HELLO_WITHIN)) {
+        log::debug!("clipdiag broker client timeout failed: {error}");
+        return;
+    }
     let mut reader = BufReader::new(reader_stream);
     let mut writer = stream;
 
@@ -282,9 +327,10 @@ fn handle_client(
         }
         Ok(_) | Err(_) => false,
     };
-    if !authenticated {
+    if !authenticated || writer.set_read_timeout(None).is_err() {
         return;
     }
+    drop(place);
     match protocol::read_request(&mut reader) {
         Ok(ClientRequest::Subscribe) => {}
         Ok(request @ (ClientRequest::Push(_) | ClientRequest::Clear)) => {

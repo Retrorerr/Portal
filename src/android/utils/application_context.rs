@@ -1,5 +1,4 @@
 use crate::core::guest_procfs::NetworkRoute;
-use crate::core::runtime::LinuxRuntime;
 use crate::{
     android::utils::ndk::run_in_jvm,
     core::config::{parse_config, LocalConfig, CONFIG_FILE},

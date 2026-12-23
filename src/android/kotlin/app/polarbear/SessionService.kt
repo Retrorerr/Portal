@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.Process
 import android.util.Log
 import android.view.Display
@@ -66,6 +67,7 @@ class SessionService : Service() {
     private fun startMemoryMonitor() {
         if (memoryMonitor != null) return
         val manager = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return
+        val power = getSystemService(Context.POWER_SERVICE) as? PowerManager
         val worker = HandlerThread("Portal memory check", Process.THREAD_PRIORITY_BACKGROUND)
         worker.start()
         memoryMonitor = worker
@@ -76,7 +78,10 @@ class SessionService : Service() {
 
             override fun run() {
                 sampleMemory()
-                handler.postDelayed(this, MEMORY_SAMPLE_MS)
+                // Nobody sees the warning with the screen off; one already
+                // shown is still taken back in time.
+                val idle = !memoryWarning && power?.isInteractive == false
+                handler.postDelayed(this, if (idle) MEMORY_SAMPLE_IDLE_MS else MEMORY_SAMPLE_MS)
             }
 
             private fun sampleMemory() {
@@ -133,6 +138,7 @@ class SessionService : Service() {
         private const val CHANNEL_ID = "portal-desktop"
         private const val NOTIFICATION_ID = 1003
         private const val MEMORY_SAMPLE_MS = 5_000L
+        private const val MEMORY_SAMPLE_IDLE_MS = 30_000L
         private val ownership = SessionServiceOwnership()
         private val main = Handler(Looper.getMainLooper())
         private var instance: SessionService? = null

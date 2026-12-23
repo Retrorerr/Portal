@@ -702,34 +702,53 @@ pub fn sync_network_routes(routes: &[procfs::NetworkRoute]) {
     }
 }
 
-/// Whether something in the guest read the CPU files in the last seconds, so
-/// that keeping them live is worth the walks. True when that can't be told.
-pub fn cpu_readers() -> impl FnMut() -> bool {
-    let mut readers = None;
-    let mut enabled = crate::android::anland::consumer::tuning_value("watch_cpu") != Some(0);
-    move || {
-        if !enabled {
+/// Tells whether something in the guest read the CPU files in the last
+/// seconds, so that keeping them live is worth the walks.
+pub struct CpuReaders {
+    enabled: bool,
+    readers: Option<readers::Readers>,
+}
+
+impl Default for CpuReaders {
+    fn default() -> Self {
+        Self {
+            enabled: crate::android::anland::consumer::tuning_value("watch_cpu") != Some(0),
+            readers: None,
+        }
+    }
+}
+
+impl CpuReaders {
+    /// True as well when that can't be told.
+    pub fn active(&mut self) -> bool {
+        if !self.enabled {
             return true;
         }
         // Session setup creates the files after this thread starts.
-        if readers.is_none() {
+        if self.readers.is_none() {
             match readers::Readers::watch(&directory()) {
-                Ok(watch) => readers = Some(watch),
+                Ok(watch) => self.readers = Some(watch),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
                 Err(_) => {}
             }
         }
-        match readers
+        match self
+            .readers
             .as_mut()
             .map(|watch| watch.active(std::time::Instant::now()))
         {
             Some(Ok(active)) => active,
             _ => {
-                enabled = false;
-                readers = None;
+                self.enabled = false;
+                self.readers = None;
                 true
             }
         }
+    }
+
+    /// Becomes readable with the next read of the files.
+    pub fn descriptor(&self) -> Option<std::os::fd::RawFd> {
+        self.readers.as_ref().map(readers::Readers::descriptor)
     }
 }
 

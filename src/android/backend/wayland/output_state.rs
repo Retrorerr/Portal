@@ -1,4 +1,3 @@
-use crate::core::runtime::LinuxRuntime;
 
 /// Persist host window geometry for guest-side scripts: the recovery
 /// session's output mode and `localdesktop-output-scale`, which gives each

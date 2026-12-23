@@ -18,7 +18,7 @@ BATTERY_PATH = DEVICES + "battery_portal"
 LINE_POWER_PATH = DEVICES + "line_power_portal"
 DISPLAY_PATH = DEVICES + "DisplayDevice"
 # Catches a reading the file monitor missed; the monitor normally wakes us.
-POLL_SECONDS = 30
+POLL_SECONDS = 600
 
 # UPower enums.
 TYPE_LINE_POWER, TYPE_BATTERY = 1, 2

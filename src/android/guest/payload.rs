@@ -104,11 +104,14 @@ impl GuestPayload for CompressedPayload {
     }
 }
 
-/// Write `payload` to a new file at `path`.
+/// Write `payload` to a new file at `path`, all the way to storage: it is
+/// about to replace a working file, and a reboot must not leave it hollow.
 pub fn write_file(path: &Path, payload: &(impl GuestPayload + ?Sized)) -> io::Result<()> {
     let mut file = io::BufWriter::with_capacity(1 << 20, fs::File::create(path)?);
     payload.write_to(&mut file)?;
-    file.flush()
+    file.into_inner()
+        .map_err(io::IntoInnerError::into_error)?
+        .sync_all()
 }
 
 /// The [`CompressedPayload`] build.rs made from `assets/<path>`; the path

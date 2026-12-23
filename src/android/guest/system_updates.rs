@@ -33,6 +33,7 @@
 //! is one full upgrade with the same free-space, library and interruption
 //! guards.
 
+use crate::core::signal::Signal;
 use crate::{
     android::{
         app_update::{self, InstallOutcome},
@@ -52,7 +53,7 @@ use crate::{
             DOWNLOAD_RETRY_DELAY, LIVE_LOCK_REL, PLAN_FORMAT,
         },
         provisioning::write_atomic,
-        runtime::{LinuxRuntime, ProcessSpec},
+        runtime::ProcessSpec,
         system_updates::{
             apt_pin_content_with_holds, changed_protected_packages, check_due, friendly_status,
             installed_versions, missing_libraries, parse_apt_status, parse_upgrade_simulation,
@@ -73,7 +74,7 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::{atomic::AtomicBool, Arc, Mutex, MutexGuard, OnceLock},
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -284,12 +285,12 @@ pub(super) fn try_package_lock() -> Option<MutexGuard<'static, ()>> {
     }
 }
 
-/// The cancel flag of the background check that holds the package lock, if one
+/// The stop signal of the background check that holds the package lock, if one
 /// does. Only a check sets it: everything else that takes the lock changes
 /// packages and has to finish.
-static CHECK_RUNNING: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+static CHECK_RUNNING: Mutex<Option<Arc<Signal>>> = Mutex::new(None);
 
-fn check_running() -> MutexGuard<'static, Option<Arc<AtomicBool>>> {
+fn check_running() -> MutexGuard<'static, Option<Arc<Signal>>> {
     CHECK_RUNNING
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -298,14 +299,14 @@ fn check_running() -> MutexGuard<'static, Option<Arc<AtomicBool>>> {
 /// The package lock as a background check holds it: given up as soon as
 /// anything the user asked for needs it.
 struct CheckLock {
-    cancel: Arc<AtomicBool>,
+    cancel: Arc<Signal>,
     _packages: MutexGuard<'static, ()>,
 }
 
 impl CheckLock {
     fn take() -> Self {
         let packages = APT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(Signal::new());
         *check_running() = Some(cancel.clone());
         Self {
             cancel,
@@ -315,10 +316,7 @@ impl CheckLock {
 
     /// Err once the check has to stop, so it records nothing and runs again.
     fn proceed(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            !self.cancel.load(std::sync::atomic::Ordering::Acquire),
-            "stopped for other package work"
-        );
+        anyhow::ensure!(!self.cancel.is_raised(), "stopped for other package work");
         Ok(())
     }
 }
@@ -334,7 +332,7 @@ impl Drop for CheckLock {
 fn stop_background_check() -> bool {
     match check_running().as_ref() {
         Some(cancel) => {
-            cancel.store(true, std::sync::atomic::Ordering::Release);
+            cancel.raise();
             true
         }
         None => false,
@@ -628,11 +626,7 @@ fn guest(fs_root: &Path, command: &str) -> anyhow::Result<()> {
 }
 
 /// [`guest`], ended early once `cancel` is set.
-fn guest_until(
-    fs_root: &Path,
-    command: &str,
-    cancel: Option<Arc<AtomicBool>>,
-) -> anyhow::Result<()> {
+fn guest_until(fs_root: &Path, command: &str, cancel: Option<Arc<Signal>>) -> anyhow::Result<()> {
     let output = GuestRuntime::new(fs_root).execute(
         ProcessSpec::new(format!("{{ {command} ; }} >>{LOG_GUEST_PATH} 2>&1"))
             .with_env("DEBIAN_FRONTEND", "noninteractive")

@@ -65,7 +65,7 @@ fn audio_supervisor_recovers_dead_or_disconnected_backend_without_changing_guest
     // lists Portal as what is playing.
     assert!(AUDIO_SUPERVISOR.contains("aaudio_player::serve("));
     assert!(AUDIO_SUPERVISOR.contains("SocketCleanupOnError"));
-    assert!(AUDIO_SUPERVISOR.contains("schedule_start(android_app)"));
+    assert!(AUDIO_SUPERVISOR.contains("schedule_start(android_app, delay)"));
     assert!(AUDIO_SUPERVISOR.contains("AAUDIO_OPERATION.lock()"));
     assert!(AUDIO_SUPERVISOR.contains(".join(\"tmp\")"));
     assert!(PLASMA_LAUNCHER.contains("PULSE_SERVER=unix:/tmp/pulse/native"));

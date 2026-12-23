@@ -43,7 +43,8 @@ use std::{
 
 use crate::{
     android::runtime::guest::GuestRuntime,
-    core::runtime::{LinuxRuntime, ProcessSpec},
+    core::runtime::ProcessSpec,
+    core::signal::{self, Signal},
 };
 use winit::platform::android::activity::AndroidApp;
 
@@ -2320,7 +2321,6 @@ fn sync_anland_required_session_files(fs_root: &Path, ui_scale: i32) -> anyhow::
 }
 
 fn setup_firefox_config(_: &SetupOptions) -> StageOutput {
-    use crate::core::runtime::LinuxRuntime;
     let active_runtime = crate::android::runtime::guest::GuestRuntime::active();
     browser::sync_firefox_config(active_runtime.rootfs_path());
     None
@@ -3878,7 +3878,10 @@ pub fn try_sync_session_runtime_files(fs_root: &Path, ui_scale: i32) -> anyhow::
 /// The only privileged boundary for the graphical login.  The helper owns
 /// account validation, one-time non-destructive root-profile import, and
 /// private runtime/session directories; Plasma itself is never run as root.
-pub fn prepare_desktop_login(migrate_legacy: bool) -> anyhow::Result<()> {
+///
+/// `stop` ends it early: a cache rebuild or a package server that doesn't
+/// answer must not hold up a retry or another workspace.
+pub fn prepare_desktop_login(migrate_legacy: bool, stop: Arc<Signal>) -> anyhow::Result<()> {
     super::desktop_account::restore_renamed_login(&rootfs())?;
     let distro = crate::core::config::active_distro();
     let mode = if migrate_legacy {
@@ -3888,7 +3891,7 @@ pub fn prepare_desktop_login(migrate_legacy: bool) -> anyhow::Result<()> {
     };
     let command = if distro.supports_apt_updates() {
         ensure_apt_lock_wait(&rootfs());
-        ensure_desktop_services(&rootfs())?;
+        ensure_desktop_services(&rootfs(), stop.clone())?;
         sync_firefox_esr_diversion(&rootfs());
         // The cache script owns its versioned marker. Check it in the same guest
         // invocation as account preparation so warm logins avoid a second engine start.
@@ -3900,7 +3903,7 @@ pub fn prepare_desktop_login(migrate_legacy: bool) -> anyhow::Result<()> {
     };
     // The caches take a slow tablet a while after an upgrade.
     let spec = ProcessSpec::new(command).with_time_limit(std::time::Duration::from_secs(300));
-    let output = GuestRuntime::active().execute(spec, None, None);
+    let output = GuestRuntime::active().execute(spec, None, Some(stop));
     anyhow::ensure!(
         output.status.success(),
         "{} desktop cache or account preparation failed: {}",
@@ -3920,7 +3923,7 @@ const DESKTOP_SERVICE_PACKAGES: &[&str] = &[
 /// Install the freedesktop/KDE session integration once at the privileged
 /// boundary. A later user removal is respected: the marker prevents cold
 /// launches from reinstalling packages or rewriting desktop preferences.
-fn ensure_desktop_services(root: &Path) -> anyhow::Result<()> {
+fn ensure_desktop_services(root: &Path, stop: Arc<Signal>) -> anyhow::Result<()> {
     let marker = root.join("var/lib/localdesktop/desktop-services-v1");
     if marker.is_file() {
         return Ok(());
@@ -3944,9 +3947,12 @@ fn ensure_desktop_services(root: &Path) -> anyhow::Result<()> {
         validate_optional_app_apt_setup(root)?;
         let command = "dpkg --configure -a && apt-get update && apt-get install -y --no-remove --no-install-recommends --fix-broken && apt-get install -y --no-remove --no-install-recommends xdg-desktop-portal xdg-desktop-portal-kde xdg-desktop-portal-gtk xdg-utils";
         let output = GuestRuntime::active().execute(
-            ProcessSpec::new(command).with_env("DEBIAN_FRONTEND", "noninteractive"),
+            // An interrupted run is finished by the next one's `dpkg --configure`.
+            ProcessSpec::new(command)
+                .with_env("DEBIAN_FRONTEND", "noninteractive")
+                .with_time_limit(std::time::Duration::from_secs(1800)),
             None,
-            None,
+            Some(stop),
         );
         anyhow::ensure!(
             output.status.success(),
@@ -4308,7 +4314,7 @@ fn ensure_apt_lock_wait(root: &Path) {
 /// The launch guard joins this worker before releasing the active workspace.
 /// Never cancel inside a package transaction. The switch and update gates
 /// reject new shutdowns while the package mutex is held.
-pub fn spawn_background_installs(cancel: Arc<AtomicBool>) -> JoinHandle<()> {
+pub fn spawn_background_installs(cancel: Arc<Signal>) -> JoinHandle<()> {
     use crate::core::workspaces::{MaintenanceOwner, Registry};
     let files = Path::new(APP_FILES_ROOT);
     let owner = MaintenanceOwner::capture(files, Registry::load(files).active());
@@ -4323,16 +4329,16 @@ pub fn spawn_background_installs(cancel: Arc<AtomicBool>) -> JoinHandle<()> {
                         registry.active(),
                         &rootfs(),
                         started.elapsed(),
-                        cancel.load(Ordering::Acquire),
+                        cancel.is_raised(),
                     )
                 })
         };
         let delay = MaintenanceOwner::DELAY;
         while started.elapsed() < delay {
-            if cancel.load(Ordering::Acquire) {
+            if cancel.is_raised() {
                 return;
             }
-            thread::park_timeout(delay.saturating_sub(started.elapsed()));
+            signal::wait(&[&cancel], &[], Some(delay.saturating_sub(started.elapsed())));
         }
         if !current() {
             return;
@@ -4485,7 +4491,9 @@ fn install_mozilla_firefox_package(root: &Path, current: &dyn Fn() -> bool) {
 }
 
 fn setup_desktop_login(_: &SetupOptions) -> StageOutput {
-    Some(thread::spawn(|| prepare_desktop_login(false)))
+    Some(thread::spawn(|| {
+        prepare_desktop_login(false, Arc::new(Signal::new()))
+    }))
 }
 
 fn validate_required_session_files(fs_root: &Path) -> anyhow::Result<()> {
@@ -4744,7 +4752,7 @@ fn sync_kwin_overlay(fs_root: &Path) {
     let shim_path = kwin_dir.join("drmshim.so");
     if !payload_is_current(&shim_path, DRMSHIM_BINARY) {
         let shim_tmp = shim_path.with_extension("so.tmp");
-        if fs::write(&shim_tmp, DRMSHIM_BINARY).is_ok() {
+        if super::payload::write_file(&shim_tmp, DRMSHIM_BINARY).is_ok() {
             let _ = fs::set_permissions(&shim_tmp, fs::Permissions::from_mode(0o755));
             if fs::rename(&shim_tmp, &shim_path).is_ok() {
                 mark_payload_current(&shim_path, DRMSHIM_BINARY);
@@ -4794,7 +4802,7 @@ fn sync_kwin_overlay(fs_root: &Path) {
     let stub_path = kwin_dir.join("libanland-stub.so");
     if !payload_is_current(&stub_path, ANLAND_STUB_BINARY) {
         let stub_tmp = stub_path.with_extension("so.tmp");
-        if fs::write(&stub_tmp, ANLAND_STUB_BINARY).is_ok() {
+        if super::payload::write_file(&stub_tmp, ANLAND_STUB_BINARY).is_ok() {
             let _ = fs::set_permissions(&stub_tmp, fs::Permissions::from_mode(0o755));
             if fs::rename(&stub_tmp, &stub_path).is_ok() {
                 mark_payload_current(&stub_path, ANLAND_STUB_BINARY);
@@ -4857,7 +4865,7 @@ fn stage_library(dir: &Path, file: &str, payload: &[u8]) -> bool {
     let _ = fs::create_dir_all(dir);
     // Never write over the file in place: running apps have it mapped.
     let tmp = dir.join(format!("{file}.tmp"));
-    if fs::write(&tmp, payload).is_ok() {
+    if super::payload::write_file(&tmp, payload).is_ok() {
         let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644));
         if fs::rename(&tmp, &target).is_ok() {
             mark_payload_current(&target, payload);
@@ -6959,8 +6967,10 @@ pub fn retry_install() -> bool {
             return false;
         }
     };
-    if record.state() != InstallPlanState::Failed {
-        log::error!("Retry rejected because the accepted plan is not in the Failed state");
+    // A full disk can have kept the failure itself from being recorded. No
+    // worker runs here, so a plan still in progress is the one that failed.
+    if record.state() == InstallPlanState::Complete {
+        log::error!("Retry rejected because the accepted plan is complete");
         return false;
     }
     let root = &rootfs();

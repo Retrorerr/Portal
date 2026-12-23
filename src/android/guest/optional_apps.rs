@@ -24,7 +24,7 @@ use crate::{
             STEAM_ROOT_HOME_REL,
         },
         pacman_updates::{is_download_failure, DOWNLOAD_ATTEMPTS, DOWNLOAD_RETRY_DELAY},
-        runtime::{LinuxRuntime, ProcessSpec},
+        runtime::ProcessSpec,
         system_updates::{overall_progress, parse_apt_status, AptStatus},
     },
 };

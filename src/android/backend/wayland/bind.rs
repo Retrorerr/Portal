@@ -1,4 +1,3 @@
-use crate::core::runtime::LinuxRuntime;
 use smithay::reexports::wayland_server::ListeningSocket;
 use std::{error::Error, fs};
 

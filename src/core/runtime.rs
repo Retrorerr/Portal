@@ -1,7 +1,5 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::process::Output;
-use std::sync::atomic::AtomicBool;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -84,21 +82,6 @@ impl ProcessSpec {
         self.env.insert(key.into(), value.into());
         self
     }
-}
-
-/// A Linux guest that runs processes: tawcroot (`GuestRuntime`).
-pub trait LinuxRuntime: Send + Sync {
-    /// Path to the guest root filesystem on host storage.
-    fn rootfs_path(&self) -> &Path;
-
-    /// Execute a guest process with bounded output capture, streaming log callbacks,
-    /// and graceful cancellation support via process-group signaling.
-    fn execute(
-        &self,
-        spec: ProcessSpec,
-        log: Option<LogCallback>,
-        cancel: Option<Arc<AtomicBool>>,
-    ) -> Output;
 }
 
 #[cfg(test)]

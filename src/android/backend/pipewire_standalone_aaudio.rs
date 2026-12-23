@@ -22,7 +22,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -31,6 +31,7 @@ use winit::platform::android::activity::AndroidApp;
 use crate::android::backend::aaudio_player::{self, Output};
 use crate::android::utils::application_context::get_application_context;
 use crate::core::config;
+use crate::core::signal::{self, Signal};
 
 macro_rules! pw_info {
     ($step:expr, $($arg:tt)*) => {
@@ -71,6 +72,12 @@ static AAUDIO_OPERATION: Mutex<()> = Mutex::new(());
 static AAUDIO_WANTED: AtomicBool = AtomicBool::new(false);
 /// Counts starts, so an older one still retrying gives way to the newest.
 static START_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Raised when the monitor should look at the audio processes at once.
+fn monitor_wake() -> &'static Signal {
+    static WAKE: OnceLock<Signal> = OnceLock::new();
+    WAKE.get_or_init(Signal::new)
+}
 /// The activity that announces the player's audio session to Android.
 static ACTIVITY: Mutex<Option<AndroidApp>> = Mutex::new(None);
 /// Counts sinks started. Each has its own player thread, and only the latest
@@ -201,10 +208,11 @@ pub fn spawn_after_ready(android_app: AndroidApp) {
         send_capture_all("resume");
     }
 
-    schedule_start(android_app);
+    monitor_wake().raise();
+    schedule_start(android_app, Duration::ZERO);
 }
 
-fn schedule_start(android_app: AndroidApp) {
+fn schedule_start(android_app: AndroidApp, delay: Duration) {
     if let Ok(mut activity) = ACTIVITY.lock() {
         *activity = Some(android_app.clone());
     }
@@ -214,6 +222,7 @@ fn schedule_start(android_app: AndroidApp) {
     );
     let generation = START_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     thread::spawn(move || {
+        thread::sleep(delay);
         // Whatever stops it (a full disk, an update replacing the daemons) may
         // pass, and a desktop left without sound does not get it back.
         for attempt in 0u32.. {
@@ -225,12 +234,10 @@ fn schedule_start(android_app: AndroidApp) {
                 {
                     return;
                 }
-                let result = ensure_running(&android_app);
-                if !AAUDIO_WANTED.load(Ordering::SeqCst) {
-                    stop_running();
-                    return;
-                }
-                result
+                // Left again meanwhile: the queued suspend stops the output.
+                // Stopping everything here would break the streams of every
+                // app that plays or records.
+                ensure_running(&android_app)
             };
             phase_end("ensure_pipewire_aaudio", started);
             match result {
@@ -270,7 +277,6 @@ impl Drop for SocketCleanupOnError {
 }
 
 fn pipewire_runtime_dir() -> PathBuf {
-    use crate::core::runtime::LinuxRuntime;
     crate::android::runtime::guest::GuestRuntime::active()
         .rootfs_path()
         .join("tmp")
@@ -360,21 +366,6 @@ fn start_sink(sink_bin: &Path, env: &PipewireAaudioEnv) -> Result<Child, String>
         return Err(e);
     }
     Ok(sink)
-}
-
-fn stop_running() {
-    let children = if let Ok(mut slot) = AAUDIO_CHILDREN.lock() {
-        slot.take()
-    } else {
-        None
-    };
-
-    if let Some(children) = children {
-        stop_children(children);
-    }
-
-    let runtime_dir = pipewire_runtime_dir();
-    cleanup_socket(&runtime_dir);
 }
 
 fn ensure_running(android_app: &AndroidApp) -> Result<bool, String> {
@@ -603,14 +594,22 @@ fn ensure_running(android_app: &AndroidApp) -> Result<bool, String> {
 fn spawn_child_monitor(runtime_dir: PathBuf, android_app: AndroidApp, generation: u64) {
     thread::spawn(move || {
         // A sink that starts and soon dies backs off like one that won't start.
-        const SINK_SETTLED: Duration = Duration::from_secs(10);
+        const SETTLED: Duration = Duration::from_secs(10);
+        let daemons_started = Instant::now();
         let mut sink_failures: u32 = 0;
         let mut sink_started = Instant::now();
         let mut next_sink_attempt = Instant::now();
         let mut capture_failures = [0u32; 2];
         let mut next_capture_attempt = [Instant::now(); 2];
         loop {
-            thread::sleep(Duration::from_secs(1));
+            // While Portal is in the background nothing plays, and coming back
+            // checks everything itself.
+            let interval = match AAUDIO_WANTED.load(Ordering::SeqCst) {
+                true => Duration::from_secs(1),
+                false => Duration::from_secs(60),
+            };
+            signal::wait(&[monitor_wake()], &[], Some(interval));
+            monitor_wake().take();
 
             let _operation = AAUDIO_OPERATION.lock().unwrap_or_else(|e| e.into_inner());
 
@@ -647,7 +646,7 @@ fn spawn_child_monitor(runtime_dir: PathBuf, android_app: AndroidApp, generation
                                 if let Some(mut sink) = children.sink.take() {
                                     kill_child("aaudio-sink", &mut sink);
                                 }
-                                let delay = if sink_started.elapsed() < SINK_SETTLED {
+                                let delay = if sink_started.elapsed() < SETTLED {
                                     sink_failures = sink_failures.saturating_add(1);
                                     Duration::from_secs(1 << sink_failures.min(5))
                                 } else {
@@ -669,7 +668,7 @@ fn spawn_child_monitor(runtime_dir: PathBuf, android_app: AndroidApp, generation
                             &mut next_capture_attempt,
                         );
                         if children.sink.is_some() {
-                            if sink_started.elapsed() >= SINK_SETTLED {
+                            if sink_started.elapsed() >= SETTLED {
                                 sink_failures = 0;
                             }
                         } else if AAUDIO_WANTED.load(Ordering::SeqCst)
@@ -706,7 +705,16 @@ fn spawn_child_monitor(runtime_dir: PathBuf, android_app: AndroidApp, generation
                 cleanup_socket(&runtime_dir);
                 drop(_operation);
                 if AAUDIO_WANTED.load(Ordering::SeqCst) {
-                    schedule_start(android_app);
+                    // Daemons that start and soon die wait longer each time.
+                    static FAILURES: AtomicU32 = AtomicU32::new(0);
+                    let delay = if daemons_started.elapsed() < SETTLED {
+                        let failures = FAILURES.fetch_add(1, Ordering::Relaxed);
+                        Duration::from_secs(1 << failures.min(6))
+                    } else {
+                        FAILURES.store(0, Ordering::Relaxed);
+                        Duration::ZERO
+                    };
+                    schedule_start(android_app, delay);
                 }
                 return;
             }

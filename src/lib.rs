@@ -9,6 +9,8 @@ pub mod core {
     pub mod config;
     pub mod coordinate_transform;
     pub mod desktop_account;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub mod directory_watch;
     pub mod distro;
     pub mod drm_nodes;
     pub mod function_keys;
@@ -39,6 +41,8 @@ pub mod core {
     pub mod renderer_policy;
     pub mod report_privacy;
     pub mod runtime;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub mod signal;
     pub mod startup;
     pub mod steam_processes;
     pub mod stylus;

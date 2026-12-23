@@ -173,7 +173,6 @@ pub fn host_event(stage: &str, detail: &str) {
 }
 
 fn guest_state_dir() -> PathBuf {
-    use crate::core::runtime::LinuxRuntime;
     crate::android::runtime::guest::GuestRuntime::active()
         .rootfs_path()
         .join("var/lib/localdesktop")
@@ -732,7 +731,6 @@ pub fn export_archive(codecs: &str) -> Result<PathBuf, String> {
             .map_err(|error| error.to_string())?;
     }
 
-    use crate::core::runtime::LinuxRuntime;
     let runtime = crate::android::runtime::guest::GuestRuntime::active();
     let root = runtime.rootfs_path();
     let mut guest_state_status = "absent";

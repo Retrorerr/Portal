@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 
 /**
@@ -19,7 +20,8 @@ import android.util.Log
  *
  * The battery current is not in the broadcast, which only comes when the
  * level, status, temperature or voltage changes, so the last broadcast is
- * re-published with a fresh current every [CURRENT_POLL_MS].
+ * re-published with a fresh current every [CURRENT_POLL_MS] while the screen
+ * is on.
  */
 internal object AndroidBattery {
     private const val TAG = "PortalBattery"
@@ -46,6 +48,9 @@ internal object AndroidBattery {
         extras: String,
         system: String,
     )
+
+    /** Marks the poll among the handler's messages. */
+    private val POLL = Any()
 
     private var receiver: BroadcastReceiver? = null
     private var lastBroadcast: Intent? = null
@@ -75,7 +80,11 @@ internal object AndroidBattery {
         if (receiver != null) return
         val app = context.applicationContext
         val battery = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) = publish(app, intent)
+            override fun onReceive(context: Context, intent: Intent) = when (intent.action) {
+                Intent.ACTION_SCREEN_ON -> poll(app)
+                Intent.ACTION_SCREEN_OFF -> handler.removeCallbacksAndMessages(POLL)
+                else -> publish(app, intent)
+            }
         }
         try {
             // A protected system broadcast: no export flag is needed.
@@ -84,18 +93,25 @@ internal object AndroidBattery {
             )
             // Android delivers the sticky intent to the registered receiver.
             if (sticky == null) Log.d(TAG, "Waiting for the first battery broadcast")
+            app.registerReceiver(
+                battery,
+                IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) },
+                null,
+                handler,
+            )
             receiver = battery
         } catch (error: RuntimeException) {
             Log.w(TAG, "Battery broadcasts unavailable", error)
             return
         }
-        // Handler uptime: the poll pauses while the device sleeps, without a wakelock.
-        handler.postDelayed(object : Runnable {
-            override fun run() {
-                lastBroadcast?.let { publish(app, it) }
-                handler.postDelayed(this, CURRENT_POLL_MS)
-            }
-        }, CURRENT_POLL_MS)
+        handler.post { poll(app) }
+    }
+
+    /** Runs on [handler], as the receiver does. */
+    private fun poll(context: Context) {
+        handler.removeCallbacksAndMessages(POLL)
+        lastBroadcast?.let { publish(context, it) }
+        handler.postAtTime({ poll(context) }, POLL, SystemClock.uptimeMillis() + CURRENT_POLL_MS)
     }
 
     private fun BatteryManager?.property(id: Int): Int =
@@ -114,7 +130,7 @@ internal object AndroidBattery {
                 runCatching { power.currentThermalStatus }.getOrNull()?.let { appendLine("thermal_status=$it") }
             }
             if (Build.VERSION.SDK_INT >= 30) {
-                val now = android.os.SystemClock.elapsedRealtime()
+                val now = SystemClock.elapsedRealtime()
                 if (now >= nextHeadroom) {
                     nextHeadroom = now + 10_000L
                     headroom = runCatching { power.getThermalHeadroom(0) }.getOrNull()?.takeIf { it.isFinite() }

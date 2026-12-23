@@ -145,8 +145,9 @@ impl Broker {
                         events: libc::POLLIN,
                         revents: 0,
                     };
-                    // SAFETY: one live pollfd. `wake` ends the wait early.
-                    unsafe { libc::poll(&mut pfd, 1, 1000) };
+                    // SAFETY: one live pollfd. `wake` ends the wait; the
+                    // timeout is for one that could not connect.
+                    unsafe { libc::poll(&mut pfd, 1, 30_000) };
                 }
                 Err(e) => {
                     log::warn!("anland.broker accept error: {e}");
@@ -280,7 +281,7 @@ impl Broker {
             // timeout and are drained cleanly below.
             // Without a consumer (Portal in the background) only a producer
             // that left needs noticing.
-            let recheck = if slot.deposit.is_some() { 100 } else { 500 };
+            let recheck = if slot.deposit.is_some() { 100 } else { 5000 };
             let (slot, _) = self
                 .deposit_ready
                 .wait_timeout(slot, std::time::Duration::from_millis(recheck))

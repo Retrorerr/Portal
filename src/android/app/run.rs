@@ -21,7 +21,6 @@ use crate::android::{
 };
 use crate::core::android_input::committed_ascii_to_key_events;
 use crate::core::config;
-use crate::core::runtime::LinuxRuntime;
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::utils::Transform;

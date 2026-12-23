@@ -13,7 +13,7 @@ use crate::core::{
         find_uid_1000_account, read_current_account, renamed_desktop_login, validate_username,
         DesktopAccount, RenameIntent, ValidatedUsername, DESKTOP_USER_RENAME_INTENT_REL,
     },
-    runtime::{LinuxRuntime, ProcessSpec},
+    runtime::ProcessSpec,
 };
 use anyhow::ensure;
 use std::{
@@ -513,6 +513,11 @@ fn resume_interrupted_rename(root: &Path) {
         Err(error) => {
             log::error!("desktop-account: the interrupted rename could not be finished or undone: {error:#}");
             diagnostics::host_event("desktop-account-failed", &format!("resume {error:#}"));
+            // The journal is the only record of both names. While the account
+            // is half renamed, the next launch tries again.
+            if rename_started(root, &intent) {
+                return;
+            }
         }
     }
     let _ = fs::remove_file(&path);

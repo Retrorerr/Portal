@@ -138,7 +138,6 @@ pub fn session_binds() -> Vec<crate::core::runtime::BindMount> {
 }
 
 fn socket_dir() -> PathBuf {
-    use crate::core::runtime::LinuxRuntime;
     crate::android::runtime::guest::GuestRuntime::active()
         .rootfs_path()
         .join("tmp/termux-va")

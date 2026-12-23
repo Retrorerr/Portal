@@ -377,7 +377,7 @@ clipboard_bridge_pid=''
 start_clipboard_bridge
 (
     while kill -0 "$session_pid" 2>/dev/null; do
-        sleep 30
+        sleep 300
         trim_log "$session_log"
         trim_log "$state_dir/kwin.log"
         trim_log "$state_dir/kwin-backtrace.log"

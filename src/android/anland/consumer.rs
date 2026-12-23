@@ -26,6 +26,9 @@ use super::sys;
 use crate::core::surface_geometry;
 
 const FENCE_WAIT_MS: i32 = 5000;
+/// How long one input event may wait for a compositor whose buffer is full,
+/// before the connection counts as stalled and is replaced.
+const INPUT_SEND_TIMEOUT: Duration = Duration::from_millis(250);
 /// Cold-start patience, software-fallback sessions ONLY (see
 /// `Inner::software_gl`): llvmpipe plus cold shader-cache compilation can
 /// need minutes before anything is queued. The production GPU path keeps
@@ -562,6 +565,7 @@ pub struct AnlandSession {
     broker_thread: Option<JoinHandle<()>>,
     /// Session-scoped KWin damage-hint listener (see `damage_listener`).
     damage_thread: Option<JoinHandle<()>>,
+    damage_socket: std::path::PathBuf,
     /// The winit holder is surface-scoped. The broker/session remains alive
     /// while this is `None` between Android surface lifetimes.
     window_holder: Option<Arc<winit::window::Window>>,
@@ -919,6 +923,7 @@ impl AnlandSession {
             event_thread: None,
             broker_thread: Some(broker_thread),
             damage_thread,
+            damage_socket: damage_socket_path(&cfg.socket_path),
             window_holder: Some(window_holder),
         };
         if let Err(error) = session.start_surface_threads() {
@@ -1773,6 +1778,9 @@ impl AnlandSession {
             join_surface_thread(h, "broker");
         }
         if let Some(h) = self.damage_thread.take() {
+            // Any datagram ends its wait.
+            let _ = std::os::unix::net::UnixDatagram::unbound()
+                .and_then(|socket| socket.send_to(&[0], &self.damage_socket));
             join_surface_thread(h, "damage");
         }
         let (q, f, b, fb) = (
@@ -2023,6 +2031,10 @@ fn deposit_generation(inner: &Arc<Inner>) -> Result<(), String> {
         sys::socketpair(true).map_err(|e| format!("fence socketpair: {e}"))?;
     let (data_ours, data_theirs) =
         sys::socketpair(true).map_err(|e| format!("data socketpair: {e}"))?;
+    // Input is sent from the UI thread. A compositor that stopped reading for
+    // so long that its buffer is full must not stop Android's side too.
+    sys::set_send_timeout(&data_ours, INPUT_SEND_TIMEOUT)
+        .map_err(|e| format!("data socket: {e}"))?;
     let (audio_ours, audio_theirs) =
         sys::socketpair(false).map_err(|e| format!("audio socketpair: {e}"))?;
     let (shm_fd, shm_ptr) = sys::make_shm_index().map_err(|e| format!("shm index: {e}"))?;
@@ -2415,7 +2427,8 @@ fn spawn_damage_listener(
             return None;
         }
     };
-    if let Err(error) = socket.set_read_timeout(Some(Duration::from_millis(250))) {
+    // Stopping sends a datagram. This is for one that found no socket.
+    if let Err(error) = socket.set_read_timeout(Some(Duration::from_secs(30))) {
         log::warn!("anland.damage listener timeout setup failed: {error}");
         return None;
     }
