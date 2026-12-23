@@ -3,7 +3,7 @@
 
 No real GitHub release is created: `subprocess.run`, manifest writes, and
 network verification are all mocked. Run with:
-  python scripts/test_publish_runtime_release.py
+  python -m unittest tests.test_publish_runtime_release
 """
 import json
 import sys

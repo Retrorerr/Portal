@@ -176,6 +176,9 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: x build --release --platform=android --arch=arm64 --format=apk
 
+      - name: Kotlin tests
+        run: python3 -B -m unittest tests.test_kotlin
+
       - name: Rename APK
         run: |
           python3 scripts/check_android_symbols.py target/x/release/android/gradle/app/build/outputs/apk/release/app-release.apk
