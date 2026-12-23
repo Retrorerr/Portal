@@ -20,6 +20,7 @@ Services get no isolation or resource limits: Android already confines them,
 and offers an app no way to add more.
 """
 import fnmatch
+import gc
 import glob
 import json
 import os
@@ -32,6 +33,7 @@ import signal
 import subprocess
 import sys
 import time
+import traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -88,6 +90,8 @@ UNIT_TYPES = ("service", "socket", "target", "timer", "path", "slice", "scope",
 # foo@bar.service: prefix with "@", instance (which may hold dots), suffix.
 INSTANCE = re.compile(r"^([^@]+@)(.+)(\.[a-z]+)$")
 EXIT_EXEC = 203
+# The process name of a unit's supervisor.
+SUPERVISOR = "portal-unit"
 # Deaths by these signals count as a clean exit, see systemd.service(5).
 CLEAN_SIGNALS = [getattr(signal, name) for name in ("SIGHUP", "SIGINT", "SIGTERM", "SIGPIPE")
                  if hasattr(signal, name)]
@@ -1754,15 +1758,48 @@ def launch(name):
     log_path = STATE / f"{name}.log"
     # No journal rotates it, so a restart starts a large one over.
     mode = "wb" if log_path.exists() and log_path.stat().st_size > LOG_LIMIT else "ab"
-    with open(log_path, mode, buffering=0) as log:
-        proc = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), *(["--system"] if SYSTEM else []),
-                                 "--portal-supervise", name],
-                                stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True)
-    # The supervisor waits for the end of its input, so even one that ends at
-    # once finds, and removes, its own pid file.
     set_status(name, "activating")
-    state_path(name, "pid").write_text(str(proc.pid))
-    proc.stdin.close()
+    ready, written = os.pipe()
+    # A fork shares this process's memory with every other supervisor it
+    # leaves behind, where a new interpreter each would cost 15 MB.
+    gc.collect()
+    gc.freeze()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    with open(log_path, mode, buffering=0) as log:
+        pid = os.fork()
+        if not pid:
+            become_supervisor(name, log.fileno(), ready, written)
+    os.close(ready)
+    # The supervisor waits for this, so even one that ends at once finds, and
+    # removes, its own pid file.
+    state_path(name, "pid").write_text(str(pid))
+    os.close(written)
+
+
+def become_supervisor(name, log, ready, written):
+    """The rest of a forked supervisor's life. Never returns."""
+    code = 1
+    try:
+        os.setsid()
+        os.close(written)
+        os.read(ready, 1)
+        os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+        os.dup2(log, 1)
+        os.dup2(log, 2)
+        os.closerange(3, 256)
+        # forget_session() knows supervisors by this name.
+        Path("/proc/self/comm").write_text(SUPERVISOR)
+        # Whatever the caller had set up to be told about is not ours.
+        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGCHLD):
+            signal.signal(number, signal.SIG_DFL)
+        code = supervise(name, own_group=True)
+    except BaseException:
+        traceback.print_exc()
+    finally:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(code)
 
 
 def log_tail(name, lines):
@@ -2260,7 +2297,7 @@ def forget_session():
     for file in STATE.glob("*.pid"):
         try:
             pid = int(file.read_text())
-            if b"--portal-supervise" in Path("/proc", str(pid), "cmdline").read_bytes().split(b"\0"):
+            if Path("/proc", str(pid), "comm").read_text().strip() == SUPERVISOR:
                 os.killpg(pid, signal.SIGKILL)
         except (OSError, ValueError):
             pass
@@ -2351,11 +2388,6 @@ def main():
         sys.exit(hooks[args[0]]())
     if args[:1] == ["--portal-run-timer"]:
         sys.exit(run_timer(args[1:]))
-    if args[:1] == ["--portal-supervise"]:
-        # Input ends once the pid file is written.
-        sys.stdin.buffer.read()
-        os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
-        sys.exit(supervise(args[1], own_group=os.getpgrp() == os.getpid()))
     if "--user" in args:
         if Path("/run/systemd/system").is_dir() and (RUNTIME / "systemd/private").is_socket():
             os.execv(REAL, [REAL] + args)
