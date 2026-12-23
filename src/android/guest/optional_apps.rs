@@ -697,10 +697,21 @@ fn update_app_launchers(command: &str) {
     }
 }
 
+/// A desktop started meanwhile must leave the files alone.
+static STEAM_INSTALLING: AtomicBool = AtomicBool::new(false);
+
 /// Sync Portal's Steam files and seed Valve's ARM64 client, so the first start
 /// goes straight to the client's own updater. Steam counts as installed only
 /// once that worked; until then the next session start clears Portal's files.
 fn install_steam(progress: Progress) -> anyhow::Result<()> {
+    struct Installing;
+    impl Drop for Installing {
+        fn drop(&mut self) {
+            STEAM_INSTALLING.store(false, Ordering::Release);
+        }
+    }
+    STEAM_INSTALLING.store(true, Ordering::Release);
+    let _installing = Installing;
     let fs_root = &root();
     sync_steam_files(fs_root)?;
     progress(42, "Downloading Steam for ARM64…".to_owned());
@@ -1029,6 +1040,9 @@ pub fn sync_steam_integration(fs_root: &Path) {
         if let Err(error) = sync_steam_files(fs_root) {
             log::warn!("optional-apps: could not sync Steam files: {error:#}");
         }
+        return;
+    }
+    if STEAM_INSTALLING.load(Ordering::Acquire) {
         return;
     }
     if crate::core::distro::os_release_is_omarchy(fs_root) {

@@ -53,16 +53,25 @@ class ProtonQueueTests(unittest.TestCase):
     def test_the_waiting_game_starts_only_while_steam_runs(self):
         self.install_proton()
         pipe = self.root / 'pipe'
+        later, asked = os.pipe()
+        self.addCleanup(os.close, later)
+        self.addCleanup(os.close, asked)
         with mock.patch.object(compat, 'PLAY_LATER', str(pipe)), \
                 mock.patch.object(compat.shutil, 'which', return_value=None), \
                 mock.patch.object(compat.subprocess, 'run') as run:
-            compat.play_when_ready(str(self.root), '220')
+            compat.play_when_ready(str(self.root), '220', later)
             run.assert_not_called()
             pipe.write_text('')
-            compat.play_when_ready(str(self.root), '220; reboot')
+            compat.play_when_ready(str(self.root), '220; reboot', later)
             run.assert_not_called()
-            compat.play_when_ready(str(self.root), '220')
+            compat.play_when_ready(str(self.root), '220', later)
             run.assert_called_once_with(['steam', 'steam://rungameid/220'], check=False)
+            run.reset_mock()
+            # Pressed again, and then another game: the last one is wanted.
+            os.write(asked, b'220\n420\n')
+            compat.play_when_ready(str(self.root), '220', later)
+            run.assert_called_once_with(['steam', 'steam://rungameid/420'], check=False)
+            self.assertEqual(compat.last_asked_for('220', later), '220')
 
     @unittest.skipUnless(hasattr(os, 'mkfifo'), 'needs named pipes')
     def test_a_game_without_proton_is_left_with_the_launcher(self):

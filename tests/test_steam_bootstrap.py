@@ -78,7 +78,7 @@ class SteamBootstrapTests(unittest.TestCase):
     def installed(self):
         self.assertEqual((self.root / 'steamrtarm64/steam').read_bytes()[:4], b'\x7fELF')
         self.assertEqual((self.root / 'steamrtarm64/notes.txt').read_text(), 'separators')
-        self.assertEqual([path.name for path in self.root.iterdir()], ['steamrtarm64'])
+        self.assertEqual({path.name for path in self.root.iterdir()}, {'steamrtarm64', '.portal-download.lock'})
 
     def test_a_dropped_connection_continues_where_it_stopped(self):
         self.cuts = [1000, 500]
@@ -99,6 +99,16 @@ class SteamBootstrapTests(unittest.TestCase):
         self.corrupt = 1
         bootstrap.install(str(self.root), 'stable')
         self.assertEqual(self.ranges, [None, None])
+        self.installed()
+
+    def test_two_at_once_download_it_once(self):
+        with mock.patch.object(bootstrap.time, 'sleep', return_value=None):
+            both = [threading.Thread(target=bootstrap.install, args=(str(self.root), 'stable')) for _ in range(2)]
+            for one in both:
+                one.start()
+            for one in both:
+                one.join(20)
+        self.assertEqual(self.ranges, [None])
         self.installed()
 
     def test_a_full_device_is_reported_before_downloading(self):

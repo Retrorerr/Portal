@@ -12,6 +12,8 @@ Progress lines on stdout: "PROGRESS <done> <total>" then "DONE <version>".
 """
 
 import argparse
+import contextlib
+import fcntl
 import hashlib
 import http.client
 import os
@@ -158,6 +160,29 @@ def check_free_space(root):
             f"Steam needs {CLIENT_BYTES / 1e9:.1f} GB of free storage and {free / 1e9:.1f} GB is free")
 
 
+@contextlib.contextmanager
+def only_one(root):
+    """Portal's own installer and Steam's icon can both ask for the client.
+    The later one waits here, reporting the other's progress. Yields whether
+    it had to wait."""
+    downloads = os.path.join(root, ".portal-download")
+    waited = False
+    with open(os.path.join(root, ".portal-download.lock"), "a+", encoding="utf-8") as lock:
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                waited = True
+            with contextlib.suppress(OSError, ValueError):
+                lock.seek(0)
+                total = int(lock.read())
+                done = sum(entry.stat().st_size for entry in os.scandir(downloads))
+                print(f"PROGRESS {min(done, total)} {total}", flush=True)
+            time.sleep(1)
+        yield lock, waited
+
+
 SEED_PACKAGE = f"bins_{PLATFORM}_{PLATFORM}"
 
 
@@ -182,6 +207,13 @@ def is_executable(data):
 
 def install(root, channel, full=False):
     os.makedirs(root, exist_ok=True)
+    with only_one(root) as (lock, waited):
+        if waited and os.path.isfile(os.path.join(root, "steamrtarm64", "steam")):
+            return
+        install_locked(root, channel, full, lock)
+
+
+def install_locked(root, channel, full, lock):
     check_free_space(root)
     manifest_text = fetch_text(CDN + MANIFESTS[channel])
     platform = parse_vdf(manifest_text).get(PLATFORM)
@@ -191,6 +223,9 @@ def install(root, channel, full=False):
     if not any(name.startswith("bins_") for name, _ in packages):
         raise SystemExit("manifest has no ARM64 client binaries")
     total = sum(int(entry["size"]) for _, entry in packages)
+    lock.truncate(0)
+    lock.write(str(total))
+    lock.flush()
     downloads = os.path.join(root, ".portal-download")
     os.makedirs(downloads, exist_ok=True)
     # What an interrupted run left half unpacked, and packages since replaced.

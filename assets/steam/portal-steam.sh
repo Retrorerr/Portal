@@ -181,15 +181,16 @@ python3 "$compat" "$STEAM_ROOT" 2>/dev/null
 
 # A Windows game started before Proton has arrived leaves its ID here (see
 # portal-proton) and exits; this waits for Proton and starts it again. The
-# reader sleeps in open() until then.
+# pipe stays open for writing too, so leaving an ID never has to wait.
 play_later="$HOME/.steam/portal-play-later"
 play_reader=
 rm -f "$play_later"
 if mkfifo -m 600 "$play_later" 2>/dev/null; then
     (
         exec 9>&-
-        while IFS= read -r game <"$play_later"; do
-            python3 "$compat" --play-when-ready "$STEAM_ROOT" "$game"
+        exec 7<>"$play_later"
+        while IFS= read -r game <&7; do
+            python3 "$compat" --play-when-ready "$STEAM_ROOT" "$game" <&7
         done
     ) &
     play_reader=$!

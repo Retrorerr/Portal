@@ -17,6 +17,7 @@
 import glob
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
@@ -226,7 +227,19 @@ def proton_ready(root):
     return proton_installed(root)
 
 
-def play_when_ready(root, game_id):
+def last_asked_for(game_id, pipe):
+    """The last of the games started while the first one waited: `pipe` has
+    their IDs. This empties it, so that they do not each wait again."""
+    asked = b""
+    while select.select([pipe], [], [], 0)[0]:
+        data = os.read(pipe, 4096)
+        if not data:
+            break
+        asked += data
+    return next((line for line in reversed(asked.decode("ascii", "replace").split()) if line.isdigit()), game_id)
+
+
+def play_when_ready(root, game_id, pipe):
     """Wait for Proton behind a window that says so, then start the game that
     asked for it. Runs outside the game's own process tree: Steam pauses
     downloads for as long as a game runs."""
@@ -253,13 +266,14 @@ def play_when_ready(root, game_id):
     if window is not None:
         window.terminate()
         window.wait()
+    game_id = last_asked_for(game_id, pipe)
     if ready:
         subprocess.run(["steam", f"steam://rungameid/{game_id}"], check=False)
 
 
 def main():
     if len(sys.argv) == 4 and sys.argv[1] == "--play-when-ready":
-        play_when_ready(sys.argv[2], sys.argv[3])
+        play_when_ready(sys.argv[2], sys.argv[3], sys.stdin.fileno())
         return
     root = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser("~/.local/share/Steam")
     if queue_proton(root):
