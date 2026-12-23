@@ -1,0 +1,18 @@
+--- a/src/elfs/elfloader.c
++++ b/src/elfs/elfloader.c
+@@ -1853,10 +1853,13 @@
+             elfheader_t* h = FindElfAddress(my_context, start);
+             int l = strlen(line);
+             if(h && l<73) {
+-                sprintf(buff, "%s%*s\n", line, 74-l, h->name);
++                // getline keeps the newline, the name goes before it
++                line[strcspn(line, "\n")] = '\0';
++                snprintf(buff, sizeof(buff), "%-72s %s\n", line, h->name);
+                 dummy = write(fd, buff, strlen(buff));
+             } else if(start==(uintptr_t)my_context->stack) {
+-                sprintf(buff, "%s%*s\n", line, 74-l, "[stack]");
++                line[strcspn(line, "\n")] = '\0';
++                snprintf(buff, sizeof(buff), "%-72s %s\n", line, "[stack]");
+                 dummy = write(fd, buff, strlen(buff));
+             } else if (strstr(line, "[stack]")) {
+                 char* p = strstr(line, "[stack]")-1;

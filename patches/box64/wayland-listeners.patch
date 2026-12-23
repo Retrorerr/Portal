@@ -1,0 +1,86 @@
+--- a/src/wrapped/wrappedwaylandclient.c
++++ b/src/wrapped/wrappedwaylandclient.c
+@@ -22,7 +22,12 @@
+ const char* waylandclientName = "libwayland-client.so.0";
+ #define LIBNAME waylandclient
+ 
+-#define ADDED_FUNCTIONS() \
++#define ADDED_FUNCTIONS()                       \
++    GO(wl_proxy_add_dispatcher, iFpppp_t)       \
++    GO(wl_proxy_get_user_data, pFp_t)
++
++typedef int32_t (*iFpppp_t)(void*, void*, void*, void*);
++typedef void* (*pFp_t)(void*);
+ 
+ #include "generated/wrappedwaylandclienttypes.h"
+ 
+@@ -74,6 +79,60 @@
+     return NULL;
+ }
+ 
++#undef SUPER
++
++// Every event reaches the listener through this dispatcher. libwayland hands it
++// the decoded arguments and the message's signature, so any interface works in
++// any version, and there is no limit on how many listeners a program has.
++typedef union my_wl_argument_u {
++    int32_t     i;  // also fixed point and file descriptors
++    uint32_t    u;
++    void*       p;  // string, array, object, or the proxy of a new object
++} my_wl_argument_t;
++typedef struct my_wl_message_s {
++    const char* name;
++    const char* signature;
++    void*       types;
++} my_wl_message_t;
++#define WL_MAX_ARGS 20
++
++static int my_wl_listener_dispatcher(void* listener, void* proxy, uint32_t opcode, my_wl_message_t* message, my_wl_argument_t* args)
++{
++    uintptr_t callback = listener?((uintptr_t*)listener)[opcode]:0;
++    if(!callback) {
++        printf_log(LOG_INFO, "Warning, wayland-client listener without a callback for %s of %s\n", message->name, **(const char***)proxy);
++        return 0;
++    }
++    char fmt[WL_MAX_ARGS+3] = "pp";
++    uint64_t v[WL_MAX_ARGS] = {0};
++    int n = 0;
++    for(const char* s=message->signature; *s && n<WL_MAX_ARGS; ++s) {
++        switch(*s) {
++            case 'i':
++            case 'f':
++            case 'h': v[n] = (uint32_t)args[n].i; break;
++            case 'u': v[n] = args[n].u; break;
++            case 's':
++            case 'o':
++            case 'n':
++            case 'a': v[n] = (uintptr_t)args[n].p; break;
++            default: continue;  // the version it appeared in, or nullable
++        }
++        fmt[2+n++] = 'U';
++    }
++    RunFunctionFmt(callback, fmt, my->wl_proxy_get_user_data(proxy), proxy,
++        v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9],
++        v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18], v[19]);
++    return 0;
++}
++
++EXPORT int my_wl_proxy_add_listener(x64emu_t* emu, void* proxy, void** l, void* data)
++{
++    if (!proxy) return -1;
++    return my->wl_proxy_add_dispatcher(proxy, my_wl_listener_dispatcher, l, data);
++}
++
++#if 0   // the former wrappers, one per interface
+ // wl_registry_listener ...
+ typedef struct my_wl_registry_listener_s {
+     uintptr_t   global; //vFppupu
+@@ -1528,6 +1587,8 @@
+     return my->wl_proxy_add_listener(proxy, l, data);
+ }
+ 
++#endif
++
+ EXPORT void my_wl_log_set_handler_client(x64emu_t* emu, void* f)
+ {
+     my->wl_log_set_handler_client(find_wl_log_func_t_Fct(f));

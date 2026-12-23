@@ -10,7 +10,7 @@
 use crate::{
     android::{
         diagnostics,
-        guest::payload::{compressed_payload, CompressedPayload},
+        guest::payload::{compressed_payload, CompressedPayload, GuestPayload},
         runtime::guest::GuestRuntime,
         utils::{application_context::get_application_context, compose_overlay},
     },
@@ -65,6 +65,10 @@ const STEAM_BOX64_MANIFEST_VDF: &str =
 const STEAM_BOX64_SCRIPT: &str = include_str!("../../../assets/steam/compat-box64/portal-box64.sh");
 /// 22 MB raw: stored xz-compressed (build.rs `COMPRESSED_PAYLOADS`).
 const STEAM_BOX64_BIN: CompressedPayload = compressed_payload!("guest-arm64/portal-box64");
+/// The x86-64 C++ runtime libraries games link against. Arch Linux ARM
+/// packages none of them.
+const STEAM_BOX64_LIBS: CompressedPayload =
+    compressed_payload!("guest-arm64/portal-box64-libs.tar");
 const STEAM_BOX64_LICENSE: &[u8] = include_bytes!("../../../patches/box64/LICENSE");
 const STEAM_COMPAT_MAPPER: &str = include_str!("../../../assets/steam/portal-steam-compat.py");
 /// Source: `assets/guest-arm64/portal-lsof.c`. Steam checks its websocket
@@ -93,6 +97,11 @@ const STEAM_DISTRO_DESKTOP_REL: &str = "usr/share/applications/steam.desktop";
 const STEAM_ICON_REL: &str = "usr/share/icons/hicolor/256x256/apps/steam.png";
 const STEAM_COMPAT_DIR_REL: &str = "usr/share/steam/compatibilitytools.d/portal-proton-arm64";
 const STEAM_BOX64_DIR_REL: &str = "usr/share/steam/compatibilitytools.d/portal-box64";
+/// Where Box64 looks for x86-64 libraries of its own, after the game's.
+const STEAM_BOX64_LIB_DIR_REL: &str = "usr/lib/box64-x86_64-linux-gnu";
+/// In that folder: which `STEAM_BOX64_LIBS` Portal put there.
+const STEAM_BOX64_LIBS_STAMP: &str = ".portal-stamp";
+const STEAM_ICON_THEME_REL: &str = "usr/share/icons/hicolor";
 const STEAM_COMPAT_MAPPER_REL: &str = "usr/local/lib/portal/steam/portal-steam-compat.py";
 const PORTAL_LSOF_REL: &str = "usr/sbin/lsof";
 const STEAM_TOUCHDRAG_REL: &str = "usr/local/lib/portal/steam/portal-sdl-touchdrag.so";
@@ -688,11 +697,11 @@ fn update_app_launchers(command: &str) {
     }
 }
 
-/// Mark Steam installed, sync Portal's files, then seed Valve's ARM64 client
-/// so the first start goes straight to the client's own updater.
+/// Sync Portal's Steam files and seed Valve's ARM64 client, so the first start
+/// goes straight to the client's own updater. Steam counts as installed only
+/// once that worked; until then the next session start clears Portal's files.
 fn install_steam(progress: Progress) -> anyhow::Result<()> {
     let fs_root = &root();
-    write_file(&fs_root.join(STEAM_MARKER_REL), b"1\n", 0o644)?;
     sync_steam_files(fs_root)?;
     progress(42, "Downloading Steam for ARM64…".to_owned());
     let last_publish = Mutex::new(
@@ -734,6 +743,7 @@ fn install_steam(progress: Progress) -> anyhow::Result<()> {
         "The Steam client could not be downloaded: {}",
         log_tail(&output.stderr)
     );
+    write_file(&fs_root.join(STEAM_MARKER_REL), b"1\n", 0o644)?;
     Ok(())
 }
 
@@ -880,6 +890,49 @@ fn remove_if_portal_managed(path: &Path) {
     }
 }
 
+/// The package manager rebuilds the icon theme's cache during the install,
+/// before Portal adds this icon, and toolkits trust a cache that is newer than
+/// the theme's folder. A newer folder makes them look at the files again.
+fn write_steam_icon(fs_root: &Path) -> anyhow::Result<()> {
+    write_file(&fs_root.join(STEAM_ICON_REL), STEAM_ICON, 0o644)?;
+    let theme = fs_root.join(STEAM_ICON_THEME_REL);
+    let modified = |path: &Path| fs::metadata(path).and_then(|meta| meta.modified()).ok();
+    let cache = modified(&theme.join("icon-theme.cache"));
+    if cache.is_some()
+        && modified(&fs_root.join(STEAM_ICON_REL)) >= cache
+        && modified(&theme) <= cache
+    {
+        fs::File::open(&theme)?.set_modified(std::time::SystemTime::now())?;
+    }
+    Ok(())
+}
+
+/// Unpack the x86-64 C++ runtime libraries into Box64's own library folder.
+fn sync_box64_libraries(fs_root: &Path) -> anyhow::Result<()> {
+    let folder = fs_root.join(STEAM_BOX64_LIB_DIR_REL);
+    let stamp = folder.join(STEAM_BOX64_LIBS_STAMP);
+    let fingerprint = STEAM_BOX64_LIBS.fingerprint();
+    if fs::read_to_string(&stamp).is_ok_and(|current| current == fingerprint) {
+        return Ok(());
+    }
+    let mut unpacked = Vec::new();
+    STEAM_BOX64_LIBS.write_to(&mut unpacked)?;
+    for entry in tar::Archive::new(unpacked.as_slice()).entries()? {
+        let mut entry = entry?;
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        let path = entry.path()?.into_owned();
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+        let mut library = Vec::new();
+        entry.read_to_end(&mut library)?;
+        write_file(&folder.join(name), &library, 0o755)?;
+    }
+    write_file(&stamp, fingerprint.as_bytes(), 0o644)
+}
+
 fn sync_steam_files(fs_root: &Path) -> anyhow::Result<()> {
     write_file(
         &fs_root.join(STEAM_LAUNCHER_REL),
@@ -902,9 +955,8 @@ fn sync_steam_files(fs_root: &Path) -> anyhow::Result<()> {
             0o644,
         )?;
         remove_if_portal_managed(&fs_root.join(STEAM_DESKTOP_REL));
-        let icon_path = fs_root.join(STEAM_ICON_REL);
-        if !icon_path.exists() {
-            write_file(&icon_path, STEAM_ICON, 0o644)?;
+        if !fs_root.join(STEAM_ICON_REL).exists() {
+            write_steam_icon(fs_root)?;
         }
     } else {
         write_file(
@@ -913,7 +965,7 @@ fn sync_steam_files(fs_root: &Path) -> anyhow::Result<()> {
             0o644,
         )?;
         remove_if_portal_managed(&fs_root.join(STEAM_LOCAL_DESKTOP_REL));
-        write_file(&fs_root.join(STEAM_ICON_REL), STEAM_ICON, 0o644)?;
+        write_steam_icon(fs_root)?;
     }
     let compat = fs_root.join(STEAM_COMPAT_DIR_REL);
     write_file(
@@ -949,6 +1001,7 @@ fn sync_steam_files(fs_root: &Path) -> anyhow::Result<()> {
     )?;
     write_payload(&box64.join("box64"), &STEAM_BOX64_BIN, 0o755)?;
     write_file(&box64.join("BOX64-LICENSE"), STEAM_BOX64_LICENSE, 0o644)?;
+    sync_box64_libraries(fs_root)?;
     write_file(
         &fs_root.join(STEAM_COMPAT_MAPPER_REL),
         &guest_text(STEAM_COMPAT_MAPPER),
@@ -1024,6 +1077,10 @@ pub fn sync_steam_integration(fs_root: &Path) {
     }
     let _ = fs::remove_dir_all(fs_root.join(STEAM_COMPAT_DIR_REL));
     let _ = fs::remove_dir_all(fs_root.join(STEAM_BOX64_DIR_REL));
+    let libraries = fs_root.join(STEAM_BOX64_LIB_DIR_REL);
+    if libraries.join(STEAM_BOX64_LIBS_STAMP).is_file() {
+        let _ = fs::remove_dir_all(libraries);
+    }
 }
 
 /// First-run setup progress: the share of the apps work done (0..1) and a
