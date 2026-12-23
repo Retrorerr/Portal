@@ -3823,6 +3823,9 @@ pub fn sync_session_runtime_files(fs_root: &Path, ui_scale: i32) {
     sync_android_timezone(fs_root);
     browser::repair_mozilla_profiles(fs_root);
     browser::sync_gecko_profiles(fs_root);
+    if crate::android::anland::active_renderer() == crate::android::anland::RendererKind::Anland {
+        browser::sync_chromium_webgpu(fs_root);
+    }
 }
 
 /// Run Portal-owned session support behind the same recoverable boundary used

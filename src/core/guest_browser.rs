@@ -502,6 +502,83 @@ pub fn sync_gecko_profiles(fs_root: &Path) {
     }
 }
 
+/// Chromium's own name for "allow WebGPU to share images with OpenGL", in the
+/// form `chrome://flags` stores it (option 1 is Enabled).
+const CHROMIUM_WEBGPU_FLAG: &str = "force-enable-webgpu-interop";
+/// Written beside `Local State` once the flag was set there. The setting is
+/// the user's from then on: turning it off in `chrome://flags` sticks.
+const CHROMIUM_WEBGPU_MARKER: &str = ".portal-webgpu";
+
+/// `Local State` with WebGPU allowed, or `None` when there is nothing to
+/// change: not a browser's file, or the user already chose.
+fn allow_chromium_webgpu(local_state: &str) -> Option<String> {
+    let mut state: serde_json::Value = serde_json::from_str(local_state).ok()?;
+    // Electron apps keep a `Local State` too, but have no profiles or flags.
+    state.get("profile")?.get("info_cache")?;
+    let flags = state
+        .as_object_mut()?
+        .entry("browser")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()?
+        .entry("enabled_labs_experiments")
+        .or_insert_with(|| serde_json::json!([]))
+        .as_array_mut()?;
+    if flags.iter().any(|flag| {
+        flag.as_str()
+            .and_then(|flag| flag.split('@').next())
+            .is_some_and(|name| name == CHROMIUM_WEBGPU_FLAG)
+    }) {
+        return None;
+    }
+    flags.push(format!("{CHROMIUM_WEBGPU_FLAG}@1").into());
+    serde_json::to_string(&state).ok()
+}
+
+/// Let every Chromium browser use WebGPU. On Linux Chromium only allows it on
+/// Intel and NVIDIA drivers it has tested; Portal's driver has what it needs
+/// (Mesa 0017), so set the switch its own `chrome://flags` page offers. A
+/// launch switch would not do: a distribution's own `--enable-features`
+/// replaces it, while a stored flag is merged. Browsers rewrite this file
+/// while they run, so this belongs before the session starts, and a browser
+/// started for the first time gets it at the next one.
+pub fn sync_chromium_webgpu(fs_root: &Path) {
+    let home = fs_root.join(super::desktop_account::active_desktop_home_rel(fs_root));
+    let mut configs = vec![home.join(".config")];
+    if let Ok(apps) = fs::read_dir(home.join(".var/app")) {
+        configs.extend(apps.flatten().map(|app| app.path().join("config")));
+    }
+    // `~/.config/chromium`, or a vendor folder: `~/.config/BraveSoftware/...`.
+    let folders = |dir: &Path| -> Vec<PathBuf> {
+        fs::read_dir(dir)
+            .into_iter()
+            .flat_map(|entries| entries.flatten())
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .map(|entry| entry.path())
+            .collect()
+    };
+    for config in configs {
+        for folder in folders(&config) {
+            let nested = folders(&folder);
+            for dir in std::iter::once(folder).chain(nested) {
+                let path = dir.join("Local State");
+                let marker = dir.join(CHROMIUM_WEBGPU_MARKER);
+                if !path.is_file() || marker.symlink_metadata().is_ok() {
+                    continue;
+                }
+                match super::user_file::edit(&path, allow_chromium_webgpu) {
+                    Ok(true) => {
+                        let _ = fs::write(&marker, "");
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        log::warn!("WebGPU not enabled in {}: {error}", path.display())
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn move_profile_root(from: &Path, to: &Path) -> io::Result<()> {
     if !to.exists() {
         if let Some(parent) = to.parent() {

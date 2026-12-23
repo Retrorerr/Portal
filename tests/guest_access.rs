@@ -15,6 +15,8 @@ mod distro;
 mod guest_browser;
 #[path = "../src/core/guest_sudo.rs"]
 mod guest_sudo;
+#[path = "../src/core/user_file.rs"]
+mod user_file;
 
 use std::{fs, path::Path};
 use tempfile::TempDir;
@@ -886,6 +888,60 @@ fn every_gecko_profile_gets_portals_prefs_and_keeps_the_users_own() {
     let ff_js = read(root, "home/desktop/.mozilla/firefox/x.default/user.js");
     assert!(ff_js.starts_with("user_pref(\"a.b\", 1);\n"));
     assert_eq!(ff_js.matches("BEGIN Portal preferences").count(), 1);
+}
+
+#[test]
+fn chromium_browsers_get_webgpu_once_and_keep_the_users_choice() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let state = |rel: &str| -> serde_json::Value {
+        serde_json::from_str(&read(root, &format!("{rel}/Local State"))).unwrap()
+    };
+    let flags = |rel: &str| state(rel)["browser"]["enabled_labs_experiments"].clone();
+    let chromium = "home/desktop/.config/chromium";
+    let brave = "home/desktop/.config/BraveSoftware/Brave-Browser";
+    let flatpak = "home/desktop/.var/app/org.chromium.Chromium/config/chromium";
+    let chosen = "home/desktop/.config/vivaldi";
+    let electron = "home/desktop/.config/Code";
+    let broken = "home/desktop/.config/broken";
+    let browser =
+        r#"{"profile":{"info_cache":{}},"uninstall_metrics":{"installation_date2":"1766500000"}}"#;
+    for rel in [chromium, flatpak] {
+        write(root, &format!("{rel}/Local State"), browser);
+    }
+    write(
+        root,
+        &format!("{brave}/Local State"),
+        r#"{"browser":{"enabled_labs_experiments":["smooth-scrolling@2"],"x":1.5},"profile":{"info_cache":{}}}"#,
+    );
+    let off = r#"{"browser":{"enabled_labs_experiments":["force-enable-webgpu-interop@2"]},"profile":{"info_cache":{}}}"#;
+    write(root, &format!("{chosen}/Local State"), off);
+    let app = r#"{"os_crypt":{"encrypted_key":"abc"}}"#;
+    write(root, &format!("{electron}/Local State"), app);
+    write(root, &format!("{broken}/Local State"), "{\"profile\":");
+
+    guest_browser::sync_chromium_webgpu(root);
+
+    let on = "force-enable-webgpu-interop@1";
+    assert_eq!(flags(chromium), serde_json::json!([on]));
+    assert_eq!(flags(flatpak), serde_json::json!([on]));
+    assert_eq!(flags(brave), serde_json::json!(["smooth-scrolling@2", on]));
+    assert_eq!(state(brave)["browser"]["x"], 1.5);
+    assert_eq!(
+        state(chromium)["uninstall_metrics"]["installation_date2"],
+        "1766500000"
+    );
+    assert_eq!(read(root, &format!("{chosen}/Local State")), off);
+    assert_eq!(read(root, &format!("{electron}/Local State")), app);
+    assert_eq!(
+        read(root, &format!("{broken}/Local State")),
+        "{\"profile\":"
+    );
+
+    // Reset to Default on chrome://flags removes the entry; it stays removed.
+    write(root, &format!("{chromium}/Local State"), browser);
+    guest_browser::sync_chromium_webgpu(root);
+    assert_eq!(read(root, &format!("{chromium}/Local State")), browser);
 }
 
 #[test]
