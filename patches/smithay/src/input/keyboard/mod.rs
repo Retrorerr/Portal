@@ -237,16 +237,49 @@ impl<D: SeatHandler> fmt::Debug for KbdInternal<D> {
 // same thread
 unsafe impl<D: SeatHandler> Send for KbdInternal<D> {}
 
+/// Where a new keyboard's keymap comes from.
+pub(crate) enum KeymapSource<'a> {
+    /// Rules looked up in the system's keyboard data.
+    Names(XkbConfig<'a>),
+    /// A complete keymap in XKB_KEYMAP_FORMAT_TEXT_V1 format.
+    Text(&'a str),
+}
+
 impl<D: SeatHandler + 'static> KbdInternal<D> {
-    fn new(xkb_config: XkbConfig<'_>, repeat_rate: i32, repeat_delay: i32) -> Result<KbdInternal<D>, ()> {
+    fn new(source: KeymapSource<'_>, repeat_rate: i32, repeat_delay: i32) -> Result<KbdInternal<D>, ()> {
         // we create a new context for each keyboard because libxkbcommon is actually NOT threadsafe
         // so confining it inside the KbdInternal allows us to use Rusts mutability rules to make
         // sure nothing goes wrong.
         //
         // FIXME: This is an issue with the xkbcommon-rs crate that does not reflect this
         // non-threadsafety properly.
-        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-        let keymap = xkb_config.compile_keymap(&context)?;
+        let (context, keymap) = match source {
+            KeymapSource::Names(xkb_config) => {
+                let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+                // xkbcommon returns no context when none of its data
+                // directories exist, and crashes when that is used.
+                if context.get_raw_ptr().is_null() {
+                    return Err(());
+                }
+                let keymap = xkb_config.compile_keymap(&context)?;
+                (context, keymap)
+            }
+            KeymapSource::Text(text) => {
+                // A complete keymap needs no data directory.
+                let context = xkb::Context::new(xkb::CONTEXT_NO_DEFAULT_INCLUDES);
+                if context.get_raw_ptr().is_null() {
+                    return Err(());
+                }
+                let keymap = xkb::Keymap::new_from_string(
+                    &context,
+                    text.to_owned(),
+                    xkb::KEYMAP_FORMAT_TEXT_V1,
+                    xkb::KEYMAP_COMPILE_NO_FLAGS,
+                )
+                .ok_or(())?;
+                (context, keymap)
+            }
+        };
         let state = xkb::State::new(&keymap);
         let led_mapping = LedMapping::from_keymap(&keymap);
         let led_state = LedState::from_state(&state, &led_mapping);
@@ -664,13 +697,13 @@ impl<D: SeatHandler> ::std::cmp::PartialEq for KeyboardHandle<D> {
 }
 
 impl<D: SeatHandler + 'static> KeyboardHandle<D> {
-    /// Create a keyboard handler from a set of RMLVO rules
-    pub(crate) fn new(xkb_config: XkbConfig<'_>, repeat_delay: i32, repeat_rate: i32) -> Result<Self, Error> {
+    /// Create a keyboard handler from a set of RMLVO rules or a complete keymap
+    pub(crate) fn new(source: KeymapSource<'_>, repeat_delay: i32, repeat_rate: i32) -> Result<Self, Error> {
         let span = info_span!("input_keyboard");
         let _guard = span.enter();
 
         info!("Initializing a xkbcommon handler with keymap query");
-        let internal = KbdInternal::new(xkb_config, repeat_rate, repeat_delay).map_err(|_| {
+        let internal = KbdInternal::new(source, repeat_rate, repeat_delay).map_err(|_| {
             debug!("Loading keymap failed");
             Error::BadKeymap
         })?;

@@ -538,8 +538,33 @@ impl<D: SeatHandler + 'static> Seat<D> {
         repeat_delay: i32,
         repeat_rate: i32,
     ) -> Result<KeyboardHandle<D>, KeyboardError> {
+        self.add_keyboard_from(
+            keyboard::KeymapSource::Names(xkb_config),
+            repeat_delay,
+            repeat_rate,
+        )
+    }
+
+    /// Adds the keyboard capability to this seat, as [`add_keyboard`](Self::add_keyboard)
+    /// does, with a complete keymap in XKB_KEYMAP_FORMAT_TEXT_V1 format. Nothing is
+    /// read from the system's keyboard data.
+    pub fn add_keyboard_with_keymap(
+        &mut self,
+        keymap: &str,
+        repeat_delay: i32,
+        repeat_rate: i32,
+    ) -> Result<KeyboardHandle<D>, KeyboardError> {
+        self.add_keyboard_from(keyboard::KeymapSource::Text(keymap), repeat_delay, repeat_rate)
+    }
+
+    fn add_keyboard_from(
+        &mut self,
+        source: keyboard::KeymapSource<'_>,
+        repeat_delay: i32,
+        repeat_rate: i32,
+    ) -> Result<KeyboardHandle<D>, KeyboardError> {
         let mut inner = self.arc.inner.lock().unwrap();
-        let keyboard = self::keyboard::KeyboardHandle::new(xkb_config, repeat_delay, repeat_rate)?;
+        let keyboard = self::keyboard::KeyboardHandle::new(source, repeat_delay, repeat_rate)?;
         if inner.keyboard.is_some() {
             // there is already a keyboard, remove it and notify the clients
             // of the change

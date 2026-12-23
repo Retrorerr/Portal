@@ -33,15 +33,6 @@ fn android_main(android_app: AndroidApp) {
         "RUST_BACKTRACE",
         if cfg!(debug_assertions) { "1" } else { "0" },
     );
-    // The host libxkbcommon runs outside PRoot. Its historical compiled-in
-    // directory points at Arch, so bind its data search to the production
-    // runtime before any keyboard context (or background worker) is created.
-    std::env::set_var(
-        "XKB_CONFIG_ROOT",
-        config::rootfs().join("usr/share/X11/xkb"),
-    );
-    std::env::set_var("XLOCALEDIR", config::rootfs().join("usr/share/X11/locale"));
-
     // Build the context before touching the persistent diagnostic paths.  The
     // context owns the app-private directory used by diagnostics, and this
     // call must happen before any setup/PRoot worker can emit guest events.

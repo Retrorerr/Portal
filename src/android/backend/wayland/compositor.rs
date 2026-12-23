@@ -139,7 +139,11 @@ impl State {
     pub fn observe_kwin_toplevel(&mut self, surface: &ToplevelSurface) -> bool {
         let title = Self::toplevel_title(surface).unwrap_or_default();
         if self.direct_console {
-            if self.kwin_surface.as_ref().is_some_and(|first| first != surface.wl_surface()) {
+            if self
+                .kwin_surface
+                .as_ref()
+                .is_some_and(|first| first != surface.wl_surface())
+            {
                 return false;
             }
         } else if !is_kwin_wayland_title(&title) {
@@ -719,8 +723,8 @@ impl Compositor {
         // The console repeats a held key by itself: 400 ms after the press,
         // then 25 times a second. KWin has its own settings for a desktop.
         let keyboard = seat
-            .add_keyboard(Default::default(), 400, 25)
-            .expect("Failed to add keyboard");
+            .add_keyboard_with_keymap(crate::core::keymap::US, 400, 25)
+            .map_err(|error| format!("Portal's keyboard map could not be loaded: {error}"))?;
         let touch = seat.add_touch();
         let pointer = seat.add_pointer();
 

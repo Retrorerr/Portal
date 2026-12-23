@@ -76,7 +76,6 @@ khronos-egl = { version = "6.0.0", features = ["dynamic"] }
 
 libloading = "0.8.6"
 libc = "0.2"
-pathdiff = "0.2"
 # ARMv8 SHA-2 instructions: without "asm" sha2 0.10 hashes in software, ~40 s
 # per pass over the 920 MiB runtime archive instead of under a second.
 sha2 = { version = "0.10.6", features = ["oid", "asm"] }

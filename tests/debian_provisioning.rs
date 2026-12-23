@@ -762,11 +762,12 @@ fn source_routes_only_release_image_and_preserves_session_handoff() {
     assert!(include_str!("../src/android/guest/launch.rs")
         .contains("RuntimeArtifact::is_installed(rootfs)"));
     let main = include_str!("../src/android/main.rs");
-    assert!(main.contains("\"XKB_CONFIG_ROOT\""));
-    assert!(main.contains("config::rootfs().join(\"usr/share/X11/xkb\")"));
-    assert!(main.find("\"XKB_CONFIG_ROOT\"") < main.find("ApplicationContext::build"));
-    // The workspace is chosen before anything derives a path from it.
-    assert!(main.find("workspaces::activate(") < main.find("\"XKB_CONFIG_ROOT\""));
+    // The workspace is chosen before anything derives a path from it, and
+    // Portal starts without reading keyboard data the workspace may lack.
+    assert!(main.find("workspaces::activate(") < main.find("ApplicationContext::build"));
+    assert!(!main.contains("XKB_CONFIG_ROOT"));
+    let keymap = localdesktop::core::keymap::US;
+    assert!(keymap.starts_with("xkb_keymap {") && !keymap.contains("include \""));
     let support = include_bytes!("../assets/guest-arm64/localdesktop-crash-handler.so");
     assert_eq!(&support[..4], b"\x7fELF");
     assert_eq!(u16::from_le_bytes([support[18], support[19]]), 183); // AArch64

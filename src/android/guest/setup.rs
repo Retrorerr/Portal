@@ -25,7 +25,6 @@ use crate::{
 };
 use anyhow::Context;
 use jni::{objects::JObject, sys::_jobject};
-use pathdiff::diff_paths;
 use smithay::utils::Clock;
 use std::{
     collections::HashSet,
@@ -5543,54 +5542,6 @@ fn retire_portal_menu_app(fs_root: &Path) {
     }
 }
 
-fn fix_xkb_symlink(_options: &SetupOptions) -> StageOutput {
-    let fs_root = &rootfs();
-    let xkb_path = fs_root.join("usr/share/X11/xkb");
-
-    if let Ok(meta) = fs::symlink_metadata(&xkb_path) {
-        if meta.file_type().is_symlink() {
-            if let Ok(target) = fs::read_link(&xkb_path) {
-                if target.is_absolute() {
-                    log::info!(
-                        "Absolute symlink target detected: {} -> {}. This is a problem because libxkbcommon is loaded in NDK, whose / is not Arch FS root!",
-                        xkb_path.display(),
-                        target.display()
-                    );
-                    // Compute the relative path from /usr/share/X11/xkb to /usr/share/xkeyboard-config-2
-                    // Both are inside the chroot, so strip the fs_root prefix
-                    let xkb_inside = Path::new("/usr/share/X11/xkb");
-                    let target_inside = Path::new("/usr/share/xkeyboard-config-2");
-                    let rel_target =
-                        diff_paths(target_inside, xkb_inside.parent().unwrap_or(Path::new("/")))
-                            .unwrap_or_else(|| target_inside.to_path_buf());
-                    log::info!(
-                        "Fixing with new relative symlink: {} -> {}",
-                        xkb_path.display(),
-                        rel_target.display()
-                    );
-                    // Stage the replacement first. Renaming the temporary
-                    // symlink over the old one is atomic on the Android
-                    // filesystem, so a failed repair leaves the known-good
-                    // old link intact.
-                    let temporary = xkb_path.with_extension("portal-tmp");
-                    let _ = fs::remove_file(&temporary);
-                    if let Err(error) = symlink(&rel_target, &temporary) {
-                        let message = format!("Failed to stage relative symlink for xkb: {error}");
-                        return Some(thread::spawn(move || Err(anyhow::anyhow!(message))));
-                    }
-                    if let Err(error) = fs::rename(&temporary, &xkb_path) {
-                        let _ = fs::remove_file(&temporary);
-                        let message =
-                            format!("Failed to install relative symlink for xkb: {error}");
-                        return Some(thread::spawn(move || Err(anyhow::anyhow!(message))));
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
 fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(message) = payload.downcast_ref::<String>() {
         message.clone()
@@ -5958,7 +5909,6 @@ fn stages() -> Vec<NamedSetupStage> {
         ("desktop-login", Box::new(setup_desktop_login)),
         ("mozilla-firefox", Box::new(setup_mozilla_firefox)),
         ("optional-apps", Box::new(setup_optional_apps)),
-        ("xkb-symlink", Box::new(fix_xkb_symlink)),
     ];
     if !distro.uses_host_mesa_layer() {
         list.retain(|(name, _)| *name != "mesa-kgsl-layer");

@@ -1,11 +1,15 @@
 use winit::platform::android::activity::AndroidApp;
 
-use crate::android::{
-    backend::{status::StatusBackend, wayland::WaylandBackend},
-    guest::setup::{setup_with_completion, SetupCompletionCallback},
-    utils::webview_handoff,
+use crate::{
+    android::{
+        backend::{status::StatusBackend, wayland::WaylandBackend},
+        diagnostics,
+        guest::setup::{setup_with_completion, SetupCompletionCallback},
+        utils::webview_handoff,
+    },
+    core::{config, launch_guard, provisioning::RuntimeArtifact, workspaces},
 };
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 pub struct PolarBearApp {
     pub frontend: PolarBearFrontend,
@@ -34,13 +38,40 @@ pub enum PolarBearBackend {
     Wayland(WaylandBackend),
 }
 
+impl From<StatusBackend> for PolarBearBackend {
+    fn from(backend: StatusBackend) -> Self {
+        Self::Status(backend)
+    }
+}
+
+/// Records this launch of an installed workspace. True when the ones before it
+/// ended with Portal crashing, so another try is the user's to make.
+fn keeps_dying() -> bool {
+    RuntimeArtifact::is_installed(&config::rootfs())
+        && launch_guard::begin(
+            Path::new(config::APP_FILES_ROOT),
+            &workspaces::Registry::load(Path::new(config::APP_FILES_ROOT))
+                .active()
+                .id,
+        )
+}
+
 impl PolarBearApp {
     pub fn build(android_app: AndroidApp) -> Self {
         let completion_app = android_app.clone();
         let completion: SetupCompletionCallback = Arc::new(move || {
             webview_handoff::complete_setup(completion_app.clone());
         });
-        let backend = setup_with_completion(android_app.clone(), Some(completion));
+        let backend = if keeps_dying() {
+            diagnostics::host_event("launch-guard", "earlier launches died; asking first");
+            StatusBackend::runtime_error(
+                android_app.clone(),
+                "Portal closed each time it opened this workspace: reason=startup-crash",
+            )
+            .into()
+        } else {
+            setup_with_completion(android_app.clone(), Some(completion))
+        };
         Self {
             backend,
             frontend: PolarBearFrontend { android_app },

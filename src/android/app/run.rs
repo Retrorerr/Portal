@@ -741,6 +741,9 @@ impl PolarBearApp {
         // The next session must present a fresh frame before the Return veil offers the desktop.
         compose_overlay::notify_desktop_suspended(&android_app);
         log::error!("Switching to graphical runtime error screen: {reason}");
+        crate::core::launch_guard::settled(std::path::Path::new(
+            crate::core::config::APP_FILES_ROOT,
+        ));
         self.backend = PolarBearBackend::Status(if initial_preferences_setup {
             StatusBackend::setup_error(android_app, reason)
         } else {
@@ -912,7 +915,6 @@ impl PolarBearApp {
         );
         let name = match result {
             crate::android::workspace_switch::SwitchResult::Switched(workspace) => {
-                crate::android::workspace_switch::point_host_libraries_at_rootfs();
                 crate::android::utils::application_context::refresh_active_username();
                 workspace.name
             }
@@ -1174,9 +1176,14 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
             return;
         }
         // Nothing can be set up or started here: show why instead of the setup intro.
+        // A runtime error with no veil up is a launch that already failed.
         if matches!(
             &self.backend,
-            PolarBearBackend::Status(backend) if matches!(backend.error, ErrorVariant::Unsupported(_))
+            PolarBearBackend::Status(backend) if match backend.error {
+                ErrorVariant::Unsupported(_) => true,
+                ErrorVariant::Runtime(_) => compose_overlay::is_hidden(),
+                _ => false,
+            }
         ) {
             self.show_status();
             return;

@@ -277,6 +277,7 @@ fn mark_plasma_frame_presented_with_evidence(
     evidence: &str,
     presentation_timestamp_ns: Option<i64>,
 ) {
+    crate::core::launch_guard::settled(Path::new(crate::core::config::APP_FILES_ROOT));
     let marker = guest_session_state_dir().join("plasma-ready");
     if let Some(parent) = marker.parent() {
         let _ = fs::create_dir_all(parent);

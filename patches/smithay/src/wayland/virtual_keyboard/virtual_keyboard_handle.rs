@@ -186,7 +186,8 @@ where
         return;
     }
 
-    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    // The client sends a complete keymap, so no data directory is needed.
+    let context = xkb::Context::new(xkb::CONTEXT_NO_DEFAULT_INCLUDES);
     // SAFETY: we can map the keymap into the memory.
     let new_keymap = match unsafe {
         xkb::Keymap::new_from_fd(

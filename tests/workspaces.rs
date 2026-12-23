@@ -22,6 +22,24 @@ fn activation() -> MutexGuard<'static, ()> {
 }
 
 #[test]
+fn portal_stops_reopening_a_workspace_it_keeps_dying_on() {
+    use localdesktop::core::launch_guard::{begin, settled};
+    let files = tempfile::tempdir().unwrap();
+    let files = files.path();
+    assert!(!begin(files, "uni"));
+    assert!(!begin(files, "uni"));
+    assert!(begin(files, "uni"));
+    // Still so after a try the user asked for, until one works.
+    assert!(begin(files, "uni"));
+    // Another workspace starts with a clean record.
+    assert!(!begin(files, "home"));
+    settled(files);
+    assert!(!begin(files, "home"));
+    fs::write(files.join("launch-attempts"), "damaged").unwrap();
+    assert!(!begin(files, "home"));
+}
+
+#[test]
 fn main_is_the_app_files_directory_so_existing_installs_need_no_move() {
     let files = Path::new("/data/data/app.polarbear/files");
     assert_eq!(workspace_dir(files, MAIN_ID), files);

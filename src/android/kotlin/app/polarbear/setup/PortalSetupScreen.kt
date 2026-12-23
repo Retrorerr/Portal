@@ -867,7 +867,7 @@ private suspend fun playScriptedInstall(
         state(94 + mb / 160, "Downloading Steam client: $mb / 310 MB")
         delay(300)
     }
-    state(96, "Configuring Portal (xkb-symlink)")
+    state(96, "Configuring Portal (desktop-login)")
     delay(1_000)
     state(99, "Applying your appearance and display size…")
     delay(2_200)

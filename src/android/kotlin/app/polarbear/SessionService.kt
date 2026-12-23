@@ -183,6 +183,8 @@ class SessionService : Service() {
         fun endProcess(context: Context) {
             synchronized(ownership) { ownership.update(ownership.owner, false) }
             sync(context)
+            // An intended end, not a crash: see core/launch_guard.rs.
+            java.io.File(context.filesDir, "launch-attempts").delete()
         }
 
         private fun ensureChannel(context: Context) {

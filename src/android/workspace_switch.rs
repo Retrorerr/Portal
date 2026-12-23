@@ -247,21 +247,6 @@ pub fn take_result() -> Option<SwitchResult> {
     Some(result)
 }
 
-/// Point the host's libxkbcommon at the new workspace's keyboard data, as
-/// `main` does at startup. Runs on the event loop while no guest session
-/// runs and before the next backend builds its keyboard.
-pub fn point_host_libraries_at_rootfs() {
-    let rootfs = config::rootfs();
-    for (name, path) in [
-        ("XKB_CONFIG_ROOT", rootfs.join("usr/share/X11/xkb")),
-        ("XLOCALEDIR", rootfs.join("usr/share/X11/locale")),
-    ] {
-        if std::env::var_os(name).as_deref() != Some(path.as_os_str()) {
-            std::env::set_var(name, path);
-        }
-    }
-}
-
 /// The Workspaces card's state: the registry listing plus the switch in
 /// flight and the last refusal.
 fn state_json() -> String {

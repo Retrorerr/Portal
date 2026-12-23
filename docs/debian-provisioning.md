@@ -166,8 +166,8 @@ bridges and session directories. In particular:
 - The session restores the Breeze splash once and waits for Portal's single
   audio bridge before starting Plasma. It does not start another audio server.
 
-- The host `XKB_CONFIG_ROOT` and `XLOCALEDIR` point to Debian before keyboard
-  initialization. The older bundled host library has an Arch build-time default.
+- Portal's own Wayland seat uses the keymap in `assets/portal-keymap.xkb`. It never
+  reads a workspace's keyboard data, which updates replace.
 - `tmp/.X11-unix` and `tmp/.ICE-unix` are created by Portal because systemd-tmpfiles
   is absent. Debian's session manager needs nested Xwayland even in a Wayland session.
 - `assets/guest-arm64/localdesktop-crash-handler.so` contains the
