@@ -134,7 +134,8 @@ class UserServices(unittest.TestCase):
                 self.assertIsNotNone(services.parse_unit("demo.service"))
 
     def test_stale_pid_reports_failed_and_list_units_matches_substate(self):
-        with tempfile.TemporaryDirectory() as work, patch.object(services, "STATE", Path(work)):
+        with tempfile.TemporaryDirectory() as work, patch.object(services, "STATE", Path(work)), \
+                patch.object(services, "SEARCH", [Path(work)]):
             # Dead supervisor PID with stale active state -> failed.
             services.set_status("crashed.service", "active")
             services.state_path("crashed.service", "pid").write_text("999999999\n")

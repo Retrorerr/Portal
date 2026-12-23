@@ -63,7 +63,7 @@ class TimerTests(UnitTestCase):
         self.launcher = self.root / "systemd-run"
         self.launcher.write_text((ASSETS / "portal-systemd-run.sh").read_text()
                                  .replace("/usr/bin/python3", sys.executable)
-                                 .replace("/usr/local/lib/portal/portal-systemctl", str(SCRIPT)))
+                                 .replace("/usr/local/lib/portal/portal-systemctl", str(self.script)))
 
     def launch(self, *args, **env):
         return subprocess.run(["sh", str(self.launcher), "--user", *args], env={**self.env, **env},
@@ -166,7 +166,7 @@ class TimerTests(UnitTestCase):
         plasma = {"XDG_CURRENT_DESKTOP": "KDE"}
 
         def hook(name):
-            return subprocess.run([sys.executable, "-I", str(SCRIPT), name], env={**self.env, **plasma}, timeout=30)
+            return subprocess.run([sys.executable, "-I", str(self.script), name], env={**self.env, **plasma}, timeout=30)
 
         for name, target in (("mine", "default.target"), ("graphical", "graphical-session.target"),
                              ("plasma", "plasma-workspace.target")):

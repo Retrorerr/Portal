@@ -1,6 +1,7 @@
 """Runs real units through Portal's `systemctl --user` stand-in."""
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -36,6 +37,10 @@ class UnitTestCase(unittest.TestCase):
         self.env = {"HOME": str(self.root), "XDG_RUNTIME_DIR": str(self.root / "run"),
                     "XDG_CONFIG_HOME": str(self.root / "config"), "XDG_DATA_HOME": str(self.root / "data"),
                     "PATH": "/usr/bin:/bin"}
+        # The units of the machine running the tests are not part of them.
+        self.script = self.root / "systemctl"
+        self.script.write_text(re.sub(r'Path\("(/(?:etc|usr)/[^"]*systemd/user)"\)',
+                                      lambda match: f'Path("{self.root}{match[1]}")', SCRIPT.read_text()))
         self.addCleanup(self.end_supervisors)
 
     def end_supervisors(self):
@@ -46,7 +51,7 @@ class UnitTestCase(unittest.TestCase):
                 pass
 
     def ctl(self, *args, **env):
-        return subprocess.run([sys.executable, "-I", str(SCRIPT), "--user", *args], env={**self.env, **env},
+        return subprocess.run([sys.executable, "-I", str(self.script), "--user", *args], env={**self.env, **env},
                               capture_output=True, text=True, timeout=30)
 
     def unit(self, name, text, directory=None):
