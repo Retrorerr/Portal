@@ -14,8 +14,7 @@
 //! validity alone never relabels an old tree as a new pin.
 
 use std::{
-    fs,
-    io,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -270,6 +269,28 @@ pub fn gallium_library(layer: &Path) -> anyhow::Result<String> {
     Ok(name)
 }
 
+/// Date of the first driver that draws into, and samples from, dma-bufs with
+/// Qualcomm's framebuffer compression (UBWC). See `patches/mesa/series/0016`.
+pub const COMPRESSED_BUFFERS_SINCE: u32 = 20261225;
+
+/// The newest Portal driver in a library directory which can share compressed
+/// buffers, by the date in its gallium core's name
+/// (`libgallium-27.0.0-portal20261225.so`). Every system's build carries that
+/// name, whether it came with Portal, with pacman or with an old runtime.
+pub fn compressed_buffer_driver(lib_dir: &Path) -> Option<String> {
+    fs::read_dir(lib_dir)
+        .ok()?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| {
+            name.strip_prefix("libgallium-")
+                .and_then(|name| name.strip_suffix(".so"))
+                .and_then(|name| name.rsplit_once("-portal"))
+                .and_then(|(_, date)| date.parse::<u32>().ok())
+                .is_some_and(|date| date >= COMPRESSED_BUFFERS_SINCE)
+        })
+        .max()
+}
+
 /// Require `rel` to exist as a file, accepting an in-layer symlink.
 /// Regular files pass directly. Symlinks must resolve within `layer` to
 /// an existing file (covers `dri/kgsl_dri.so -> libdril_dri.so` in the
@@ -311,14 +332,22 @@ fn require_file_or_in_layer_symlink(layer: &Path, rel: &str) -> anyhow::Result<(
 /// validate AND the internal identity file must exactly match the expected
 /// version + SHA. A structurally valid tree from any other pin is invalid
 /// here and must never be relabelled by rewriting the external marker.
-pub fn validate_layer_dir(layer: &Path, expected_version: &str, expected_sha: &str) -> anyhow::Result<()> {
+pub fn validate_layer_dir(
+    layer: &Path,
+    expected_version: &str,
+    expected_sha: &str,
+) -> anyhow::Result<()> {
     validate_structure(layer)?;
     validate_identity(layer, expected_version, expected_sha)?;
     Ok(())
 }
 
 /// Check the internal identity file against the expected pin.
-pub fn validate_identity(layer: &Path, expected_version: &str, expected_sha: &str) -> anyhow::Result<()> {
+pub fn validate_identity(
+    layer: &Path,
+    expected_version: &str,
+    expected_sha: &str,
+) -> anyhow::Result<()> {
     let path = layer.join(IDENTITY_REL);
     let content = fs::read_to_string(&path)
         .map_err(|_| anyhow::anyhow!("mesa layer missing internal identity ({IDENTITY_REL})"))?;
@@ -797,7 +826,11 @@ mod tests {
         // structure: an old pin must never validate as the current one.
         fs::write(root.join(IDENTITY_REL), identity_content("99.9", S)).unwrap();
         assert!(validate_layer_dir(&root, V, S).is_err());
-        fs::write(root.join(IDENTITY_REL), identity_content(V, "0".repeat(64).as_str())).unwrap();
+        fs::write(
+            root.join(IDENTITY_REL),
+            identity_content(V, "0".repeat(64).as_str()),
+        )
+        .unwrap();
         assert!(validate_layer_dir(&root, V, S).is_err());
         fs::remove_file(root.join(IDENTITY_REL)).unwrap();
         assert!(validate_layer_dir(&root, V, S).is_err());
@@ -813,9 +846,9 @@ mod tests {
         // layer; in-layer symlinks must validate.
         let t = tempfile::tempdir().unwrap();
         valid_tree(t.path(), "mesa-kgsl-layer");
-        let kgsl = t.path().join(
-            "mesa-kgsl-layer/usr/lib/aarch64-linux-gnu/dri/kgsl_dri.so",
-        );
+        let kgsl = t
+            .path()
+            .join("mesa-kgsl-layer/usr/lib/aarch64-linux-gnu/dri/kgsl_dri.so");
         assert!(kgsl.exists());
         validate_layer_dir(&t.path().join("mesa-kgsl-layer"), V, S).unwrap();
         // An escaping symlink must still be rejected.
@@ -846,7 +879,10 @@ mod tests {
         valid_tree(t.path(), "mesa-kgsl-layer");
         let layer = t.path().join("mesa-kgsl-layer");
         let lib = layer.join(LAYER_LIB_REL);
-        assert_eq!(gallium_library(&layer).unwrap(), "libgallium-26.3.0-devel.so");
+        assert_eq!(
+            gallium_library(&layer).unwrap(),
+            "libgallium-26.3.0-devel.so"
+        );
 
         // A newer Mesa build names its core differently and still validates.
         fs::rename(
@@ -855,7 +891,10 @@ mod tests {
         )
         .unwrap();
         assert!(validate_layer_dir(&layer, V, S).is_ok());
-        assert_eq!(gallium_library(&layer).unwrap(), "libgallium-26.4.0-devel.so");
+        assert_eq!(
+            gallium_library(&layer).unwrap(),
+            "libgallium-26.4.0-devel.so"
+        );
 
         fs::write(lib.join("libgallium-26.3.0-devel.so"), b"fake-so").unwrap();
         assert!(validate_layer_dir(&layer, V, S).is_err());
@@ -898,5 +937,28 @@ mod tests {
         )
         .unwrap();
         assert!(validate_layer_dir(&t.path().join("mesa-kgsl-layer2"), V, S).is_err());
+    }
+
+    #[test]
+    fn only_drivers_that_share_compressed_buffers_are_offered_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let driver = || compressed_buffer_driver(dir.path());
+        assert_eq!(compressed_buffer_driver(&dir.path().join("missing")), None);
+        for older in [
+            "libgallium-26.3.0-devel.so",
+            "libgallium-27.0.0-arch1.93.4.so",
+            "libgallium-27.0.0-portal20261224.so",
+            "libEGL_mesa.so.0.0.0",
+        ] {
+            fs::write(dir.path().join(older), b"").unwrap();
+            assert_eq!(driver(), None, "{older}");
+        }
+        for newer in [
+            "libgallium-27.0.0-portal20261225.so",
+            "libgallium-27.1.0-portal20270301.so",
+        ] {
+            fs::write(dir.path().join(newer), b"").unwrap();
+            assert_eq!(driver().as_deref(), Some(newer));
+        }
     }
 }

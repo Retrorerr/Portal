@@ -140,10 +140,46 @@ fn want_ubwc(software_gl: bool) -> bool {
     if software_gl || UBWC_FALLBACK_LINEAR.load(Ordering::Acquire) {
         return false;
     }
-    // Opt-in until the published Mesa KGSL layer imports UBWC dma-bufs: the
-    // current one rejects them, which cost every cold start ~3 s of skipped
-    // frames before the linear fallback.
-    tuning_value("ubwc").is_some_and(|v| v != 0)
+    match tuning_value("ubwc") {
+        Some(choice) => choice != 0,
+        None => session_ubwc_driver().is_some_and(|driver| {
+            std::fs::read_to_string(ubwc_refused_path()).map_or(true, |refused| refused != driver)
+        }),
+    }
+}
+
+/// The driver this workspace's compositor loads, if it can draw into UBWC
+/// buffers. One that cannot refuses them, which costs a start 3 s of skipped
+/// frames, so it is never asked.
+fn session_ubwc_driver() -> Option<String> {
+    use crate::core::mesa_layer::{compressed_buffer_driver, LAYER_LIB_REL};
+    let files = std::path::Path::new(crate::core::config::APP_FILES_ROOT);
+    if crate::core::config::active_distro().uses_host_mesa_layer() {
+        return compressed_buffer_driver(&files.join("mesa-kgsl-layer").join(LAYER_LIB_REL));
+    }
+    let rootfs = crate::core::config::rootfs();
+    // Omarchy keeps Portal's driver beside its own.
+    let beside = rootfs.join("usr/local/lib/portal/gpu/current/usr/lib");
+    let lib = if beside.is_dir() {
+        beside
+    } else {
+        rootfs.join("usr/lib")
+    };
+    compressed_buffer_driver(&lib)
+}
+
+/// Names the driver that refused UBWC buffers here, so only the first start
+/// with it pays for finding out. A new driver is asked again.
+fn ubwc_refused_path() -> std::path::PathBuf {
+    std::path::Path::new(crate::core::config::APP_FILES_ROOT).join("ubwc-refused")
+}
+
+fn remember_ubwc_refusal() {
+    if let Some(driver) = session_ubwc_driver() {
+        if let Err(error) = std::fs::write(ubwc_refused_path(), driver) {
+            log::warn!("anland.ubwc cannot remember the refusal: {error}");
+        }
+    }
 }
 
 /// `GRALLOC_USAGE_SW_READ_OFTEN | SW_WRITE_OFTEN`: the usage the CPU connect
@@ -3097,6 +3133,7 @@ fn render_loop(inner: Arc<Inner>) {
                             "anland.ubwc producer skipped {ubwc_pre_ready_skips} initial UBWC frames over {} ms; rebinding to linear fallback",
                             since_connect / 1_000_000
                         );
+                        remember_ubwc_refusal();
                         let (w, h) = *inner.screen.lock().unwrap();
                         let sgen = *inner.surface_gen.lock().unwrap();
                         let mut req = inner.rebind_request.lock().unwrap();
