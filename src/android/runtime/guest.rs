@@ -500,6 +500,9 @@ impl GuestRuntime {
         }
         process.stdout(output.map(Stdio::from).unwrap_or_else(Stdio::piped));
         process.stderr(Stdio::piped());
+        // The session outlives the surface it starts on: a guest holding the
+        // first one's buffers (~350 MB on a tablet) kept them after a resume.
+        crate::android::utils::child_fds::close_inherited_fds(&mut process);
         let mut child = match process.spawn() {
             Ok(child) => child,
             Err(error) => {
