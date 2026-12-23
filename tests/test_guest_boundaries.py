@@ -381,6 +381,7 @@ echo '  /lib/ld-linux-aarch64.so.1 => {root}/usr/lib/libstdc++.so.6 (0x4)'
             self.assertEqual((copy / "Hyprland").read_text(), "three")
 
             # A copy that can't load isn't started.
+            (root / "usr/bin/Hyprland").write_text("fourth")
             (root / "broken").touch()
             (root / "ldd-fails").touch()
             self.assertEqual(self.kept(root, script=choose).returncode, 9)
@@ -688,6 +689,7 @@ fi
                 PATH=f"{bin_dir}:{os.environ['PATH']}",
                 ANLAND_SOCKET="/tmp/anland.sock",
                 ANLAND_LIB=str(anland / "libaquamarine.so.15"),
+                XDG_STATE_HOME=str(root / "state"),
             )
             res = subprocess.run(["bash", str(script), "--check"], env=env, capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stderr)
@@ -696,6 +698,17 @@ fi
             self.assertTrue(lines[0].startswith("ldd:"))
             self.assertEqual(lines[1], "gpu:--ensure")
             self.assertEqual(lines[2], f"ldd:{anland}:{gpu}/usr/lib:-r {anland}/libaquamarine.so.15")
+
+            # What was checked is not checked again until something it depends on
+            # changes, and a desktop that then fails to start is.
+            def check(**extra):
+                return subprocess.run(["bash", str(script), "--check"], env=dict(env, **extra),
+                                      capture_output=True, text=True)
+
+            self.assertEqual(check(MISSING_SYM="1").returncode, 0)
+            self.assertEqual(len(events.read_text().splitlines()), 3)
+            subprocess.run(["bash", str(portal / "portal-hyprland-kept.sh"), "--failed"], env=env)
+            self.assertNotEqual(check(MISSING_SYM="1").returncode, 0)
 
             # Missing vtable/method ABI mismatch must be rejected cleanly.
             res = subprocess.run(

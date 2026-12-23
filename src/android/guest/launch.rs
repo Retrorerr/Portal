@@ -1,7 +1,6 @@
-use super::process::ArchProcess;
 use crate::android::utils::thread::spawn_named;
 use crate::android::{diagnostics, utils::webview_handoff};
-use crate::core::runtime::{BindMount, LinuxRuntime};
+use crate::core::runtime::{BindMount, LinuxRuntime, ProcessSpec};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -439,15 +438,11 @@ pub fn launch() {
             thread_cancel.clone(),
         ));
 
-        // Clean up potential leftover files for display :1 in one guest process.
-        ArchProcess {
-            command: "rm -f /tmp/.X1-lock /tmp/.X11-unix/X1".into(),
-            user: None,
-            log: None,
-        }
-        .run_with_cancel(thread_cancel.clone());
-
         let runtime = crate::android::runtime::guest::GuestRuntime::active();
+        // A crashed Xwayland leaves these behind for display :1.
+        for stale in ["tmp/.X1-lock", "tmp/.X11-unix/X1"] {
+            let _ = std::fs::remove_file(runtime.rootfs_path().join(stale));
+        }
         let username = crate::core::desktop_account::active_desktop_user(runtime.rootfs_path());
         crate::android::guest::setup::sync_guest_network_config(runtime.rootfs_path());
         crate::android::battery::sync(runtime.rootfs_path());
@@ -520,18 +515,24 @@ pub fn launch() {
                 None
             }
         };
-        let output = ArchProcess {
-            // Graphical login is a fixed, validated unprivileged boundary;
-            // legacy config commands must not restore a root Plasma session.
-            command: if crate::core::config::active_distro().uses_pacman() {
-                "/usr/local/bin/portal-session".into()
-            } else {
-                "/usr/local/bin/startplasma-localdesktop".into()
-            },
-            user: Some(username),
-            log: Some(Arc::new(|it| log::info!("guest-session: {}", it))),
+        // Graphical login is a fixed, validated unprivileged boundary;
+        // legacy config commands must not restore a root Plasma session.
+        let mut spec = ProcessSpec::new(if distro.uses_pacman() {
+            "/usr/local/bin/portal-session"
+        } else {
+            "/usr/local/bin/startplasma-localdesktop"
+        })
+        .with_user(username);
+        for (key, value) in broker_environment {
+            spec = spec.with_env(key, value);
         }
-        .run_session(thread_cancel.clone(), broker_environment, extra_binds);
+        spec.extra_binds.extend(extra_binds);
+        spec.system_services = true;
+        let output = runtime.execute(
+            spec,
+            Some(Arc::new(|it| log::info!("guest-session: {}", it))),
+            Some(thread_cancel.clone()),
+        );
         crate::android::anland::consumer::note_desktop_session_ended();
         let status = output.status.code();
         let requested = LOGOUT_REQUESTED.load(Ordering::Acquire);
@@ -670,7 +671,7 @@ pub fn logout() -> anyhow::Result<()> {
 
 /// Cancel and reap the currently tracked desktop session.
 ///
-/// `ArchProcess::run_with_cancel` signals the private guest process group and escalates after a
+/// `GuestRuntime::execute` signals the private guest process group and escalates after a
 /// bounded grace period. Joining the launch worker here ensures `LAUNCH_RUNNING` is cleared before
 /// a Retry Plasma request can start a replacement session.
 pub fn stop() {

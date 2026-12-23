@@ -197,23 +197,17 @@ fi
 
 # Package versions make a crash archive actionable without dumping the full
 # guest package database. Keep this allowlist limited to the components that
-# own the startup path and record a clear unavailable value on partial images.
-if grep -qsE '^ID="?(arch|archarm|omarchy)"?$' /usr/lib/os-release /etc/os-release \
-    && command -v pacman >/dev/null 2>&1; then
-    for package in kwin plasma-workspace plasma-desktop qt6-base mesa xorg-xwayland hyprland aquamarine hyprutils omarchy omarchy-settings quickshell; do
-        version=$(pacman -Q "$package" 2>/dev/null || true)
-        printf 'package %s=%q\n' "$package" "${version:-unavailable}" >> "$session_log"
-    done
-elif command -v dpkg-query >/dev/null 2>&1; then
-    for package in kwin-wayland plasma-workspace plasma-desktop qt6-wayland; do
-        version=$(dpkg-query -W "$package" 2>/dev/null || true)
-        printf 'package %s=%q\n' "$package" "${version:-unavailable}" >> "$session_log"
-    done
-else
-    for package in kwin-wayland plasma-workspace plasma-desktop qt6-wayland; do
-        printf 'package %s=%q\n' "$package" "unavailable" >> "$session_log"
-    done
-fi
+# own the startup path; one that isn't installed is left out.
+# Asked in one go and beside the start, which must not wait for a log entry.
+(
+    if grep -qsE '^ID="?(arch|archarm|omarchy)"?$' /usr/lib/os-release /etc/os-release; then
+        pacman -Q kwin plasma-workspace plasma-desktop qt6-base mesa xorg-xwayland hyprland aquamarine hyprutils omarchy omarchy-settings quickshell
+    else
+        dpkg-query -W -f '${Package} ${Version}\n' kwin-wayland plasma-workspace plasma-desktop qt6-wayland
+    fi 2>/dev/null | while read -r package version; do
+        printf 'package %s=%q\n' "$package" "${version:-unavailable}"
+    done >> "$session_log"
+) &
 
 # Keep the diagnostic archive useful even if WAYLAND_DEBUG produces a very
 # verbose session. Only the launch-relevant values are persisted.
@@ -346,7 +340,7 @@ done
 # The Android audio owner starts asynchronously before this launcher. Wait
 # for its Pulse endpoint before Plasma's startup notification is dispatched.
 audio_connects() {
-    python3 -c 'import socket, sys; s=socket.socket(socket.AF_UNIX); s.settimeout(0.2); s.connect(sys.argv[1]); s.close()' /tmp/pulse/native >/dev/null 2>&1
+    python3 -IS -c 'import socket, sys; s=socket.socket(socket.AF_UNIX); s.settimeout(0.2); s.connect(sys.argv[1]); s.close()' /tmp/pulse/native >/dev/null 2>&1
 }
 audio_ready=0
 audio_wait_start=$(date +%s%3N)

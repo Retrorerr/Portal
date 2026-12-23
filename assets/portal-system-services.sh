@@ -29,13 +29,10 @@ stop() {
 	*) [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = dbus-daemon ] &&
 		kill "$pid" 2>/dev/null ;;
 	esac
-	for daemon in packagekitd polkitd udisksd accounts-daemon fwupd \
-		ModemManager upowerd; do
-		pkill -x "$daemon" 2>/dev/null
-	done
-	# Its name is longer than the 15 characters pkill -x compares.
-	pkill -f flatpak-system-helper 2>/dev/null
-	if pkill -f "$portal_bus" 2>/dev/null; then
+	# One search for all of them: each reads every process on the system.
+	pkill -x 'packagekitd|polkitd|udisksd|accounts-daemon|fwupd|ModemManager|upowerd' 2>/dev/null
+	# A name longer than the 15 characters pkill -x compares.
+	if pkill -f "flatpak-system-helper|$portal_bus" 2>/dev/null; then
 		# Wait briefly so the previous daemon releases its abstract .sleep
 		# socket before start() launches a replacement.
 		i=0
@@ -101,8 +98,8 @@ start() {
 	dbus-daemon --system --nofork --nopidfile </dev/null >/dev/null 2>&1 &
 	echo $! >"$pidfile"
 	i=0
-	while [ ! -S "$socket" ] && [ $i -lt 50 ]; do
-		sleep 0.1
+	while [ ! -S "$socket" ] && [ $i -lt 500 ]; do
+		sleep 0.01
 		i=$((i + 1))
 	done
 	start_portal_bus
@@ -122,14 +119,14 @@ start() {
 	if [ -x "$control" ]; then
 		"$control" --system --portal-start </dev/null >/dev/null 2>>"$log" &
 	fi
-	probe_bwrap
 	refresh_ld_cache
-	refresh_desktop_cache
-	divert_fwupd_backend
-	flatpak_sandbox_env
-	# app_store first: on older images it is what installs Flatpak. Its
-	# own subshell, since it exits on failure.
+	# app_store before the driver: on older images it is what installs
+	# Flatpak. Its own subshell, since it exits on failure.
 	{
+		probe_bwrap
+		flatpak_sandbox_env
+		refresh_desktop_cache
+		divert_fwupd_backend
 		finish_packages
 		[ -e "$app_store_marker" ] || (app_store)
 		flatpak_gl_portal
@@ -373,19 +370,20 @@ divert_fwupd_backend() {
 
 # Record compatibility, not a guarantee of host-level isolation.
 probe_bwrap() {
-	rm -f /run/portal-bwrap-ok /run/portal-bwrap-failed
-	[ -x /usr/bin/bwrap ] || { : >/run/portal-bwrap-failed; return 0; }
-	# As the desktop user, who runs the sandboxes, and bounded: the
-	# session waits for this.
+	[ -x /usr/bin/bwrap ] || { rm -f /run/portal-bwrap-ok; : >/run/portal-bwrap-failed; return 0; }
+	# As the desktop user, who runs the sandboxes. The last start's answer
+	# holds until this one is in.
 	user=$(getent passwd 1000 | cut -d: -f1)
 	if output=$(timeout 10 runuser -u "${user:-root}" -- /usr/bin/bwrap \
 		--unshare-all --share-net --die-with-parent \
 		--ro-bind / / --proc /proc --dev /dev --tmpfs /tmp \
 		/bin/true </dev/null 2>&1); then
+		rm -f /run/portal-bwrap-failed
 		date -u >/run/portal-bwrap-ok
 		echo "$(date '+%F %T') bwrap probe passed" >>"$log"
 	else
 		status=$?
+		rm -f /run/portal-bwrap-ok
 		: >/run/portal-bwrap-failed
 		echo "$(date '+%F %T') bwrap probe failed ($status): $output" >>"$log"
 	fi

@@ -63,6 +63,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
@@ -121,10 +122,12 @@ import app.polarbear.setup.components.PortalEmphasizedAccelerate
 import app.polarbear.setup.components.PortalEmphasizedDecelerate
 import app.polarbear.setup.components.dissolveBlur
 import app.polarbear.ComposeOverlay
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val TAG = "PortalReturn"
-private const val RETURN_READY_DELAY_MS = 3_000L
+// The page opens up with the desktop, or after this for one that takes longer.
+private const val RETURN_READY_LIMIT_MS = 3_000L
 private const val UNBOUNDED_CARD_HEIGHT = 1_000_000
 
 // The swipe instruction and its handle, with their margins.
@@ -564,7 +567,11 @@ internal fun PortalReturnScreen(
         currentRepairBlocked(repairBlocked || updateBlocked)
     }
     LaunchedEffect(Unit) {
-        if (!sessionControls && !app.polarbear.Workspaces.switchPending()) delay(RETURN_READY_DELAY_MS)
+        if (!sessionControls && !app.polarbear.Workspaces.switchPending()) {
+            withTimeoutOrNull(RETURN_READY_LIMIT_MS) {
+                snapshotFlow { ComposeOverlay.isDesktopReady }.first { it }
+            }
+        }
         returnReady = true
         Log.i(TAG, "return READY; starting ambient scatter and translucent veil prelude")
         currentReturnReady()

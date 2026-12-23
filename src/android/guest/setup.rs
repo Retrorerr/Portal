@@ -1,5 +1,4 @@
 use super::payload::{compressed_payload, CompressedPayload, GuestPayload};
-use super::process::ArchProcess;
 use crate::{
     android::{
         app::build::PolarBearBackend,
@@ -3537,13 +3536,13 @@ fn sync_pam_defaults(fs_root: &Path) -> bool {
         log::warn!("Guest libpam-runtime is missing pam-auth-update; PAM defaults unavailable");
         return false;
     }
-    let output = ArchProcess {
-        command: "DEBIAN_FRONTEND=noninteractive /usr/sbin/pam-auth-update --package --force"
-            .into(),
-        user: None,
-        log: None,
-    }
-    .run();
+    let output = GuestRuntime::active().execute(
+        ProcessSpec::new(
+            "DEBIAN_FRONTEND=noninteractive /usr/sbin/pam-auth-update --package --force",
+        ),
+        None,
+        None,
+    );
     let complete = output.status.success()
         && common
             .iter()
@@ -7429,7 +7428,7 @@ pub fn setup_with_completion(
              profile, Private Space or another user.",
         ));
     }
-    if !ArchProcess::is_supported(&android_app) {
+    if !GuestRuntime::is_supported(&android_app) {
         log::info!("Guest engine support check failed, showing Device Unsupported page");
         diagnostics::host_event("setup-unsupported", "guest engine support probe failed");
         return PolarBearBackend::Status(StatusBackend::unsupported(

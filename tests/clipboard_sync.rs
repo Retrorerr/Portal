@@ -24,7 +24,6 @@ const SETUP: &str = include_str!("../src/android/guest/setup.rs");
 const START_PLASMA: &str = include_str!("../assets/localdesktop-startplasma.sh");
 const CLIPBOARD_SYNC: &str = include_str!("../assets/localdesktop-clipboard-sync.sh");
 const CLIPBOARD_PUSH: &str = include_str!("../assets/localdesktop-clipboard-push.sh");
-const PROCESS: &str = include_str!("../src/android/guest/process.rs");
 const LAUNCH: &str = include_str!("../src/android/guest/launch.rs");
 
 /// Copy in another app → return to Portal → first Ctrl+V sees the new text.
@@ -216,7 +215,6 @@ fn inner_kwin_clipboard_uses_the_existing_authenticated_broker_path() {
     assert!(CLIPBOARD_PUSH.contains("LDCL/1 CLEAR"));
     assert!(CLIPBOARD_PUSH.contains("LOCALDESKTOP_CLIPBOARD_INITIAL_GATE"));
     assert!(CLIPBOARD_SYNC.contains("ignore-initial"));
-    assert!(PROCESS.contains("run_with_cancel_and_env"));
     assert!(LAUNCH.contains("ClipboardBridge::broker_environment"));
     assert!(COMPOSITOR.contains("publish_android_clipboard"));
 }

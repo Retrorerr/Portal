@@ -360,6 +360,7 @@ object ComposeOverlay {
             activePanelState.value = value; SessionControls.overlayChanged()
         }
     fun desktopIsReady() = desktopReadyLatched.get()
+    val isDesktopReady get() = desktopReadyState.value
     fun controlsVisible() = isShowing() && (sessionMode || returnMode && desktopReadyLatched.get())
     private val dismissSignal = mutableStateOf(0)
     private val dismissGentle = mutableStateOf(false)

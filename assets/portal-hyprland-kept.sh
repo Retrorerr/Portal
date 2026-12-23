@@ -52,13 +52,32 @@ kept_usable() {
     return 1
 }
 
+# What a check depends on: Hyprland, both Aquamarines, the graphics driver, and
+# the package database, which any installation or update touches. Prints
+# nothing, which never counts as checked, while a new driver waits to be used.
+kept_inputs() {
+    [ -n "${ANLAND_SOCKET:-}" ] && [ ! -L "${1%/current/usr/lib}/next" ] || return 0
+    stat -Lc '%n %i %s %Y' "$kept_compositor" /usr/bin/start-hyprland "$kept_system_lib" \
+        "$kept_portal"/anland/* ${1:+"$1"} /var/lib/pacman/local /etc/ld.so.cache 2>/dev/null
+}
+
 # hyprland_choose <check function> [graphics driver directory]
 # Runs the check of the installed Hyprland, and settles which one to start:
 # sets compositor and anland_dir (a library path), and PATH for the copy's own
 # tools. Fails, after what the check printed, when neither can run.
 hyprland_choose() {
-    local check=$1 driver=${2:-} works=1
-    "$check" || works=''
+    local check=$1 driver=${2:-} works=1 inputs
+    # The check takes half a second, and a start asks twice.
+    inputs=$(kept_inputs "$driver")
+    if [ -z "$inputs" ] || [ "$inputs" != "$(cat "$kept_dir/checked" 2>/dev/null)" ]; then
+        rm -f "$kept_dir/checked"
+        if "$check"; then
+            # Taking a new driver may have changed it.
+            mkdir -p "$kept_dir" && kept_inputs "$driver" > "$kept_dir/checked"
+        else
+            works=''
+        fi
+    fi
     if [ -n "$works" ] && ! { [ -s "$kept_dir/broken" ] && [ "$(kept_stamp)" = "$(cat "$kept_dir/broken")" ]; }; then
         return 0
     fi
@@ -113,6 +132,7 @@ kept_save() {
 }
 
 kept_failed() {
+    rm -f "$kept_dir/checked"
     if [ -e "$kept_in_use" ]; then
         # The copy fails as well, so the cause is elsewhere: next time, try the
         # installed one again.

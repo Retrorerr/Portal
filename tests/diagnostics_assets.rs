@@ -166,7 +166,7 @@ fn plasma_launcher_waits_for_host_presented_marker() {
     assert!(PLASMA_LAUNCHER.contains("attempt=$attempt_id"));
     assert!(PLASMA_LAUNCHER.contains("WAYLAND_DEBUG=${WAYLAND_DEBUG:-0}"));
     assert!(PLASMA_LAUNCHER.contains("stage=backend compositor=kwin_wayland"));
-    assert!(PLASMA_LAUNCHER.contains("package in kwin-wayland plasma-workspace"));
+    assert!(PLASMA_LAUNCHER.contains("dpkg-query -W -f '${Package} ${Version}\\n' kwin-wayland plasma-workspace"));
     assert!(PLASMA_LAUNCHER.contains("signal_tree \"$session_pid\" KILL"));
     assert!(PLASMA_LAUNCHER
         .contains("LOCALDESKTOP_GDB_BACKTRACE=${LOCALDESKTOP_GDB_BACKTRACE:-@GDB_BACKTRACE@}"));
