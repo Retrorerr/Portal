@@ -1,26 +1,37 @@
 #!/usr/bin/python3 -I
-"""Linux notifications and media players for Android, from the session bus.
+"""What a Linux desktop shares with Android beyond its screen: notifications,
+media players and copied pictures.
 
 Portal's Android side listens on the abstract socket PORTAL_DESKTOP_BRIDGE_SOCKET.
-Both directions carry frames: a 4-byte big-endian length, then a JSON object.
+Both directions carry frames: two 4-byte big-endian lengths, then a JSON object
+and the bytes of a picture, if one goes with it.
 
-To Android:   notify (id, app, title, body, critical, progress, icon)
+To Android:   notify (id, app, title, body, critical, progress) and its icon
               closed (id)
-              player (null, or what plays: title, artist, album, status, ...)
+              player (null, or what plays: title, artist, album, status, ...) and its art
+              image, a picture copied in Linux
 From Android: media (command, and position_ms for a seek)
+              image, a picture copied in Android, always PNG
+
+Copied text travels separately: see localdesktop-clipboard-sync.
 
 The desktop's own notification server stays in charge. This only watches the
 calls made to it, so every desktop and every app is covered the same way.
 """
 
 import base64
+import glob
+import hashlib
 import html
 import json
 import os
 import re
 import socket
 import struct
+import subprocess
+import tempfile
 import threading
+import time
 import urllib.parse
 import zlib
 
@@ -36,7 +47,8 @@ PLAYER = MPRIS + ".Player"
 PROXIES = (MPRIS + ".playerctld",)
 
 EXPIRED = 1
-MAX_FRAME = 4 << 20
+MAX_JSON = 1 << 20
+MAX_COPY = 32 << 20
 MAX_IMAGE = 2 << 20
 MAX_TEXT = 2000
 ICON_SIZES = ("128x128", "96x96", "64x64", "256x256", "72x72", "48x48", "512x512")
@@ -50,27 +62,28 @@ class Link:
         self.socket.connect(address)
         self.lock = threading.Lock()
 
-    def send(self, message):
+    def send(self, message, picture=None):
         data = json.dumps(message, separators=(",", ":")).encode()
-        if len(data) > MAX_FRAME:
+        picture = picture or b""
+        if len(data) > MAX_JSON or len(picture) > MAX_COPY:
             return
         with self.lock:
-            self.socket.sendall(struct.pack(">I", len(data)) + data)
+            self.socket.sendall(struct.pack(">II", len(data), len(picture)) + data + picture)
 
     def read(self, length):
-        data = b""
+        data = bytearray()
         while len(data) < length:
-            part = self.socket.recv(length - len(data))
+            part = self.socket.recv(min(length - len(data), 1 << 20))
             if not part:
                 raise EOFError
             data += part
-        return data
+        return bytes(data)
 
     def receive(self):
-        length, = struct.unpack(">I", self.read(4))
-        if length > MAX_FRAME:
+        length, picture = struct.unpack(">II", self.read(8))
+        if length > MAX_JSON or picture > MAX_COPY:
             raise EOFError
-        return json.loads(self.read(length))
+        return json.loads(self.read(length)), self.read(picture)
 
 
 def plain_text(markup):
@@ -136,12 +149,8 @@ def png(width, height, stride, channels, pixels):
             + chunk(b"IDAT", zlib.compress(rows, 1)) + chunk(b"IEND", b""))
 
 
-def encoded(image):
-    return base64.b64encode(image).decode() if image else None
-
-
 def notification(app, icon, title, body, hints, image=None):
-    """What to tell Android about a Notify call, or None for one not worth it.
+    """The message and icon for a Notify call, or None for one not worth it.
 
     `hints` holds the plain values; `image` is the picture the call carried.
     """
@@ -164,8 +173,7 @@ def notification(app, icon, title, body, hints, image=None):
         "body": plain_text(body),
         "critical": hints.get("urgency") == 2,
         "progress": max(0, min(100, progress)) if isinstance(progress, int) else None,
-        "icon": encoded(image),
-    }
+    }, image
 
 
 class NotificationWatch:
@@ -178,7 +186,7 @@ class NotificationWatch:
         self.link = link
         self.call = Gio.DBusMessageType.METHOD_CALL
         self.reply = Gio.DBusMessageType.METHOD_RETURN
-        self.waiting = {}  # (caller, serial) -> message for Android
+        self.waiting = {}  # (caller, serial) -> message and icon for Android
         connection.add_filter(self.message)
         rules = [
             f"type='method_call',interface='{NOTIFICATIONS}',member='Notify'",
@@ -199,7 +207,7 @@ class NotificationWatch:
             elif message.get_message_type() == self.reply:
                 sent = self.waiting.pop((message.get_destination(), message.get_reply_serial()), None)
                 if sent is not None and body is not None and body.get_type_string() == "(u)":
-                    self.link.send({**sent, "id": body.unpack()[0]})
+                    self.link.send({**sent[0], "id": body.unpack()[0]}, sent[1])
                 elif sent is None:
                     return message
             elif message.get_member() == "NotificationClosed":
@@ -270,7 +278,7 @@ class Players:
         self.players = {}  # unique name -> [bus name, properties]
         self.current = None
         self.art = (None, None)
-        self.sent = None
+        self.sent = None, None
         self.pending = 0
         bus.signal_subscribe(BUS, BUS, "NameOwnerChanged", BUS_PATH, MPRIS,
                              Gio.DBusSignalFlags.MATCH_ARG0_NAMESPACE, self.owner_changed)
@@ -351,12 +359,12 @@ class Players:
             message = track(player[1], position if isinstance(position, int) else 0)
             address = (player[1].get("Metadata") or {}).get("mpris:artUrl")
             if address != self.art[0]:
-                self.art = address, encoded(image_from(address)) if isinstance(address, str) else None
-            message["art"] = self.art[1]
-        if message != self.sent:
-            self.sent = message
+                self.art = address, image_from(address) if isinstance(address, str) else None
+        art = self.art[1] if message else None
+        if (message, art) != self.sent:
+            self.sent = message, art
             try:
-                self.link.send({"type": "player", "player": message})
+                self.link.send({"type": "player", "player": message}, art)
             except OSError:
                 os._exit(0)
         return False
@@ -377,6 +385,80 @@ class Players:
         if method:
             self.bus.call(owner, MPRIS_PATH, PLAYER, method, args, None,
                           self.Gio.DBusCallFlags.NO_AUTO_START, 2000, None, None)
+
+
+class Pictures:
+    """Copied pictures, both ways.
+
+    wl-paste reports every new selection to a command: this one keeps a picture
+    and names its file. A selection that also offers text, as a spreadsheet's
+    does, is left to the text clipboard.
+    """
+
+    WATCH = """
+        file=$(mktemp "$0/copy.XXXXXX") || exit
+        head -c "$1" > "$file"
+        cat > /dev/null
+        if [ "$CLIPBOARD_STATE" != data ] || { [ -s "$file" ] && wl-paste --list-types | grep -q "^text/plain"; }; then
+            : > "$file"
+        fi
+        echo "$file"
+    """
+
+    def __init__(self, link, runtime):
+        self.link = link
+        self.runtime = runtime
+        self.directory = tempfile.mkdtemp(prefix="portal-pictures.", dir=runtime)
+        self.from_android = None
+        self.owners = []
+
+    def environment(self):
+        """The desktop's Wayland socket, which appears after this process starts."""
+        for path in sorted(glob.glob(f"{self.runtime}/wayland-[0-9]*")):
+            if not path.endswith(".lock"):
+                return {**os.environ, "WAYLAND_DISPLAY": os.path.basename(path)}
+        return None
+
+    def watch(self):
+        while True:
+            environment = self.environment()
+            if environment is not None:
+                watcher = subprocess.Popen(
+                    ["wl-paste", "--type", "image/png", "--watch", "sh", "-c", self.WATCH,
+                     self.directory, str(MAX_COPY + 1)],
+                    env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL, text=True)
+                # The first report is the selection it found, which nobody just copied.
+                for number, line in enumerate(watcher.stdout):
+                    self.copied(line.rstrip("\n"), number > 0)
+                watcher.wait()
+            time.sleep(2)
+
+    def copied(self, path, new):
+        try:
+            with open(path, "rb") as file:
+                data = file.read()
+            os.unlink(path)
+        except OSError:
+            return
+        if not new or not data.startswith(b"\x89PNG") or len(data) > MAX_COPY:
+            return
+        if hashlib.sha256(data).digest() != self.from_android:
+            self.link.send({"type": "image"}, data)
+
+    def offer(self, data):
+        """Make Android's picture the desktop's selection, for as long as it stays that."""
+        environment = self.environment()
+        self.owners = [owner for owner in self.owners if owner.poll() is None]
+        if environment is None or not data.startswith(b"\x89PNG"):
+            return
+        self.from_android = hashlib.sha256(data).digest()
+        with tempfile.TemporaryFile(dir=self.directory) as file:
+            file.write(data)
+            file.seek(0)
+            self.owners.append(subprocess.Popen(
+                ["wl-copy", "--foreground", "--type", "image/png"], env=environment,
+                stdin=file, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
 
 
 def main():
@@ -400,16 +482,24 @@ def main():
     except GLib.Error as error:
         print(f"portal-desktop-bridge: notifications are not watched: {error.message}", flush=True)
 
-    def listen():
+    pictures = Pictures(link, os.environ["XDG_RUNTIME_DIR"])
+
+    def until_closed(work):
         try:
-            while True:
-                message = link.receive()
-                if message.get("type") == "media":
-                    GLib.idle_add(lambda message=message: players.command(message))
+            work()
         except (OSError, EOFError, ValueError):
             os._exit(0)
 
-    threading.Thread(target=listen, daemon=True).start()
+    def listen():
+        while True:
+            message, picture = link.receive()
+            if message.get("type") == "media":
+                GLib.idle_add(lambda message=message: players.command(message))
+            elif message.get("type") == "image":
+                pictures.offer(picture)
+
+    for work in (listen, pictures.watch):
+        threading.Thread(target=until_closed, args=(work,), daemon=True).start()
     GLib.MainLoop().run()
 
 

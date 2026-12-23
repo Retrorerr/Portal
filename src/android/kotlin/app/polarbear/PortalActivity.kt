@@ -397,19 +397,9 @@ open class PortalActivity : GameActivity() {
         super.onDestroy()
     }
 
-    /** Called from clipboard workers. Never attach the workspace name to a clip. */
-    fun allowWorkspaceClip(owner: String, outgoing: Boolean, clip: android.content.ClipData?): Boolean {
-        if (!ClipboardWatch.enabled(this, owner, outgoing)) return false
-        val description = clip?.description ?: return true
-        val key = "app.polarbear.clipboard.WORKSPACE"
-        val digest = java.util.UUID.nameUUIDFromBytes(owner.toByteArray()).toString()
-        if (outgoing) {
-            description.extras = android.os.PersistableBundle().apply { putString(key, digest) }
-            return true
-        }
-        val from = description.extras?.getString(key)
-        return from == null || from == digest
-    }
+    /** Called from native clipboard workers. */
+    fun allowWorkspaceClip(owner: String, outgoing: Boolean, clip: android.content.ClipData?): Boolean =
+        ClipboardWatch.allow(this, owner, outgoing, clip)
 
     /** Native guest-worker ownership; surface suspension deliberately does not end the session. */
     fun setDesktopSessionActive(owner: Long, active: Boolean) {
@@ -418,6 +408,8 @@ open class PortalActivity : GameActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        // Android lets only the focused app read a copy made elsewhere.
+        if (hasFocus) ClipboardPictures.androidMayHaveCopied(this)
         // Android legitimately clears bar visibility on focus changes;
         // reapply without touching geometry.
         if (hasFocus) {

@@ -296,7 +296,7 @@ not verify graphics, input or every application feature. See the
 
 ### Clipboard and workspace changes
 
-In **Portal settings**, **Copy from Android** and **Copy to Android** control plain-text sharing separately for each workspace. Both start enabled. Portal skips Android clips flagged as sensitive and uses Files for document transfers. An app can omit the sensitive flag, so disable sharing before copying confidential text.
+In **Portal settings**, **Copy from Android** and **Copy to Android** control sharing of text and pictures separately for each workspace. Both start enabled. Portal skips Android clips flagged as sensitive and uses Files for document transfers. An app can omit the sensitive flag, so disable sharing before copying confidential text.
 
 Save documents and finish installations before switching. Portal asks Plasma to log out and keeps the desktop accessible for save prompts. Cancel a prompt to stay in the current workspace. After an unexpected end, reopen your applications to check their recovery options. **Review saved files** opens Files. Unsaved work depends on each application's recovery support.
 

@@ -78,6 +78,12 @@ android:
           meta_data:
             - name: android.accessibilityservice
               resource: "@xml/keyboard_accessibility_service"
+      providers:
+        # Pictures copied in Linux, for the Android app they are pasted into.
+        - name: app.polarbear.ClipboardPictures
+          authorities: "${applicationId}.pictures"
+          exported: false
+          grant_uri_permissions: true
       meta_data:
         - name: com.samsung.android.dex.launchwidth
           value: 0

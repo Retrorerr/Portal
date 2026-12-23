@@ -142,7 +142,7 @@ internal fun PortalSettingsContent(
                     if (outgoing) SettingsDivider(palette)
                     SettingsToggle(
                         title = if (outgoing) "Copy to Android" else "Copy from Android",
-                        subtitle = if (outgoing) "Share plain text copied in Linux" else "Skip sensitive clips, files and images",
+                        subtitle = if (outgoing) "Share text and pictures copied in Linux" else "Text and pictures, but not sensitive clips",
                         checked = enabled.value,
                         palette = palette,
                         onChange = {

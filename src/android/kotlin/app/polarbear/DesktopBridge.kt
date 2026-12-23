@@ -13,7 +13,6 @@ import android.net.LocalSocket
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
-import android.util.Base64
 import android.util.Log
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -34,7 +33,8 @@ internal object DesktopBridge {
     private const val TAG = "DesktopBridge"
     private const val CHANNEL_ID = "portal-linux-apps"
     private const val NOTIFICATION_TAG = "linux"
-    private const val MAX_FRAME = 4 shl 20
+    private const val MAX_JSON = 1 shl 20
+    private const val MAX_PICTURE = 32 shl 20
     private const val ICON_PIXELS = 256
 
     private val main = Handler(Looper.getMainLooper())
@@ -77,13 +77,15 @@ internal object DesktopBridge {
         try {
             if (socket.peerCredentials.uid != Process.myUid()) return
             connection = socket
+            ClipboardPictures.androidMayHaveCopied(context)
             val input = DataInputStream(socket.inputStream.buffered())
             while (true) {
                 val length = input.readInt()
-                if (length !in 1..MAX_FRAME) break
-                val data = ByteArray(length)
-                input.readFully(data)
-                receive(context, JSONObject(String(data, Charsets.UTF_8)))
+                val pictureLength = input.readInt()
+                if (length !in 1..MAX_JSON || pictureLength !in 0..MAX_PICTURE) break
+                val data = ByteArray(length).also(input::readFully)
+                val picture = ByteArray(pictureLength).also(input::readFully)
+                receive(context, JSONObject(String(data, Charsets.UTF_8)), picture)
             }
         } catch (_: IOException) {
             // The desktop closed.
@@ -100,10 +102,10 @@ internal object DesktopBridge {
     }
 
     /** Pictures are decoded here, on the connection's own thread. */
-    private fun receive(context: Context, message: JSONObject) {
+    private fun receive(context: Context, message: JSONObject, picture: ByteArray) {
         when (message.optString("type")) {
             "notify" -> {
-                val icon = picture(message, "icon", ICON_PIXELS)
+                val icon = decode(picture, ICON_PIXELS)
                 main.post { show(context, message, icon) }
             }
             "closed" -> {
@@ -112,34 +114,35 @@ internal object DesktopBridge {
             }
             "player" -> {
                 val player = message.optJSONObject("player")
-                val art = player?.let { picture(it, "art", DesktopMedia.ART_PIXELS) }
+                val art = decode(picture, DesktopMedia.ART_PIXELS)
                 main.post { DesktopMedia.update(context, player, art) }
             }
+            "image" -> ClipboardPictures.copiedInLinux(context, picture)
         }
     }
 
-    private fun picture(message: JSONObject, name: String, pixels: Int): Bitmap? {
-        if (message.isNull(name)) return null
-        return try {
-            val data = Base64.decode(message.getString(name), Base64.DEFAULT)
-            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(data, 0, data.size, options)
-            var sample = 1
-            while (maxOf(options.outWidth, options.outHeight) / (sample * 2) >= pixels) sample *= 2
-            BitmapFactory.decodeByteArray(data, 0, data.size, BitmapFactory.Options().apply { inSampleSize = sample })
-        } catch (_: IllegalArgumentException) {
-            null
-        }
+    private fun decode(data: ByteArray, pixels: Int): Bitmap? {
+        if (data.isEmpty()) return null
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(data, 0, data.size, options)
+        var sample = 1
+        while (maxOf(options.outWidth, options.outHeight) / (sample * 2) >= pixels) sample *= 2
+        return BitmapFactory.decodeByteArray(data, 0, data.size, BitmapFactory.Options().apply { inSampleSize = sample })
     }
 
-    fun send(message: JSONObject) {
+    val connected: Boolean get() = connection != null
+
+    fun send(message: JSONObject, picture: ByteArray = ByteArray(0)) {
+        if (picture.size > MAX_PICTURE) return
         writer.execute {
             val socket = connection ?: return@execute
             try {
                 val data = message.toString().toByteArray()
                 DataOutputStream(socket.outputStream).apply {
                     writeInt(data.size)
+                    writeInt(picture.size)
                     write(data)
+                    write(picture)
                     flush()
                 }
             } catch (_: IOException) {

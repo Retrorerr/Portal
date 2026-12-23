@@ -5,6 +5,7 @@ import socket
 import struct
 import tempfile
 import unittest
+import unittest.mock
 import zlib
 
 
@@ -18,8 +19,9 @@ PICTURE = b"\x89PNG\r\n\x1a\nrest"
 
 class NotificationTests(unittest.TestCase):
     def make(self, title="Title", body="Body", **hints):
-        return BRIDGE.notification("App", "", title, body,
+        sent = BRIDGE.notification("App", "", title, body,
                                    {name.replace("_", "-"): value for name, value in hints.items()})
+        return sent and sent[0]
 
     def test_body_markup_becomes_text(self):
         sent = self.make(title="1 < 2 <b>", body='A <b>bold</b> <a href="x">link</a> &amp; 3 < 4<br/>end')
@@ -84,10 +86,45 @@ class LinkTests(unittest.TestCase):
         link, other = (BRIDGE.Link.__new__(BRIDGE.Link) for _ in range(2))
         link.socket, other.socket = ours, theirs
         link.lock = other.lock = BRIDGE.threading.Lock()
-        link.send({"title": "né" * 5000})
-        self.assertEqual(other.receive(), {"title": "né" * 5000})
+        link.send({"title": "né" * 5000}, PICTURE)
+        self.assertEqual(other.receive(), ({"title": "né" * 5000}, PICTURE))
+        link.send({})
+        self.assertEqual(other.receive(), ({}, b""))
         theirs.close()
         self.assertRaises((EOFError, OSError), link.receive)
+
+
+class PictureTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+        self.sent = []
+        link = unittest.mock.Mock(send=lambda message, picture: self.sent.append(picture))
+        self.pictures = BRIDGE.Pictures(link, str(self.directory))
+
+    def copy(self, data, new=True):
+        path = self.directory / "copy"
+        path.write_bytes(data)
+        self.pictures.copied(str(path), new)
+        self.assertFalse(path.exists())
+
+    def test_only_new_pictures_that_did_not_come_from_android(self):
+        self.copy(PICTURE, new=False)
+        self.copy(b"")
+        self.assertEqual(self.sent, [])
+        self.copy(PICTURE)
+        self.assertEqual(self.sent, [PICTURE])
+        self.pictures.from_android = BRIDGE.hashlib.sha256(PICTURE).digest()
+        self.copy(PICTURE)
+        self.assertEqual(self.sent, [PICTURE])
+
+    def test_the_desktop_socket(self):
+        self.assertIsNone(self.pictures.environment())
+        (self.directory / "wayland-1.lock").touch()
+        self.assertIsNone(self.pictures.environment())
+        (self.directory / "wayland-1").touch()
+        self.assertEqual(self.pictures.environment()["WAYLAND_DISPLAY"], "wayland-1")
 
 
 if __name__ == "__main__":
