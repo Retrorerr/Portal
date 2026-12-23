@@ -6,11 +6,7 @@ android:
     - assets/shell-showcase
   runtime_libs:
     - assets/libs
-  gradle: true
-  # SPIKE-ONLY (branch compose-setup-spike): Jetpack Compose overlay
-  # dependencies. Versions are pinned explicitly (matching BOM 2024.12.01,
-  # plus its transitive alignments) instead of importing the BOM so xbuild
-  # needs no Gradle DSL special cases.
+  # Pinned one by one, matching Compose BOM 2024.12.01.
   dependencies:
     - "androidx.compose.ui:ui:1.7.6"
     - "androidx.compose.runtime:runtime:1.7.6"
@@ -25,9 +21,7 @@ android:
     - "androidx.savedstate:savedstate:1.2.1"
     - "androidx.core:core:1.13.1"
     - "androidx.core:core-splashscreen:1.0.1"
-    # SPIKE-ONLY (branch spike/game-activity-host): GameActivity host. The
-    # version is pinned to 4.4.0 because android-activity 0.6.1 explicitly
-    # targets that GameActivity ABI; appcompat follows as its base class.
+    # The version android-activity 0.6.1 is built for, and its base class.
     - "androidx.games:games-activity:4.4.0"
     - "androidx.appcompat:appcompat:1.7.0"
   manifest:

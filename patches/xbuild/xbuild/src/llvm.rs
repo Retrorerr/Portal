@@ -1,4 +1,4 @@
-//! LLVM utilities
+//! Which shared libraries the APK has to carry.
 
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashSet;

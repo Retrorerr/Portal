@@ -1,4 +1,3 @@
-use anyhow::Result;
 use serde::{Deserialize, Serialize, Serializer};
 
 /// Android [manifest element](https://developer.android.com/guide/topics/manifest/manifest-element), containing an [`Application`] element.
@@ -51,12 +50,6 @@ impl Default for AndroidManifest {
             platform_build_version_code: Default::default(),
             platform_build_version_name: Default::default(),
         }
-    }
-}
-
-impl std::fmt::Display for AndroidManifest {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "{}", quick_xml::se::to_string(self).unwrap())
     }
 }
 
@@ -350,7 +343,7 @@ mod tests {
             }],
             ..Service::default()
         });
-        let xml = manifest.to_string();
+        let xml = quick_xml::se::to_string(&manifest).unwrap();
         let document = roxmltree::Document::parse(&xml).unwrap();
         let namespace = "http://schemas.android.com/apk/res/android";
         let service = document
