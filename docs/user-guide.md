@@ -35,6 +35,7 @@ Each workspace has its own Linux install, home folder, apps and desktop settings
 - Until its setup finishes, the workspace shows **Not set up yet**; tapping it carries on with the setup. On its setup screen, **Back to …** deletes the unfinished workspace and returns to the one you came from.
 - Tap a workspace's name to rename it.
 - To delete a workspace, touch and hold it, then tap **Delete** in the strip under the workspaces. Its apps, files and settings are removed for good. Any workspace can be deleted, Main included; Portal's own settings stay. Deleting the one that is open closes it and switches to the workspace you used most recently. Deleting your only workspace starts setup from the beginning.
+- If a workspace can't start, Portal says so and lists your other workspaces. Tap one to open it, or **Try again**. The workspace and its files stay as they are.
 - **When Portal starts** chooses whether Portal opens the last workspace used or always the same one.
 - On **Choose your desktop**, you can also select [Arch Linux](#arch-linux-workspaces) or [Omarchy](#omarchy-workspaces). Both are experimental and require a Snapdragon device with an Adreno GPU. Arch lets you start with a terminal or choose a desktop and apps. Omarchy comes with its own Hyprland setup.
 
@@ -255,7 +256,7 @@ yay -S cbonsai
 An Omarchy workspace (experimental) is [Omarchy](https://omarchy.org) as it installs on an ARM laptop: its own system, home folder and package database, with Omarchy's Hyprland desktop, apps, themes, menus and keybindings. Select **Omarchy** on **Choose your desktop**. It needs a Snapdragon (Adreno) GPU and about 8 GB of free space.
 
 - **Using it.** Connect an external keyboard and enable **Portal** in Android **Accessibility** for shortcuts. You can open Accessibility directly from the keyboard notice in setup. **Super+Space** opens the Omarchy menu, **Super+Return** a terminal and **Super+K** lists the shortcuts.
-- **Updates.** Omarchy updates itself: run `omarchy update` (or **Update** in the Omarchy menu). Portal's **Updates** list doesn't include Omarchy's packages. Release channels (`omarchy-channel-set stable|rc|edge`) and Omarchy's migrations work as on a laptop.
+- **Updates.** Omarchy updates itself: run `omarchy update` (or **Update** in the Omarchy menu). Portal's **Updates** list doesn't include Omarchy's packages. Release channels (`omarchy-channel-set stable|rc|edge`) and Omarchy's migrations work as on a laptop. If an update brings a Hyprland that this Portal can't draw yet, Portal starts the last one that worked and goes back to the updated one once it runs. Your updates stay installed. Hyprland desktops on Arch do the same.
 - **What Android does instead.** Android boots the device, so the workspace has no kernel, boot loader, disk encryption or snapshots, and `omarchy update` skips the snapshot step. Android also owns Wi-Fi, Bluetooth, power, the firewall and the lock screen, so Omarchy's controls for them have nothing to manage. `sudo` works without a password.
 - **Graphics.** Hyprland draws through Portal's GPU path. Portal keeps its Snapdragon graphics driver in `/usr/local/lib/portal`, outside pacman, so Omarchy's own packages stay as Omarchy ships them.
 

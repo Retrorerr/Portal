@@ -324,13 +324,6 @@ fn prepare_session_runtime() -> Result<(bool, Vec<BindMount>), &'static str> {
         return Err("Portal could not repair its desktop session files. Tap Retry to try again.");
     }
     clear_stale_guest_tmp(rootfs);
-    // An update that Android ended with Portal leaves its lock, and pacman
-    // then refuses every install and update.
-    if crate::core::config::active_distro().uses_pacman() {
-        if let Err(error) = crate::android::guest::system_updates::clear_stale_pacman_lock(rootfs) {
-            log::warn!("launch: pacman lock kept: {error:#}");
-        }
-    }
     crate::android::backend::wayland::output_state::republish_guest_output_state(rootfs);
     crate::android::ime::start_ime_fifo_listener(rootfs);
     Ok((

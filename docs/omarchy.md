@@ -43,7 +43,8 @@ uses an aarch64 Arch Linux ARM container. The release workflow targets a
 | Android runtime | Setup fetches KGSL Mesa, Turnip, Xwayland and the TCP build of `fakeroot` from ArchPortal's `[portal]` repository into `/usr/local/lib/portal/gpu`. A library they need in a newer version than Omarchy has comes from its signed Arch Linux ARM package and is kept in the same place. This provides package-build IPC on kernels without System V message queues. The workspace keeps Omarchy's own packages and repository configuration. |
 | Desktop settings | Portal applies the setup scale and Android rotation in `portal-omarchy.lua`, then loads the user's original `~/.config/hypr/hyprland.lua`. |
 | Account | The default account is `desktop` with UID 1000, an empty password and passwordless sudo. Use Android's screen lock to protect the device. |
-| Updates | Use `omarchy update` inside the desktop. Omarchy packages are outside Portal's Updates list. Check the installed Aquamarine ABI before restarting after a compositor upgrade. |
+| Updates | Use `omarchy update` inside the desktop. Omarchy packages are outside Portal's Updates list. After 40 seconds of a working session Portal keeps a copy of Hyprland and its libraries in `~/.local/state/portal/hyprland` (about 115 MB). If an upgraded Hyprland fails Portal's check or closes while starting, the next start uses that copy and leaves the packages as they are. |
+| User services | `systemctl --user` is Portal's stand-in for a systemd user manager. PipeWire, WirePlumber and the session bus run outside it, so it reports them as running and ignores requests to start or restart them. Services ignore SIGPIPE unless a unit sets `IgnoreSIGPIPE=no`, and so does the desktop, as under systemd. |
 
 ## Screen locking
 
