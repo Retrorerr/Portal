@@ -86,8 +86,8 @@ if [ "$rebuild" -eq 1 ] || [ ! -x /usr/local/bin/ambxst ]; then
     tmp_bin=$(mktemp -d)
     trap 'rm -rf "$tmp_bin"' EXIT
     base_url="https://github.com/Axenide/Ambxst/releases/latest/download"
-    curl -fsSL --retry 3 "$base_url/ambxst-linux-arm64" -o "$tmp_bin/ambxst-linux-arm64"
-    curl -fsSL --retry 3 "$base_url/SHA256SUMS" -o "$tmp_bin/SHA256SUMS"
+    curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 "$base_url/ambxst-linux-arm64" -o "$tmp_bin/ambxst-linux-arm64"
+    curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 "$base_url/SHA256SUMS" -o "$tmp_bin/SHA256SUMS"
     (cd "$tmp_bin" && sha256sum --check --ignore-missing SHA256SUMS >/dev/null)
     install -m 0755 "$tmp_bin/ambxst-linux-arm64" /usr/local/bin/ambxst
     rm -rf "$tmp_bin"
@@ -95,12 +95,17 @@ if [ "$rebuild" -eq 1 ] || [ ! -x /usr/local/bin/ambxst ]; then
 fi
 
 # 3. Download official prebuilt axctl linux-arm64 binary if not yet installed.
+# Its releases carry no checksums, so this one is the version tested here.
+AXCTL_VERSION=v0.0.37
+AXCTL_SHA256=9310dc657e9f829b55d6dc0f76398daa67c3a987066412874af8a2a23ea1b214
 if [ "$rebuild" -eq 1 ] || [ ! -x /usr/local/bin/axctl ]; then
     tmp_ax=$(mktemp -d)
     trap 'rm -rf "$tmp_ax"' EXIT
     # Not through GitHub's API: that refuses an address after 60 requests an hour.
-    curl -fsSL --retry 3 "https://github.com/Axenide/axctl/releases/latest/download/axctl_linux_arm64" \
+    curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 \
+        "https://github.com/Axenide/axctl/releases/download/$AXCTL_VERSION/axctl_linux_arm64" \
         -o "$tmp_ax/axctl"
+    printf '%s  %s\n' "$AXCTL_SHA256" "$tmp_ax/axctl" | sha256sum --check --quiet
     install -m 0755 "$tmp_ax/axctl" /usr/local/bin/axctl
     rm -rf "$tmp_ax"
     trap - EXIT
