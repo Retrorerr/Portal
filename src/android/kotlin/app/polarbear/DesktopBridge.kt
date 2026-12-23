@@ -33,13 +33,16 @@ internal object DesktopBridge {
     private const val TAG = "DesktopBridge"
     private const val CHANNEL_ID = "portal-linux-apps"
     private const val NOTIFICATION_TAG = "linux"
+    // Android drops what an app posts beyond 50, which must leave room for
+    // Portal's own.
+    private const val MAX_SHOWN = 30
     private const val MAX_JSON = 1 shl 20
     private const val MAX_PICTURE = 32 shl 20
     private const val ICON_PIXELS = 256
 
     private val main = Handler(Looper.getMainLooper())
     private val writer = Executors.newSingleThreadExecutor { Thread(it, "desktop-bridge-write").apply { isDaemon = true } }
-    private val shown = mutableSetOf<Int>()
+    private val shown = LinkedHashSet<Int>() // Oldest first.
     private var desktopVisible: () -> Boolean = { true }
     @Volatile private var connection: LocalSocket? = null
 
@@ -48,10 +51,7 @@ internal object DesktopBridge {
         val app = context.applicationContext
         desktopVisible = visible
         // What an earlier process left behind belongs to a desktop that is gone.
-        val manager = app.getSystemService(NotificationManager::class.java)
-        runCatching {
-            manager?.activeNotifications?.filter { it.tag == NOTIFICATION_TAG }?.forEach { manager.cancel(it.tag, it.id) }
-        }
+        removeAll(app)
         val server = try {
             // The desktop launcher passes the same per-process name to the guest.
             LocalServerSocket("portal-desktop-bridge.${Process.myPid()}")
@@ -73,11 +73,21 @@ internal object DesktopBridge {
         }
     }
 
+    /** For the end of the process, which Android's notifications outlive. */
+    fun removeAll(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        runCatching {
+            manager.activeNotifications
+                .filter { it.tag == NOTIFICATION_TAG || it.id == DesktopMedia.NOTIFICATION_ID }
+                .forEach { manager.cancel(it.tag, it.id) }
+        }
+    }
+
     private fun serve(context: Context, socket: LocalSocket) {
         try {
             if (socket.peerCredentials.uid != Process.myUid()) return
             connection = socket
-            ClipboardPictures.androidMayHaveCopied(context)
+            ClipboardPictures.desktopStarted(context)
             sendLink()
             val input = DataInputStream(socket.inputStream.buffered())
             while (true) {
@@ -203,6 +213,12 @@ internal object DesktopBridge {
         if (icon != null) builder.setLargeIcon(icon)
         if (!message.isNull("progress")) builder.setProgress(100, message.optInt("progress"), false)
         try {
+            shown.remove(id)
+            while (shown.size >= MAX_SHOWN) {
+                val oldest = shown.first()
+                shown.remove(oldest)
+                cancel(context, oldest)
+            }
             manager.notify(NOTIFICATION_TAG, id, builder.build())
             shown.add(id)
         } catch (error: RuntimeException) {

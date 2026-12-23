@@ -493,6 +493,11 @@ impl BrokerState {
         self.generation
     }
 
+    /// Something that is not text replaced the clipboard on both sides.
+    pub fn forget(&mut self) {
+        self.value = None;
+    }
+
     pub fn apply(&mut self, value: Option<&str>) -> Result<bool, CodecError> {
         let next = match value {
             Some(value) => Some(ensure_text(value.as_bytes())?.to_owned()),

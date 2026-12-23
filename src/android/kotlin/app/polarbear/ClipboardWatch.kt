@@ -18,6 +18,10 @@ object ClipboardWatch {
     private const val TAG = "PortalClipboard"
 
     @JvmStatic private external fun nativeClipChanged()
+    @JvmStatic private external fun nativePictureCopied()
+
+    /** A picture replaced the text on both sides, so the same text copied again is news. */
+    fun pictureCopied() = nativePictureCopied()
 
     private var attached = false
 

@@ -183,6 +183,7 @@ class SessionService : Service() {
         fun endProcess(context: Context) {
             synchronized(ownership) { ownership.update(ownership.owner, false) }
             sync(context)
+            DesktopBridge.removeAll(context)
             // An intended end, not a crash: see core/launch_guard.rs.
             java.io.File(context.filesDir, "launch-attempts").delete()
         }

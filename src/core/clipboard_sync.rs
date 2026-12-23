@@ -103,6 +103,12 @@ impl ExternalClipboardSync {
         self.last_seen.clone()
     }
 
+    /// Something that is not text replaced the clipboard, so the next text is
+    /// a change even when it is the same as before.
+    pub fn forget_last_seen(&mut self) {
+        self.last_seen = None;
+    }
+
     pub fn has_pending(&self) -> bool {
         !self.pending.is_empty()
     }
@@ -184,6 +190,17 @@ mod tests {
         assert!(sync.observe_poll(Ok(Some("hello".to_owned()))));
         assert_eq!(sync.drain_pending(), vec![Some("hello".to_owned())]);
         assert!(!sync.has_pending());
+    }
+
+    #[test]
+    fn the_same_text_is_queued_again_after_a_picture() {
+        let mut sync = ExternalClipboardSync::new();
+        assert!(sync.observe_poll(Ok(Some("a".to_owned()))));
+        sync.drain_pending();
+        assert!(!sync.observe_poll(Err(())));
+        sync.forget_last_seen();
+        assert!(sync.observe_poll(Ok(Some("a".to_owned()))));
+        assert_eq!(sync.drain_pending(), vec![Some("a".to_owned())]);
     }
 
     #[test]

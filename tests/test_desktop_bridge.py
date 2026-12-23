@@ -119,6 +119,17 @@ class PictureTests(unittest.TestCase):
         self.copy(PICTURE)
         self.assertEqual(self.sent, [PICTURE])
 
+    def test_a_picture_waits_for_the_desktop(self):
+        with unittest.mock.patch.object(BRIDGE.subprocess, "Popen") as copy:
+            self.pictures.offer(b"not a picture")
+            self.pictures.offer(PICTURE)
+            copy.assert_not_called()
+            self.pictures.give({"WAYLAND_DISPLAY": "wayland-1"}, None)
+            self.pictures.give({"WAYLAND_DISPLAY": "wayland-1"}, None)
+            copy.assert_called_once()
+            self.pictures.offer(PICTURE)
+            self.assertEqual(copy.call_count, 2)
+
     def test_the_desktop_socket(self):
         self.assertIsNone(BRIDGE.desktop_environment(str(self.directory)))
         (self.directory / "wayland-1.lock").touch()

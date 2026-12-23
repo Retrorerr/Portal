@@ -23,6 +23,7 @@ use crate::android::accessibility::{event_loop_proxy, AppUserEvent};
 use crate::android::clipboard_broker::{self, BrokerHandle, GuestClipboardCallback};
 use crate::android::utils::ndk::run_in_jvm;
 use crate::android::utils::thread::spawn_named;
+use crate::core::clipboard_broker::BrokerState;
 use crate::core::clipboard_policy::{validate_clip_text, MAX_CLIPBOARD_BYTES};
 use crate::core::clipboard_sync::ExternalClipboardSync;
 
@@ -346,6 +347,7 @@ impl ResyncHandle {
 }
 
 static ACTIVE_RESYNC: Mutex<Option<ResyncHandle>> = Mutex::new(None);
+static ACTIVE_BROKER_STATE: Mutex<Option<Arc<Mutex<BrokerState>>>> = Mutex::new(None);
 
 /// Delays between retries of a denied resync read.
 const DENIED_READ_RETRY_MS: [u64; 4] = [100, 250, 500, 1000];
@@ -377,6 +379,9 @@ impl ClipboardBridge {
         );
         if let Ok(mut active) = ACTIVE_RESYNC.lock() {
             *active = Some(resync.clone());
+        }
+        if let Ok(mut active) = ACTIVE_BROKER_STATE.lock() {
+            *active = broker.as_ref().map(BrokerHandle::state);
         }
         Self {
             resync,
@@ -435,6 +440,25 @@ pub extern "system" fn Java_app_polarbear_ClipboardWatch_nativeClipChanged(
         log::debug!("clipdiag resync reason=clip-changed");
         resync.request();
     }
+}
+
+/// A copied picture replaced the text on both sides (`ClipboardPictures.kt`).
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_ClipboardWatch_nativePictureCopied(
+    _env: JNIEnv,
+    _class: JObject,
+) {
+    let resync = ACTIVE_RESYNC.lock().ok().and_then(|active| active.clone());
+    if let Some(mut tracker) = resync.as_ref().and_then(|resync| resync.sync.lock().ok()) {
+        tracker.forget_last_seen();
+    }
+    let state = ACTIVE_BROKER_STATE
+        .lock()
+        .ok()
+        .and_then(|active| active.clone());
+    if let Some(mut state) = state.as_ref().and_then(|state| state.lock().ok()) {
+        state.forget();
+    };
 }
 
 /// One writer thread applies guest copies to Android in order. Copies that

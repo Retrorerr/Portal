@@ -436,6 +436,9 @@ class Pictures:
         self.directory = tempfile.mkdtemp(prefix="portal-pictures.", dir=runtime)
         self.from_android = None
         self.owners = []
+        self.desktop = None  # Its environment, once its clipboard works.
+        self.waiting = None  # A picture copied in Android before then.
+        self.lock = threading.Lock()
 
     def watch(self):
         while True:
@@ -449,7 +452,11 @@ class Pictures:
                 # The first report is the selection it found, which nobody just copied.
                 for number, line in enumerate(watcher.stdout):
                     self.copied(line.rstrip("\n"), number > 0)
+                    if number == 0:
+                        self.give(environment, None)
                 watcher.wait()
+                with self.lock:
+                    self.desktop = None
             time.sleep(2)
 
     def copied(self, path, new):
@@ -466,10 +473,17 @@ class Pictures:
 
     def offer(self, data):
         """Make Android's picture the desktop's selection, for as long as it stays that."""
-        environment = desktop_environment(self.runtime)
+        if data.startswith(b"\x89PNG"):
+            self.give(None, data)
+
+    def give(self, desktop, data):
+        with self.lock:
+            self.desktop = desktop or self.desktop
+            self.waiting = data or self.waiting
+            if self.desktop is None or self.waiting is None:
+                return
+            environment, data, self.waiting = self.desktop, self.waiting, None
         self.owners = [owner for owner in self.owners if owner.poll() is None]
-        if environment is None or not data.startswith(b"\x89PNG"):
-            return
         self.from_android = hashlib.sha256(data).digest()
         with tempfile.TemporaryFile(dir=self.directory) as file:
             file.write(data)

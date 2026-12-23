@@ -26,7 +26,7 @@ internal object DesktopMedia {
     const val ART_PIXELS = 512
     private const val TAG = "DesktopMedia"
     private const val CHANNEL_ID = "portal-media"
-    private const val NOTIFICATION_ID = 1006
+    const val NOTIFICATION_ID = 1006
     private const val ACTION = "app.polarbear.MEDIA"
     private const val EXTRA_COMMAND = "command"
 

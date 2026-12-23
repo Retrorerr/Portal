@@ -150,6 +150,10 @@ fn random_token() -> Option<AuthToken> {
 }
 
 impl BrokerHandle {
+    pub fn state(&self) -> Arc<Mutex<BrokerState>> {
+        Arc::clone(&self.state)
+    }
+
     /// Publish a successful Android clipboard observation to the subscribed
     /// inner-KWin helper.
     pub fn publish(&self, value: Option<&str>) -> Result<bool, CodecError> {

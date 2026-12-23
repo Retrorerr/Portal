@@ -95,6 +95,7 @@ class ClipboardPictures : ContentProvider() {
                     val clip = ClipData(ClipDescription("Portal", arrayOf(MIME_PNG)), ClipData.Item(uri))
                     if (ClipboardWatch.allow(context, owner, true, clip)) {
                         context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
+                        ClipboardWatch.pictureCopied()
                     }
                     directory.listFiles()?.filter { it != file }?.forEach { it.delete() }
                 } catch (error: IOException) {
@@ -103,6 +104,12 @@ class ClipboardPictures : ContentProvider() {
                     Log.w(TAG, "Android refused a picture copied in Linux", error)
                 }
             }
+        }
+
+        /** A new desktop has none of what the last one was given. */
+        fun desktopStarted(context: Context) {
+            worker.execute { handled = 0L }
+            androidMayHaveCopied(context)
         }
 
         /** Cheap when there is nothing new: only the clip's description is read. */
@@ -127,6 +134,7 @@ class ClipboardPictures : ContentProvider() {
                     if (uri.authority == authority(context) || !ClipboardWatch.allow(context, owner, false, clip)) return@execute
                     val data = read(context, uri) ?: return@execute
                     DesktopBridge.send(JSONObject().put("type", "image"), asPng(data) ?: return@execute)
+                    ClipboardWatch.pictureCopied()
                 } catch (error: IOException) {
                     Log.w(TAG, "Could not read the picture copied in Android", error)
                 } catch (error: RuntimeException) {
