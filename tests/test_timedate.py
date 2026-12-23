@@ -53,7 +53,9 @@ class ZoneTests(unittest.TestCase):
 class ClientTests(unittest.TestCase):
     def run_client(self, *args):
         out, err = io.StringIO(), io.StringIO()
+        # With systemd running, the script hands over to the real command.
         with (patch.object(timedate, "current_zone", return_value="Europe/Paris"),
+              patch.object(timedate.os.path, "isdir", return_value=False),
               redirect_stdout(out), redirect_stderr(err)):
             code = timedate.client(args)
         return code, out.getvalue(), err.getvalue()
