@@ -236,12 +236,6 @@ fun projectedInstallBytes(ids: Set<String>): Long =
 /** Omarchy's whole ARM64 system as its image installs it (no optional apps). */
 const val OMARCHY_INSTALLED_MB = 8_400L
 
-fun selectedAppsSummary(ids: Set<String>): String {
-    val names = selectedApps(ids).map { it.name }
-    return if (names.isEmpty()) "Optional desktop applications"
-    else names.take(2).joinToString(", ") + if (names.size > 2) " +${names.size - 2}" else ""
-}
-
 /** Available means allocatable to the app, excluding filesystem reservations.
  * The neutral segment includes those reservations so all three parts sum to total.
  */

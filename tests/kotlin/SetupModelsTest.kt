@@ -34,8 +34,6 @@ fun main() {
     check(projectedInstallBytes(setOf("claude")) - projectedInstallBytes(emptySet()) == 600_000_000L)
     check("okular" !in OPTIONAL_APP_IDS && "kate" !in OPTIONAL_APP_IDS)
     check(projectedInstallBytes(setOf("okular", "kate")) == projectedInstallBytes(emptySet()))
-    check(selectedAppsSummary(emptySet()) == "Optional desktop applications")
-    check(selectedAppsSummary(setOf("libreoffice", "vlc", "gimp", "krita")) == "LibreOffice, GIMP +2")
     check(projectedInstallBytes(setOf("unknown")) == projectedInstallBytes(emptySet()))
 
     val looks = InterfaceSize.entries.flatMap { size ->

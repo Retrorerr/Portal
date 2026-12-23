@@ -635,7 +635,7 @@ internal class PresentedDesktopPad(
         /** Debug builds: stretches the transitions (portal_display_slow) for screenshots. */
         @Volatile internal var slow = 1f
 
-        private fun scaled(ms: Int): Int = (ms * slow).toInt()
+        internal fun scaled(ms: Int): Int = (ms * slow).toInt()
     }
 }
 

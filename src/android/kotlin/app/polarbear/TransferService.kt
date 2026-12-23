@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 
 /** Holds user-started transfers alive when Android's picker takes focus. */
 class TransferService : Service() {
@@ -21,7 +22,8 @@ class TransferService : Service() {
             else startForeground(ID, notification)
             instance = this
             if (!wanted) finish()
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            Log.w(TAG, "file transfers may stop in the background", error)
             wanted = false
             stopSelf()
         }
@@ -39,6 +41,7 @@ class TransferService : Service() {
         stopSelf()
     }
     companion object {
+        private const val TAG = "TransferService"
         private const val ID = 1002
         private const val CHANNEL = "portal-files"
         private var wanted = false
@@ -52,7 +55,10 @@ class TransferService : Service() {
                 val app = context.applicationContext
                 val intent = Intent(app, TransferService::class.java)
                 app.startForegroundService(intent)
-            } catch (_: Exception) { wanted = false }
+            } catch (error: Exception) {
+                Log.w(TAG, "file transfers may stop in the background", error)
+                wanted = false
+            }
         }
         private fun notification(context: Context): Notification {
             val manager = context.getSystemService(NotificationManager::class.java)

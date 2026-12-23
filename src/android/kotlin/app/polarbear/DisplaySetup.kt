@@ -602,7 +602,7 @@ internal class DisplaySetupView(
         DisplayPermission.Accessibility -> "A mouse moves the desktop’s pointer while a finger opens an app on the $device"
     }
 
-    private fun scaled(ms: Int): Int = (ms * PresentedDesktopPad.slow).toInt()
+    private fun scaled(ms: Int): Int = PresentedDesktopPad.scaled(ms)
 }
 
 @Composable
