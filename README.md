@@ -35,6 +35,23 @@ Add more apps anytime in [Workspace settings → Apps](docs/user-guide.md#update
 
 Linux apps [share Portal’s Android permissions](docs/user-guide.md#isolation-and-permissions). **Back up before uninstalling.** Removing Portal deletes every workspace.
 
+## Why it feels native
+
+On Snapdragon, Portal approaches the theoretical limit for smoothness and efficiency. Linux apps run directly on the processor, and the GPU draws the desktop straight into Android’s own screen buffers at up to 144 Hz. That’s the path native Android apps take to the screen, and Portal can match their efficiency. It’s all a single app, with no virtual machine.
+
+<details>
+<summary><strong>Under the hood</strong> · graphics, video and system calls</summary>
+
+- **Zero-copy display:** KWin and Hyprland render into dma-bufs from Android’s buffer queue. Each finished frame goes to SurfaceFlinger with its GPU fence, so the CPU never copies pixels.
+- **Patched Mesa driver:** freedreno and Turnip talk to Adreno through Android’s KGSL kernel driver. Compressed buffers (UBWC) cut memory traffic by 72% in a fullscreen WebGL test, and missed refreshes fell from 6.5% to 0.4%.
+- **Frame pacing:** frames are timed from GPU completion and the display’s vsync. Frames where nothing changed are skipped.
+- **Hardware video:** Linux apps use VA-API as usual, and Portal passes the work to Android’s MediaCodec. H.264, HEVC, VP9 and AV1 work where the chip supports them.
+- **System calls without ptrace:** tawcroot traps the calls it needs to translate with seccomp and handles them inside the calling process. PRoot has to switch to a separate tracer process for each one.
+
+<sub>UBWC figures: OnePlus Pad 3 at 144 Hz, Portal with and without compressed buffers.</sub>
+
+</details>
+
 ## Pick a desktop
 
 <p align="center">
