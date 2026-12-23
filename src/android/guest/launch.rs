@@ -211,10 +211,10 @@ fn spawn_failure_monitor(cancel: Arc<AtomicBool>) -> JoinHandle<()> {
                 report_failure(reason);
             }
             let hidden = DISPLAY_PAUSED.load(Ordering::Acquire);
+            // Android reports network changes; the timer is only for the time zone
+            // and a change it missed.
             let changed = NETWORK_CHANGED.swap(false, Ordering::AcqRel);
-            if changed
-                || last_net_sync.elapsed() >= Duration::from_secs(if hidden { 30 } else { 5 })
-            {
+            if changed || last_net_sync.elapsed() >= Duration::from_secs(30) {
                 last_net_sync = Instant::now();
                 crate::android::guest::setup::sync_guest_network_config(runtime.rootfs_path());
                 crate::android::guest::setup::sync_android_timezone(runtime.rootfs_path());

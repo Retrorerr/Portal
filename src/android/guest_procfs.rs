@@ -762,9 +762,12 @@ pub fn refresh(sample_threads: bool) {
     write_cpu(account, per_cpu.as_deref());
     rewrite("loadavg", &procfs::render_loadavg(account, last_pid));
     drop(guard);
-    refresh_network();
-    refresh_hwmon();
-    refresh_gpu_busy();
+    // Always when something reads these files, every other pass otherwise.
+    if sample_threads {
+        refresh_network();
+        refresh_hwmon();
+        refresh_gpu_busy();
+    }
 }
 
 fn refresh_network() {

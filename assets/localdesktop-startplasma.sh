@@ -115,6 +115,11 @@ if [ -r /usr/local/lib/portal/qt-anim-rate.so ]; then
         *) export LD_PRELOAD="${LD_PRELOAD:+$LD_PRELOAD:}/usr/local/lib/portal/qt-anim-rate.so" ;;
     esac
 fi
+# Plasma builds most applets' popups in the first 20 seconds, opened or not.
+# Qt animations in a popup that was never shown don't end, so one of them (the
+# display switcher's) woke plasmashell on every frame for the whole session.
+# Building a popup when it is first opened costs that opening about 0.15 s.
+export PLASMA_PRELOAD_POLICY="${PLASMA_PRELOAD_POLICY:-none}"
 # Power menus and lockers without a booted systemd.
 if [ -d /usr/local/lib/portal/kde-bin ]; then
     export PATH="/usr/local/lib/portal/kde-bin:$PATH"
