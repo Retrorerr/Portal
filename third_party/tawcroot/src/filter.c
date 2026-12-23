@@ -71,12 +71,10 @@ long tawcroot_install_smoke_filter(int trap_syscall_nr)
 
 long tawcroot_install_filter(const int *trap_nrs, size_t n_traps)
 {
-	/* The cBPF jump-table covering the trap set. Two instructions per
-	 * trapped syscall: one JEQ on nr, then a RET TRAP if matched. We
-	 * emit a fall-through RET ALLOW at the end. The kernel limit is
-	 * BPF_MAXINSNS = 4096 — plenty for our ~30 traps. The build itself
-	 * is in `filter_build.c` (PROD_C_FOR_TESTS) so unit tests can
-	 * walk the program through a hosted BPF interpreter. */
+	/* A search tree over the trapped numbers, up to 13 instructions
+	 * each. The kernel's limit is BPF_MAXINSNS = 4096. The build itself
+	 * is in `filter_build.c`, which tests/tawcroot_filter.rs runs on
+	 * the host. */
 	struct sock_filter prog[4096];
 	/* Trap the entire reserved half-space [BASE, ∞) for close via a
 	 * range compare — covers fds reserved at runtime (shm/chroot), not
