@@ -842,9 +842,10 @@ open class PortalActivity : GameActivity() {
         )
     }
 
-    private fun applyScreenTimeout() {
+    internal fun applyScreenTimeout() {
         val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-        val keepOn = !useAndroidScreenTimeout || screenInhibition.active
+        // A stopped desktop has nothing to stay awake for, and may sit there for hours.
+        val keepOn = !RecoveryScreen.isShowing() && (!useAndroidScreenTimeout || screenInhibition.active)
         // A presented desktop's window too: after Home it is the only one on screen.
         for (target in listOfNotNull(window, presentation?.window)) {
             if (keepOn) target.addFlags(flag) else target.clearFlags(flag)

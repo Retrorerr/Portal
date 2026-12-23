@@ -202,6 +202,7 @@ object RecoveryScreen {
             container = frame
             composeView = view
             portal.setOverlayHighRefresh(true)
+            portal.applyScreenTimeout()
             val rate = portal.highRefreshTargetMillihz() / 1000f
             if (rate > 0f) frame.post { ComposeOverlay.requestFrameRate(frame, rate) }
             // A launch can fail before the launch overlay draws its first frame;
@@ -222,7 +223,10 @@ object RecoveryScreen {
             }
             container = null
             composeView = null
-            (activity as? PortalActivity)?.setOverlayHighRefresh(ComposeOverlay.isShowing() || PortalPreview.isShowing())
+            (activity as? PortalActivity)?.run {
+                setOverlayHighRefresh(ComposeOverlay.isShowing() || PortalPreview.isShowing())
+                applyScreenTimeout()
+            }
             Log.i(TAG, "recovery screen removed")
         }
     }
