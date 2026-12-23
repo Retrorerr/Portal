@@ -16,6 +16,8 @@ pub mod core {
     pub mod guest_compat;
     pub mod guest_procfs;
     pub mod guest_tmp;
+    #[cfg(unix)]
+    pub mod guest_fonts;
     pub mod guest_locale;
     pub mod guest_media;
     pub mod guest_sudo;

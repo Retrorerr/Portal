@@ -1703,6 +1703,12 @@ fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
     }
     sync_kwin_wrapper(fs_root);
     sync_screen_inhibition(fs_root);
+    if let Err(error) = crate::core::guest_fonts::sync(
+        fs_root,
+        Path::new(crate::core::guest_fonts::ANDROID_FONTS),
+    ) {
+        log::warn!("Android's CJK font not linked: {error}");
+    }
     retire_portal_menu_app(fs_root);
     sync_bwrap_shim(fs_root);
     write_executable(

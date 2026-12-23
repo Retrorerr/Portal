@@ -17,6 +17,7 @@ use crate::android::diagnostics;
 use crate::android::utils::application_context::get_application_context;
 use crate::android::utils::thread::spawn_named;
 use crate::core::config;
+use crate::core::guest_fonts;
 use crate::core::runtime::output::GuestOutput;
 use crate::core::runtime::{LinuxRuntime, LogCallback, ProcessSpec};
 use winit::platform::android::activity::AndroidApp;
@@ -364,6 +365,19 @@ impl GuestRuntime {
             process.args(bind(
                 &game_settings.display().to_string(),
                 Some(GAME_SETTINGS_GUEST),
+            ));
+        }
+
+        if self.rootfs.join("usr").is_dir()
+            && fs::create_dir_all(
+                self.rootfs
+                    .join(guest_fonts::GUEST_FONTS.trim_start_matches('/')),
+            )
+            .is_ok()
+        {
+            process.args(bind(
+                guest_fonts::ANDROID_FONTS,
+                Some(guest_fonts::GUEST_FONTS),
             ));
         }
 
