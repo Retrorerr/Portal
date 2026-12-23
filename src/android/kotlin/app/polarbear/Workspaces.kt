@@ -284,6 +284,14 @@ object Workspaces {
         return refusal
     }
 
+    /** [create] one under the first free name, which can be changed later. */
+    fun createUnnamed(context: Context): String? {
+        val taken = state.value.workspaces.mapTo(HashSet()) { it.name.lowercase() }
+        val name = generateSequence(state.value.workspaces.size + 1) { it + 1 }
+            .map { "Workspace $it" }.first { it.lowercase() !in taken }
+        return create(context, name, surface = null)?.also { state.value = state.value.copy(error = it) }
+    }
+
     /**
      * Open a workspace whose install hasn't finished: Portal restarts into
      * its installer, which carries on where it stopped. Null when the
@@ -420,6 +428,16 @@ object Workspaces {
         // this timer is only a safety fallback if the veil could not lift.
         main.removeCallbacks(clearOpening)
         main.postDelayed(clearOpening, OPENING_CLEAR_DELAY_MS)
+    }
+
+    /** Main thread: no desktop came up to open onto, so nothing is opening any more. */
+    fun onDesktopFailed(context: Context) {
+        main.removeCallbacks(clearOpening)
+        returnAfterSwitch.set(false)
+        opening.value = null
+        settledFrost.value = null
+        logoutBlocked.value = false
+        attach(context)
     }
 
     /** Main thread: the veil has completely left the screen. */

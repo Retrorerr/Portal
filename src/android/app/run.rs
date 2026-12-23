@@ -904,6 +904,12 @@ impl PolarBearApp {
         let Some(result) = crate::android::workspace_switch::take_result() else {
             return false;
         };
+        // Chosen on the recovery screen, where the desktop left behind could
+        // not start.
+        let recovering = matches!(
+            &self.backend,
+            PolarBearBackend::Status(backend) if matches!(backend.error, ErrorVariant::Runtime(_))
+        );
         let name = match result {
             crate::android::workspace_switch::SwitchResult::Switched(workspace) => {
                 crate::android::workspace_switch::point_host_libraries_at_rootfs();
@@ -912,7 +918,7 @@ impl PolarBearApp {
             }
             crate::android::workspace_switch::SwitchResult::Failed(reason) => {
                 log::error!("Workspace switch did not complete: {reason}");
-                if crate::android::guest::launch::is_running() {
+                if crate::android::guest::launch::is_running() || recovering {
                     crate::android::workspace_switch::publish();
                     return true;
                 }
@@ -924,6 +930,12 @@ impl PolarBearApp {
                 .clone()
             }
         };
+        if recovering {
+            // The veil covers the screen before the recovery screen goes, as
+            // for a retry.
+            compose_overlay::show_compose_return(&self.frontend.android_app);
+            recovery_screen::hide(&self.frontend.android_app);
+        }
         self.relaunch_committed_plasma(
             event_loop,
             &format!("Portal is opening {name}…"),
@@ -1097,9 +1109,7 @@ impl PolarBearApp {
             return false;
         }
         let runtime = crate::android::runtime::guest::GuestRuntime::active();
-        if !crate::core::provisioning::RuntimeArtifact::for_active_workspace()
-            .is_bootable(runtime.rootfs_path())
-        {
+        if !crate::core::provisioning::RuntimeArtifact::is_installed(runtime.rootfs_path()) {
             // The transient handoff is never installation truth. If the
             // durable marker is absent/invalid, retain the installer and let
             // its retry path repair the incomplete transaction.
@@ -1224,9 +1234,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
         if let Some(reason) = take_failure() {
             if matches!(&self.backend, PolarBearBackend::Wayland(_)) {
                 let runtime = crate::android::runtime::guest::GuestRuntime::active();
-                if crate::core::provisioning::RuntimeArtifact::for_active_workspace()
-                    .is_bootable(runtime.rootfs_path())
-                {
+                if crate::core::provisioning::RuntimeArtifact::is_installed(runtime.rootfs_path()) {
                     self.enter_committed_install_runtime_error(reason);
                 } else {
                     crate::android::guest::setup::fail_initial_preferences_handoff(&reason);
@@ -1310,9 +1318,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
         if let Some(reason) = take_failure() {
             if matches!(&self.backend, PolarBearBackend::Wayland(_)) {
                 let runtime = crate::android::runtime::guest::GuestRuntime::active();
-                if crate::core::provisioning::RuntimeArtifact::for_active_workspace()
-                    .is_bootable(runtime.rootfs_path())
-                {
+                if crate::core::provisioning::RuntimeArtifact::is_installed(runtime.rootfs_path()) {
                     self.enter_committed_install_runtime_error(reason);
                 } else {
                     crate::android::guest::setup::fail_initial_preferences_handoff(&reason);
@@ -1718,8 +1724,8 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
                         handle(CentralizedEvent::Redraw, backend, event_loop);
                     } else {
                         let remaining = backend.long_press_timeout_ms - elapsed;
-                        let press = std::time::Instant::now()
-                            + std::time::Duration::from_millis(remaining);
+                        let press =
+                            std::time::Instant::now() + std::time::Duration::from_millis(remaining);
                         wake_at = Some(wake_at.map_or(press, |next| next.min(press)));
                     }
                 }

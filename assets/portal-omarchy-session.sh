@@ -74,12 +74,9 @@ omarchy_can_run() {
     fi
 }
 
-if [ "${1:-}" = "--check" ]; then
-    omarchy_can_run
-    exit $?
-fi
-
-omarchy_can_run || exit 1
+. "$portal/portal-hyprland-kept.sh"
+hyprland_choose omarchy_can_run "$gpu/usr/lib" || exit 1
+[ "${1:-}" != "--check" ] || exit 0
 
 # The environment uwsm gives an Omarchy session: system defaults first,
 # then Portal's Wayland IME defaults so Android's keyboard remains the
@@ -154,4 +151,5 @@ configure_idle_lock || echo "Portal could not configure the guest idle lock" >&2
 # Start each session with fresh user unit state, as a new user manager would.
 rm -rf "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/portal-systemd"
 
-exec start-hyprland --path "$compositor" -- -c "$portal/portal-omarchy.lua"
+hyprland_kept_note
+exec "${hyprland_kept:+$kept_dir/copy/bin/}start-hyprland" --path "$compositor" -- -c "$portal/portal-omarchy.lua"

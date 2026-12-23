@@ -131,7 +131,7 @@ pub fn restore_renamed_login(root: &Path) -> anyhow::Result<()> {
 /// choice, and restarts the desktop session cleanly.
 pub fn request_rename_user(raw_name: &str) -> bool {
     let fs_root = rootfs();
-    if !crate::core::provisioning::RuntimeArtifact::for_active_workspace().is_bootable(&fs_root) {
+    if !crate::core::provisioning::RuntimeArtifact::is_installed(&fs_root) {
         return false;
     }
     let validated = match validate_username(raw_name) {

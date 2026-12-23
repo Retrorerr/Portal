@@ -132,9 +132,22 @@ start() {
 	# app_store first: on older images it is what installs Flatpak. Its
 	# own subshell, since it exits on failure.
 	{
+		finish_packages
 		[ -e "$app_store_marker" ] || (app_store)
 		flatpak_gl_portal
 	} >/dev/null 2>&1 </dev/null &
+}
+
+# Android can end Portal while dpkg is unpacking or configuring, and every
+# apt install then fails until someone finishes that work.
+finish_packages() {
+	db=${1:-/var/lib/dpkg}
+	[ -s "$db/status" ] || return 0
+	ls "$db/updates" 2>/dev/null | grep -q '^[0-9]' ||
+		grep -Eq '^Status: [a-z]+ [a-z]+ (unpacked|half-configured|triggers-)' "$db/status" ||
+		return 0
+	DEBIAN_FRONTEND=noninteractive dpkg --force-confdef --force-confold --configure -a \
+		</dev/null >>"$log" 2>&1
 }
 
 # Use the distribution's existing bus policy. Only supply the unprivileged

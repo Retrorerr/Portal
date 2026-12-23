@@ -36,9 +36,10 @@ not as a process-name heuristic.
    Konsole automatically. Install the supplied Konsole profile files for
    normal user launches.
 7. The Compose recovery screen (`RecoveryScreen.kt`, `utils/recovery_screen.rs`)
-   provides Retry Plasma and Export diagnostics. Export calls
-   `diagnostics::export_and_share` over JNI and shows the success or error
-   message on the screen.
+   provides a retry, every other workspace, a new workspace and Export
+   diagnostics, so a desktop that can't start never locks the user out of the
+   others. Export calls `diagnostics::export_and_share` over JNI and shows the
+   success or error message on the screen.
 8. Prefer an in-process setup handoff: after the final stage, send an event
    through the event-loop proxy (`webview_handoff`). Construct the
    Wayland backend in the current activity. If an activity recreation fallback

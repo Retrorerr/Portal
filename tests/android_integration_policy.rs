@@ -123,7 +123,7 @@ fn first_run_panel_shortcuts_are_attempt_proven_before_runtime_commit() {
         .and_then(|source| source.split("fn ").next())
         .expect("ordinary session asset synchronization must exist");
     assert!(!runtime_sync.contains("stage_initial_appearance_helper"));
-    assert!(runtime_sync.contains("is_bootable(fs_root)"));
+    assert!(runtime_sync.contains("is_installed(fs_root)"));
     assert!(runtime_sync.contains("sync_initial_desktop_defaults(fs_root)"));
     assert!(!runtime_sync.contains("localdesktop-online-docs.desktop"));
 }
@@ -924,7 +924,7 @@ fn anland_repair_recreation_attaches_before_completed_setup_replay() {
         .find("attach_to_anland_repair(&registration, &progress)")
         .expect("recreated setup must attach to an active repair");
     let completed_runtime = setup
-        .find("if artifact.is_bootable(root) || artifact.is_legacy_complete(root)")
+        .find("if crate::core::provisioning::RuntimeArtifact::is_installed(root)")
         .expect("completed-runtime setup branch must exist");
     assert!(
         attach < completed_runtime,

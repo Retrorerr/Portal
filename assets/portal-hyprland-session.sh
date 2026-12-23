@@ -99,12 +99,14 @@ hyprland_can_run() {
 }
 
 # First setup verifies the ABI before the Android display socket exists.
-if [ "${1:-}" = "--check" ] || [ "${1:-}" = "--check-libraries" ]; then
+if [ "${1:-}" = "--check-libraries" ]; then
     hyprland_can_run "$1"
     exit $?
 fi
 
-hyprland_can_run || exit 1
+. "$portal/portal-hyprland-kept.sh"
+hyprland_choose hyprland_can_run || exit 1
+[ "${1:-}" != "--check" ] || exit 0
 
 shell_choice=''
 if [ -r "$shell_state" ]; then
@@ -226,4 +228,5 @@ fi
 # Fresh user unit state for each session.
 rm -rf "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/portal-systemd"
 
-exec start-hyprland --path "$compositor" -- -c "$entry_lua"
+hyprland_kept_note
+exec "${hyprland_kept:+$kept_dir/copy/bin/}start-hyprland" --path "$compositor" -- -c "$entry_lua"

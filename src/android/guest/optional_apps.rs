@@ -299,7 +299,7 @@ pub fn request(app_id: &str, install: bool) -> bool {
         log::warn!("optional-apps: ignoring unknown app {app_id:?}");
         return false;
     };
-    if !crate::core::provisioning::RuntimeArtifact::for_active_workspace().is_bootable(&root()) {
+    if !crate::core::provisioning::RuntimeArtifact::is_installed(&root()) {
         log::warn!("optional-apps: the runtime is not a completed Portal install");
         return false;
     }
@@ -1679,7 +1679,7 @@ pub fn arch_shell_state_json() -> String {
     let fs_root = root();
     let distro = crate::core::config::active_distro();
     let available = distro == crate::core::distro::GuestDistro::ArchArm
-        && crate::core::provisioning::RuntimeArtifact::for_active_workspace().is_bootable(&fs_root);
+        && crate::core::provisioning::RuntimeArtifact::is_installed(&fs_root);
     let active = if available {
         active_arch_shell(&fs_root)
     } else {
@@ -1742,7 +1742,7 @@ pub fn request_arch_shell_switch(shell_id: &str) -> bool {
     };
     let fs_root = root();
     if crate::core::config::active_distro() != crate::core::distro::GuestDistro::ArchArm
-        || !crate::core::provisioning::RuntimeArtifact::for_active_workspace().is_bootable(&fs_root)
+        || !crate::core::provisioning::RuntimeArtifact::is_installed(&fs_root)
     {
         return false;
     }
@@ -1994,7 +1994,7 @@ fn update_arch_aur_progress(progress: u16, message: impl Into<String>) {
 pub fn request_arch_aur_setup() -> bool {
     let fs_root = root();
     if crate::core::config::active_distro() != crate::core::distro::GuestDistro::ArchArm
-        || !crate::core::provisioning::RuntimeArtifact::for_active_workspace().is_bootable(&fs_root)
+        || !crate::core::provisioning::RuntimeArtifact::is_installed(&fs_root)
     {
         return false;
     }
@@ -2103,8 +2103,7 @@ fn run_arch_aur_setup() {
 pub fn workspace_settings_state_json() -> String {
     let fs_root = root();
     let distro = crate::core::config::active_distro();
-    let bootable =
-        crate::core::provisioning::RuntimeArtifact::for_active_workspace().is_bootable(&fs_root);
+    let bootable = crate::core::provisioning::RuntimeArtifact::is_installed(&fs_root);
     let is_arch = distro == crate::core::distro::GuestDistro::ArchArm && bootable;
     let aur_installed = if is_arch {
         is_arch_aur_installed(&fs_root)

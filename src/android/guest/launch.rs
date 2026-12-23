@@ -163,13 +163,22 @@ pub fn clear_stale_guest_tmp(rootfs: &Path) {
     }
 }
 
+/// What the session itself recorded about its failure.
+fn recorded_failure(rootfs: &Path) -> Option<String> {
+    let state_dir = rootfs.join("var/lib/localdesktop/session");
+    ["plasma-failed", "kwin-crash"]
+        .into_iter()
+        .map(|name| (state_dir.join(name), name))
+        .find(|(path, _)| path.is_file())
+        .map(|(path, name)| marker_reason(&path, name))
+}
+
 /// Watch the guest's durable crash/failure markers independently of Wayland redraws. The monitor
 /// wakes the waiting winit loop as soon as a KWin startup attempt enters graphical recovery, so a
 /// blank/suspended surface cannot hide the actionable Android error page.
 fn spawn_failure_monitor(cancel: Arc<AtomicBool>) -> JoinHandle<()> {
     spawn_named("portal-monitor", move || {
         let runtime = crate::android::runtime::guest::GuestRuntime::active();
-        let state_dir = runtime.rootfs_path().join("var/lib/localdesktop/session");
         // Network and clock sync call into Java. Stay attached for the
         // whole session: attaching and detaching each time built a new Java
         // thread object per call. The attachment ends with this thread.
@@ -184,11 +193,8 @@ fn spawn_failure_monitor(cancel: Arc<AtomicBool>) -> JoinHandle<()> {
         let mut last_cpu = Instant::now();
         let mut sample_threads = crate::android::guest_procfs::thread_sampling();
         while !cancel.load(Ordering::Acquire) {
-            for name in ["plasma-failed", "kwin-crash"] {
-                let path = state_dir.join(name);
-                if path.is_file() {
-                    report_failure(marker_reason(&path, name));
-                }
+            if let Some(reason) = recorded_failure(runtime.rootfs_path()) {
+                report_failure(reason);
             }
             let hidden = DISPLAY_PAUSED.load(Ordering::Acquire);
             let changed = NETWORK_CHANGED.swap(false, Ordering::AcqRel);
@@ -286,8 +292,7 @@ fn prepare_session_runtime() -> Result<(bool, Vec<BindMount>), &'static str> {
 
     let runtime = crate::android::runtime::guest::GuestRuntime::active();
     let rootfs = runtime.rootfs_path();
-    let committed =
-        crate::core::provisioning::RuntimeArtifact::for_active_workspace().is_bootable(rootfs);
+    let committed = crate::core::provisioning::RuntimeArtifact::is_installed(rootfs);
     let pending_initial_preferences =
         !committed && crate::android::guest::setup::can_launch_pending_initial_preferences(rootfs);
     if !committed && !pending_initial_preferences {
@@ -319,6 +324,13 @@ fn prepare_session_runtime() -> Result<(bool, Vec<BindMount>), &'static str> {
         return Err("Portal could not repair its desktop session files. Tap Retry to try again.");
     }
     clear_stale_guest_tmp(rootfs);
+    // An update that Android ended with Portal leaves its lock, and pacman
+    // then refuses every install and update.
+    if crate::core::config::active_distro().uses_pacman() {
+        if let Err(error) = crate::android::guest::system_updates::clear_stale_pacman_lock(rootfs) {
+            log::warn!("launch: pacman lock kept: {error:#}");
+        }
+    }
     crate::android::backend::wayland::output_state::republish_guest_output_state(rootfs);
     crate::android::ime::start_ime_fifo_listener(rootfs);
     Ok((
@@ -530,7 +542,11 @@ pub fn launch() {
         // A session ended by `stop()` was ended on purpose (Retry Plasma, a
         // graphics repair, a system update); its signal exit is no failure.
         if !planned && !thread_cancel.load(Ordering::Acquire) {
-            report_failure(format!("Desktop session exited with status {status:?}"));
+            // It can end before the monitor next looks for the reason it gave.
+            report_failure(
+                recorded_failure(runtime.rootfs_path())
+                    .unwrap_or_else(|| format!("Desktop session exited with status {status:?}")),
+            );
         } else if output.status.success() && !thread_cancel.load(Ordering::Acquire) {
             // The launcher exits 0 only when the user ended the session
             // (Log out / Restart / Shut down): close Portal.
@@ -652,6 +668,20 @@ pub fn stop() {
     // reader implementation that outlives that path. Dropping an unfinished JoinHandle detaches
     // it safely; LaunchRunningGuard keeps retries barred until the worker really exits.
     join_bounded(handle, "guest launch worker");
+}
+
+/// Wait for a session that [`stop`] already cancelled to be gone. Returns at
+/// once when none runs or it was not cancelled.
+pub fn wait_while_stopping(limit: Duration) {
+    let started = Instant::now();
+    while is_running()
+        && launch_state()
+            .lock()
+            .is_ok_and(|state| state.cancel.is_none())
+        && started.elapsed() < limit
+    {
+        thread::sleep(Duration::from_millis(50));
+    }
 }
 
 const STOP_JOIN_BUDGET: Duration = Duration::from_millis(500);

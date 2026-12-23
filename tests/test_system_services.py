@@ -55,6 +55,27 @@ class StaleBusPidTests(unittest.TestCase):
             result = self.stop(tmp, '-1')
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_interrupted_package_work_is_finished(self):
+        for name, status, updates, runs in (
+            ("whole", "install ok installed", [], False),
+            ("removed", "deinstall ok config-files", [], False),
+            ("killed while configuring", "install ok half-configured", [], True),
+            ("killed while unpacking", "install ok installed", ["0001"], True),
+        ):
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                db = Path(tmp) / "db"
+                (db / "updates").mkdir(parents=True)
+                (db / "status").write_text(f"Package: demo\nStatus: {status}\n")
+                for update in updates:
+                    (db / "updates" / update).touch()
+                dpkg = Path(tmp) / "dpkg"
+                dpkg.write_text(f'#!/bin/sh\necho "$@" > {tmp}/ran\n')
+                dpkg.chmod(0o755)
+                env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"])
+                script = FUNCTIONS + f"\nlog={tmp}/log\nfinish_packages {db}"
+                subprocess.run(["/bin/sh", "-c", script], env=env, check=True)
+                self.assertEqual((Path(tmp) / "ran").exists(), runs)
+
     def test_arch_guest_matches_omarchy_os_release(self):
         with tempfile.TemporaryDirectory() as tmp:
             os_release = Path(tmp) / 'os-release'

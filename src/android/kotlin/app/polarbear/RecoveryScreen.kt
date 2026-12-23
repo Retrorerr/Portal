@@ -5,6 +5,9 @@ package app.polarbear
 // GameActivity's root, above the native SurfaceView in the same window, but it has its own
 // frame and none of the veil's state machine: native code shows it, updates it in place, and
 // hides it. Its buttons call native code directly (nativeRetryPlasma, nativeExportDiagnostics).
+//
+// It must never be a dead end: a desktop that can't start leaves every other workspace one tap
+// away, and a new one can always be made beside it.
 
 import android.app.Activity
 import android.os.Handler
@@ -34,8 +37,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -45,6 +52,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -53,20 +61,28 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.polarbear.setup.BeginInstallButton
@@ -81,7 +97,10 @@ import app.polarbear.setup.components.PortalEmphasizedAccelerate
 import app.polarbear.setup.components.PortalEmphasizedDecelerate
 import app.polarbear.setup.components.PortalUiDensity
 import app.polarbear.setup.components.dissolveBlur
+import app.polarbear.setup.components.sideScroll
 import app.polarbear.setup.portalMarkPainter
+import app.polarbear.setup.rememberSurfaceBrush
+import kotlinx.coroutines.launch
 
 object RecoveryScreen {
     private const val TAG = "PortalRecovery"
@@ -110,11 +129,15 @@ object RecoveryScreen {
         /** Export progress or result, shown under the actions. */
         val exportStatus: String? = null,
         val exporting: Boolean = false,
+        /** Times in a row this workspace's desktop has failed to start. */
+        val attempts: Int = 1,
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val state = mutableStateOf(UiState(KIND_RUNTIME, ""))
     private var container: FrameLayout? = null
+    /** The workspace that last failed to start, and how often in a row. */
+    private var failed: Pair<String, Int>? = null
     @Volatile private var composeView: ComposeView? = null
 
     fun isShowing(): Boolean = container != null
@@ -123,8 +146,16 @@ object RecoveryScreen {
     @JvmStatic fun show(activity: Activity, kind: Int, reason: String) {
         activity.runOnUiThread {
             if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+            Workspaces.onDesktopFailed(activity)
+            val workspace = Workspaces.state.value.active
+            val attempts = when {
+                !failedToStart(reason) -> 0
+                failed?.first == workspace -> (failed?.second ?: 0) + 1
+                else -> 1
+            }
+            failed = if (attempts > 0) workspace to attempts else null
             // A new failure (a retry that failed again included) resets the actions.
-            state.value = UiState(kind = kind, reason = reason)
+            state.value = UiState(kind = kind, reason = reason, attempts = attempts)
             if (container != null) return@runOnUiThread
             val portal = activity as? PortalActivity
             val host = portal?.overlayHost()
@@ -196,6 +227,25 @@ object RecoveryScreen {
         }
     }
 
+    /** Whether [reason], native's failure text, is a desktop that never came up. */
+    internal fun failedToStart(reason: String) = STARTUP_REASONS.any { "reason=$it" in reason }
+
+    /** What happened, without the terms the details keep. */
+    internal fun summary(state: UiState): String {
+        val what = when {
+            " is missing" in state.reason ->
+                "Part of its Linux system is missing, often because an update was cut off."
+            state.attempts > 1 -> "It has failed to start ${state.attempts} times in a row."
+            "reason=startup-timeout" in state.reason -> "It took too long to start."
+            failedToStart(state.reason) -> "It closed while it was starting."
+            "reason=session-exit" in state.reason -> "The desktop closed unexpectedly."
+            else -> null
+        }
+        return listOfNotNull(what, "Your Linux files are safe.").joinToString(" ")
+    }
+
+    private val STARTUP_REASONS = listOf("startup-", "omarchy-check", "hyprland-check", "kwin-crash")
+
     /** Native: the diagnostics export finished (share sheet opened, or failed). */
     @JvmStatic fun onExportResult(ok: Boolean, message: String) {
         mainHandler.post {
@@ -263,7 +313,11 @@ private fun PortalRecoveryScreen(
             )
             Spacer(modifier = Modifier.height(if (short) 12.dp else 20.dp))
             Text(
-                text = if (runtime) "$desktop stopped" else "Portal can't run here",
+                text = when {
+                    !runtime -> "Portal can't run here"
+                    RecoveryScreen.failedToStart(state.reason) -> "$desktop couldn't start"
+                    else -> "$desktop stopped"
+                },
                 fontSize = if (compact || short) PortalDimens.CompactTitleSize else PortalDimens.TitleSize,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.textPrimary,
@@ -271,11 +325,7 @@ private fun PortalRecoveryScreen(
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = if (runtime) {
-                    "Your Linux files are safe. Retry to start the desktop again."
-                } else {
-                    state.reason
-                },
+                text = if (runtime) RecoveryScreen.summary(state) else state.reason,
                 modifier = Modifier.widthIn(max = 460.dp),
                 fontSize = 14.sp,
                 lineHeight = 20.sp,
@@ -283,26 +333,26 @@ private fun PortalRecoveryScreen(
                 color = palette.textMuted,
                 textAlign = TextAlign.Center,
             )
-            if (runtime && state.reason.isNotBlank()) {
-                RecoveryDetails(reason = state.reason, palette = palette, short = short)
-            }
-            Spacer(modifier = Modifier.height(if (short) 20.dp else 32.dp))
+            Spacer(modifier = Modifier.height(if (short) 18.dp else 28.dp))
             val buttonModifier = Modifier.fillMaxWidth().widthIn(max = PortalDimens.BeginMaxWidth)
+            var leaving by remember(state.reason, state.attempts) { mutableStateOf<String?>(null) }
+            val busy = state.retrying || leaving != null
             if (runtime) {
                 BeginInstallButton(
                     palette = palette,
                     centered = false,
                     onBeginInstall = onRetry,
-                    enabled = !state.retrying,
-                    label = if (state.retrying) "Restarting $desktop…" else "Retry $desktop",
+                    enabled = !busy,
+                    label = if (state.retrying) "Starting $desktop…" else "Try again",
                     modifier = buttonModifier,
                 )
-                Spacer(modifier = Modifier.height(14.dp))
-                QuietAction(
-                    text = "Export diagnostics →",
-                    enabled = !state.exporting && !state.retrying,
+                Spacer(modifier = Modifier.height(if (short) 18.dp else 28.dp))
+                RecoveryWorkspaces(
                     palette = palette,
-                    onClick = onExport,
+                    compact = compact || short,
+                    enabled = !busy,
+                    leaving = leaving,
+                    onLeaving = { leaving = it },
                 )
             } else {
                 BeginInstallButton(
@@ -313,16 +363,36 @@ private fun PortalRecoveryScreen(
                     label = "Export diagnostics",
                     modifier = buttonModifier,
                 )
-                Spacer(modifier = Modifier.height(10.dp))
             }
-            val context = androidx.compose.ui.platform.LocalContext.current
-            Spacer(modifier = Modifier.height(4.dp))
-            QuietAction(
-                text = "Report this on GitHub →",
-                enabled = !state.retrying,
-                palette = palette,
-                onClick = { app.polarbear.PortalReport.reportFailure(context, state.reason) },
-            )
+            val context = LocalContext.current
+            Spacer(modifier = Modifier.height(if (short) 8.dp else 14.dp))
+            var details by remember { mutableStateOf(false) }
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(horizontalArrangement = Arrangement.Center) {
+                if (runtime) {
+                    QuietAction(
+                        text = "Export diagnostics",
+                        enabled = !state.exporting && !busy,
+                        palette = palette,
+                        onClick = onExport,
+                    )
+                }
+                QuietAction(
+                    text = "Report on GitHub",
+                    enabled = !busy,
+                    palette = palette,
+                    onClick = { PortalReport.reportFailure(context, state.reason) },
+                )
+                if (runtime && state.reason.isNotBlank()) {
+                    QuietAction(
+                        text = if (details) "Hide details" else "Show details",
+                        enabled = true,
+                        palette = palette,
+                        onClick = { details = !details },
+                    )
+                }
+            }
+            RecoveryDetails(visible = runtime && details, reason = state.reason, palette = palette, short = short)
             AnimatedContent(
                 targetState = state.exportStatus,
                 transitionSpec = {
@@ -357,22 +427,191 @@ private fun PortalRecoveryScreen(
     }
 }
 
+/**
+ * Every other workspace as it was left, one tap from opening, and a new one. [leaving] is the one
+ * on its way, or "" for a new one.
+ */
+@Composable
+private fun RecoveryWorkspaces(
+    palette: PortalPalette,
+    compact: Boolean,
+    enabled: Boolean,
+    leaving: String?,
+    onLeaving: (String?) -> Unit,
+) {
+    val context = LocalContext.current
+    val state by Workspaces.state
+    val scope = rememberCoroutineScope()
+    val others = state.workspaces.filter { it.id != state.active }.sortedByDescending { it.lastUsedUnix }
+    // Native code gave up on the switch, for the reason shown below.
+    LaunchedEffect(state.error, state.switching) {
+        if (state.error != null && state.switching == null) onLeaving(null)
+    }
+    Text(
+        text = if (others.isEmpty()) "Or start over beside it" else "Or open another workspace",
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Medium,
+        color = palette.textSecondary,
+        textAlign = TextAlign.Center,
+    )
+    Spacer(modifier = Modifier.height(12.dp))
+    val tileWidth = if (compact) 132.dp else 176.dp
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        Row(
+            // At least the screen's width, so a few sit centred and more than fit scroll.
+            modifier = Modifier.sideScroll(rememberScrollState(), band = 34.dp, blur = 14.dp).widthIn(min = maxWidth),
+            horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
+        ) {
+            others.forEach { workspace ->
+                key(workspace.id) {
+                    RecoveryTile(
+                        title = workspace.name,
+                        note = when {
+                            leaving == workspace.id -> "Opening…"
+                            workspace.needsSetup -> "Finish setting up"
+                            else -> workspace.distroLabel
+                        },
+                        preview = Workspaces.previews[workspace.id],
+                        mark = workspace.name.take(1).uppercase(),
+                        width = tileWidth,
+                        chosen = leaving == workspace.id,
+                        enabled = enabled,
+                        palette = palette,
+                    ) {
+                        onLeaving(workspace.id)
+                        if (workspace.needsSetup) {
+                            // Portal restarts into its installer.
+                            if (Workspaces.setUp(context, workspace.id, null) != null) onLeaving(null)
+                        } else {
+                            scope.launch {
+                                // No surface: the saved frame is the last one there was.
+                                if (!Workspaces.switchTo(context, workspace.id, null)) onLeaving(null)
+                            }
+                        }
+                    }
+                }
+            }
+            RecoveryTile(
+                title = "New workspace",
+                note = if (leaving == "") "Restarting Portal…" else "Keeps this one",
+                preview = null,
+                mark = "+",
+                width = tileWidth,
+                chosen = leaving == "",
+                enabled = enabled,
+                palette = palette,
+            ) {
+                onLeaving("")
+                // Portal restarts into its setup, where the system is chosen and Back returns here.
+                if (Workspaces.createUnnamed(context) != null) onLeaving(null)
+            }
+        }
+    }
+    state.error?.let { error ->
+        Text(
+            text = error,
+            modifier = Modifier.padding(top = 10.dp).widthIn(max = 460.dp),
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            fontWeight = FontWeight.Medium,
+            color = palette.accentText,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun RecoveryTile(
+    title: String,
+    note: String,
+    preview: ImageBitmap?,
+    /** Stands in for a missing [preview]. */
+    mark: String,
+    width: Dp,
+    chosen: Boolean,
+    enabled: Boolean,
+    palette: PortalPalette,
+    onClick: () -> Unit,
+) {
+    val tap = remember { MutableInteractionSource() }
+    val pressed by tap.collectIsPressedAsState()
+    val scale = animateFloatAsState(
+        if (chosen) 1.03f else if (pressed && enabled) 0.97f else 1f,
+        tween(if (chosen) 260 else 110, easing = PortalEmphasized),
+        label = "recovery tile press",
+    )
+    val emphasis = animateFloatAsState(if (enabled || chosen) 1f else 0.5f, tween(260), label = "recovery tile emphasis")
+    Column(
+        modifier = Modifier
+            .width(width)
+            .padding(vertical = 4.dp)
+            .graphicsLayer {
+                scaleX = scale.value
+                scaleY = scale.value
+                alpha = emphasis.value
+            }
+            .clickable(
+                interactionSource = tap,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 10f)
+                .clip(RecoveryTileShape)
+                .background(palette.rememberSurfaceBrush())
+                .border(if (chosen) 2.dp else 1.dp, if (chosen) palette.accent else palette.surfaceBorder, RecoveryTileShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (preview != null) {
+                Image(
+                    bitmap = preview,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Text(
+                    text = mark,
+                    fontSize = 30.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textMuted.copy(alpha = 0.6f),
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = title,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = note,
+            fontSize = 11.sp,
+            color = if (chosen) palette.accentText else palette.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+private val RecoveryTileShape = RoundedCornerShape(14.dp)
 private val RecoveryDetailsShape = RoundedCornerShape(18.dp)
 private val QuietActionShape = RoundedCornerShape(12.dp)
 
 /** The raw failure, folded away by default: useful for support, noise for everyone else. */
 @Composable
-private fun RecoveryDetails(reason: String, palette: PortalPalette, short: Boolean) {
-    var expanded by remember { mutableStateOf(false) }
-    Spacer(modifier = Modifier.height(10.dp))
-    QuietAction(
-        text = if (expanded) "Hide details" else "Show details",
-        enabled = true,
-        palette = palette,
-        onClick = { expanded = !expanded },
-    )
+private fun RecoveryDetails(visible: Boolean, reason: String, palette: PortalPalette, short: Boolean) {
     AnimatedVisibility(
-        visible = expanded,
+        visible = visible,
         enter = fadeIn(tween(260, easing = PortalEmphasizedDecelerate)) +
             expandVertically(tween(360, easing = PortalEmphasized)),
         exit = fadeOut(tween(160, easing = PortalEmphasizedAccelerate)) +

@@ -299,6 +299,86 @@ class GuestBoundaries(unittest.TestCase):
                         reason = (root / "plasma-failed").read_text()
                         self.assertTrue(reason.startswith(f"reason={name} detail={name}: a part is missing "), reason)
 
+    def kept(self, root, *args, script=None):
+        """Run the kept-Hyprland helper on a stand-in system under root."""
+        text = (ASSETS / "portal-hyprland-kept.sh").read_text().replace("/usr/", f"{root}/usr/")
+        (root / "kept.sh").write_text(text)
+        env = dict(os.environ, HOME=str(root / "home"), XDG_STATE_HOME=str(root / "home/state"),
+                   XDG_RUNTIME_DIR=str(root / "run"), ANLAND_SOCKET="socket",
+                   PATH=f"{root}/bin:{os.environ['PATH']}")
+        command = ["bash", str(root / "kept.sh"), *args] if script is None else [
+            "bash", "-uc", f". {root}/kept.sh\nportal={root}/usr/local/lib/portal\n"
+                           f"compositor={root}/usr/bin/Hyprland\nanland_dir=$portal/anland\n{script}"]
+        return subprocess.run(command, env=env, capture_output=True, text=True, timeout=20)
+
+    def test_last_working_hyprland_is_kept_and_used(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            for d in ("home", "run", "bin", "usr/bin", "usr/lib", "usr/local/lib/portal/anland"):
+                (root / d).mkdir(parents=True)
+            anland = root / "usr/local/lib/portal/anland/libaquamarine.so.15"
+            for path, text in ((root / "usr/bin/Hyprland", "one"), (root / "usr/bin/hyprctl", "ctl"),
+                               (root / "usr/bin/start-hyprland", "start"), (anland, "portal"),
+                               (root / "usr/lib/libaquamarine.so.15", "arch"),
+                               (root / "usr/lib/libhyprutils.so.9", "utils"),
+                               (root / "usr/lib/libstdc++.so.6", "runtime")):
+                path.write_text(text)
+                path.chmod(0o755)
+            (root / "bin/ldd").write_text(f"""#!/bin/sh
+[ -e {root}/ldd-fails ] && [ "$1" = -r ] && echo 'undefined symbol: gone'
+echo '  libaquamarine.so.15 => {anland} (0x1)'
+echo '  libhyprutils.so.9 => {root}/usr/lib/libhyprutils.so.9 (0x2)'
+echo '  libstdc++.so.6 => {root}/usr/lib/libstdc++.so.6 (0x3)'
+echo '  /lib/ld-linux-aarch64.so.1 => {root}/usr/lib/libstdc++.so.6 (0x4)'
+""")
+            (root / "bin/ldd").chmod(0o755)
+            choose = ('works() { [ ! -e broken ]; }\nhyprland_choose works driver || exit 9\n'
+                      'hyprland_kept_note; echo "$compositor|$anland_dir"')
+            choose = choose.replace("broken", str(root / "broken"))
+            copy = root / "home/state/portal/hyprland/copy"
+            installed = f"{root}/usr/bin/Hyprland"
+
+            # Nothing kept yet: a broken one has nothing to fall back to.
+            (root / "broken").touch()
+            self.assertEqual(self.kept(root, script=choose).returncode, 9)
+            self.assertNotEqual(self.kept(root, "--failed").returncode, 0)
+            (root / "broken").unlink()
+
+            result = self.kept(root, "--save")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((copy / "Hyprland").read_text(), "one")
+            self.assertEqual([p.name for p in (copy / "lib").iterdir()], ["libhyprutils.so.9"])
+            self.assertIn(installed, self.kept(root, script=choose).stdout)
+            # The one that was kept closing again isn't helped by its copy.
+            self.assertNotEqual(self.kept(root, "--failed").returncode, 0)
+
+            # An update breaks it: the check says so, or it closes when started.
+            (root / "usr/bin/Hyprland").write_text("two")
+            (root / "usr/lib/libhyprutils.so.9").unlink()
+            (root / "broken").touch()
+            result = self.kept(root, script=choose)
+            self.assertIn(f"{copy}/Hyprland|{copy}/anland:", result.stdout, result.stderr)
+            self.assertTrue((copy.parent / "use/libhyprutils.so.9").exists())
+            (root / "broken").unlink()
+            self.assertIn(installed, self.kept(root, script=choose).stdout)
+            self.assertEqual(self.kept(root, "--failed").returncode, 0)
+            self.assertIn(f"{copy}/Hyprland", self.kept(root, script=choose).stdout)
+            # What runs from the copy is never kept as a new one.
+            self.assertEqual(self.kept(root, "--save").returncode, 0)
+            self.assertEqual((copy / "Hyprland").read_text(), "one")
+
+            # The next update is tried again, and replaces the copy once it works.
+            (root / "usr/bin/Hyprland").write_text("three")
+            (root / "usr/lib/libhyprutils.so.9").write_text("utils")
+            self.assertIn(installed, self.kept(root, script=choose).stdout)
+            self.assertEqual(self.kept(root, "--save").returncode, 0)
+            self.assertEqual((copy / "Hyprland").read_text(), "three")
+
+            # A copy that can't load isn't started.
+            (root / "broken").touch()
+            (root / "ldd-fails").touch()
+            self.assertEqual(self.kept(root, script=choose).returncode, 9)
+
     def test_plasma_exit_requires_current_teardown(self):
         launcher = (ASSETS / "localdesktop-startplasma.sh").read_text()
         # Exercise the actual decision after wait, substituting a distinct
@@ -555,6 +635,7 @@ fi
             for d in (anland, gpu / "usr/lib", bin_dir):
                 d.mkdir(parents=True)
             (anland / "libaquamarine.so.15").write_text("anland")
+            shutil.copy(ASSETS / "portal-hyprland-kept.sh", portal)
             (root / "Hyprland").write_text("hypr")
             (root / "start-hyprland").write_text("start")
             (root / "omarchy-version").write_text("4.6.1\n")

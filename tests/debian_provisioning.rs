@@ -538,6 +538,22 @@ fn malformed_completion_marker_is_never_bootable_and_valid_image_can_repair_it()
 }
 
 #[test]
+fn a_damaged_system_still_counts_as_installed() {
+    let temp = tempfile::tempdir().unwrap();
+    let (artifact, archive) = fixture(temp.path(), "test-v1");
+    let root = temp.path().join("runtime-B");
+    artifact.extract(&archive, &root, &|_| {}).unwrap();
+    assert!(!RuntimeArtifact::is_installed(&root));
+    artifact.mark_installation_complete(&root).unwrap();
+    // An update that was cut off between removing and writing a file.
+    fs::remove_file(root.join("usr/bin/kwin_wayland")).unwrap();
+    assert!(!artifact.is_bootable(&root));
+    assert!(RuntimeArtifact::is_installed(&root));
+    // So it is opened, not offered a setup that could replace or delete it.
+    assert!(localdesktop::core::workspaces::system_ready(&root));
+}
+
+#[test]
 fn full_size_wrong_hash_and_overlong_partial_are_discarded_before_retry() {
     let temp = tempfile::tempdir().unwrap();
     let (mut artifact, archive) = fixture(temp.path(), "test-v1");
@@ -744,7 +760,7 @@ fn source_routes_only_release_image_and_preserves_session_handoff() {
     let lifecycle = include_str!("../src/android/app/build.rs");
     assert!(lifecycle.contains("webview_handoff::complete_setup"));
     assert!(include_str!("../src/android/guest/launch.rs")
-        .contains("RuntimeArtifact::for_active_workspace().is_bootable"));
+        .contains("RuntimeArtifact::is_installed(rootfs)"));
     let main = include_str!("../src/android/main.rs");
     assert!(main.contains("\"XKB_CONFIG_ROOT\""));
     assert!(main.contains("config::rootfs().join(\"usr/share/X11/xkb\")"));
@@ -754,7 +770,7 @@ fn source_routes_only_release_image_and_preserves_session_handoff() {
     let support = include_bytes!("../assets/guest-arm64/localdesktop-crash-handler.so");
     assert_eq!(&support[..4], b"\x7fELF");
     assert_eq!(u16::from_le_bytes([support[18], support[19]]), 183); // AArch64
-    // sigaction is interposed so KCrash's handler runs after the report.
+                                                                     // sigaction is interposed so KCrash's handler runs after the report.
     for symbol in [
         b"fstat\0".as_slice(),
         b"fstat64\0".as_slice(),
@@ -794,7 +810,9 @@ fn omarchy_runtime_manifest_is_published_with_consistent_parts() {
     assert!(artifact.is_published());
     assert!(artifact.version.starts_with("omarchy-arm64-"));
     assert_eq!(artifact.sha256.len(), 64);
-    assert!(artifact.url.starts_with("https://github.com/Retrorerr/ArchPortal/releases/download/"));
+    assert!(artifact
+        .url
+        .starts_with("https://github.com/Retrorerr/ArchPortal/releases/download/"));
     if !artifact.parts.is_empty() {
         let sum: u64 = artifact.parts.iter().map(|p| p.compressed_bytes).sum();
         assert_eq!(sum, artifact.compressed_bytes);
@@ -802,7 +820,9 @@ fn omarchy_runtime_manifest_is_published_with_consistent_parts() {
             assert!(part.compressed_bytes > 0);
             assert!(part.compressed_bytes < 2 * 1024 * 1024 * 1024);
             assert_eq!(part.sha256.len(), 64);
-            assert!(part.url.starts_with("https://github.com/Retrorerr/ArchPortal/releases/download/"));
+            assert!(part
+                .url
+                .starts_with("https://github.com/Retrorerr/ArchPortal/releases/download/"));
         }
     }
 }
@@ -851,7 +871,11 @@ fn zstd_fixture(directory: &Path, version: &str) -> (RuntimeArtifact, Vec<u8>) {
     (artifact, bytes)
 }
 
-fn split_parts(base_url: &str, bytes: &[u8], cuts: &[usize]) -> (Vec<RuntimeArtifactPart>, Vec<Vec<u8>>) {
+fn split_parts(
+    base_url: &str,
+    bytes: &[u8],
+    cuts: &[usize],
+) -> (Vec<RuntimeArtifactPart>, Vec<Vec<u8>>) {
     let mut parts = Vec::new();
     let mut slices = Vec::new();
     let mut start = 0;
@@ -900,7 +924,10 @@ fn multipart_zstd_runtime_resumes_across_parts_and_handles_non_ranged_fallback()
             } else if path.ends_with("/part02") {
                 (&part2, None, 0, true)
             } else {
-                let _ = write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
                 return;
             };
             let attempt = hits.map(|h| h.fetch_add(1, Ordering::Relaxed)).unwrap_or(0);
@@ -941,11 +968,21 @@ fn multipart_zstd_runtime_resumes_across_parts_and_handles_non_ranged_fallback()
         artifact.provision(temp.path(), |_| {}).unwrap();
 
         let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 5, "expected p0(drop), p0(resume), p1(drop), p1(retry), p2: {requests:?}");
+        assert_eq!(
+            requests.len(),
+            5,
+            "expected p0(drop), p0(resume), p1(drop), p1(retry), p2: {requests:?}"
+        );
         assert!(requests[0].contains("/part00 ") && !requests[0].contains("range:"));
-        assert!(requests[1].contains("/part00 ") && requests[1].contains(&format!("range: bytes={p0_drop}-")));
+        assert!(
+            requests[1].contains("/part00 ")
+                && requests[1].contains(&format!("range: bytes={p0_drop}-"))
+        );
         assert!(requests[2].contains("/part01 ") && !requests[2].contains("range:"));
-        assert!(requests[3].contains("/part01 ") && requests[3].contains(&format!("range: bytes={p1_drop}-")));
+        assert!(
+            requests[3].contains("/part01 ")
+                && requests[3].contains(&format!("range: bytes={p1_drop}-"))
+        );
         assert!(requests[4].contains("/part02 ") && !requests[4].contains("range:"));
         let root = temp.path().join("runtime-B");
         assert!(artifact.is_image_ready(&root));
@@ -981,7 +1018,10 @@ fn multipart_corrupt_part_rewinds_only_that_part_and_recovers() {
                 &part1
             }
         } else {
-            let _ = write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            let _ = write!(
+                stream,
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
             return;
         };
         let _ = write!(
@@ -1011,13 +1051,11 @@ fn multipart_corrupt_part_rewinds_only_that_part_and_recovers() {
 fn multipart_manifest_rejects_mismatched_part_total_immediately() {
     let temp = tempfile::tempdir().unwrap();
     let (mut artifact, bytes) = zstd_fixture(temp.path(), "split-bad-sum");
-    artifact.parts = vec![
-        RuntimeArtifactPart {
-            url: "http://127.0.0.1:1/part00".into(),
-            sha256: "a".repeat(64),
-            compressed_bytes: (bytes.len() as u64) - 1,
-        },
-    ];
+    artifact.parts = vec![RuntimeArtifactPart {
+        url: "http://127.0.0.1:1/part00".into(),
+        sha256: "a".repeat(64),
+        compressed_bytes: (bytes.len() as u64) - 1,
+    }];
     let error = artifact.provision(temp.path(), |_| {}).unwrap_err();
     assert!(
         error.to_string().contains("do not match compressed_bytes"),

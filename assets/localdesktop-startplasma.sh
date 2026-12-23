@@ -139,6 +139,7 @@ printf 'stage=launch timestamp=%s attempt=%s mode=classic-dbus-run-session\n' \
 printf 'stage=environment timestamp=%s wayland_debug=%s gdb_backtrace=%s\n' \
     "$(date +%s)" "$WAYLAND_DEBUG" "$LOCALDESKTOP_GDB_BACKTRACE" >> "$session_log"
 launcher=/usr/bin/startplasma-wayland
+hyprland_kept=/usr/local/lib/portal/portal-hyprland-kept.sh
 arch_shell_choice=''
 if [ -r /var/lib/localdesktop/desktop-shell ]; then
     arch_shell_choice=$(tr -d ' \t\r\n' < /var/lib/localdesktop/desktop-shell 2>/dev/null || true)
@@ -262,6 +263,16 @@ reap_session() {
         signal_tree "$session_pid" KILL
     fi
     wait "$session_pid" 2>/dev/null || true
+}
+
+# An updated Hyprland that closes at once: start the last one that worked.
+# Before any failure marker is written, which Portal acts on immediately.
+start_kept_hyprland() {
+    [ "$XDG_CURRENT_DESKTOP" = Hyprland ] && "$hyprland_kept" --failed || return 0
+    printf 'stage=retry-kept-hyprland timestamp=%s\n' "$(date +%s)" >> "$session_log"
+    reap_session
+    [ -z "${clipboard_bridge_pid:-}" ] || signal_tree "$clipboard_bridge_pid" TERM
+    exec "$0" "$@"
 }
 
 start_clipboard_bridge() {
@@ -407,10 +418,13 @@ if [ "$ready" -ne 1 ]; then
     elif ! kill -0 "$session_pid" 2>/dev/null; then
         reason=startup-exit
     fi
+    [ "$reason" = startup-timeout ] || start_kept_hyprland "$@"
     renderer=qpainter
     [ -z "${ANLAND_SOCKET:-}" ] || renderer=anland
-    printf 'reason=%s renderer=%s waited=%s runtime=%s pid=%s attempt=%s timestamp=%s\n' \
-        "$reason" "$renderer" "$waited" "$runtime" "$session_pid" "$attempt_id" "$(date +%s)" > "$failure_marker"
+    # Hyprland's launcher names the signal that ended it.
+    signal=$(grep -aoE 'terminated by signal [0-9]+' "$session_log" | tail -n 1)
+    printf 'reason=%s %srenderer=%s waited=%s runtime=%s pid=%s attempt=%s timestamp=%s\n' \
+        "$reason" "${signal:+signal=${signal##* } }" "$renderer" "$waited" "$runtime" "$session_pid" "$attempt_id" "$(date +%s)" > "$failure_marker"
     printf 'stage=failed reason=%s runtime=%s\n' "$reason" "$runtime" >> "$session_log"
     reap_session
     trim_log "$session_log"
@@ -444,6 +458,10 @@ fi
     done
 ) &
 logout_watch_pid=$!
+if [ "$XDG_CURRENT_DESKTOP" = Hyprland ]; then
+    # Once it has proven itself and the desktop has settled.
+    ( sleep 40; ! kill -0 "$session_pid" 2>/dev/null || exec nice -n 19 "$hyprland_kept" --save ) >> "$session_log" 2>&1 &
+fi
 
 wait "$session_pid"
 status=$?
@@ -465,6 +483,7 @@ if [ -s "$logout_marker" ] && [ "$(<"$logout_marker")" = "$attempt_id" ] &&
     exit 0
 fi
 
+[ "$runtime" -ge 30 ] || start_kept_hyprland "$@"
 if [ "$status" -ne 0 ] || [ "$runtime" -lt 30 ] || [ -e "$crash_marker" ] || [ -e "$XDG_RUNTIME_DIR/portal-logout-requested" ]; then
     printf 'reason=session-exit status=%s runtime=%s attempt=%s timestamp=%s\n' \
         "$status" "$runtime" "$attempt_id" "$(date +%s)" > "$failure_marker"

@@ -410,6 +410,14 @@ impl RuntimeArtifact {
         self.validate_layout(root)
     }
 
+    /// Whether Portal finished setting this system up. From then on it is the
+    /// user's, whatever state they or an interrupted update leave it in: ask
+    /// this, not [`Self::is_bootable`], before anything that would treat it as
+    /// an unfinished setup.
+    pub fn is_installed(root: &Path) -> bool {
+        Self::validate_installation_marker(root).is_ok()
+    }
+
     pub fn is_bootable(&self, root: &Path) -> bool {
         self.validate_compatible(root).is_ok()
     }

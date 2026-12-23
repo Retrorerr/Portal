@@ -1032,8 +1032,7 @@ pub fn schedule_background_check(android_app: &AndroidApp) {
                     desktop_ready = Instant::now();
                     failures = 0;
                 }
-                let ready = crate::core::provisioning::RuntimeArtifact::for_active_workspace()
-                    .is_bootable(&checked_root)
+                let ready = crate::core::provisioning::RuntimeArtifact::is_installed(&checked_root)
                     && !workspace_switch::in_progress()
                     && !update_in_progress();
                 if ready && (failures > 0 || check_is_due(&checked_root)) {
@@ -1074,7 +1073,7 @@ pub fn begin_update(include_app: bool) -> bool {
         return false;
     }
     let fs_root = root();
-    if !crate::core::provisioning::RuntimeArtifact::for_active_workspace().is_bootable(&fs_root) {
+    if !crate::core::provisioning::RuntimeArtifact::is_installed(&fs_root) {
         log::warn!("Ignoring update: the runtime is not a completed Portal install");
         return false;
     }

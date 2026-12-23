@@ -795,8 +795,7 @@ fn persist_plan_before_start(
 }
 
 fn mark_active_plan_failed() {
-    let artifact = crate::core::provisioning::RuntimeArtifact::for_active_workspace();
-    if artifact.is_bootable(&rootfs()) {
+    if crate::core::provisioning::RuntimeArtifact::is_installed(&rootfs()) {
         // The installation marker is the authoritative commit point. A late
         // bookkeeping/setup error must not downgrade a committed runtime or
         // move its immutable plan back to retryable Failed state.
@@ -978,7 +977,7 @@ pub fn anland_repair_handoff_active() -> bool {
 
 fn setup_debian_runtime(options: &SetupOptions) -> StageOutput {
     let artifact = crate::core::provisioning::RuntimeArtifact::for_active_workspace();
-    if artifact.is_bootable(&rootfs()) {
+    if crate::core::provisioning::RuntimeArtifact::is_installed(&rootfs()) {
         return None;
     }
     let report = options.progress.clone();
@@ -2517,6 +2516,10 @@ fn sync_arch_hyprland_session_files(fs_root: &Path) {
             include_str!("../../../assets/portal-environment.sh"),
         ),
         (
+            "portal-hyprland-kept.sh",
+            include_str!("../../../assets/portal-hyprland-kept.sh"),
+        ),
+        (
             "hypr-bin/systemctl",
             include_str!("../../../assets/portal-systemctl.py"),
         ),
@@ -2551,6 +2554,10 @@ fn sync_omarchy_session_files(fs_root: &Path) {
         (
             "portal-environment.sh",
             include_str!("../../../assets/portal-environment.sh"),
+        ),
+        (
+            "portal-hyprland-kept.sh",
+            include_str!("../../../assets/portal-hyprland-kept.sh"),
         ),
         (
             "portal-omarchy-gpu",
@@ -3816,7 +3823,7 @@ pub fn sync_session_runtime_files(fs_root: &Path, ui_scale: i32) {
     sync_guest_session_directories(fs_root).expect("Failed to create guest session directories");
     // A committed desktop is user-owned. Only the still-uncommitted first-run
     // image may receive defaults, panel migration, or home/config repairs.
-    if !crate::core::provisioning::RuntimeArtifact::for_active_workspace().is_bootable(fs_root) {
+    if !crate::core::provisioning::RuntimeArtifact::is_installed(fs_root) {
         sync_initial_desktop_defaults(fs_root);
     }
     sync_portal_runtime_assets(fs_root, ui_scale);
@@ -3853,7 +3860,17 @@ pub fn try_sync_session_runtime_files(fs_root: &Path, ui_scale: i32) -> anyhow::
             panic_text(payload.as_ref())
         )
     })
-    .and_then(|()| validate_required_session_files(fs_root))
+    .and_then(|()| match validate_required_session_files(fs_root) {
+        // Setup must leave a complete system. Afterwards the user may remove
+        // packages and an update may be cut off: start what is there, as any
+        // Linux does, and let the session say what it can't do without.
+        Err(missing) if crate::core::provisioning::RuntimeArtifact::is_installed(fs_root) => {
+            log::warn!("launch: {missing:#}");
+            diagnostics::host_event("launch", &format!("session-files {missing:#}"));
+            Ok(())
+        }
+        checked => checked,
+    })
 }
 
 /// The only privileged boundary for the graphical login.  The helper owns
@@ -7121,7 +7138,7 @@ pub fn publish_current_install_state(android_app: &AndroidApp) {
 /// the provisional Plasma session to prove this exact persisted plan.
 pub fn can_launch_pending_initial_preferences(root: &Path) -> bool {
     let artifact = crate::core::provisioning::RuntimeArtifact::for_active_workspace();
-    if artifact.is_bootable(root)
+    if crate::core::provisioning::RuntimeArtifact::is_installed(root)
         || artifact.classify_runtime(root)
             != crate::core::provisioning::RuntimeClassification::ValidatedImageOnly
     {
@@ -7176,7 +7193,7 @@ pub fn build_pending_wayland_backend(android_app: AndroidApp) -> anyhow::Result<
 /// Record a failed provisional Plasma launch and wake the lifecycle owner so
 /// it can stop the temporary guest and return to setup under the same plan.
 pub fn fail_initial_preferences_handoff(reason: &str) -> bool {
-    if crate::core::provisioning::RuntimeArtifact::for_active_workspace().is_bootable(&rootfs()) {
+    if crate::core::provisioning::RuntimeArtifact::is_installed(&rootfs()) {
         return false;
     }
     let reason = reason.chars().take(512).collect::<String>();
@@ -7295,9 +7312,8 @@ fn build_wayland_backend(android_app: AndroidApp) -> anyhow::Result<PolarBearBac
 pub fn build_committed_wayland_backend(
     android_app: AndroidApp,
 ) -> anyhow::Result<PolarBearBackend> {
-    let artifact = crate::core::provisioning::RuntimeArtifact::for_active_workspace();
     anyhow::ensure!(
-        artifact.is_bootable(&rootfs()),
+        crate::core::provisioning::RuntimeArtifact::is_installed(&rootfs()),
         "Committed Portal runtime is no longer bootable"
     );
     // The completion marker is not enough to choose a renderer: a process
@@ -7485,7 +7501,10 @@ pub fn setup_with_completion(
     // marker already makes that transaction redundant.
     let persisted_plan = match load_persisted_install_plan() {
         Ok(record) => record,
-        Err(error) if artifact.is_bootable(root) || artifact.is_legacy_complete(root) => {
+        Err(error)
+            if crate::core::provisioning::RuntimeArtifact::is_installed(root)
+                || artifact.is_legacy_complete(root) =>
+        {
             log::error!("Ignoring invalid first-run plan beside trusted runtime marker: {error:#}");
             None
         }
@@ -7497,7 +7516,9 @@ pub fn setup_with_completion(
         }
     };
 
-    if artifact.is_bootable(root) || artifact.is_legacy_complete(root) {
+    if crate::core::provisioning::RuntimeArtifact::is_installed(root)
+        || artifact.is_legacy_complete(root)
+    {
         // Permanent: an installed Arch workspace has no desktop without the GPU
         // renderer, so say so instead of offering a Retry that can't succeed.
         if let Some(reason) = crate::core::config::active_distro()

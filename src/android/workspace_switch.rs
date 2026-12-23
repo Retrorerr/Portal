@@ -135,6 +135,8 @@ pub fn request(id: &str) -> bool {
 
 fn stop_session() -> Option<Duration> {
     let started = Instant::now();
+    // One that failed is already being ended and has no desktop to log out.
+    crate::android::guest::launch::wait_while_stopping(Duration::from_secs(15));
     if let Err(error) = crate::android::guest::launch::logout() {
         log::warn!("Workspace logout declined: {error}");
         return None;
@@ -640,7 +642,9 @@ fn delete_open_and_switch(id: &str, next: workspaces::Workspace) -> Option<Strin
         .name("workspace-delete".into())
         .spawn(move || {
             let result = match stop_session() {
-                None => SwitchResult::Failed("The desktop didn't stop, so nothing was deleted.".into()),
+                None => {
+                    SwitchResult::Failed("The desktop didn't stop, so nothing was deleted.".into())
+                }
                 Some(stopped) => match workspaces::delete_running(
                     app_files(),
                     &deleted,
