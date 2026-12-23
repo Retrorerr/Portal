@@ -1,0 +1,1043 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Retrorerr <116828772+Retrorerr@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 17:59:03 +0000
+Subject: [PATCH] freedreno/kgsl: share semaphores and images between Vulkan
+ and GL
+
+Chromium's WebGPU draws with Vulkan into an image it exports to GL as an
+OPAQUE_FD, and orders the two with OPAQUE_FD semaphores. KGSL had neither
+working: Turnip only offered SYNC_FD semaphores, freedreno had no
+GL_EXT_semaphore, and GL took the shared image for linear and for empty.
+
+KGSL has no syncobjs, only sync files, which exist once the work was
+submitted. Keep the current sync file of a shared semaphore in a datagram
+socket connected to itself: signaling queues it, waiting takes it out, and
+every duplicate of the descriptor sees the same queue.
+
+Store the layout Turnip chose in the name of the exported dma-buf, for lack
+of MSM_INFO_SET_METADATA, and use the same default as Turnip where kernels
+have no names. Imported memory has contents, so mark it valid.
+---
+ .../common/freedreno_dmabuf_metadata.h        |  78 +++++
+ src/freedreno/common/freedreno_shared_sem.h   | 225 ++++++++++++++
+ src/freedreno/common/meson.build              |   2 +
+ src/freedreno/drm/kgsl/kgsl_bo.c              |  23 ++
+ src/freedreno/vulkan/tu_device.h              |   1 +
+ src/freedreno/vulkan/tu_knl_kgsl.cc           | 277 ++++++++++++++++--
+ .../drivers/freedreno/freedreno_fence.c       |  57 +++-
+ .../drivers/freedreno/freedreno_fence.h       |   1 +
+ .../drivers/freedreno/freedreno_resource.c    |  13 +-
+ .../drivers/freedreno/freedreno_screen.c      |   6 +-
+ .../drivers/freedreno/freedreno_screen.h      |   2 +
+ 11 files changed, 657 insertions(+), 28 deletions(-)
+ create mode 100755 src/freedreno/common/freedreno_dmabuf_metadata.h
+ create mode 100755 src/freedreno/common/freedreno_shared_sem.h
+
+diff --git a/src/freedreno/common/freedreno_dmabuf_metadata.h b/src/freedreno/common/freedreno_dmabuf_metadata.h
+new file mode 100755
+index 0000000..4f1a198
+--- /dev/null
++++ b/src/freedreno/common/freedreno_dmabuf_metadata.h
+@@ -0,0 +1,78 @@
++/*
++ * Copyright © 2026 Portal contributors
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef FREEDRENO_DMABUF_METADATA_H
++#define FREEDRENO_DMABUF_METADATA_H
++
++#include <errno.h>
++#include <fcntl.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <unistd.h>
++
++#include <linux/dma-buf.h>
++
++/* KGSL cannot attach metadata to a buffer the way MSM_INFO_SET_METADATA does.
++ * Memory shared as an OPAQUE_FD is a dma-buf there, and the name of a dma-buf
++ * goes wherever the buffer goes, so the metadata is stored in it as hex.
++ */
++#define FD_DMABUF_METADATA_PREFIX "fdl:"
++#define FD_DMABUF_NAME_LEN 32
++#define FD_DMABUF_METADATA_MAX \
++   ((FD_DMABUF_NAME_LEN - sizeof(FD_DMABUF_METADATA_PREFIX)) / 2)
++
++static inline int
++fd_dmabuf_set_metadata(int fd, const void *metadata, uint32_t size)
++{
++   char name[FD_DMABUF_NAME_LEN] = FD_DMABUF_METADATA_PREFIX;
++   const uint8_t *bytes = (const uint8_t *)metadata;
++
++   if (size > FD_DMABUF_METADATA_MAX)
++      return -E2BIG;
++
++   char *p = name + strlen(FD_DMABUF_METADATA_PREFIX);
++   for (uint32_t i = 0; i < size; i++, p += 2)
++      snprintf(p, 3, "%02x", bytes[i]);
++
++   /* The request number depends on the size of long in some headers. */
++   if (ioctl(fd, _IOW(DMA_BUF_BASE, 1, uint64_t), name) &&
++       ioctl(fd, _IOW(DMA_BUF_BASE, 1, uint32_t), name))
++      return -errno;
++   return 0;
++}
++
++static inline int
++fd_dmabuf_get_metadata(int fd, void *metadata, uint32_t size)
++{
++   char path[64], info[1024];
++   uint8_t *bytes = (uint8_t *)metadata;
++
++   snprintf(path, sizeof(path), "/proc/self/fdinfo/%d", fd);
++   const int info_fd = open(path, O_RDONLY | O_CLOEXEC);
++   if (info_fd < 0)
++      return -errno;
++   const ssize_t len = read(info_fd, info, sizeof(info) - 1);
++   close(info_fd);
++   if (len <= 0)
++      return -EIO;
++   info[len] = 0;
++
++   const char *p = strstr(info, "\nname:\t" FD_DMABUF_METADATA_PREFIX);
++   if (!p)
++      return -ENOENT;
++   p += strlen("\nname:\t" FD_DMABUF_METADATA_PREFIX);
++
++   for (uint32_t i = 0; i < size; i++, p += 2) {
++      unsigned byte;
++      if (sscanf(p, "%2x", &byte) != 1)
++         return -ENOENT;
++      bytes[i] = byte;
++   }
++   return 0;
++}
++
++#endif /* FREEDRENO_DMABUF_METADATA_H */
+diff --git a/src/freedreno/common/freedreno_shared_sem.h b/src/freedreno/common/freedreno_shared_sem.h
+new file mode 100755
+index 0000000..bfbe43e
+--- /dev/null
++++ b/src/freedreno/common/freedreno_shared_sem.h
+@@ -0,0 +1,225 @@
++/*
++ * Copyright © 2026 Portal contributors
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef FREEDRENO_SHARED_SEM_H
++#define FREEDRENO_SHARED_SEM_H
++
++#include <errno.h>
++#include <poll.h>
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <unistd.h>
++
++#include "util/os_time.h"
++
++/* Binary semaphores that can be shared as an OPAQUE_FD, for kernels without
++ * DRM syncobjs.
++ *
++ * KGSL only has sync files, which exist once the work that signals them has
++ * been submitted.  An OPAQUE_FD is handed over before that and names the
++ * semaphore for good, so it needs an object that can hold the current sync
++ * file.  A datagram socket connected to itself is one: a signal queues a
++ * message that carries the sync file, a wait takes the message out again.
++ * Every duplicate of the descriptor, in any process, sees the same queue.
++ *
++ * A message without a descriptor stands for a semaphore that has already
++ * signalled.
++ */
++
++/* Work that signals a semaphore has to be submitted before the wait for it,
++ * so a payload that is missing is only moments away.
++ */
++#define FD_SHARED_SEM_SUBMIT_TIMEOUT_NS (2ull * 1000 * 1000 * 1000)
++
++static inline int
++fd_shared_sem_create(void)
++{
++   int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
++   if (fd < 0)
++      return -1;
++
++   /* An address without a name makes the kernel pick a unique one. */
++   struct sockaddr_un addr;
++   memset(&addr, 0, sizeof(addr));
++   addr.sun_family = AF_UNIX;
++   socklen_t len = sizeof(addr);
++
++   if (bind(fd, (struct sockaddr *)&addr, sizeof(sa_family_t)) ||
++       getsockname(fd, (struct sockaddr *)&addr, &len) ||
++       connect(fd, (struct sockaddr *)&addr, len)) {
++      const int error = errno;
++      close(fd);
++      errno = error;
++      return -1;
++   }
++
++   return fd;
++}
++
++static inline bool
++fd_shared_sem_is_valid(int fd)
++{
++   int type;
++   socklen_t len = sizeof(type);
++   return !getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) &&
++          type == SOCK_DGRAM;
++}
++
++/* Wait until abs_timeout_ns for the semaphore to have a payload.  Returns 1,
++ * 0 on a timeout or -1 on an error.
++ */
++static inline int
++fd_shared_sem_wait_available(int fd, uint64_t abs_timeout_ns)
++{
++   while (true) {
++      int timeout_ms = -1;
++      if (abs_timeout_ns < INT64_MAX) {
++         const uint64_t now = os_time_get_nano();
++         const uint64_t left =
++            abs_timeout_ns > now ? (abs_timeout_ns - now + 999999) / 1000000 : 0;
++         timeout_ms = left > INT32_MAX ? INT32_MAX : (int)left;
++      }
++
++      struct pollfd pfd;
++      pfd.fd = fd;
++      pfd.events = POLLIN;
++      pfd.revents = 0;
++
++      const int ret = poll(&pfd, 1, timeout_ms);
++      if (ret > 0)
++         return (pfd.revents & POLLIN) ? 1 : -1;
++      if (ret == 0)
++         return 0;
++      if (errno != EINTR && errno != EAGAIN)
++         return -1;
++   }
++}
++
++/* Get the payload, and leave the semaphore unsignalled unless `keep`.  Returns
++ * 1 with *sync_fd owned by the caller, or -1 if it has signalled, 0 if there
++ * is no payload and -1 on an error.
++ */
++static inline int
++fd_shared_sem_get(int fd, bool keep, int *sync_fd)
++{
++   char byte;
++   struct iovec iov;
++   iov.iov_base = &byte;
++   iov.iov_len = 1;
++
++   union {
++      struct cmsghdr align;
++      char buf[CMSG_SPACE(sizeof(int))];
++   } control;
++   memset(&control, 0, sizeof(control));
++
++   struct msghdr msg;
++   memset(&msg, 0, sizeof(msg));
++   msg.msg_iov = &iov;
++   msg.msg_iovlen = 1;
++   msg.msg_control = control.buf;
++   msg.msg_controllen = sizeof(control.buf);
++
++   *sync_fd = -1;
++
++   ssize_t ret;
++   do {
++      ret = recvmsg(fd, &msg,
++                    MSG_DONTWAIT | MSG_CMSG_CLOEXEC | (keep ? MSG_PEEK : 0));
++   } while (ret < 0 && errno == EINTR);
++   if (ret < 0)
++      return (errno == EAGAIN || errno == EWOULDBLOCK) ? 0 : -1;
++
++   struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
++   if (cmsg && cmsg->cmsg_level == SOL_SOCKET &&
++       cmsg->cmsg_type == SCM_RIGHTS &&
++       cmsg->cmsg_len == CMSG_LEN(sizeof(int)))
++      memcpy(sync_fd, CMSG_DATA(cmsg), sizeof(int));
++
++   /* The sync file was sent but could not be installed here. */
++   if (byte && *sync_fd < 0) {
++      errno = EMFILE;
++      return -1;
++   }
++
++   return 1;
++}
++
++static inline void
++fd_shared_sem_reset(int fd)
++{
++   int old;
++   while (fd_shared_sem_get(fd, false, &old) == 1) {
++      if (old >= 0)
++         close(old);
++   }
++}
++
++/* Replace the payload with a sync file, which stays the caller's, or with a
++ * signalled state if it is -1.
++ */
++static inline int
++fd_shared_sem_set(int fd, int sync_fd)
++{
++   fd_shared_sem_reset(fd);
++
++   char byte = sync_fd >= 0;
++   struct iovec iov;
++   iov.iov_base = &byte;
++   iov.iov_len = 1;
++
++   union {
++      struct cmsghdr align;
++      char buf[CMSG_SPACE(sizeof(int))];
++   } control;
++   memset(&control, 0, sizeof(control));
++
++   struct msghdr msg;
++   memset(&msg, 0, sizeof(msg));
++   msg.msg_iov = &iov;
++   msg.msg_iovlen = 1;
++
++   if (sync_fd >= 0) {
++      msg.msg_control = control.buf;
++      msg.msg_controllen = sizeof(control.buf);
++      struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
++      cmsg->cmsg_level = SOL_SOCKET;
++      cmsg->cmsg_type = SCM_RIGHTS;
++      cmsg->cmsg_len = CMSG_LEN(sizeof(int));
++      memcpy(CMSG_DATA(cmsg), &sync_fd, sizeof(int));
++   }
++
++   ssize_t ret;
++   do {
++      ret = sendmsg(fd, &msg, MSG_DONTWAIT | MSG_NOSIGNAL);
++   } while (ret < 0 && errno == EINTR);
++
++   return ret == 1 ? 0 : -1;
++}
++
++/* Some sandboxes do not allow the sockets; the drivers then leave the
++ * feature out.
++ */
++static inline bool
++fd_shared_sem_supported(void)
++{
++   const int fd = fd_shared_sem_create();
++   if (fd < 0)
++      return false;
++
++   int sync_fd;
++   const bool ok = !fd_shared_sem_set(fd, -1) &&
++                   fd_shared_sem_get(fd, true, &sync_fd) == 1 &&
++                   fd_shared_sem_get(fd, false, &sync_fd) == 1 &&
++                   fd_shared_sem_get(fd, false, &sync_fd) == 0;
++   close(fd);
++   return ok;
++}
++
++#endif /* FREEDRENO_SHARED_SEM_H */
+diff --git a/src/freedreno/common/meson.build b/src/freedreno/common/meson.build
+index 6279fc9..df527da 100644
+--- a/src/freedreno/common/meson.build
++++ b/src/freedreno/common/meson.build
+@@ -28,6 +28,8 @@ libfreedreno_common = static_library(
+     'freedreno_uuid.h',
+     'freedreno_guardband.h',
+     'freedreno_vrs.h',
++    'freedreno_dmabuf_metadata.h',
++    'freedreno_shared_sem.h',
+     freedreno_devices_h,
+     freedreno_pm4_xml_header_file,
+     sha1_h,
+diff --git a/src/freedreno/drm/kgsl/kgsl_bo.c b/src/freedreno/drm/kgsl/kgsl_bo.c
+index 24fd1ec..a905a6d 100644
+--- a/src/freedreno/drm/kgsl/kgsl_bo.c
++++ b/src/freedreno/drm/kgsl/kgsl_bo.c
+@@ -2,6 +2,8 @@
+ #include "util/os_file.h"
+ #include "util/os_mman.h"
+ 
++#include "common/freedreno_dmabuf_metadata.h"
++
+ #include <linux/dma-heap.h>
+ #include <poll.h>
+ 
+@@ -191,6 +193,25 @@ kgsl_bo_sync_to_gpu(struct fd_bo *bo)
+     return obj_ret;
+ }
+ 
++static void
++kgsl_bo_set_metadata(struct fd_bo *bo, void *metadata, uint32_t metadata_size)
++{
++    struct kgsl_bo *kgsl_bo = to_kgsl_bo(bo);
++
++    if (kgsl_bo->bo_type == KGSL_BO_IMPORT)
++        fd_dmabuf_set_metadata(kgsl_bo->import_fd, metadata, metadata_size);
++}
++
++static int
++kgsl_bo_get_metadata(struct fd_bo *bo, void *metadata, uint32_t metadata_size)
++{
++    struct kgsl_bo *kgsl_bo = to_kgsl_bo(bo);
++
++    if (kgsl_bo->bo_type != KGSL_BO_IMPORT)
++        return -EINVAL;
++    return fd_dmabuf_get_metadata(kgsl_bo->import_fd, metadata, metadata_size);
++}
++
+ static const struct fd_bo_funcs bo_funcs = {
+     .iova = kgsl_bo_iova,
+     .set_name = kgsl_bo_set_name,
+@@ -201,6 +222,8 @@ static const struct fd_bo_funcs bo_funcs = {
+     .destroy = kgsl_bo_destroy,
+     .dmabuf = kgsl_bo_dmabuf,
+     .sync_to_gpu = kgsl_bo_sync_to_gpu,
++    .set_metadata = kgsl_bo_set_metadata,
++    .get_metadata = kgsl_bo_get_metadata,
+ };
+ 
+ /* Size is not used by KGSL */
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+index ad04ff6..a4d6dd9 100644
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -190,6 +190,7 @@ struct tu_physical_device
+    struct vk_memory_budget *memory_budget;
+ 
+    struct vk_sync_type syncobj_type;
++   struct vk_sync_type kgsl_sync_type;
+    struct vk_sync_timeline_type timeline_type;
+    const struct vk_sync_type *sync_types[3];
+ 
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+index 164d196..3d8996b 100644
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -26,6 +26,9 @@
+ #include "util/u_vector.h"
+ #include "vk_util.h"
+ 
++#include "common/freedreno_dmabuf_metadata.h"
++#include "common/freedreno_shared_sem.h"
++
+ #include "tu_cmd_buffer.h"
+ #include "tu_cs.h"
+ #include "tu_device.h"
+@@ -629,6 +632,22 @@ kgsl_bo_export_dmabuf(struct tu_device *dev, struct tu_bo *bo)
+    return os_dupfd_cloexec(bo->shared_fd);
+ }
+ 
++static void
++kgsl_bo_set_metadata(struct tu_device *dev, struct tu_bo *bo,
++                     void *metadata, uint32_t metadata_size)
++{
++   const int ret = fd_dmabuf_set_metadata(bo->shared_fd, metadata, metadata_size);
++   if (ret)
++      mesa_logw_once("Failed to set metadata of a shared buffer: %s", strerror(-ret));
++}
++
++static int
++kgsl_bo_get_metadata(struct tu_device *dev, struct tu_bo *bo,
++                     void *metadata, uint32_t metadata_size)
++{
++   return fd_dmabuf_get_metadata(bo->shared_fd, metadata, metadata_size);
++}
++
+ static VkResult
+ kgsl_bo_map(struct tu_device *dev, struct tu_bo *bo, void *placed_addr)
+ {
+@@ -1415,8 +1434,59 @@ struct vk_kgsl_syncobj
+ {
+    struct vk_sync vk;
+    struct kgsl_syncobj syncobj;
++
++   /* Set once the sync was exported to or imported from an OPAQUE_FD.  The
++    * payload then lives there and syncobj stays unsignaled.
++    */
++   int shared_fd;
+ };
+ 
++/* Get the payload of a shared sync, waiting for it to show up. */
++static VkResult
++vk_kgsl_shared_get(struct vk_device *device,
++                   struct vk_kgsl_syncobj *s,
++                   bool keep,
++                   uint64_t abs_timeout_ns,
++                   struct kgsl_syncobj *out)
++{
++   kgsl_syncobj_init(out, false);
++
++   while (true) {
++      int fd;
++      int ret = fd_shared_sem_get(s->shared_fd, keep, &fd);
++      if (ret == 1)
++         return kgsl_syncobj_import(out, fd);
++      if (ret == 0)
++         ret = fd_shared_sem_wait_available(s->shared_fd, abs_timeout_ns);
++      if (ret == 0)
++         return VK_TIMEOUT;
++      if (ret < 0)
++         return vk_errorf(device, VK_ERROR_UNKNOWN, "KGSL shared sync read failed: %s", strerror(errno));
++   }
++}
++
++/* Move the local payload to the shared one. */
++static VkResult
++vk_kgsl_shared_publish(struct vk_device *device, struct vk_kgsl_syncobj *s)
++{
++   if (s->syncobj.state == KGSL_SYNCOBJ_STATE_UNSIGNALED) {
++      fd_shared_sem_reset(s->shared_fd);
++      return VK_SUCCESS;
++   }
++
++   int fd;
++   VkResult result = kgsl_syncobj_export(container_of(device, struct tu_device, vk), &s->syncobj, &fd);
++   if (result != VK_SUCCESS)
++      return result;
++
++   if (fd_shared_sem_set(s->shared_fd, fd))
++      result = vk_errorf(device, VK_ERROR_UNKNOWN, "KGSL shared sync write failed: %s", strerror(errno));
++   if (fd >= 0)
++      close(fd);
++   kgsl_syncobj_reset(&s->syncobj);
++   return result;
++}
++
+ static VkResult
+ vk_kgsl_sync_init(struct vk_device *device,
+                   struct vk_sync *sync,
+@@ -1424,6 +1494,7 @@ vk_kgsl_sync_init(struct vk_device *device,
+ {
+    struct vk_kgsl_syncobj *s = container_of(sync, struct vk_kgsl_syncobj, vk);
+    kgsl_syncobj_init(&s->syncobj, initial_value != 0);
++   s->shared_fd = -1;
+    return VK_SUCCESS;
+ }
+ 
+@@ -1432,6 +1503,8 @@ vk_kgsl_sync_finish(struct vk_device *device, struct vk_sync *sync)
+ {
+    struct vk_kgsl_syncobj *s = container_of(sync, struct vk_kgsl_syncobj, vk);
+    kgsl_syncobj_destroy(&s->syncobj);
++   if (s->shared_fd >= 0)
++      close(s->shared_fd);
+ }
+ 
+ static VkResult
+@@ -1439,6 +1512,8 @@ vk_kgsl_sync_reset(struct vk_device *device, struct vk_sync *sync)
+ {
+    struct vk_kgsl_syncobj *s = container_of(sync, struct vk_kgsl_syncobj, vk);
+    kgsl_syncobj_reset(&s->syncobj);
++   if (s->shared_fd >= 0)
++      fd_shared_sem_reset(s->shared_fd);
+    return VK_SUCCESS;
+ }
+ 
+@@ -1450,9 +1525,15 @@ vk_kgsl_sync_move(struct vk_device *device,
+    struct vk_kgsl_syncobj *d = container_of(dst, struct vk_kgsl_syncobj, vk);
+    struct vk_kgsl_syncobj *s = container_of(src, struct vk_kgsl_syncobj, vk);
+    kgsl_syncobj_reset(&d->syncobj);
+-   d->syncobj = s->syncobj;
+-   kgsl_syncobj_init(&s->syncobj, false);
+-   return VK_SUCCESS;
++   if (s->shared_fd >= 0) {
++      VkResult result = vk_kgsl_shared_get(device, s, false, 0, &d->syncobj);
++      if (result != VK_SUCCESS && result != VK_TIMEOUT)
++         return result;
++   } else {
++      d->syncobj = s->syncobj;
++      kgsl_syncobj_init(&s->syncobj, false);
++   }
++   return d->shared_fd >= 0 ? vk_kgsl_shared_publish(device, d) : VK_SUCCESS;
+ }
+ 
+ static VkResult
+@@ -1465,6 +1546,17 @@ vk_kgsl_sync_wait(struct vk_device *_device,
+    struct tu_device *device = container_of(_device, struct tu_device, vk);
+    struct vk_kgsl_syncobj *s = container_of(sync, struct vk_kgsl_syncobj, vk);
+ 
++   if (s->shared_fd >= 0) {
++      struct kgsl_syncobj payload;
++      VkResult result = vk_kgsl_shared_get(_device, s, true, abs_timeout_ns, &payload);
++      if (result != VK_SUCCESS)
++         return result;
++      if (!(wait_flags & VK_SYNC_WAIT_PENDING))
++         result = kgsl_syncobj_wait(device, &payload, abs_timeout_ns);
++      kgsl_syncobj_destroy(&payload);
++      return result;
++   }
++
+    if (wait_flags & VK_SYNC_WAIT_PENDING)
+       return VK_SUCCESS;
+ 
+@@ -1480,25 +1572,34 @@ vk_kgsl_sync_wait_many(struct vk_device *_device,
+ {
+    struct tu_device *device = container_of(_device, struct tu_device, vk);
+ 
+-   if (wait_flags & VK_SYNC_WAIT_PENDING)
+-      return VK_SUCCESS;
+-
+-   if (wait_flags & VK_SYNC_WAIT_ANY) {
++   if ((wait_flags & VK_SYNC_WAIT_ANY) && !(wait_flags & VK_SYNC_WAIT_PENDING)) {
+       struct kgsl_syncobj *syncobjs[wait_count];
+-      for (uint32_t i = 0; i < wait_count; i++) {
+-         syncobjs[i] =
+-            &container_of(waits[i].sync, struct vk_kgsl_syncobj, vk)->syncobj;
+-      }
++      struct kgsl_syncobj shared[wait_count];
++      uint32_t shared_count = 0;
++      VkResult result = VK_SUCCESS;
+ 
+-      return kgsl_syncobj_wait_any(device, syncobjs, wait_count,
+-                                   abs_timeout_ns);
+-   } else {
+-      for (uint32_t i = 0; i < wait_count; i++) {
++      for (uint32_t i = 0; i < wait_count && result == VK_SUCCESS; i++) {
+          struct vk_kgsl_syncobj *s =
+             container_of(waits[i].sync, struct vk_kgsl_syncobj, vk);
++         syncobjs[i] = &s->syncobj;
++         if (s->shared_fd >= 0) {
++            syncobjs[i] = &shared[shared_count];
++            result = vk_kgsl_shared_get(_device, s, true, 0, &shared[shared_count++]);
++            if (result == VK_TIMEOUT)
++               result = VK_SUCCESS;
++         }
++      }
+ 
++      if (result == VK_SUCCESS)
++         result = kgsl_syncobj_wait_any(device, syncobjs, wait_count, abs_timeout_ns);
++      for (uint32_t i = 0; i < shared_count; i++)
++         kgsl_syncobj_destroy(&shared[i]);
++      return result;
++   } else {
++      for (uint32_t i = 0; i < wait_count; i++) {
+          VkResult result =
+-            kgsl_syncobj_wait(device, &s->syncobj, abs_timeout_ns);
++            vk_kgsl_sync_wait(_device, waits[i].sync, waits[i].wait_value,
++                              wait_flags, abs_timeout_ns);
+          if (result != VK_SUCCESS)
+             return result;
+       }
+@@ -1520,7 +1621,10 @@ vk_kgsl_sync_import_sync_file(struct vk_device *device,
+          return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+       }
+    }
+-   return kgsl_syncobj_import(&s->syncobj, fd);
++   VkResult result = kgsl_syncobj_import(&s->syncobj, fd);
++   if (result == VK_SUCCESS && s->shared_fd >= 0)
++      result = vk_kgsl_shared_publish(device, s);
++   return result;
+ }
+ 
+ static VkResult
+@@ -1529,9 +1633,66 @@ vk_kgsl_sync_export_sync_file(struct vk_device *device,
+                               int *pFd)
+ {
+    struct vk_kgsl_syncobj *s = container_of(sync, struct vk_kgsl_syncobj, vk);
++   if (s->shared_fd >= 0) {
++      struct kgsl_syncobj payload;
++      VkResult result = vk_kgsl_shared_get(device, s, true, 0, &payload);
++      if (result == VK_TIMEOUT)
++         result = VK_SUCCESS;
++      if (result == VK_SUCCESS)
++         result = kgsl_syncobj_export(container_of(device, struct tu_device, vk), &payload, pFd);
++      kgsl_syncobj_destroy(&payload);
++      return result;
++   }
+    return kgsl_syncobj_export(container_of(device, struct tu_device, vk), &s->syncobj, pFd);
+ }
+ 
++static VkResult
++vk_kgsl_sync_import_opaque_fd(struct vk_device *device,
++                              struct vk_sync *sync,
++                              int fd)
++{
++   struct vk_kgsl_syncobj *s = container_of(sync, struct vk_kgsl_syncobj, vk);
++   if (!fd_shared_sem_is_valid(fd))
++      return vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
++
++   fd = os_dupfd_cloexec(fd);
++   if (fd < 0)
++      return kgsl_sync_error(container_of(device, struct tu_device, vk), "shared sync import", errno);
++
++   kgsl_syncobj_reset(&s->syncobj);
++   if (s->shared_fd >= 0)
++      close(s->shared_fd);
++   s->shared_fd = fd;
++   return VK_SUCCESS;
++}
++
++static VkResult
++vk_kgsl_sync_export_opaque_fd(struct vk_device *device,
++                              struct vk_sync *sync,
++                              int *pFd)
++{
++   struct vk_kgsl_syncobj *s = container_of(sync, struct vk_kgsl_syncobj, vk);
++   struct tu_device *dev = container_of(device, struct tu_device, vk);
++
++   if (s->shared_fd < 0) {
++      s->shared_fd = fd_shared_sem_create();
++      if (s->shared_fd < 0)
++         return kgsl_sync_error(dev, "shared sync creation", errno);
++
++      VkResult result = vk_kgsl_shared_publish(device, s);
++      if (result != VK_SUCCESS) {
++         close(s->shared_fd);
++         s->shared_fd = -1;
++         return result;
++      }
++   }
++
++   *pFd = os_dupfd_cloexec(s->shared_fd);
++   if (*pFd < 0)
++      return kgsl_sync_error(dev, "shared sync export", errno);
++   return VK_SUCCESS;
++}
++
+ const struct vk_sync_type vk_kgsl_sync_type = {
+    .size = sizeof(struct vk_kgsl_syncobj),
+    .features = static_cast<enum vk_sync_features>(
+@@ -1548,6 +1709,8 @@ const struct vk_sync_type vk_kgsl_sync_type = {
+    .move = vk_kgsl_sync_move,
+    .wait = vk_kgsl_sync_wait,
+    .wait_many = vk_kgsl_sync_wait_many,
++   .import_opaque_fd = vk_kgsl_sync_import_opaque_fd,
++   .export_opaque_fd = vk_kgsl_sync_export_opaque_fd,
+    .import_sync_file = vk_kgsl_sync_import_sync_file,
+    .export_sync_file = vk_kgsl_sync_export_sync_file,
+ };
+@@ -1684,10 +1847,10 @@ kgsl_bind_finalize(struct tu_kgsl_queue_submit *submit)
+ }
+ 
+ static VkResult
+-kgsl_queue_submit(struct tu_queue *queue, void *_submit,
+-                  struct vk_sync_wait *waits, uint32_t wait_count,
+-                  struct vk_sync_signal *signals, uint32_t signal_count,
+-                  struct tu_u_trace_submission_data *u_trace_submission_data)
++kgsl_queue_submit_local(struct tu_queue *queue, void *_submit,
++                        struct vk_sync_wait *waits, uint32_t wait_count,
++                        struct vk_sync_signal *signals, uint32_t signal_count,
++                        struct tu_u_trace_submission_data *u_trace_submission_data)
+ {
+    struct tu_kgsl_queue_submit *submit =
+       static_cast<struct tu_kgsl_queue_submit *>(_submit);
+@@ -1992,6 +2155,66 @@ fail_submit:
+    return result;
+ }
+ 
++/* The payloads of shared semaphores live outside this process: fetch those to
++ * wait on first, and hand over those that got signaled afterwards.
++ */
++static VkResult
++kgsl_queue_submit(struct tu_queue *queue, void *_submit,
++                  struct vk_sync_wait *waits, uint32_t wait_count,
++                  struct vk_sync_signal *signals, uint32_t signal_count,
++                  struct tu_u_trace_submission_data *u_trace_submission_data)
++{
++   struct vk_device *device = &queue->device->vk;
++   VkResult result = VK_SUCCESS;
++
++   uint32_t shared_count = 0;
++   for (uint32_t i = 0; i < wait_count; i++)
++      shared_count += container_of(waits[i].sync, struct vk_kgsl_syncobj, vk)->shared_fd >= 0;
++
++   struct vk_sync_wait local_waits[wait_count + 1];
++   struct vk_kgsl_syncobj payloads[shared_count + 1];
++   uint32_t payload_count = 0;
++
++   if (shared_count) {
++      for (uint32_t i = 0; i < wait_count; i++) {
++         struct vk_kgsl_syncobj *s =
++            container_of(waits[i].sync, struct vk_kgsl_syncobj, vk);
++         local_waits[i] = waits[i];
++         if (s->shared_fd < 0)
++            continue;
++
++         struct vk_kgsl_syncobj *payload = &payloads[payload_count++];
++         payload->shared_fd = -1;
++         result = vk_kgsl_shared_get(device, s, false,
++                                     os_time_get_absolute_timeout(FD_SHARED_SEM_SUBMIT_TIMEOUT_NS),
++                                     &payload->syncobj);
++         if (result == VK_TIMEOUT) {
++            mesa_loge("tu: nothing signaled a shared semaphore, not waiting for it");
++            result = kgsl_syncobj_import(&payload->syncobj, -1);
++         }
++         if (result != VK_SUCCESS)
++            goto out;
++         local_waits[i].sync = &payload->vk;
++      }
++      waits = local_waits;
++   }
++
++   result = kgsl_queue_submit_local(queue, _submit, waits, wait_count, signals,
++                                    signal_count, u_trace_submission_data);
++
++   for (uint32_t i = 0; i < signal_count && result == VK_SUCCESS; i++) {
++      struct vk_kgsl_syncobj *s =
++         container_of(signals[i].sync, struct vk_kgsl_syncobj, vk);
++      if (s->shared_fd >= 0)
++         result = vk_kgsl_shared_publish(device, s);
++   }
++
++out:
++   for (uint32_t i = 0; i < payload_count; i++)
++      kgsl_syncobj_destroy(&payloads[i].syncobj);
++   return result;
++}
++
+ static int
+ kgsl_read_calibrated_ts(int fd, uint64_t *ts)
+ {
+@@ -2237,6 +2460,8 @@ static const struct tu_knl kgsl_knl_funcs = {
+       .bo_map = kgsl_bo_map,
+       .bo_allow_dump = kgsl_bo_allow_dump,
+       .bo_finish = kgsl_bo_finish,
++      .bo_set_metadata = kgsl_bo_set_metadata,
++      .bo_get_metadata = kgsl_bo_get_metadata,
+       .submit_create = kgsl_submit_create,
+       .submit_finish = kgsl_submit_finish,
+       .submit_add_entries = kgsl_submit_add_entries,
+@@ -2342,9 +2567,15 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
+ 
+    device->submitqueue_priority_count = 1;
+    
+-   device->timeline_type = vk_sync_timeline_get_type(&vk_kgsl_sync_type);
++   device->kgsl_sync_type = vk_kgsl_sync_type;
++   if (!fd_shared_sem_supported()) {
++      device->kgsl_sync_type.import_opaque_fd = NULL;
++      device->kgsl_sync_type.export_opaque_fd = NULL;
++   }
++
++   device->timeline_type = vk_sync_timeline_get_type(&device->kgsl_sync_type);
+ 
+-   device->sync_types[0] = &vk_kgsl_sync_type;
++   device->sync_types[0] = &device->kgsl_sync_type;
+    device->sync_types[1] = &device->timeline_type.sync;
+    device->sync_types[2] = NULL;
+ 
+diff --git a/src/gallium/drivers/freedreno/freedreno_fence.c b/src/gallium/drivers/freedreno/freedreno_fence.c
+index b6c93b2..6a98ba0 100644
+--- a/src/gallium/drivers/freedreno/freedreno_fence.c
++++ b/src/gallium/drivers/freedreno/freedreno_fence.c
+@@ -9,6 +9,8 @@
+ #include "util/os_file.h"
+ #include "util/u_inlines.h"
+ 
++#include "common/freedreno_shared_sem.h"
++
+ #include "freedreno_batch.h"
+ #include "freedreno_context.h"
+ #include "freedreno_fence.h"
+@@ -16,6 +18,13 @@
+ /* TODO: Use the interface drm/freedreno_drmif.h instead of calling directly */
+ #include <xf86drm.h>
+ 
++/* Is this an imported semaphore, which can be signaled and waited on again? */
++static bool
++fence_is_semaphore(const struct pipe_fence_handle *fence)
++{
++   return fence->syncobj || fence->shared_sem >= 0;
++}
++
+ static void
+ fence_set_fd(struct pipe_fence_handle *fence, int fence_fd)
+ {
+@@ -43,7 +52,7 @@ fence_flush(struct pipe_context *pctx, struct pipe_fence_handle *fence,
+    MESA_TRACE_FUNC();
+ 
+    if (!util_queue_fence_is_signalled(&fence->ready)) {
+-      assert(!fence->syncobj);
++      assert(!fence_is_semaphore(fence));
+ 
+       if (fence->tc_token) {
+          threaded_context_flush(pctx, fence->tc_token, timeout == 0);
+@@ -106,6 +115,8 @@ fd_fence_destroy(struct pipe_fence_handle *fence)
+ 
+    if (fence->syncobj)
+       drmSyncobjDestroy(fd_device_fd(fence->screen->dev), fence->syncobj);
++   if (fence->shared_sem >= 0)
++      close(fence->shared_sem);
+    fd_pipe_del(fence->pipe);
+    if (fence->fence)
+       fd_fence_del(fence->fence);
+@@ -182,6 +193,7 @@ fence_create(struct fd_context *ctx, struct fd_batch *batch, int fence_fd,
+    fence->pipe = fd_pipe_ref(ctx->pipe);
+    fence->screen = ctx->screen;
+    fence->syncobj = syncobj;
++   fence->shared_sem = -1;
+ 
+    if (fence_fd != -1) {
+       fence_set_fd(fence, fence_fd);
+@@ -204,6 +216,23 @@ fd_create_pipe_fence_fd(struct pipe_context *pctx, struct pipe_fence_handle **pf
+    case PIPE_FD_TYPE_SYNCOBJ: {
+       uint32_t syncobj;
+ 
++      if (ctx->screen->has_shared_sem) {
++         *pfence = NULL;
++         if (!fd_shared_sem_is_valid(fd))
++            break;
++
++         fd = os_dupfd_cloexec(fd);
++         if (fd < 0)
++            break;
++
++         *pfence = fence_create(ctx, NULL, -1, 0);
++         if (*pfence)
++            (*pfence)->shared_sem = fd;
++         else
++            close(fd);
++         break;
++      }
++
+       assert(ctx->screen->has_syncobj);
+       drmSyncobjFDToHandle(fd_device_fd(ctx->screen->dev), fd, &syncobj);
+ 
+@@ -264,6 +293,23 @@ fd_pipe_fence_server_sync(struct pipe_context *pctx, struct pipe_fence_handle *f
+       drmSyncobjReset(drm_fd, &fence->syncobj, 1);
+    }
+ 
++   if (fence->shared_sem >= 0) {
++      int fence_fd = -1;
++
++      if (fd_shared_sem_wait_available(
++             fence->shared_sem,
++             os_time_get_absolute_timeout(FD_SHARED_SEM_SUBMIT_TIMEOUT_NS)) <= 0 ||
++          fd_shared_sem_get(fence->shared_sem, false, &fence_fd) <= 0)
++         mesa_loge("freedreno: nothing signaled a shared semaphore, not waiting for it");
++
++      if (fence_fd < 0) {
++         fence->flushed = false;
++         return;
++      }
++
++      fence_set_fd(fence, fence_fd);
++   }
++
+    /* if not an external fence, then nothing more to do without preemption: */
+    if (!fence->use_fence_fd)
+       return;
+@@ -288,7 +334,7 @@ fd_pipe_fence_server_signal(struct pipe_context *pctx,
+    struct fd_context *ctx = fd_context(pctx);
+    assert(!value);
+ 
+-   if (fence->syncobj) {
++   if (fence_is_semaphore(fence)) {
+       /* syncobj (ie. semaphore) fences can be used multiple times, as
+        * opposed to normal fences (imported as an in-fence, or created
+        * via pctx->flush()).
+@@ -381,6 +427,13 @@ DBG("fence=%p, fence->fence=%p", fence, fence->fence);
+       assert(fence->use_fence_fd);
+       drmSyncobjImportSyncFile(drm_fd, fence->syncobj, submit_fence->fence_fd);
+    }
++
++   if (fence->shared_sem >= 0) {
++      /* The submit thread fills in the fd: */
++      fd_fence_flush(submit_fence);
++      if (fd_shared_sem_set(fence->shared_sem, submit_fence->fence_fd))
++         mesa_loge("freedreno: signaling a shared semaphore failed: %s", strerror(errno));
++   }
+ }
+ 
+ struct pipe_fence_handle *
+diff --git a/src/gallium/drivers/freedreno/freedreno_fence.h b/src/gallium/drivers/freedreno/freedreno_fence.h
+index 7d4d9a4..9092911 100644
+--- a/src/gallium/drivers/freedreno/freedreno_fence.h
++++ b/src/gallium/drivers/freedreno/freedreno_fence.h
+@@ -63,6 +63,7 @@ struct pipe_fence_handle {
+    bool use_fence_fd;
+    bool flushed;
+    uint32_t syncobj;
++   int shared_sem;   /* or -1, see freedreno_shared_sem.h */
+ };
+ 
+ void fd_pipe_fence_repopulate(struct pipe_fence_handle *fence,
+diff --git a/src/gallium/drivers/freedreno/freedreno_resource.c b/src/gallium/drivers/freedreno/freedreno_resource.c
+index cdca76a..fdb54dd 100644
+--- a/src/gallium/drivers/freedreno/freedreno_resource.c
++++ b/src/gallium/drivers/freedreno/freedreno_resource.c
+@@ -1993,8 +1993,16 @@ fd_resource_from_memobj(struct pipe_screen *pscreen,
+       modifiers = DRM_FORMAT_MOD_LINEAR;
+    }
+ 
++   /* The sharing rules for window buffers without a modifier do not apply
++    * here: the memory is laid out as Turnip does it, which is linear only if
++    * that was asked for.
++    */
++   struct pipe_resource memobj_tmpl = *tmpl;
++   if (fd_screen(pscreen)->is_kgsl)
++      memobj_tmpl.bind &= ~PIPE_BIND_SHARED;
++
+    /* Allocate new pipe resource. */
+-   prsc = fd_resource_allocate_and_resolve(pscreen, tmpl, &modifiers, 1, &size);
++   prsc = fd_resource_allocate_and_resolve(pscreen, &memobj_tmpl, &modifiers, 1, &size);
+    if (!prsc)
+       return NULL;
+    rsc = fd_resource(prsc);
+@@ -2016,6 +2024,9 @@ fd_resource_from_memobj(struct pipe_screen *pscreen,
+    /* Share the bo with the memory object. */
+    fd_resource_set_bo(rsc, fd_bo_ref(memobj->bo));
+ 
++   /* The other API may have written it already. */
++   rsc->valid = true;
++
+    return prsc;
+ }
+ 
+diff --git a/src/gallium/drivers/freedreno/freedreno_screen.c b/src/gallium/drivers/freedreno/freedreno_screen.c
+index 635e9ac..1e56522 100644
+--- a/src/gallium/drivers/freedreno/freedreno_screen.c
++++ b/src/gallium/drivers/freedreno/freedreno_screen.c
+@@ -43,6 +43,7 @@
+ #include "a5xx/fd5_screen.h"
+ #include "a6xx/fd6_screen.h"
+ 
++#include "common/freedreno_shared_sem.h"
+ /* for fd_get_driver/device_uuid() */
+ #include "common/freedreno_uuid.h"
+ 
+@@ -750,7 +751,7 @@ fd_init_screen_caps(struct fd_screen *screen)
+    caps->uma = true;
+    caps->memobj = fd_device_version(screen->dev) >= FD_VERSION_MEMORY_FD;
+    caps->native_fence_fd = fd_device_version(screen->dev) >= FD_VERSION_FENCE_FD;
+-   caps->fence_signal = screen->has_syncobj;
++   caps->fence_signal = screen->has_syncobj || screen->has_shared_sem;
+    caps->cull_distance = is_a6xx(screen);
+    caps->shader_stencil_export = is_a6xx(screen);
+    caps->two_sided_color = false;
+@@ -1149,7 +1150,8 @@ fd_screen_create(int fd,
+       screen->uche_trap_base = val;
+    }
+ 
+-   screen->has_syncobj = fd_has_syncobj(screen->dev);
++   screen->has_syncobj = !screen->is_kgsl && fd_has_syncobj(screen->dev);
++   screen->has_shared_sem = screen->is_kgsl && fd_shared_sem_supported();
+ 
+    /* parse driconf configuration now for device specific overrides: */
+    driParseConfigFiles(config->options, config->options_info,
+diff --git a/src/gallium/drivers/freedreno/freedreno_screen.h b/src/gallium/drivers/freedreno/freedreno_screen.h
+index 2b6c13d..5831b8f 100644
+--- a/src/gallium/drivers/freedreno/freedreno_screen.h
++++ b/src/gallium/drivers/freedreno/freedreno_screen.h
+@@ -76,6 +76,8 @@ struct fd_screen {
+    bool has_timestamp;
+    bool has_robustness;
+    bool has_syncobj;
++   /* No syncobjs, but semaphores of freedreno_shared_sem.h: */
++   bool has_shared_sem;
+    bool is_kgsl;
+    bool kgsl_dmabuf;
+ 
+-- 
+2.47.3
+

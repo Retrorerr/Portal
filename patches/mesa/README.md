@@ -68,6 +68,7 @@ patches that no longer apply, and release as above.
 | 0014 | Video decoding support turned off OpenGL 4.4 to 4.6 and a Vulkan extension for every app. |
 | 0015 | Path fills could hang Adreno 8xx, which blanked windows of Chromium-based apps. |
 | 0016 | Windows and the screen use compressed buffers (UBWC). Portal offers them to drivers from 20261225 on (`COMPRESSED_BUFFERS_SINCE`). |
+| 0017 | WebGPU in Chromium browsers: Vulkan and OpenGL could not share semaphores or images. |
 
 ## Drivers from before this
 
