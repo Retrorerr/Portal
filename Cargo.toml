@@ -82,7 +82,7 @@ pipewire = { version = "0.10", features = ["v1_0_0"], optional = true }
 smithay = { version = "0.5.0", default-features = false, features = [
     "wayland-protocols",
     "wayland-server",
-    "renderer_glow",
+    "renderer_gl",
     "wayland_frontend",
 ] }
 

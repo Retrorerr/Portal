@@ -21,7 +21,6 @@ use wayland_server::protocol::wl_surface::WlSurface;
 use xdg::XdgToplevelSurfaceData;
 
 pub mod kde;
-pub mod wlr_layer;
 pub mod xdg;
 
 /// Represents the possible errors returned from

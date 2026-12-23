@@ -24,7 +24,6 @@ pub mod gbm;
 #[cfg(feature = "backend_vulkan")]
 pub mod vulkan;
 
-mod swapchain;
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -32,7 +31,6 @@ use std::{
 };
 
 use crate::utils::{Buffer as BufferCoords, Size};
-pub use swapchain::{Slot, Swapchain};
 
 pub use drm_fourcc::{
     DrmFormat as Format, DrmFourcc as Fourcc, DrmModifier as Modifier, DrmVendor as Vendor,

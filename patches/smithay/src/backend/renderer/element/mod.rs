@@ -37,7 +37,6 @@ use super::{
 };
 
 pub mod memory;
-pub mod solid;
 #[cfg(feature = "wayland_frontend")]
 pub mod surface;
 pub mod texture;
