@@ -441,16 +441,7 @@ pub fn make_shm_index() -> io::Result<(OwnedFd, *mut u32)> {
     let fd = if crate::android::utils::ndk::api_level() >= 30 {
         memfd(c"buf_select", 4)?
     } else {
-        #[link(name = "android")]
-        unsafe extern "C" {
-            fn ASharedMemory_create(name: *const libc::c_char, size: usize) -> libc::c_int;
-        }
-        // SAFETY: a valid name; the result is a new descriptor or -1.
-        let fd = unsafe { ASharedMemory_create(c"buf_select".as_ptr(), 4) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        unsafe { OwnedFd::from_raw_fd(fd) }
+        crate::android::utils::ndk::shared_memory(c"buf_select", 4)?
     };
     let ptr = unsafe {
         libc::mmap(

@@ -7,6 +7,22 @@ use crate::core::android_integration::{
     density_scale_factor, select_preferred_refresh_with_peak_millihz,
 };
 
+/// An anonymous shared memory file, for Androids without `memfd_create`.
+pub fn shared_memory(name: &std::ffi::CStr, size: usize) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    #[link(name = "android")]
+    unsafe extern "C" {
+        fn ASharedMemory_create(name: *const libc::c_char, size: usize) -> libc::c_int;
+    }
+    // SAFETY: a valid name; the result is a new descriptor or -1.
+    let fd = unsafe { ASharedMemory_create(name.as_ptr(), size) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the descriptor is new and nothing else owns it.
+    Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
+}
+
 /// The device's Android API level. `android_get_device_api_level` is an export
 /// of Android 10's libc only: importing it (or anything newer than API 26)
 /// keeps the whole library from loading on older releases.
