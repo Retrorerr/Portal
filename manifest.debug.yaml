@@ -35,6 +35,7 @@ android:
       # Android backup and phone-to-phone transfer would copy a partial
       # multi-GB guest rootfs and device-specific state (renderer-mode).
       allow_backup: false
+      data_extraction_rules: "@xml/data_extraction_rules"
       theme: "@style/PortalSplashTheme"
       activities:
         - name: app.polarbear.PortalActivity

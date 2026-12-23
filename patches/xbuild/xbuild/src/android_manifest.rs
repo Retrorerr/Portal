@@ -87,6 +87,8 @@ pub struct Application {
     pub extract_native_libs: Option<bool>,
     #[serde(rename(serialize = "android:allowBackup"))]
     pub allow_backup: Option<bool>,
+    #[serde(rename(serialize = "android:dataExtractionRules"))]
+    pub data_extraction_rules: Option<String>,
 }
 
 /// Android [activity element](https://developer.android.com/guide/topics/manifest/activity-element).
