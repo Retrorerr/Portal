@@ -137,7 +137,7 @@ internal fun ReturnReportPanel(palette: PortalPalette, onClose: () -> Unit) {
             Spacer(Modifier.height(8.dp))
             ReportHeading("Logs, for a bug", palette)
             Text(
-                "Saves a zip to Download/Portal for you to attach. File paths, web addresses, emails and IP " +
+                "Saves a zip to Download/Portal for you to attach. File paths, web addresses, names, emails and IP " +
                     "addresses are removed where Portal can spot them, but apps can print anything, so look it over first.",
                 color = palette.textMuted,
                 fontSize = 11.sp,

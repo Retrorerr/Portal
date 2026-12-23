@@ -1,6 +1,23 @@
 #[path = "../src/core/report_privacy.rs"]
 mod report_privacy;
-use report_privacy::{looks_binary, scrub};
+use report_privacy::{looks_binary, scrub, Names};
+
+#[test]
+fn removes_the_names_people_chose() {
+    let names = |list: &[&str]| Names::new(list.iter().map(|name| (name.to_string(), "<user>")));
+    let chosen = names(&["jane-smith", "Jane Smith", "jane", "Zoë"]);
+    assert_eq!(
+        chosen.scrub("user=jane-smith home=/home/jane-smith/.config by Jane Smith, JANE, Zoë"),
+        "user=<user> home=/home/<user>/.config by <user>, <user>, <user>"
+    );
+    // Only whole words: these are not her.
+    assert_eq!(chosen.scrub("janet mundjane2"), "janet mundjane2");
+    // A name that logs use for other things stays, or they'd be unreadable.
+    let common = names(&["desktop", "Arch 2", "main", "", "Debian Plasma"]);
+    let line = "desktop on arch 2 opens main in debian plasma";
+    assert_eq!(common.scrub(line), line);
+    assert_ne!(names(&["Work Arch"]).scrub("work arch"), "work arch");
+}
 
 #[test]
 fn removes_what_identifies_the_person() {

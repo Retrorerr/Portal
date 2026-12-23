@@ -9,8 +9,10 @@
 use crate::{
     android::utils::{application_context::get_application_context, ndk::run_in_jvm},
     core::{
-        config::{rootfs, VERSION},
-        report_privacy,
+        config::{rootfs, APP_FILES_ROOT, VERSION},
+        desktop_account,
+        report_privacy::{self, Names},
+        workspaces,
     },
 };
 use jni::{
@@ -367,6 +369,7 @@ fn add_file(
     writer: &mut ZipWriter<File>,
     source: &Path,
     archive_name: &str,
+    names: &Names,
     total: &mut u64,
 ) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -416,7 +419,7 @@ fn add_file(
         let line = bytes.iter().position(|&byte| byte == b'\n');
         bytes.drain(..line.map_or(bytes.len(), |newline| newline + 1));
     }
-    let scrubbed = report_privacy::scrub(&String::from_utf8_lossy(&bytes));
+    let scrubbed = names.scrub(&report_privacy::scrub(&String::from_utf8_lossy(&bytes)));
     let end = scrubbed.floor_char_boundary(scrubbed.len().min(limit as usize));
     writer
         .start_file(archive_name, FileOptions::default())
@@ -438,6 +441,7 @@ fn add_tree(
     root: &Path,
     current: &Path,
     prefix: &str,
+    names: &Names,
     total: &mut u64,
 ) -> io::Result<()> {
     let canonical_current = match fs::canonicalize(current) {
@@ -469,13 +473,31 @@ fn add_tree(
             continue;
         }
         if metadata.is_dir() {
-            add_tree(writer, root, &path, prefix, total)?;
+            add_tree(writer, root, &path, prefix, names, total)?;
         } else if metadata.is_file() {
-            let name = format!("{prefix}/{relative}");
-            add_file(writer, &path, &name, total)?;
+            let name = names.scrub(&format!("{prefix}/{relative}"));
+            add_file(writer, &path, &name, names, total)?;
         }
     }
     Ok(())
+}
+
+/// What the user called themselves and their workspaces, in any of them.
+fn personal_names() -> Names {
+    let files = Path::new(APP_FILES_ROOT);
+    let registry = workspaces::Registry::load(files);
+    Names::new(registry.workspaces.iter().flat_map(|workspace| {
+        let account = desktop_account::read_current_account(&workspaces::workspace_rootfs(
+            files,
+            &workspace.id,
+        ));
+        [
+            (account.login, "<user>"),
+            (account.display_name, "<user>"),
+            (workspace.id.clone(), "<workspace>"),
+            (workspace.name.clone(), "<workspace>"),
+        ]
+    }))
 }
 
 /// The Debian guest can change its own symlinks. Only collect guest files
@@ -692,22 +714,37 @@ pub fn export_archive(codecs: &str) -> Result<PathBuf, String> {
     let file = File::create(&archive).map_err(|error| error.to_string())?;
     let mut writer = ZipWriter::new(file);
     let mut total = 0;
+    let names = personal_names();
 
-    add_file(&mut writer, &paths.host_log, "host/host.log", &mut total)
-        .map_err(|error| error.to_string())?;
+    add_file(
+        &mut writer,
+        &paths.host_log,
+        "host/host.log",
+        &names,
+        &mut total,
+    )
+    .map_err(|error| error.to_string())?;
     add_file(
         &mut writer,
         &rotated_log_path(&paths.host_log),
         "host/host.log.1",
+        &names,
         &mut total,
     )
     .map_err(|error| error.to_string())?;
-    add_file(&mut writer, &paths.guest_log, "host/guest.log", &mut total)
-        .map_err(|error| error.to_string())?;
+    add_file(
+        &mut writer,
+        &paths.guest_log,
+        "host/guest.log",
+        &names,
+        &mut total,
+    )
+    .map_err(|error| error.to_string())?;
     add_file(
         &mut writer,
         &rotated_log_path(&paths.guest_log),
         "host/guest.log.1",
+        &names,
         &mut total,
     )
     .map_err(|error| error.to_string())?;
@@ -715,6 +752,7 @@ pub fn export_archive(codecs: &str) -> Result<PathBuf, String> {
         &mut writer,
         &paths.stages_log,
         "host/stages.jsonl",
+        &names,
         &mut total,
     )
     .map_err(|error| error.to_string())?;
@@ -722,12 +760,13 @@ pub fn export_archive(codecs: &str) -> Result<PathBuf, String> {
         &mut writer,
         &rotated_log_path(&paths.stages_log),
         "host/stages.log.1",
+        &names,
         &mut total,
     )
     .map_err(|error| error.to_string())?;
 
     if let Some(gfx) = gfx_dir().filter(|path| path.is_dir()) {
-        add_tree(&mut writer, &gfx, &gfx, "host/gfx", &mut total)
+        add_tree(&mut writer, &gfx, &gfx, "host/gfx", &names, &mut total)
             .map_err(|error| error.to_string())?;
     }
 
@@ -743,6 +782,7 @@ pub fn export_archive(codecs: &str) -> Result<PathBuf, String> {
             &guest_state,
             &guest_state,
             "guest/localdesktop",
+            &names,
             &mut total,
         )
         .map_err(|error| error.to_string())?;
@@ -763,6 +803,7 @@ pub fn export_archive(codecs: &str) -> Result<PathBuf, String> {
             &mut writer,
             &helper_log,
             "guest/initial-appearance.log",
+            &names,
             &mut total,
         )
         .map_err(|error| error.to_string())?;
@@ -797,7 +838,7 @@ pub fn export_archive(codecs: &str) -> Result<PathBuf, String> {
         .start_file("metadata.txt", FileOptions::default())
         .map_err(|error| error.to_string())?;
     writer
-        .write_all(metadata.as_bytes())
+        .write_all(names.scrub(&metadata).as_bytes())
         .map_err(|error| error.to_string())?;
     writer.finish().map_err(|error| error.to_string())?;
     host_event(

@@ -114,6 +114,72 @@ fn is_address(text: &str, start: usize, end: usize) -> bool {
     }
 }
 
+/// The names people gave their Linux accounts and workspaces, which are often
+/// their own.
+pub struct Names(Vec<(Regex, &'static str)>);
+
+impl Names {
+    /// Portal's own names, and words that logs are full of and say nothing
+    /// about anyone.
+    const COMMON: [&str; 18] = [
+        "arch",
+        "archarm",
+        "code",
+        "debian",
+        "default",
+        "desktop",
+        "games",
+        "gnome",
+        "hyprland",
+        "kde",
+        "linux",
+        "main",
+        "omarchy",
+        "plasma",
+        "portal",
+        "root",
+        "test",
+        "workspace",
+    ];
+
+    pub fn new(names: impl IntoIterator<Item = (String, &'static str)>) -> Self {
+        let mut names: Vec<_> = names
+            .into_iter()
+            .filter(|(name, _)| {
+                name.split(|c: char| !c.is_alphabetic())
+                    .filter(|word| !word.is_empty())
+                    .any(|word| !Self::COMMON.contains(&word.to_lowercase().as_str()))
+            })
+            .collect();
+        // A name inside another one must not break it up first.
+        names.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
+        names.dedup();
+        Self(
+            names
+                .into_iter()
+                .filter_map(|(name, placeholder)| {
+                    let edge = |c: Option<char>| match c {
+                        Some(c) if c.is_alphanumeric() => r"\b",
+                        _ => "",
+                    };
+                    let start = edge(name.chars().next());
+                    let end = edge(name.chars().next_back());
+                    let pattern = format!("(?i){start}{}{end}", regex::escape(&name));
+                    Some((Regex::new(&pattern).ok()?, placeholder))
+                })
+                .collect(),
+        )
+    }
+
+    pub fn scrub(&self, text: &str) -> String {
+        self.0
+            .iter()
+            .fold(text.to_owned(), |text, (name, placeholder)| {
+                name.replace_all(&text, *placeholder).into_owned()
+            })
+    }
+}
+
 /// Text safe enough to post, as far as a pattern can tell. It cannot catch
 /// everything an app might print, so the report screen still asks people to
 /// look the logs over.
