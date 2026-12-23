@@ -18,6 +18,8 @@ import time
 from pathlib import Path
 
 
+# What portal-aquamarine.so calls the screen in this session.
+HYPRLAND_OUTPUT = os.environ.get("PORTAL_OUTPUT_NAME") or "ANLAND-1"
 PLAN_PATH = Path("/var/lib/localdesktop/initial-setup-plan-v2")
 PROOF_RELATIVE_PATH = Path(".local/state/localdesktop/initial-setup-proof-v2")
 PANEL_RESULT_RELATIVE_PATH = Path(".local/state/localdesktop/panel-launchers-result-v2")
@@ -648,7 +650,7 @@ def wait_for_hyprland_panel():
     while time.monotonic() < deadline:
         try:
             outputs = json.loads(run_checked(["hyprctl", "-j", "layers"], timeout=3))
-            levels = outputs.get("ANLAND-1", {}).get("levels", {})
+            levels = outputs.get(HYPRLAND_OUTPUT, {}).get("levels", {})
             for level in ("1", "2", "3"):
                 for layer in levels.get(level, []):
                     if layer.get("w", 0) > 0 and layer.get("h", 0) > 0 and layer.get("alpha", 1) > 0:
@@ -657,7 +659,7 @@ def wait_for_hyprland_panel():
             # The control socket and monitor become available asynchronously.
             pass
         time.sleep(0.5)
-    raise ApplyError("Hyprland did not map a visible panel on ANLAND-1")
+    raise ApplyError("Hyprland did not map a visible panel on " + HYPRLAND_OUTPUT)
 
 
 def wait_for_quickshell():
@@ -806,7 +808,7 @@ def apply():
                 raise ApplyError("hyprctl returned invalid monitor data") from error
             if not isinstance(outputs, list):
                 raise ApplyError("hyprctl returned no monitor list")
-            output = next((m for m in outputs if isinstance(m, dict) and m.get("name") == "ANLAND-1"), None)
+            output = next((m for m in outputs if isinstance(m, dict) and m.get("name") == HYPRLAND_OUTPUT), None)
             if not output or not scale_matches(output.get("scale"), quantized_scale(requested_scale)):
                 raise ApplyError("Omarchy did not apply the requested display scale")
             if type(output.get("id")) is not int or output["id"] < 0:
@@ -855,7 +857,7 @@ def apply():
                 raise ApplyError("hyprctl returned invalid monitor data") from error
             if not isinstance(outputs, list):
                 raise ApplyError("hyprctl returned no monitor list")
-            output = next((m for m in outputs if isinstance(m, dict) and m.get("name") == "ANLAND-1"), None)
+            output = next((m for m in outputs if isinstance(m, dict) and m.get("name") == HYPRLAND_OUTPUT), None)
             if not output or not scale_matches(output.get("scale"), quantized_scale(requested_scale)):
                 raise ApplyError("Hyprland did not apply the requested display scale")
             if type(output.get("id")) is not int or output["id"] < 0:

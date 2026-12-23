@@ -6,6 +6,23 @@
 -- Omarchy default or binding.
 
 local home = os.getenv("HOME")
+local OUTPUT = os.getenv("PORTAL_OUTPUT_NAME") or "ANLAND-1"
+
+-- Until Portal 3.3.2 the screen was ANLAND-1, so rules a user wrote for it
+-- must still reach it.
+for _, rule in ipairs({ "monitor", "workspace_rule" }) do
+  local add = hl[rule]
+  if add then
+    hl[rule] = function(options)
+      if type(options) == "table" then
+        for _, key in ipairs({ "output", "monitor" }) do
+          if options[key] == "ANLAND-1" then options[key] = OUTPUT end
+        end
+      end
+      return add(options)
+    end
+  end
+end
 
 local function read_transform()
   local runtime = os.getenv("XDG_RUNTIME_DIR")
@@ -34,15 +51,15 @@ if scale < 0.5 or scale > 5 then scale = 1 end
 _G.portal_scale = scale
 
 -- Android's screen: Portal's scale for its density and the current rotation
--- (Anland renders pre-rotated buffers). A rule the user writes for ANLAND-1
+-- (Anland renders pre-rotated buffers). A rule the user writes for eDP-1
 -- in hypr/monitors.lua is more specific than Omarchy's catch-all default and
 -- loads later, so it wins.
-hl.monitor({ output = "ANLAND-1", mode = "preferred", position = "auto", scale = scale, transform = read_transform() })
+hl.monitor({ output = OUTPUT, mode = "preferred", position = "auto", scale = scale, transform = read_transform() })
 
 local function current_monitor()
   if not hl.get_monitors then return nil end
   for _, monitor in ipairs(hl.get_monitors()) do
-    if monitor.name == "ANLAND-1" then return monitor end
+    if monitor.name == OUTPUT then return monitor end
   end
   return nil
 end
@@ -60,14 +77,14 @@ end
 function _G.portal_set_output(mode, t)
   t = tonumber(t) or 0
   if t < 0 or t > 3 then t = 0 end
-  hl.monitor({ output = "ANLAND-1", mode = mode, position = "auto", scale = current_scale(), transform = math.floor(t) })
+  hl.monitor({ output = OUTPUT, mode = mode, position = "auto", scale = current_scale(), transform = math.floor(t) })
 end
 
 -- Called by Portal's scale helper: each screen keeps a scale of its own.
 function _G.portal_set_scale(s)
   s = tonumber(s)
   if s and s >= 0.5 and s <= 5 then
-    hl.monitor({ output = "ANLAND-1", scale = s })
+    hl.monitor({ output = OUTPUT, scale = s })
   end
 end
 

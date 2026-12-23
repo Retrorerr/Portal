@@ -30,6 +30,7 @@ from pathlib import Path
 
 OUTPUT_STATE = Path("/tmp/localdesktop-output")
 HYPRLAND = bool(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"))
+OUTPUT = os.environ.get("PORTAL_OUTPUT_NAME") or "ANLAND-1"
 STATE_PATH = Path.home() / (
     ".local/state/portal/output-scales-hyprland.json"
     if HYPRLAND
@@ -100,7 +101,7 @@ def live_output():
             ["hyprctl", "-j", "monitors"], capture_output=True, text=True, timeout=20, check=True
         )
         for item in json.loads(result.stdout):
-            if item.get("name") == "ANLAND-1":
+            if item.get("name") == OUTPUT:
                 return int(item["id"]), float(item["scale"])
         raise RuntimeError("Hyprland has no Portal output yet")
     result = subprocess.run(

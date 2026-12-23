@@ -104,6 +104,15 @@ unset SESSION_MANAGER WAYLAND_SOCKET WAYLAND_DISPLAY
 # Mesa/Turnip/Xwayland overlay in place of Omarchy's Mesa (which can't reach
 # Android's GPU). Omarchy's packages stay installed and untouched.
 export AQ_ANLAND=1
+# Omarchy takes a screen of this name for the built-in one, whose brightness
+# its keys and panel set.
+export PORTAL_OUTPUT_NAME=eDP-1
+# Before 3.3.2 it was ANLAND-1. Omarchy keeps a scale and workspaces by name.
+for file in "${XDG_STATE_HOME:-$HOME/.local/state}"/omarchy/monitors/{settings,workspaces}; do
+    if grep -qsw ANLAND-1 "$file" && ! grep -qw eDP-1 "$file"; then
+        sed -i 's/\bANLAND-1\b/eDP-1/g' "$file" || true
+    fi
+done
 export LD_LIBRARY_PATH="$anland_dir:$gpu/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export LIBGL_DRIVERS_PATH="$gpu/usr/lib/dri"
 export GBM_BACKENDS_PATH="$gpu/usr/lib/gbm"

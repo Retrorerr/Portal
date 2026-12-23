@@ -60,6 +60,13 @@ enum : uint32_t {
 // evdev codes for the left mouse button and stylus barrel buttons.
 constexpr uint32_t BTN_LEFT_CODE = 0x110, BTN_STYLUS_CODE = 0x14b, BTN_STYLUS2_CODE = 0x14c;
 
+// The session chooses the name: some desktops look for eDP-1, a laptop's own
+// panel, and others keep settings under the name Portal has always used.
+static const char* outputName() {
+    auto name = getenv("PORTAL_OUTPUT_NAME");
+    return name && *name && strlen(name) < 32 && !strpbrk(name, "\"\\\n") ? name : "ANLAND-1";
+}
+
 struct Fd {
     int fd = -1;
     Fd() = default;
@@ -207,9 +214,9 @@ struct RuleWorker {
         char cmd[384];
         int len = snprintf(cmd, sizeof(cmd),
             "eval if _G.portal_set_output then _G.portal_set_output(\"%ux%u@%u.%03u\",%u) "
-            "else hl.monitor({output=\"ANLAND-1\",mode=\"%ux%u@%u.%03u\",position=\"auto\",scale=1,transform=%u}) end",
+            "else hl.monitor({output=\"%s\",mode=\"%ux%u@%u.%03u\",position=\"auto\",scale=1,transform=%u}) end",
             s.width, s.height, s.refresh / 1000, s.refresh % 1000, s.transform,
-            s.width, s.height, s.refresh / 1000, s.refresh % 1000, s.transform);
+            outputName(), s.width, s.height, s.refresh / 1000, s.refresh % 1000, s.transform);
         if (len <= 0 || len >= int(sizeof(cmd))) return;
         for (int attempt = 0; attempt < 10; ++attempt) {
             Fd sock;
@@ -561,7 +568,7 @@ struct Stylus {
 struct Backend;
 struct Output final : IOutput {
     Backend* owner;
-    Output(Backend* p) : owner(p) { name = "ANLAND-1"; description = "Portal display"; }
+    Output(Backend* p) : owner(p) { name = outputName(); description = "Portal display"; }
     ~Output() override { events.destroy.emit(); }
     bool test() override { return true; }
     bool commit() override;
