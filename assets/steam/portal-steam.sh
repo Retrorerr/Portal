@@ -19,7 +19,10 @@ notify() {
 }
 
 if [ ! -x "$CLIENT" ]; then
-    mkdir -p "$STEAM_ROOT" || exit 1
+    mkdir -p "$STEAM_ROOT" "$HOME/.steam" || exit 1
+    # Another launch is downloading already, with its progress on screen.
+    exec 8>>"$HOME/.steam/portal-download.lock"
+    flock -n 8 || exit 0
     if command -v zenity >/dev/null 2>&1; then
         python3 "$BOOTSTRAP" --root "$STEAM_ROOT" 2>"$STEAM_ROOT/portal-bootstrap.log" |
             awk '/^PROGRESS/ { if ($3 > 0) printf "%d\n", $2 * 100 / $3; fflush() }' |
@@ -32,6 +35,7 @@ if [ ! -x "$CLIENT" ]; then
         notify "Steam could not be downloaded. Check the connection and try again.\n\n$(tail -n 3 "$STEAM_ROOT/portal-bootstrap.log" 2>/dev/null)"
         exit 1
     fi
+    exec 8>&-
 fi
 
 # The paths Steam, games and tools expect (steam.sh creates the same links).

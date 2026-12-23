@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::time::Duration;
 
 #[cfg(any(target_os = "android", test))]
 #[path = "runtime/output.rs"]
@@ -45,6 +46,9 @@ pub struct ProcessSpec {
     /// Record each stdout line in the guest log. Off for commands whose
     /// stdout is data to parse (a package list), not something to read later.
     pub log_stdout: bool,
+    /// Stop the command, as if cancelled, once it has run this long. For
+    /// commands the desktop's start waits on.
+    pub time_limit: Option<Duration>,
 }
 
 impl ProcessSpec {
@@ -56,7 +60,13 @@ impl ProcessSpec {
             extra_binds: Vec::new(),
             system_services: false,
             log_stdout: true,
+            time_limit: None,
         }
+    }
+
+    pub fn with_time_limit(mut self, limit: Duration) -> Self {
+        self.time_limit = Some(limit);
+        self
     }
 
     /// Keep stdout out of the guest log; it is still captured and returned.

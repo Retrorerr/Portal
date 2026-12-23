@@ -2223,7 +2223,8 @@ fn refresh_chromium_entries(fs_root: &Path) {
     }
     let output = GuestRuntime::new(fs_root).execute(
         ProcessSpec::new("/usr/local/bin/localdesktop-no-sandbox-entries --refresh")
-            .with_user(&active_user),
+            .with_user(&active_user)
+            .with_time_limit(std::time::Duration::from_secs(60)),
         None,
         None,
     );
@@ -3557,7 +3558,8 @@ fn sync_pam_defaults(fs_root: &Path) -> bool {
     let output = GuestRuntime::active().execute(
         ProcessSpec::new(
             "DEBIAN_FRONTEND=noninteractive /usr/sbin/pam-auth-update --package --force",
-        ),
+        )
+        .with_time_limit(std::time::Duration::from_secs(60)),
         None,
         None,
     );
@@ -3896,7 +3898,9 @@ pub fn prepare_desktop_login(migrate_legacy: bool) -> anyhow::Result<()> {
     } else {
         format!("exec /usr/local/bin/localdesktop-prepare-login {mode}")
     };
-    let output = GuestRuntime::active().execute(ProcessSpec::new(command), None, None);
+    // The caches take a slow tablet a while after an upgrade.
+    let spec = ProcessSpec::new(command).with_time_limit(std::time::Duration::from_secs(300));
+    let output = GuestRuntime::active().execute(spec, None, None);
     anyhow::ensure!(
         output.status.success(),
         "{} desktop cache or account preparation failed: {}",

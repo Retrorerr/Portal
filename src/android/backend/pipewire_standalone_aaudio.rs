@@ -69,6 +69,8 @@ static AAUDIO_CHILDREN: Mutex<Option<PipewireAaudioChildren>> = Mutex::new(None)
 // and that startup can publish children after shutdown has already returned.
 static AAUDIO_OPERATION: Mutex<()> = Mutex::new(());
 static AAUDIO_WANTED: AtomicBool = AtomicBool::new(false);
+/// Counts starts, so an older one still retrying gives way to the newest.
+static START_GENERATION: AtomicU64 = AtomicU64::new(0);
 /// The activity that announces the player's audio session to Android.
 static ACTIVITY: Mutex<Option<AndroidApp>> = Mutex::new(None);
 /// Counts sinks started. Each has its own player thread, and only the latest
@@ -210,12 +212,17 @@ fn schedule_start(android_app: AndroidApp) {
         "server",
         "scheduling standalone-client PipeWire/AAudio backend"
     );
+    let generation = START_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     thread::spawn(move || {
-        for attempt in 0..5 {
+        // Whatever stops it (a full disk, an update replacing the daemons) may
+        // pass, and a desktop left without sound does not get it back.
+        for attempt in 0u32.. {
             let started = phase_begin("ensure_pipewire_aaudio");
             let result = {
                 let _operation = AAUDIO_OPERATION.lock().unwrap_or_else(|e| e.into_inner());
-                if !AAUDIO_WANTED.load(Ordering::SeqCst) {
+                if !AAUDIO_WANTED.load(Ordering::SeqCst)
+                    || START_GENERATION.load(Ordering::SeqCst) != generation
+                {
                     return;
                 }
                 let result = ensure_running(&android_app);
@@ -240,13 +247,11 @@ fn schedule_start(android_app: AndroidApp) {
                 }
                 Err(error) => pw_error!(
                     "server",
-                    "standalone-client PipeWire/AAudio attempt {}/5 failed: {error}",
+                    "standalone-client PipeWire/AAudio attempt {} failed: {error}",
                     attempt + 1
                 ),
             }
-            if attempt < 4 {
-                thread::sleep(Duration::from_secs(1 << attempt));
-            }
+            thread::sleep(Duration::from_secs(1 << attempt.min(4)));
         }
     });
 }

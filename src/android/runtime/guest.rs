@@ -586,12 +586,15 @@ impl GuestRuntime {
         let exit_fd = open_pidfd(child.id());
         let started = Instant::now();
         let mut terminate_deadline = None;
+        let mut terminating = false;
         let status = loop {
-            if cancel
+            let cancelled = cancel
                 .as_ref()
-                .is_some_and(|cancel| cancel.load(Ordering::Acquire))
-                && terminate_deadline.is_none()
-            {
+                .is_some_and(|cancel| cancel.load(Ordering::Acquire));
+            let overdue = spec
+                .time_limit
+                .is_some_and(|limit| started.elapsed() >= limit);
+            if (cancelled || overdue) && !terminating {
                 #[cfg(target_os = "android")]
                 let signalled_group = signal_process_group(process_group, libc::SIGTERM);
                 #[cfg(not(target_os = "android"))]
@@ -600,6 +603,13 @@ impl GuestRuntime {
                     let _ = child.kill();
                 }
                 reader_stop.raise();
+                terminating = true;
+                if overdue {
+                    log::error!(
+                        "Guest command stopped after {:?}: {command}",
+                        started.elapsed()
+                    );
+                }
                 terminate_deadline = Some(Instant::now() + Duration::from_secs(2));
                 diagnostics::host_event(
                     "guest-cancel",
@@ -667,13 +677,19 @@ impl GuestRuntime {
                         );
                         terminate_deadline = None;
                     }
-                    wait_for_exit(exit_fd.as_ref(), started.elapsed(), cancel.is_some());
+                    wait_for_exit(
+                        exit_fd.as_ref(),
+                        started.elapsed(),
+                        cancel.is_some() || spec.time_limit.is_some(),
+                    );
                 }
                 Err(error) => {
                     log::error!("Failed to poll guest command {command}: {error}");
                     reader_stop.raise();
                     let _ = child.kill();
-                    break child.wait().expect("Failed to reap guest command");
+                    break child
+                        .wait()
+                        .unwrap_or_else(|_| std::process::ExitStatus::from_raw(126 << 8));
                 }
             }
         };
