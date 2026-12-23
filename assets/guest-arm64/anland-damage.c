@@ -15,7 +15,7 @@
  * cursor and layer repaints pass a non-null item/layer; the Anland backend's
  * own per-select scheduleRepaint() passes all nulls and is NOT forwarded
  * (forwarding it would turn every presented frame into a request for the
- * next one). The original functions always run, unchanged.
+ * next one). The original functions always run.
  *
  * A hint is one byte on a non-blocking datagram socket (ANLAND_DAMAGE_SOCKET,
  * default /tmp/anland/damage.sock). Every repaint request sends one: the host
@@ -23,6 +23,14 @@
  * one leaves the client waiting for its frame callback. Any failure
  * (host not listening, socket gone) is silent and retried at most once per
  * second: without the host listener KWin behaves exactly as before.
+ *
+ * It also keeps KWin's frame target from running ahead. KWin aims each frame
+ * one refresh past the previous frame's target. When two frames once came
+ * close together, that target moved a refresh ahead of the last frame shown
+ * and nothing brought it back: KWin then waited out a whole refresh before
+ * each composite, and a 60 Hz monitor ran at 50 fps for as long as something
+ * moved. The host already paces frames, so KWin plans each one from the last
+ * frame shown and never from an earlier target.
  *
  * Preloaded ONLY in Anland sessions (see localdesktop-kwin-wrapper-v2.sh).
  *
@@ -126,4 +134,25 @@ _ZN4KWin10RenderLoop15scheduleRepaintEPNS_4ItemEPNS_11RenderLayerEPNS_11OutputLa
         }
     }
     real_schedule_repaint(self, item, layer, output_layer);
+}
+
+#define PLAN_REPAINT_SYMBOL \
+    "_ZN4KWin17RenderLoopPrivate15scheduleRepaintENSt6chrono8durationIlSt5ratioILl1ELl1000000000EEEE"
+
+typedef void (*plan_repaint_fn)(void *self, long last_target_ns);
+
+/* RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimestamp) */
+__attribute__((visibility("default"))) void
+_ZN4KWin17RenderLoopPrivate15scheduleRepaintENSt6chrono8durationIlSt5ratioILl1ELl1000000000EEEE(
+    void *self, long last_target_ns)
+{
+    static plan_repaint_fn real;
+    (void)last_target_ns;
+    if (!real) {
+        real = (plan_repaint_fn)dlsym(RTLD_NEXT, PLAN_REPAINT_SYMBOL);
+        if (!real) {
+            return;
+        }
+    }
+    real(self, 0);
 }
