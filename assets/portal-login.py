@@ -2,7 +2,8 @@
 """Expose Android display inhibition and the desktop session on the guest system bus.
 
 The guest has one login and no machine to turn off. Power Off, Restart and
-Log Out all end that desktop session, as they do in Plasma, and Portal closes.
+Log Out all end that desktop session, as they do in Plasma. Portal then closes,
+or starts the desktop again after a Restart.
 Android owns suspend and hibernation, so those report "na". It also owns
 locking until the user sets a password: a guest lock screen could then only
 trap them, since some lockers reject an empty password.
@@ -103,6 +104,17 @@ def end_session():
         os.close(fd)
 
 
+def note_restart(wanted):
+    """Tell Portal whether to start the desktop again once this one ends."""
+    path = RUNTIME + "/portal-restart-requested"
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    if wanted:
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+
+
 class NoPassword(Exception):
     """A lock request for a user without a password to unlock with."""
 
@@ -136,6 +148,7 @@ class Session:
         """Return the reply, or None for a method another handler owns."""
         verb = method.removesuffix("WithFlags")
         if verb in END or method in ("Terminate", "TerminateSession", "TerminateUser"):
+            note_restart(verb == "Reboot")
             end_session()
             return ()
         if method in ("Lock", "LockSession", "LockSessions"):

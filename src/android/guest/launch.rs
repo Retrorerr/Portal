@@ -68,6 +68,20 @@ pub fn take_session_ended() -> bool {
     SESSION_ENDED.swap(false, Ordering::AcqRel)
 }
 
+/// Whether the session that just ended was asked to restart rather than to
+/// close. The guest's login service leaves the note; an old one belongs to a
+/// restart the user cancelled.
+pub fn take_restart_request() -> bool {
+    let note = crate::core::config::rootfs().join("run/user/1000/portal-restart-requested");
+    let recent = fs::symlink_metadata(&note)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|time| time.elapsed().ok())
+        .is_some_and(|age| age < Duration::from_secs(150));
+    let _ = fs::remove_file(note);
+    recent
+}
+
 /// Consume a failure reported by the guest-session monitor.
 pub fn take_failure() -> Option<String> {
     launch_failure()
@@ -542,7 +556,7 @@ pub fn launch() {
             );
         } else if output.status.success() && !thread_cancel.load(Ordering::Acquire) {
             // The launcher exits 0 only when the user ended the session
-            // (Log out / Restart / Shut down): close Portal.
+            // (Log out / Restart / Shut down): close Portal or start it again.
             SESSION_ENDED.store(true, Ordering::Release);
             diagnostics::host_event("desktop-logout", "session ended by the user");
             webview_handoff::wake_event_loop();

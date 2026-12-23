@@ -9,7 +9,9 @@ use crate::android::{
             CentralizedEvent, State,
         },
     },
-    guest::launch::{is_running, launch, stop, take_failure, take_session_ended},
+    guest::launch::{
+        is_running, launch, stop, take_failure, take_restart_request, take_session_ended,
+    },
     ime,
     utils::{
         compose_overlay, ndk,
@@ -1319,6 +1321,18 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
             return;
         }
         if take_session_ended() {
+            // Restart brings the desktop back, as on a computer.
+            if take_restart_request() && self.frontend.android_app.native_window().is_some() {
+                // Its worker is on the way out; wait, so a new one can start.
+                stop();
+                compose_overlay::show_compose_return(&self.frontend.android_app);
+                self.relaunch_committed_plasma(
+                    event_loop,
+                    "Portal is restarting the desktop…",
+                    "Portal is installed, but the desktop could not restart. Tap Retry.",
+                );
+                return;
+            }
             crate::android::utils::ndk::close_after_logout(&self.frontend.android_app);
             return;
         }

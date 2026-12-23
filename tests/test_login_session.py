@@ -50,6 +50,8 @@ class LoginSessionTests(unittest.TestCase):
             with self.subTest(method=method):
                 self.assertEqual(self.session.call(method, (False,)), ())
                 self.assertEqual(os.read(reader, 64), b"logout\n")
+                self.assertEqual(os.path.exists(os.path.join(LOGIN.RUNTIME, "portal-restart-requested")),
+                                 method.startswith("Reboot"))
 
     def test_without_a_desktop_the_caller_gets_an_error(self):
         with self.assertRaises(OSError):

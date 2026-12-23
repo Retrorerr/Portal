@@ -898,8 +898,8 @@ open class PortalActivity : GameActivity() {
     fun overlayHost(): FrameLayout = findViewById(contentViewId)
 
     /**
-     * Native (any thread): the user logged out of Plasma (or chose Restart /
-     * Shut down). Leave the task, then end the process so its guest
+     * Native (any thread): the user logged out of the desktop or chose Shut
+     * down. Leave the task, then end the process so its guest
      * processes go with it and the next launch starts a fresh session.
      */
     fun closeAfterLogout() {

@@ -29,7 +29,7 @@ uses an aarch64 Arch Linux ARM container. The release workflow targets a
 
 | Area | How Portal handles it |
 | --- | --- |
-| Boot | Android supplies the kernel, firmware and bootloader. The guest has no Linux boot partition. Omarchy can suggest a reboot because its package manager does not own the running Android kernel. Decline the prompt and restart the Portal workspace after a desktop upgrade. |
+| Boot | Android supplies the kernel, firmware and bootloader. The guest has no Linux boot partition. Omarchy can suggest a reboot because its package manager does not own the running Android kernel. Accept it to load the updated desktop: **Reboot** ends the session and Portal starts it again. **Shut down** and **Log out** close Portal. |
 | Snapshots | The image builder masks `config/snapper.sh` during installation and omits Snapper. The guest lives in a directory on Android storage. Omarchy's snapshot command returns 127 when Snapper is absent, which the updater accepts. |
 | Package downloads | Portal sets `DisableSandboxFilesystem` for kernels that lack Landlock. The download user, syscall filter and signature checks remain. Portal reapplies the setting at launch and through the `pre-refresh-pacman` hook. |
 | Pacman keys | Setup creates and populates a keyring for each workspace. The image contains no shared master key. |
