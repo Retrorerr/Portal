@@ -698,7 +698,7 @@ impl RuntimeArtifact {
             let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
             anyhow::ensure!(
                 unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) } == 0,
-                "Cannot check available storage. Reopen Portal to retry."
+                "Could not read how full the disk is"
             );
             let stats = unsafe { stats.assume_init() };
             let available = stats.f_bavail.saturating_mul(stats.f_frsize);

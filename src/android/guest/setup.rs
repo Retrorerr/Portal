@@ -2352,16 +2352,6 @@ fn render_kv_lines(lines: &[KvLine]) -> String {
     content
 }
 
-fn upsert_kv_file(path: &Path, delimiter: char, updates: &[(&str, String)]) {
-    let content = fs::read_to_string(path).unwrap_or_default();
-    let mut lines = parse_kv_lines(&content, delimiter);
-    for (key, value) in updates {
-        set_kv_value(&mut lines, key, value, delimiter);
-    }
-    let content = render_kv_lines(&lines);
-    fs::write(path, content).expect("Failed to write key/value file");
-}
-
 fn setup_fake_bwrap(_: &SetupOptions) -> StageOutput {
     sync_bwrap_shim(&rootfs());
     None
@@ -2720,45 +2710,6 @@ fn setup_chromium_no_sandbox(_: &SetupOptions) -> StageOutput {
 exec /usr/bin/chromium "$@"
 "#,
     );
-
-    None
-}
-
-fn setup_onboard_signal_fix(_: &SetupOptions) -> StageOutput {
-    let fs_root = &rootfs();
-    let wrapper_path = fs_root.join("usr/local/bin/onboard");
-
-    // proot intercepts fstat() on socket fds and follows /proc/self/fd/N which points
-    // to "socket:[inode]" — not a real path. Python 3.14's signal.set_wakeup_fd()
-    // calls fstat(fd) to validate the wakeup socket, which fails with ENOENT under proot.
-    // We install a wrapper at /usr/local/bin/onboard (higher PATH priority than /usr/sbin)
-    // that monkey-patches signal.set_wakeup_fd to swallow OSError before launching the
-    // real Onboard binary.
-    let wrapper = r#"#!/usr/bin/python3
-# Onboard wrapper for proot/Android: patches signal.set_wakeup_fd to handle
-# OSError (ENOENT) caused by proot's fstat translation on socket file descriptors.
-import signal as _signal
-_orig_swf = _signal.set_wakeup_fd
-def _safe_swf(fd, **kwargs):
-    try:
-        return _orig_swf(fd, **kwargs)
-    except OSError:
-        return -1
-_signal.set_wakeup_fd = _safe_swf
-
-import runpy, sys
-sys.argv[0] = '/usr/sbin/onboard'
-runpy.run_path('/usr/sbin/onboard', run_name='__main__')
-"#;
-
-    let _ = fs::create_dir_all(
-        wrapper_path
-            .parent()
-            .expect("Failed to read onboard wrapper parent directory"),
-    );
-    fs::write(&wrapper_path, wrapper).expect("Failed to write onboard wrapper");
-    fs::set_permissions(&wrapper_path, fs::Permissions::from_mode(0o755))
-        .expect("Failed to mark onboard wrapper executable");
 
     None
 }
@@ -3626,7 +3577,6 @@ fn sync_initial_desktop_defaults(fs_root: &Path) {
 /// Portal's defaults for a Plasma that hasn't started yet: in a workspace
 /// still being set up, or one where a shell switch has just added Plasma.
 pub(super) fn sync_initial_plasma_defaults(fs_root: &Path) {
-    let distro = crate::core::config::active_distro();
     let username = crate::core::desktop_account::active_desktop_user(fs_root);
     let home_dir = chroot_home_dir(fs_root, &username);
 
@@ -3686,61 +3636,6 @@ pub(super) fn sync_initial_plasma_defaults(fs_root: &Path) {
         "action/lock_screen",
         "false",
     );
-
-    // These KCMs configure Linux-owned hardware/services that do not exist in
-    // a nested Android PRoot session. Keep the KWin touchscreen-gestures KCM
-    // and Portal's narrowly supported touchpad KCM visible.
-    for desktop_file in [
-        "kcm_clock.desktop",
-        "kcm_tablet.desktop",
-        "kcm_mouse.desktop",
-    ] {
-        let path = fs_root.join("usr/share/applications").join(desktop_file);
-        if path.is_file() {
-            upsert_kv_file(
-                &path,
-                '=',
-                &[
-                    ("Hidden", "true".to_string()),
-                    ("NoDisplay", "true".to_string()),
-                ],
-            );
-        }
-    }
-    let lib_dir = distro.lib_dir();
-    for plugin in [
-        "qt6/plugins/plasma/kcms/systemsettings/kcm_touchscreen.so",
-        "qt6/plugins/plasma/kcms/systemsettings/kcm_tablet.so",
-        "qt6/plugins/plasma/kcms/systemsettings/kcm_mouse.so",
-        "qt6/plugins/plasma/kcms/systemsettings_qwidgets/kcm_clock.so",
-    ] {
-        let source = fs_root.join(lib_dir).join(plugin);
-        if source.is_file() {
-            let disabled = source.with_extension("so.portal-disabled");
-            fs::rename(&source, &disabled)
-                .expect("Failed to disable an unsupported Plasma settings module");
-        }
-    }
-
-    let touchpad_desktop = fs_root.join("usr/share/applications/kcm_touchpad.desktop");
-    if touchpad_desktop.is_file() {
-        upsert_kv_file(
-            &touchpad_desktop,
-            '=',
-            &[
-                ("Hidden", "false".to_string()),
-                ("NoDisplay", "false".to_string()),
-            ],
-        );
-    }
-    let touchpad_plugin = fs_root
-        .join(lib_dir)
-        .join("qt6/plugins/plasma/kcms/systemsettings/kcm_touchpad.so");
-    let disabled_touchpad_plugin = touchpad_plugin.with_extension("so.portal-disabled");
-    if !touchpad_plugin.exists() && disabled_touchpad_plugin.is_file() {
-        fs::rename(&disabled_touchpad_plugin, &touchpad_plugin)
-            .expect("Failed to restore Portal touchpad settings module");
-    }
 
     // Plasma's stock panel pins Discover even when this deliberately minimal
     // image has no package-management backend. Migrate that one dead launcher
@@ -3834,6 +3729,7 @@ pub fn sync_session_runtime_files(fs_root: &Path, ui_scale: i32) {
         sync_initial_desktop_defaults(fs_root);
     }
     sync_portal_runtime_assets(fs_root, ui_scale);
+    sync_plasma_settings_modules(fs_root);
     repair_owner_only_portal_paths(fs_root);
     sync_root_fstab_entry(fs_root);
     if crate::core::config::active_distro().supports_apt_updates() {
@@ -5106,39 +5002,32 @@ fn migrate_konsole_profile(home_dir: &Path, guest_home: &str) {
         return;
     }
 
-    let content = fs::read_to_string(&config_path).expect("Failed to read Konsole configuration");
-    let mut changed = false;
-    let mut lines = Vec::new();
-    for line in content.lines() {
-        let trimmed = line.trim_start();
-        let is_legacy_default = trimmed
-            .split_once('=')
-            .map(|(key, value)| {
+    let migrated = crate::core::user_file::edit(&config_path, |content| {
+        let mut text = String::with_capacity(content.len());
+        for line in content.lines() {
+            let trimmed = line.trim_start();
+            let is_legacy_default = trimmed.split_once('=').is_some_and(|(key, value)| {
                 key.trim().eq_ignore_ascii_case("DefaultProfile")
                     && value.trim() == "Profile 1.profile"
-            })
-            .unwrap_or(false);
-        if is_legacy_default {
-            let prefix_len = line.len() - trimmed.len();
-            lines.push(format!(
-                "{}DefaultProfile=LocalDesktop.profile",
-                &line[..prefix_len]
-            ));
-            changed = true;
-        } else {
-            lines.push(line.to_string());
+            });
+            if is_legacy_default {
+                text.push_str(&line[..line.len() - trimmed.len()]);
+                text.push_str("DefaultProfile=LocalDesktop.profile");
+            } else {
+                text.push_str(line);
+            }
+            text.push('\n');
         }
+        Some(text)
+    })
+    .and_then(|_| {
+        fs::create_dir_all(marker.parent().unwrap_or(home_dir))?;
+        fs::write(&marker, "version=2\n")
+    });
+    // Without the marker the next launch tries again.
+    if let Err(error) = migrated {
+        log::warn!("Could not select Portal's Konsole profile: {error}");
     }
-    if changed {
-        let mut migrated = lines.join("\n");
-        migrated.push('\n');
-        fs::write(&config_path, migrated).expect("Failed to migrate Konsole default profile");
-    }
-
-    if let Some(parent) = marker.parent() {
-        fs::create_dir_all(parent).expect("Failed to create Konsole migration state directory");
-    }
-    fs::write(marker, "version=2\n").expect("Failed to record Konsole profile migration");
 }
 
 /// Start the desktop in Android's language. First install only, and only when the user has no
@@ -5205,6 +5094,18 @@ pub fn sync_guest_network_config(fs_root: &Path) {
     let _ = fs::create_dir_all(&etc_dir);
 
     let resolv_conf = etc_dir.join("resolv.conf");
+    // A link to a service the guest doesn't run (systemd-resolved) leaves it
+    // without DNS. One whose target exists in the guest is the user's.
+    if let Ok(target) = fs::read_link(&resolv_conf) {
+        let in_guest = match target.strip_prefix("/") {
+            Ok(relative) => fs_root.join(relative),
+            Err(_) => etc_dir.join(&target),
+        };
+        if in_guest.is_file() {
+            return finish_guest_network_config(fs_root, &etc_dir);
+        }
+        let _ = fs::remove_file(&resolv_conf);
+    }
     let current_content = fs::read_to_string(&resolv_conf).unwrap_or_default();
     // No active resolver means offline or a network transition. Never
     // send a private lookup to a public fallback or a previous network.
@@ -5221,14 +5122,18 @@ pub fn sync_guest_network_config(fs_root: &Path) {
         || current_content.starts_with("# Generated by Portal from Android ConnectivityManager\n"))
         && current_content != resolv_content
     {
-        if let Ok(()) = fs::write(&resolv_conf, normalize_guest_text(&resolv_content)) {
-            log::info!(
+        match fs::write(&resolv_conf, normalize_guest_text(&resolv_content)) {
+            Ok(()) => log::info!(
                 "Updated guest /etc/resolv.conf with active DNS: {:?}",
                 dns_servers
-            );
+            ),
+            Err(error) => log::warn!("Could not update guest /etc/resolv.conf: {error}"),
         }
     }
+    finish_guest_network_config(fs_root, &etc_dir);
+}
 
+fn finish_guest_network_config(fs_root: &Path, etc_dir: &Path) {
     // Ensure /etc/nsswitch.conf exists with standard host resolution
     let nsswitch = etc_dir.join("nsswitch.conf");
     if !nsswitch.exists() {
@@ -5526,10 +5431,65 @@ fn seed_desktop_files(desktop_dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Settings pages for hardware and services Android owns do nothing in the
+/// guest. Hidden at every session start, because a Plasma update brings them
+/// back. KWin's touchscreen gestures and Portal's touchpad page stay.
+fn sync_plasma_settings_modules(fs_root: &Path) {
+    let applications = fs_root.join("usr/share/applications");
+    for (desktop_file, hidden) in [
+        ("kcm_clock.desktop", "true"),
+        ("kcm_tablet.desktop", "true"),
+        ("kcm_mouse.desktop", "true"),
+        ("kcm_touchpad.desktop", "false"),
+    ] {
+        let path = applications.join(desktop_file);
+        if !path.is_file() {
+            continue;
+        }
+        if let Err(error) = crate::core::user_file::edit(&path, |text| {
+            let mut lines = parse_kv_lines(text, '=');
+            for key in ["Hidden", "NoDisplay"] {
+                set_kv_value(&mut lines, key, hidden, '=');
+            }
+            Some(render_kv_lines(&lines))
+        }) {
+            log::warn!("Could not update {}: {error}", path.display());
+        }
+    }
+    let plugins = fs_root
+        .join(crate::core::config::active_distro().lib_dir())
+        .join("qt6/plugins/plasma/kcms");
+    for plugin in [
+        "systemsettings/kcm_touchscreen.so",
+        "systemsettings/kcm_tablet.so",
+        "systemsettings/kcm_mouse.so",
+        "systemsettings_qwidgets/kcm_clock.so",
+    ] {
+        let source = plugins.join(plugin);
+        if source.is_file() {
+            if let Err(error) = fs::rename(&source, source.with_extension("so.portal-disabled")) {
+                log::warn!("Could not hide {}: {error}", source.display());
+            }
+        }
+    }
+    let touchpad = plugins.join("systemsettings/kcm_touchpad.so");
+    let disabled = touchpad.with_extension("so.portal-disabled");
+    if !touchpad.exists() && disabled.is_file() {
+        if let Err(error) = fs::rename(&disabled, &touchpad) {
+            log::warn!("Could not restore {}: {error}", touchpad.display());
+        }
+    }
+}
+
 /// 3.2.1 installed a Portal app in Linux (`portal-app`, `portal-menu`, a
 /// menu entry and a Desktop shortcut). It is gone; remove what it left. The
 /// Desktop shortcut goes only while it is still Portal's own symlink.
 fn retire_portal_menu_app(fs_root: &Path) {
+    // Releases up to 3.3.0 wrapped Onboard to work around a PRoot bug.
+    let onboard = fs_root.join("usr/local/bin/onboard");
+    if fs::read_to_string(&onboard).is_ok_and(|text| text.contains("# Onboard wrapper for proot")) {
+        let _ = fs::remove_file(onboard);
+    }
     const MENU_ENTRY: &str = "usr/local/share/applications/portal-menu.desktop";
     for relative in [
         "usr/local/bin/portal-app",
@@ -5638,7 +5598,7 @@ fn publish_repair_snapshot(registration: &SetupRegistration, snapshot: Provision
 }
 
 const ANLAND_REPAIR_ERROR_MESSAGE: &str =
-    "Portal is installed, but Anland graphics repair could not complete. Tap Retry.";
+    "Portal is installed, but Anland graphics repair could not complete. Tap Try again.";
 
 fn publish_repair_failure(registration: &SetupRegistration, diagnostic: impl Into<String>) {
     PREPARED_ANLAND_LAUNCH.store(false, Ordering::Release);
@@ -5909,7 +5869,6 @@ fn stages() -> Vec<NamedSetupStage> {
         ("bwrap-shim", Box::new(setup_fake_bwrap)),
         ("system-services", Box::new(setup_system_services)),
         ("chromium-no-sandbox", Box::new(setup_chromium_no_sandbox)),
-        ("onboard-signal-fix", Box::new(setup_onboard_signal_fix)),
         ("mesa-kgsl-layer", Box::new(setup_mesa_layer)),
         ("flatpak-gl", Box::new(setup_flatpak_gl)),
         ("va-layer", Box::new(setup_va_layer)),
@@ -5941,7 +5900,7 @@ fn stages() -> Vec<NamedSetupStage> {
     if distro == crate::core::distro::GuestDistro::Omarchy {
         // Omarchy's image is installed the way its ISO installs a laptop;
         // its apps come from Omarchy's own installers, not Portal's catalog.
-        list.retain(|(name, _)| !matches!(*name, "onboard-signal-fix" | "optional-apps"));
+        list.retain(|(name, _)| *name != "optional-apps");
         for (name, stage) in list.iter_mut() {
             if *name == "plasma-wayland" {
                 *name = "omarchy-session";

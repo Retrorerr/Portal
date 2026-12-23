@@ -335,7 +335,7 @@ fn prepare_session_runtime() -> Result<(bool, Vec<BindMount>), &'static str> {
         synced
     } {
         log::error!("Portal session integration repair failed: {error:#}");
-        return Err("Portal could not repair its desktop session files. Tap Retry to try again.");
+        return Err("Portal could not repair its desktop session files. Tap Try again.");
     }
     clear_stale_guest_tmp(rootfs);
     crate::android::backend::wayland::output_state::republish_guest_output_state(rootfs);
@@ -451,7 +451,7 @@ pub fn launch() {
             extra_binds = crate::android::anland::session_binds();
             extra_env.extend(crate::android::backend::video_decode::guest_env());
             extra_binds.extend(crate::android::backend::video_decode::session_binds());
-            // The broker socket dir must exist before proot binds it. Never
+            // The broker socket dir must exist before tawcroot binds it. Never
             // remove the socket file here: the Anland session binds it at
             // resume time, before this launch worker runs (unlinking a live
             // broker socket makes the guest path ENOENT while the listener
@@ -654,9 +654,9 @@ pub fn logout() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Cancel and reap the currently tracked Plasma/PRoot session.
+/// Cancel and reap the currently tracked desktop session.
 ///
-/// `ArchProcess::run_with_cancel` signals the private PRoot process group and escalates after a
+/// `ArchProcess::run_with_cancel` signals the private guest process group and escalates after a
 /// bounded grace period. Joining the launch worker here ensures `LAUNCH_RUNNING` is cleared before
 /// a Retry Plasma request can start a replacement session.
 pub fn stop() {
@@ -700,7 +700,7 @@ fn join_bounded(handle: Option<JoinHandle<()>>, label: &str) {
         thread::sleep(Duration::from_millis(10));
     }
     if !handle.is_finished() {
-        // Expected while PRoot's TERM->KILL grace runs; the worker still exits.
+        // Expected while the guest's TERM->KILL grace runs; the worker still exits.
         log::info!(
             "{label} did not stop within {:?}; detached worker remains cancellation-scoped",
             STOP_JOIN_BUDGET
