@@ -23,9 +23,6 @@ pub const GRALLOC_USAGE_PRIVATE_ALLOC_UBWC: u64 = 1 << 28;
 /// GPU + HWC scanout with Qualcomm UBWC compression requested.
 pub const USAGE_GPU_UBWC: u64 = USAGE_GPU_LINEAR | GRALLOC_USAGE_PRIVATE_ALLOC_UBWC;
 
-const ANW_API_CONNECT: c_int = 13;
-const ANW_API_DISCONNECT: c_int = 14;
-
 #[repr(C)]
 pub struct NativeHandle {
     pub version: c_int,
@@ -56,33 +53,6 @@ pub struct ANativeWindowBuffer {
     pub handle: *const NativeHandle,
     pub usage: u64,
     _reserved_proc: [*mut c_void; 7],
-}
-
-type PerformFn = Option<unsafe extern "C" fn(*mut AnwWindow, c_int, ...) -> c_int>;
-
-#[repr(C)]
-struct AnwWindow {
-    common: AndroidNativeBase,
-    flags: u32,
-    min_swap_interval: c_int,
-    max_swap_interval: c_int,
-    xdpi: f32,
-    ydpi: f32,
-    oem: [isize; 4],
-    set_swap_interval: Option<unsafe extern "C" fn(*mut AnwWindow, c_int) -> c_int>,
-    _dequeue_deprecated: Option<*mut c_void>,
-    _lock_deprecated: Option<*mut c_void>,
-    _queue_deprecated: Option<*mut c_void>,
-    query: Option<unsafe extern "C" fn(*const AnwWindow, c_int, *mut c_int) -> c_int>,
-    perform: PerformFn,
-    _cancel_deprecated: Option<*mut c_void>,
-    dequeue_buffer: Option<
-        unsafe extern "C" fn(*mut AnwWindow, *mut *mut ANativeWindowBuffer, *mut c_int) -> c_int,
-    >,
-    queue_buffer:
-        Option<unsafe extern "C" fn(*mut AnwWindow, *mut ANativeWindowBuffer, c_int) -> c_int>,
-    cancel_buffer:
-        Option<unsafe extern "C" fn(*mut AnwWindow, *mut ANativeWindowBuffer, c_int) -> c_int>,
 }
 
 /// Public `ANativeWindow` entry points, resolved via dlsym like the hidden
@@ -230,24 +200,6 @@ impl AnwApi {
         }
     }
 
-    /// Direct struct perform() connect. Retained as ABI documentation only:
-    /// a misdirected indirect call here crashed on the Pad 3 (OxygenOS
-    /// table layout), so sessions must use [`Self::connect_cpu_ritual`].
-    ///
-    /// # Safety
-    ///
-    /// `window` must be a live `ANativeWindow*` that this session owns.
-    #[allow(dead_code)]
-    pub unsafe fn api_connect(window: *mut c_void, api: c_int) -> c_int {
-        unsafe {
-            let w = window as *mut AnwWindow;
-            match (*w).perform {
-                Some(perform) => perform(w, ANW_API_CONNECT, api),
-                None => -1,
-            }
-        }
-    }
-
     /// Connect the window to the CPU API without touching the fragile
     /// struct `perform()` slot: the legacy lock/unlock pair connects
     /// internally. One unrendered (black) frame is posted and immediately
@@ -269,61 +221,6 @@ impl AnwApi {
                 return Err(format!("ANativeWindow_unlockAndPost failed: {r}"));
             }
             Ok(())
-        }
-    }
-
-    /// In-object table dump (read-only). Retained for bring-up forensics;
-    /// not used by sessions: the supposed slot addresses disagree with the
-    /// dlsym'd entries on OxygenOS, so nothing may call through the table.
-    ///
-    /// # Safety
-    ///
-    /// `window` must be a live `ANativeWindow*` that this session owns.
-    #[allow(dead_code)]
-    pub unsafe fn dump_table(&self, window: *mut c_void) {
-        unsafe {
-            let w = window as *const AnwWindow;
-            let slots = [
-                (
-                    "setSwapInterval",
-                    (*w).set_swap_interval.map(|f| f as usize),
-                ),
-                ("query", (*w).query.map(|f| f as usize)),
-                ("perform", (*w).perform.map(|f| f as usize)),
-                ("dequeueBuffer", (*w).dequeue_buffer.map(|f| f as usize)),
-                ("queueBuffer", (*w).queue_buffer.map(|f| f as usize)),
-                ("cancelBuffer", (*w).cancel_buffer.map(|f| f as usize)),
-            ];
-            for (name, addr) in slots {
-                match addr {
-                    Some(a) => log::info!("anland.anw_table {name}=0x{a:x}"),
-                    None => log::info!("anland.anw_table {name}=null"),
-                }
-            }
-            log::info!(
-            "anland.anw_sym setBufferCount=0x{:x} query=0x{:x} dequeue=0x{:x} queue=0x{:x} cancel=0x{:x} lock=0x{:x} unlockPost=0x{:x}",
-            *self.set_buffer_count as usize,
-            *self.query as usize,
-            *self.dequeue_buffer as usize,
-            *self.queue_buffer as usize,
-            *self.cancel_buffer as usize,
-            *self.lock as usize,
-            *self.unlock_and_post as usize,
-        );
-        }
-    }
-
-    /// # Safety
-    ///
-    /// `window` must be a live `ANativeWindow*` that this session owns.
-    #[allow(dead_code)]
-    pub unsafe fn api_disconnect(window: *mut c_void, api: c_int) -> c_int {
-        unsafe {
-            let w = window as *mut AnwWindow;
-            match (*w).perform {
-                Some(perform) => perform(w, ANW_API_DISCONNECT, api),
-                None => -1,
-            }
         }
     }
 

@@ -1975,14 +1975,21 @@ fn deposit_generation(inner: &Arc<Inner>) -> Result<(), String> {
     let (audio_ours, audio_theirs) =
         sys::socketpair(false).map_err(|e| format!("audio socketpair: {e}"))?;
     let (shm_fd, shm_ptr) = sys::make_shm_index().map_err(|e| format!("shm index: {e}"))?;
+    // The broker owns independent masters for its per-pickup dup()s. Copied
+    // before the generation is installed: one without a deposit never connects.
+    let (buf_ready_dup, shm_dup) = match (dup_owned(&buf_ready), dup_owned(&shm_fd)) {
+        (Ok(buf_ready), Ok(shm)) => (buf_ready, shm),
+        (Err(e), _) | (_, Err(e)) => {
+            sys::munmap_index(shm_ptr);
+            return Err(format!("dup generation fds: {e}"));
+        }
+    };
     let id = {
         let mut next = inner.next_gen.lock().unwrap();
         let id = *next;
         *next += 1;
         id
     };
-    // Producer ends for the broker deposit. Shared masters (buf_ready, shm)
-    // stay with the consumer; the broker dup()s per served pickup.
     {
         let _guard = inner.io_lock.lock().unwrap();
         let mut gen = inner.gen.lock().unwrap();
@@ -1996,20 +2003,13 @@ fn deposit_generation(inner: &Arc<Inner>) -> Result<(), String> {
             _audio: audio_ours,
         });
     }
-    // Move producer ends into the deposit (buf_ready + shm are dup'd here so
-    // the broker owns independent masters for its per-pickup dup()s).
-    let (buf_ready_dup, shm_dup) = {
-        let gen = inner.gen.lock().unwrap();
-        let gen = gen.as_ref().unwrap();
-        (dup_owned(&gen.buf_ready), dup_owned(&gen._shm_fd))
-    };
     let deposit = Deposit {
         generation: id,
         fds: [
-            buf_ready_dup.map_err(|e| format!("dup buf_ready: {e}"))?,
+            buf_ready_dup,
             fence_write,
             data_theirs,
-            shm_dup.map_err(|e| format!("dup shm: {e}"))?,
+            shm_dup,
             audio_theirs,
         ],
     };
@@ -2107,7 +2107,36 @@ fn enter_fallback(inner: &Arc<Inner>, expected: u64, reason: &str) {
         }
         if let Err(e) = deposit_generation(inner) {
             log::error!("anland.fallback re-deposit failed: {e}");
+            retry_deposit(inner.clone());
         }
+    }
+}
+
+/// Without a deposit no producer can connect and the screen stays frozen. The
+/// usual cause, too many open files, passes: try again for a while.
+fn retry_deposit(inner: Arc<Inner>) {
+    let retry = move || {
+        for _ in 0..20 {
+            thread::sleep(Duration::from_millis(500));
+            let _transition = inner.transition_lock.lock().unwrap();
+            if !inner.running.load(Ordering::Acquire)
+                || !inner.window_live.load(Ordering::Acquire)
+                || inner.rebind_active.load(Ordering::Acquire)
+                || inner.gen.lock().unwrap().is_some()
+            {
+                return; // Stopped, or a rebind deposits the next generation.
+            }
+            match deposit_generation(&inner) {
+                Ok(()) => return,
+                Err(e) => log::warn!("anland.fallback re-deposit retry failed: {e}"),
+            }
+        }
+    };
+    if let Err(e) = thread::Builder::new()
+        .name("anland-redeposit".into())
+        .spawn(retry)
+    {
+        log::error!("anland.fallback re-deposit retry thread: {e}");
     }
 }
 
@@ -3787,84 +3816,37 @@ fn sample_client_activity(inner: &Arc<Inner>) {
     const FULL_SCAN_NS: u64 = 5_000_000_000;
     let self_pid = std::process::id();
     let now = sys::now_ns();
-    // Fast path: re-stat cached PIDs (with cmdline re-verification).
-    let mut total: u64 = 0;
-    let mut cached: Vec<u32> = Vec::new();
-    let mut scanned: usize = 0;
-    let full_scan = {
-        let cache = inner.client_cache.lock().unwrap();
-        now.wrapping_sub(cache.1) >= FULL_SCAN_NS
-    };
-    if !full_scan {
-        let cache = inner.client_cache.lock().unwrap();
-        for &pid in cache.0.iter() {
-            if pid == self_pid {
-                continue;
-            }
-            let Ok(cmd) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
-                continue;
-            };
-            if cmd.is_empty() || cmd[0] != b'/' {
-                continue;
-            }
-            let mut watched = false;
-            for w in WATCH {
-                if cmd.windows(w.len()).any(|s| s == w.as_bytes()) {
-                    watched = true;
-                    break;
-                }
-            }
-            if !watched {
-                continue; // PID reused by another binary: drop from cache
-            }
-            cached.push(pid);
-            total = total.wrapping_add(proc_jiffies(pid));
-        }
-    } else {
-        // Slow path: full scan, repopulate the cache.
+    let (known, scanned_at) = inner.client_cache.lock().unwrap().clone();
+    let full_scan = now.wrapping_sub(scanned_at) >= FULL_SCAN_NS;
+    let candidates: Vec<u32> = if full_scan {
         let Ok(dir) = std::fs::read_dir("/proc") else {
             log::warn!("anland.demand sampler: cannot read /proc (fail-quiet)");
             return;
         };
-        for entry in dir.flatten() {
-            scanned += 1;
-            let name = entry.file_name();
-            let Some(pid_str) = name.to_str() else {
-                continue;
-            };
-            let Ok(pid) = pid_str.parse::<u32>() else {
-                continue;
-            };
-            if pid == self_pid {
-                continue;
-            }
-            let Ok(cmd) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
-                continue;
-            };
-            if cmd.is_empty() || cmd[0] != b'/' {
-                continue;
-            }
-            let mut watched = false;
-            for w in WATCH {
-                if cmd.windows(w.len()).any(|s| s == w.as_bytes()) {
-                    watched = true;
-                    break;
-                }
-            }
-            if !watched {
-                continue;
-            }
-            cached.push(pid);
-            total = total.wrapping_add(proc_jiffies(pid));
-        }
-        *inner.client_cache.lock().unwrap() = (cached, now);
-        // Temporary sampler visibility (demand-tuning build).
-        let peek = inner.client_prev.lock().unwrap();
-        let peek_delta = total.wrapping_sub(peek.0);
-        log::info!(
-            "anland.demand scan procs={scanned} watched={} total={total} delta500ms={peek_delta}",
-            inner.client_cache.lock().unwrap().0.len()
-        );
+        dir.flatten()
+            .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+            .collect()
+    } else {
+        known
+    };
+    // Cached PIDs are checked again too: one may belong to another program by now.
+    let watched: Vec<u32> = candidates
+        .into_iter()
+        .filter(|&pid| pid != self_pid)
+        .filter(|pid| {
+            std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|cmd| {
+                cmd.first() == Some(&b'/')
+                    && WATCH
+                        .iter()
+                        .any(|name| cmd.windows(name.len()).any(|part| part == name.as_bytes()))
+            })
+        })
+        .collect();
+    let total = watched
+        .iter()
+        .fold(0u64, |sum, &pid| sum.wrapping_add(proc_jiffies(pid)));
+    if full_scan {
+        *inner.client_cache.lock().unwrap() = (watched, now);
     }
     let mut prev = inner.client_prev.lock().unwrap();
     let (prev_total, prev_ns, streak) = *prev;

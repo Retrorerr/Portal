@@ -388,7 +388,6 @@ pub fn eventfd_write(fd: &OwnedFd, value: u64) -> io::Result<()> {
     Ok(())
 }
 
-#[allow(dead_code)]
 pub fn eventfd_read(fd: &OwnedFd) -> io::Result<u64> {
     let mut bytes = [0u8; 8];
     // Non-blocking drain: the producer may have signalled several frames.

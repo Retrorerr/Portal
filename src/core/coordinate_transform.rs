@@ -161,20 +161,6 @@ fn inverse_unit_transform(t: ViewportTransform, u: f64, v: f64) -> (f64, f64) {
     }
 }
 
-/// Physical dimensions of the Android host surface / window in physical pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct HostPhysicalSize {
-    pub width: i32,
-    pub height: i32,
-}
-
-/// Logical configure dimensions for KWin's nested Wayland toplevel in surface-local units.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct KwinLogicalConfigure {
-    pub width: i32,
-    pub height: i32,
-}
-
 /// Compute KWin's logical configure size from host physical drawable dimensions and KWin desktop scale.
 ///
 /// Invariant: KWin calculates its output pixel extent as `round(logical * scale)`.
@@ -536,12 +522,6 @@ impl AuthoritativeDisplayState {
             }
         }
         true
-    }
-
-    /// Explicit alias for [`Self::configure_size`].
-    #[inline]
-    pub fn logical_configure_size(&self) -> (i32, i32) {
-        self.configure_size()
     }
 
     /// Explicit physical dimensions of the Android host surface.
@@ -978,12 +958,6 @@ impl AuthoritativeDisplayState {
     ///   rendering letterboxed with its own correct logical until the matching
     ///   KWin commit is attributed back to it.
     ///
-    /// Returns true when host/generation actually changed.
-    pub fn update_physical_size(&mut self, w: i32, h: i32) -> bool {
-        self.try_update_physical_size(w, h).is_some()
-    }
-
-    /// Validating resize entry point with generation reporting.
     /// Returns `Some(new_generation)` on a real change, `None` when
     /// invalid/unchanged (preserved/coalesced).
     pub fn try_update_physical_size(&mut self, w: i32, h: i32) -> Option<u64> {
