@@ -93,13 +93,6 @@ impl InputMethodHandle {
         f(&mut inner);
     }
 
-    /// Indicates that an input method has grabbed a keyboard
-    pub fn keyboard_grabbed(&self) -> bool {
-        let inner = self.inner.lock().unwrap();
-        let keyboard = inner.keyboard_grab.inner.lock().unwrap();
-        keyboard.grab.is_some()
-    }
-
     pub(crate) fn set_text_input_rectangle<D: SeatHandler + 'static>(
         &self,
         state: &mut D,

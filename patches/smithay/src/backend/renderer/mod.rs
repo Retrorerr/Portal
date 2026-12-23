@@ -20,10 +20,8 @@ use wayland_server::protocol::{wl_buffer, wl_shm};
 #[cfg(feature = "wayland_frontend")]
 use wayland_server::Resource;
 
-
 #[cfg(feature = "renderer_gl")]
 pub mod gles;
-
 
 #[cfg(feature = "renderer_pixman")]
 pub mod pixman;
@@ -516,7 +514,6 @@ pub trait ImportDmaWl: ImportDma {
     }
 }
 
-
 /// Trait for Renderers supporting importing dmabufs.
 pub trait ImportDma: Renderer {
     /// Returns supported formats for dmabufs.
@@ -622,7 +619,6 @@ impl<R: Renderer + ImportMemWl + ImportDmaWl> ImportAll for R {
         }
     }
 }
-
 
 /// Trait for renderers supporting exporting contents of framebuffers or textures into memory.
 pub trait ExportMem: Renderer {
@@ -786,7 +782,9 @@ pub struct ExternalBufferData(Box<dyn ExternalBuffer>);
 #[cfg(feature = "wayland_frontend")]
 impl fmt::Debug for ExternalBufferData {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_struct("ExternalBufferData").finish_non_exhaustive()
+        formatter
+            .debug_struct("ExternalBufferData")
+            .finish_non_exhaustive()
     }
 }
 
@@ -838,7 +836,6 @@ pub trait ExternalBuffer: Send + Sync + 'static {
         None
     }
 }
-
 
 /// Returns the *type* of a wl_buffer
 ///
@@ -972,33 +969,4 @@ pub fn buffer_dimensions(buffer: &wl_buffer::WlBuffer) -> Option<Size<i32, Buffe
 
         Err(_) => None,
     }
-}
-
-/// Returns if the underlying buffer is y-inverted
-///
-/// *Note*: This will only return y-inverted for buffer types known to smithay (see [`buffer_type`])
-#[cfg(feature = "wayland_frontend")]
-#[profiling::function]
-pub fn buffer_y_inverted(buffer: &wl_buffer::WlBuffer) -> Option<bool> {
-    if let Some(ext) = buffer.data::<ExternalBufferData>() {
-        return ext.y_inverted();
-    }
-
-    if let Ok(dmabuf) = crate::wayland::dmabuf::get_dmabuf(buffer) {
-        return Some(dmabuf.y_inverted());
-    }
-
-
-    #[cfg(all(feature = "backend_egl", feature = "use_system_lib"))]
-    if let Some(Ok(egl_buffer)) = BUFFER_READER
-        .lock()
-        .unwrap()
-        .as_ref()
-        .and_then(|x| x.upgrade())
-        .map(|x| x.egl_buffer_contents(buffer))
-    {
-        return Some(egl_buffer.y_inverted);
-    }
-
-    None
 }

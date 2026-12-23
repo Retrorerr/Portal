@@ -145,11 +145,6 @@ impl MainCallbacks {
     // `wake_java_main_for_callbacks` then the event fd and `MainCallbacks` will
     // be leaked - but the implication is that the process is about to terminate
     // (otherwise the Looper would still be running)
-    pub fn _detach_callbacks_event_fd_from_java_main_looper(&mut self) {
-        self._pending_detach
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        self.wake_java_main_for_callbacks();
-    }
 }
 
 unsafe extern "C" fn run_java_main_callbacks(fd: i32, events: i32, data: *mut c_void) -> i32 {

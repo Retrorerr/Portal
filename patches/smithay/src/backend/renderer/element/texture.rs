@@ -326,38 +326,6 @@ impl<T: Texture> TextureRenderBuffer<T> {
         ))
     }
 
-    /// Replace the stored texture
-    pub fn update_from_texture<R: Renderer>(
-        &mut self,
-        renderer: &R,
-        texture: T,
-        scale: i32,
-        transform: Transform,
-        opaque_regions: Option<Vec<Rectangle<i32, Buffer>>>,
-    ) {
-        assert_eq!(self.renderer_id, renderer.id());
-        self.texture = texture;
-        self.scale = scale;
-        self.transform = transform;
-        self.opaque_regions = opaque_regions;
-        self.damage_tracker.lock().unwrap().reset();
-    }
-
-    /// Update the texture from a chunk of memory
-    pub fn update_from_memory<R: Renderer<TextureId = T> + ImportMem>(
-        &mut self,
-        renderer: &mut R,
-        data: &[u8],
-        region: Rectangle<i32, Buffer>,
-        opaque_regions: Option<Vec<Rectangle<i32, Buffer>>>,
-    ) -> Result<(), R::Error> {
-        assert_eq!(self.renderer_id, renderer.id());
-        renderer.update_memory(&self.texture, data, region)?;
-        self.damage_tracker.lock().unwrap().add([region]);
-        self.opaque_regions = opaque_regions;
-        Ok(())
-    }
-
     /// Render to the texture
     pub fn render(&mut self) -> RenderContext<'_, T> {
         RenderContext {
@@ -436,129 +404,9 @@ impl<T: Texture> TextureRenderElement<T> {
     }
 }
 
-impl<T: Texture + Clone> TextureRenderElement<T> {
-    /// Create a [`TextureRenderElement`] from a [`TextureRenderBuffer`]
-    pub fn from_texture_render_buffer(
-        location: impl Into<Point<f64, Physical>>,
-        buffer: &TextureRenderBuffer<T>,
-        alpha: Option<f32>,
-        src: Option<Rectangle<f64, Logical>>,
-        size: Option<Size<i32, Logical>>,
-        kind: Kind,
-    ) -> Self {
-        TextureRenderElement::from_texture_with_damage(
-            buffer.id.clone(),
-            buffer.renderer_id,
-            location,
-            buffer.texture.clone(),
-            buffer.scale,
-            buffer.transform,
-            alpha,
-            src,
-            size,
-            buffer.opaque_regions.clone(),
-            buffer.damage_tracker.lock().unwrap().snapshot(),
-            kind,
-        )
-    }
-
-    /// Create a [`TextureRenderElement`] from a [`TextureBuffer`]
-    pub fn from_texture_buffer(
-        location: impl Into<Point<f64, Physical>>,
-        buffer: &TextureBuffer<T>,
-        alpha: Option<f32>,
-        src: Option<Rectangle<f64, Logical>>,
-        size: Option<Size<i32, Logical>>,
-        kind: Kind,
-    ) -> Self {
-        TextureRenderElement::from_static_texture(
-            buffer.id.clone(),
-            buffer.renderer_id,
-            location,
-            buffer.texture.clone(),
-            buffer.scale,
-            buffer.transform,
-            alpha,
-            src,
-            size,
-            buffer.opaque_regions.clone(),
-            kind,
-        )
-    }
-}
+impl<T: Texture + Clone> TextureRenderElement<T> {}
 
 impl<T: Texture> TextureRenderElement<T> {
-    /// Create a [`TextureRenderElement`] from an
-    /// existing texture and a [`DamageSnapshot`]
-    #[allow(clippy::too_many_arguments)]
-    pub fn from_texture_with_damage(
-        id: Id,
-        renderer_id: usize,
-        location: impl Into<Point<f64, Physical>>,
-        texture: T,
-        scale: i32,
-        transform: Transform,
-        alpha: Option<f32>,
-        src: Option<Rectangle<f64, Logical>>,
-        size: Option<Size<i32, Logical>>,
-        opaque_regions: Option<Vec<Rectangle<i32, Buffer>>>,
-        snapshot: DamageSnapshot<i32, Buffer>,
-        kind: Kind,
-    ) -> Self {
-        let opaque_regions = opaque_regions.map(|regions| {
-            regions
-                .into_iter()
-                .map(|region| region.to_logical(scale, transform, &texture.size()))
-                .collect::<Vec<_>>()
-        });
-        TextureRenderElement {
-            location: location.into(),
-            id,
-            renderer_id,
-            texture,
-            scale,
-            transform,
-            alpha: alpha.unwrap_or(1.0),
-            src,
-            size,
-            opaque_regions,
-            snapshot,
-            kind,
-        }
-    }
-
-    /// Create a static [`TextureRenderElement`] from
-    /// an existing texture
-    #[allow(clippy::too_many_arguments)]
-    pub fn from_static_texture(
-        id: Id,
-        renderer_id: usize,
-        location: impl Into<Point<f64, Physical>>,
-        texture: T,
-        scale: i32,
-        transform: Transform,
-        alpha: Option<f32>,
-        src: Option<Rectangle<f64, Logical>>,
-        size: Option<Size<i32, Logical>>,
-        opaque_regions: Option<Vec<Rectangle<i32, Buffer>>>,
-        kind: Kind,
-    ) -> Self {
-        TextureRenderElement::from_texture_with_damage(
-            id,
-            renderer_id,
-            location,
-            texture,
-            scale,
-            transform,
-            alpha,
-            src,
-            size,
-            opaque_regions,
-            DamageSnapshot::empty(),
-            kind,
-        )
-    }
-
     fn logical_size(&self) -> Size<i32, Logical> {
         self.size
             .or_else(|| {

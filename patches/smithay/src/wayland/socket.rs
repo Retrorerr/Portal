@@ -46,11 +46,9 @@
 
 use std::{ffi::OsStr, io, os::unix::net::UnixStream};
 
-use calloop::{
-    generic::Generic, EventSource, Interest, Mode, Poll, PostAction, Readiness, Token, TokenFactory,
-};
-use tracing::{debug, info};
-use wayland_server::{BindError, ListeningSocket};
+use calloop::{generic::Generic, EventSource, Poll, PostAction, Readiness, Token, TokenFactory};
+use tracing::debug;
+use wayland_server::ListeningSocket;
 
 /// A Wayland listening socket event source.
 ///
@@ -61,31 +59,6 @@ pub struct ListeningSocketSource {
 }
 
 impl ListeningSocketSource {
-    /// Creates a new listening socket, automatically choosing the next available `wayland` socket name.
-    pub fn new_auto() -> Result<ListeningSocketSource, BindError> {
-        // Try socket numbers 1-32. Remember the upper bound of Range is exclusive.
-        //
-        // We don't try wayland-0 due since clients may connect to the wrong compositor. Clients these days
-        // should be connecting based off the WAYLAND_DISPLAY or WAYLAND_SOCKET environment variables.
-        let socket = ListeningSocket::bind_auto("wayland", 1..33)?;
-
-        info!(name = ?socket.socket_name(), "Created new socket");
-
-        Ok(ListeningSocketSource {
-            socket: Generic::new(socket, Interest::READ, Mode::Level),
-        })
-    }
-
-    /// Creates a new listening socket with the specified name.
-    pub fn with_name(name: &str) -> Result<ListeningSocketSource, BindError> {
-        let socket = ListeningSocket::bind(name)?;
-        info!(name = ?socket.socket_name(), "Created new socket");
-
-        Ok(ListeningSocketSource {
-            socket: Generic::new(socket, Interest::READ, Mode::Level),
-        })
-    }
-
     /// Returns the name of the listening socket.
     pub fn socket_name(&self) -> &OsStr {
         self.socket.get_ref().socket_name().unwrap()

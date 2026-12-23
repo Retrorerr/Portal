@@ -10,730 +10,22 @@ impl<T: Copy + Default, const N: usize> Default for __BindgenOpaqueArray<T, N> {
         Self([<T as Default>::default(); N])
     }
 }
-pub const __BIONIC__: u32 = 1;
-pub const __WORDSIZE: u32 = 64;
-pub const __bos_level: u32 = 0;
-pub const __ANDROID_API_FUTURE__: u32 = 10000;
-pub const __ANDROID_API__: u32 = 10000;
-pub const __ANDROID_API_G__: u32 = 9;
-pub const __ANDROID_API_I__: u32 = 14;
-pub const __ANDROID_API_J__: u32 = 16;
-pub const __ANDROID_API_J_MR1__: u32 = 17;
-pub const __ANDROID_API_J_MR2__: u32 = 18;
-pub const __ANDROID_API_K__: u32 = 19;
-pub const __ANDROID_API_L__: u32 = 21;
-pub const __ANDROID_API_L_MR1__: u32 = 22;
-pub const __ANDROID_API_M__: u32 = 23;
-pub const __ANDROID_API_N__: u32 = 24;
-pub const __ANDROID_API_N_MR1__: u32 = 25;
-pub const __ANDROID_API_O__: u32 = 26;
-pub const __ANDROID_API_O_MR1__: u32 = 27;
-pub const __ANDROID_API_P__: u32 = 28;
-pub const __ANDROID_API_Q__: u32 = 29;
-pub const __ANDROID_API_R__: u32 = 30;
-pub const __ANDROID_API_S__: u32 = 31;
-pub const __ANDROID_API_T__: u32 = 33;
-pub const __ANDROID_API_U__: u32 = 34;
-pub const __ANDROID_API_V__: u32 = 35;
-pub const __ANDROID_NDK__: u32 = 1;
-pub const __NDK_MAJOR__: u32 = 29;
-pub const __NDK_MINOR__: u32 = 0;
-pub const __NDK_BETA__: u32 = 0;
-pub const __NDK_BUILD__: u32 = 14206865;
-pub const __NDK_CANARY__: u32 = 0;
-pub const WCHAR_MIN: u8 = 0u8;
-pub const INT8_MIN: i32 = -128;
-pub const INT8_MAX: u32 = 127;
-pub const INT_LEAST8_MIN: i32 = -128;
-pub const INT_LEAST8_MAX: u32 = 127;
-pub const INT_FAST8_MIN: i32 = -128;
-pub const INT_FAST8_MAX: u32 = 127;
-pub const UINT8_MAX: u32 = 255;
-pub const UINT_LEAST8_MAX: u32 = 255;
-pub const UINT_FAST8_MAX: u32 = 255;
-pub const INT16_MIN: i32 = -32768;
-pub const INT16_MAX: u32 = 32767;
-pub const INT_LEAST16_MIN: i32 = -32768;
-pub const INT_LEAST16_MAX: u32 = 32767;
-pub const UINT16_MAX: u32 = 65535;
-pub const UINT_LEAST16_MAX: u32 = 65535;
-pub const INT32_MIN: i32 = -2147483648;
-pub const INT32_MAX: u32 = 2147483647;
-pub const INT_LEAST32_MIN: i32 = -2147483648;
-pub const INT_LEAST32_MAX: u32 = 2147483647;
-pub const INT_FAST32_MIN: i32 = -2147483648;
-pub const INT_FAST32_MAX: u32 = 2147483647;
-pub const UINT32_MAX: u32 = 4294967295;
-pub const UINT_LEAST32_MAX: u32 = 4294967295;
-pub const UINT_FAST32_MAX: u32 = 4294967295;
-pub const SIG_ATOMIC_MAX: u32 = 2147483647;
-pub const SIG_ATOMIC_MIN: i32 = -2147483648;
-pub const WINT_MAX: u32 = 4294967295;
-pub const WINT_MIN: u32 = 0;
-pub const __BITS_PER_LONG: u32 = 64;
-pub const __BITS_PER_LONG_LONG: u32 = 64;
-pub const __FD_SETSIZE: u32 = 1024;
 pub const AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT: u32 = 8;
-pub const __bool_true_false_are_defined: u32 = 1;
-pub const true_: u32 = 1;
-pub const false_: u32 = 0;
-pub const __PRI_64_prefix: &[u8; 2] = b"l\0";
-pub const __PRI_PTR_prefix: &[u8; 2] = b"l\0";
-pub const __PRI_FAST_prefix: &[u8; 2] = b"l\0";
-pub const PRId8: &[u8; 2] = b"d\0";
-pub const PRId16: &[u8; 2] = b"d\0";
-pub const PRId32: &[u8; 2] = b"d\0";
-pub const PRId64: &[u8; 3] = b"ld\0";
-pub const PRIdLEAST8: &[u8; 2] = b"d\0";
-pub const PRIdLEAST16: &[u8; 2] = b"d\0";
-pub const PRIdLEAST32: &[u8; 2] = b"d\0";
-pub const PRIdLEAST64: &[u8; 3] = b"ld\0";
-pub const PRIdFAST8: &[u8; 2] = b"d\0";
-pub const PRIdFAST16: &[u8; 3] = b"ld\0";
-pub const PRIdFAST32: &[u8; 3] = b"ld\0";
-pub const PRIdFAST64: &[u8; 3] = b"ld\0";
-pub const PRIdMAX: &[u8; 3] = b"jd\0";
-pub const PRIdPTR: &[u8; 3] = b"ld\0";
-pub const PRIi8: &[u8; 2] = b"i\0";
-pub const PRIi16: &[u8; 2] = b"i\0";
-pub const PRIi32: &[u8; 2] = b"i\0";
-pub const PRIi64: &[u8; 3] = b"li\0";
-pub const PRIiLEAST8: &[u8; 2] = b"i\0";
-pub const PRIiLEAST16: &[u8; 2] = b"i\0";
-pub const PRIiLEAST32: &[u8; 2] = b"i\0";
-pub const PRIiLEAST64: &[u8; 3] = b"li\0";
-pub const PRIiFAST8: &[u8; 2] = b"i\0";
-pub const PRIiFAST16: &[u8; 3] = b"li\0";
-pub const PRIiFAST32: &[u8; 3] = b"li\0";
-pub const PRIiFAST64: &[u8; 3] = b"li\0";
-pub const PRIiMAX: &[u8; 3] = b"ji\0";
-pub const PRIiPTR: &[u8; 3] = b"li\0";
-pub const PRIb8: &[u8; 2] = b"b\0";
-pub const PRIb16: &[u8; 2] = b"b\0";
-pub const PRIb32: &[u8; 2] = b"b\0";
-pub const PRIb64: &[u8; 3] = b"lb\0";
-pub const PRIbLEAST8: &[u8; 2] = b"b\0";
-pub const PRIbLEAST16: &[u8; 2] = b"b\0";
-pub const PRIbLEAST32: &[u8; 2] = b"b\0";
-pub const PRIbLEAST64: &[u8; 3] = b"lb\0";
-pub const PRIbFAST8: &[u8; 2] = b"b\0";
-pub const PRIbFAST16: &[u8; 3] = b"lb\0";
-pub const PRIbFAST32: &[u8; 3] = b"lb\0";
-pub const PRIbFAST64: &[u8; 3] = b"lb\0";
-pub const PRIbMAX: &[u8; 3] = b"jb\0";
-pub const PRIbPTR: &[u8; 3] = b"lb\0";
-pub const PRIB8: &[u8; 2] = b"B\0";
-pub const PRIB16: &[u8; 2] = b"B\0";
-pub const PRIB32: &[u8; 2] = b"B\0";
-pub const PRIB64: &[u8; 3] = b"lB\0";
-pub const PRIBLEAST8: &[u8; 2] = b"B\0";
-pub const PRIBLEAST16: &[u8; 2] = b"B\0";
-pub const PRIBLEAST32: &[u8; 2] = b"B\0";
-pub const PRIBLEAST64: &[u8; 3] = b"lB\0";
-pub const PRIBFAST8: &[u8; 2] = b"B\0";
-pub const PRIBFAST16: &[u8; 3] = b"lB\0";
-pub const PRIBFAST32: &[u8; 3] = b"lB\0";
-pub const PRIBFAST64: &[u8; 3] = b"lB\0";
-pub const PRIBMAX: &[u8; 3] = b"jB\0";
-pub const PRIBPTR: &[u8; 3] = b"lB\0";
-pub const PRIo8: &[u8; 2] = b"o\0";
-pub const PRIo16: &[u8; 2] = b"o\0";
-pub const PRIo32: &[u8; 2] = b"o\0";
-pub const PRIo64: &[u8; 3] = b"lo\0";
-pub const PRIoLEAST8: &[u8; 2] = b"o\0";
-pub const PRIoLEAST16: &[u8; 2] = b"o\0";
-pub const PRIoLEAST32: &[u8; 2] = b"o\0";
-pub const PRIoLEAST64: &[u8; 3] = b"lo\0";
-pub const PRIoFAST8: &[u8; 2] = b"o\0";
-pub const PRIoFAST16: &[u8; 3] = b"lo\0";
-pub const PRIoFAST32: &[u8; 3] = b"lo\0";
-pub const PRIoFAST64: &[u8; 3] = b"lo\0";
-pub const PRIoMAX: &[u8; 3] = b"jo\0";
-pub const PRIoPTR: &[u8; 3] = b"lo\0";
-pub const PRIu8: &[u8; 2] = b"u\0";
-pub const PRIu16: &[u8; 2] = b"u\0";
-pub const PRIu32: &[u8; 2] = b"u\0";
-pub const PRIu64: &[u8; 3] = b"lu\0";
-pub const PRIuLEAST8: &[u8; 2] = b"u\0";
-pub const PRIuLEAST16: &[u8; 2] = b"u\0";
-pub const PRIuLEAST32: &[u8; 2] = b"u\0";
-pub const PRIuLEAST64: &[u8; 3] = b"lu\0";
-pub const PRIuFAST8: &[u8; 2] = b"u\0";
-pub const PRIuFAST16: &[u8; 3] = b"lu\0";
-pub const PRIuFAST32: &[u8; 3] = b"lu\0";
-pub const PRIuFAST64: &[u8; 3] = b"lu\0";
-pub const PRIuMAX: &[u8; 3] = b"ju\0";
-pub const PRIuPTR: &[u8; 3] = b"lu\0";
-pub const PRIx8: &[u8; 2] = b"x\0";
-pub const PRIx16: &[u8; 2] = b"x\0";
-pub const PRIx32: &[u8; 2] = b"x\0";
-pub const PRIx64: &[u8; 3] = b"lx\0";
-pub const PRIxLEAST8: &[u8; 2] = b"x\0";
-pub const PRIxLEAST16: &[u8; 2] = b"x\0";
-pub const PRIxLEAST32: &[u8; 2] = b"x\0";
-pub const PRIxLEAST64: &[u8; 3] = b"lx\0";
-pub const PRIxFAST8: &[u8; 2] = b"x\0";
-pub const PRIxFAST16: &[u8; 3] = b"lx\0";
-pub const PRIxFAST32: &[u8; 3] = b"lx\0";
-pub const PRIxFAST64: &[u8; 3] = b"lx\0";
-pub const PRIxMAX: &[u8; 3] = b"jx\0";
-pub const PRIxPTR: &[u8; 3] = b"lx\0";
-pub const PRIX8: &[u8; 2] = b"X\0";
-pub const PRIX16: &[u8; 2] = b"X\0";
-pub const PRIX32: &[u8; 2] = b"X\0";
-pub const PRIX64: &[u8; 3] = b"lX\0";
-pub const PRIXLEAST8: &[u8; 2] = b"X\0";
-pub const PRIXLEAST16: &[u8; 2] = b"X\0";
-pub const PRIXLEAST32: &[u8; 2] = b"X\0";
-pub const PRIXLEAST64: &[u8; 3] = b"lX\0";
-pub const PRIXFAST8: &[u8; 2] = b"X\0";
-pub const PRIXFAST16: &[u8; 3] = b"lX\0";
-pub const PRIXFAST32: &[u8; 3] = b"lX\0";
-pub const PRIXFAST64: &[u8; 3] = b"lX\0";
-pub const PRIXMAX: &[u8; 3] = b"jX\0";
-pub const PRIXPTR: &[u8; 3] = b"lX\0";
-pub const SCNd8: &[u8; 4] = b"hhd\0";
-pub const SCNd16: &[u8; 3] = b"hd\0";
-pub const SCNd32: &[u8; 2] = b"d\0";
-pub const SCNd64: &[u8; 3] = b"ld\0";
-pub const SCNdLEAST8: &[u8; 4] = b"hhd\0";
-pub const SCNdLEAST16: &[u8; 3] = b"hd\0";
-pub const SCNdLEAST32: &[u8; 2] = b"d\0";
-pub const SCNdLEAST64: &[u8; 3] = b"ld\0";
-pub const SCNdFAST8: &[u8; 4] = b"hhd\0";
-pub const SCNdFAST16: &[u8; 3] = b"ld\0";
-pub const SCNdFAST32: &[u8; 3] = b"ld\0";
-pub const SCNdFAST64: &[u8; 3] = b"ld\0";
-pub const SCNdMAX: &[u8; 3] = b"jd\0";
-pub const SCNdPTR: &[u8; 3] = b"ld\0";
-pub const SCNi8: &[u8; 4] = b"hhi\0";
-pub const SCNi16: &[u8; 3] = b"hi\0";
-pub const SCNi32: &[u8; 2] = b"i\0";
-pub const SCNi64: &[u8; 3] = b"li\0";
-pub const SCNiLEAST8: &[u8; 4] = b"hhi\0";
-pub const SCNiLEAST16: &[u8; 3] = b"hi\0";
-pub const SCNiLEAST32: &[u8; 2] = b"i\0";
-pub const SCNiLEAST64: &[u8; 3] = b"li\0";
-pub const SCNiFAST8: &[u8; 4] = b"hhi\0";
-pub const SCNiFAST16: &[u8; 3] = b"li\0";
-pub const SCNiFAST32: &[u8; 3] = b"li\0";
-pub const SCNiFAST64: &[u8; 3] = b"li\0";
-pub const SCNiMAX: &[u8; 3] = b"ji\0";
-pub const SCNiPTR: &[u8; 3] = b"li\0";
-pub const SCNb8: &[u8; 4] = b"hhb\0";
-pub const SCNb16: &[u8; 3] = b"hb\0";
-pub const SCNb32: &[u8; 2] = b"b\0";
-pub const SCNb64: &[u8; 3] = b"lb\0";
-pub const SCNbLEAST8: &[u8; 4] = b"hhb\0";
-pub const SCNbLEAST16: &[u8; 3] = b"hb\0";
-pub const SCNbLEAST32: &[u8; 2] = b"b\0";
-pub const SCNbLEAST64: &[u8; 3] = b"lb\0";
-pub const SCNbFAST8: &[u8; 4] = b"hhb\0";
-pub const SCNbFAST16: &[u8; 3] = b"lb\0";
-pub const SCNbFAST32: &[u8; 3] = b"lb\0";
-pub const SCNbFAST64: &[u8; 3] = b"lb\0";
-pub const SCNbMAX: &[u8; 3] = b"jb\0";
-pub const SCNbPTR: &[u8; 3] = b"lb\0";
-pub const SCNB8: &[u8; 4] = b"hhB\0";
-pub const SCNB16: &[u8; 3] = b"hB\0";
-pub const SCNB32: &[u8; 2] = b"B\0";
-pub const SCNB64: &[u8; 3] = b"lB\0";
-pub const SCNBLEAST8: &[u8; 4] = b"hhB\0";
-pub const SCNBLEAST16: &[u8; 3] = b"hB\0";
-pub const SCNBLEAST32: &[u8; 2] = b"B\0";
-pub const SCNBLEAST64: &[u8; 3] = b"lB\0";
-pub const SCNBFAST8: &[u8; 4] = b"hhB\0";
-pub const SCNBFAST16: &[u8; 3] = b"lB\0";
-pub const SCNBFAST32: &[u8; 3] = b"lB\0";
-pub const SCNBFAST64: &[u8; 3] = b"lB\0";
-pub const SCNBMAX: &[u8; 3] = b"jB\0";
-pub const SCNBPTR: &[u8; 3] = b"lB\0";
-pub const SCNo8: &[u8; 4] = b"hho\0";
-pub const SCNo16: &[u8; 3] = b"ho\0";
-pub const SCNo32: &[u8; 2] = b"o\0";
-pub const SCNo64: &[u8; 3] = b"lo\0";
-pub const SCNoLEAST8: &[u8; 4] = b"hho\0";
-pub const SCNoLEAST16: &[u8; 3] = b"ho\0";
-pub const SCNoLEAST32: &[u8; 2] = b"o\0";
-pub const SCNoLEAST64: &[u8; 3] = b"lo\0";
-pub const SCNoFAST8: &[u8; 4] = b"hho\0";
-pub const SCNoFAST16: &[u8; 3] = b"lo\0";
-pub const SCNoFAST32: &[u8; 3] = b"lo\0";
-pub const SCNoFAST64: &[u8; 3] = b"lo\0";
-pub const SCNoMAX: &[u8; 3] = b"jo\0";
-pub const SCNoPTR: &[u8; 3] = b"lo\0";
-pub const SCNu8: &[u8; 4] = b"hhu\0";
-pub const SCNu16: &[u8; 3] = b"hu\0";
-pub const SCNu32: &[u8; 2] = b"u\0";
-pub const SCNu64: &[u8; 3] = b"lu\0";
-pub const SCNuLEAST8: &[u8; 4] = b"hhu\0";
-pub const SCNuLEAST16: &[u8; 3] = b"hu\0";
-pub const SCNuLEAST32: &[u8; 2] = b"u\0";
-pub const SCNuLEAST64: &[u8; 3] = b"lu\0";
-pub const SCNuFAST8: &[u8; 4] = b"hhu\0";
-pub const SCNuFAST16: &[u8; 3] = b"lu\0";
-pub const SCNuFAST32: &[u8; 3] = b"lu\0";
-pub const SCNuFAST64: &[u8; 3] = b"lu\0";
-pub const SCNuMAX: &[u8; 3] = b"ju\0";
-pub const SCNuPTR: &[u8; 3] = b"lu\0";
-pub const SCNx8: &[u8; 4] = b"hhx\0";
-pub const SCNx16: &[u8; 3] = b"hx\0";
-pub const SCNx32: &[u8; 2] = b"x\0";
-pub const SCNx64: &[u8; 3] = b"lx\0";
-pub const SCNxLEAST8: &[u8; 4] = b"hhx\0";
-pub const SCNxLEAST16: &[u8; 3] = b"hx\0";
-pub const SCNxLEAST32: &[u8; 2] = b"x\0";
-pub const SCNxLEAST64: &[u8; 3] = b"lx\0";
-pub const SCNxFAST8: &[u8; 4] = b"hhx\0";
-pub const SCNxFAST16: &[u8; 3] = b"lx\0";
-pub const SCNxFAST32: &[u8; 3] = b"lx\0";
-pub const SCNxFAST64: &[u8; 3] = b"lx\0";
-pub const SCNxMAX: &[u8; 3] = b"jx\0";
-pub const SCNxPTR: &[u8; 3] = b"lx\0";
 pub const GAME_ACTIVITY_POINTER_INFO_AXIS_COUNT: u32 = 53;
-pub const GAMEACTIVITY_MAX_NUM_POINTERS_IN_MOTION_EVENT: u32 = 8;
-pub const GAMETEXTINPUT_MAJOR_VERSION: u32 = 4;
-pub const GAMETEXTINPUT_MINOR_VERSION: u32 = 3;
-pub const GAMETEXTINPUT_BUGFIX_VERSION: u32 = 0;
-pub const GAMEACTIVITY_MAJOR_VERSION: u32 = 4;
-pub const GAMEACTIVITY_MINOR_VERSION: u32 = 4;
-pub const GAMEACTIVITY_BUGFIX_VERSION: u32 = 0;
 pub const POLLIN: u32 = 1;
-pub const POLLPRI: u32 = 2;
 pub const POLLOUT: u32 = 4;
 pub const POLLERR: u32 = 8;
 pub const POLLHUP: u32 = 16;
 pub const POLLNVAL: u32 = 32;
-pub const POLLRDNORM: u32 = 64;
-pub const POLLRDBAND: u32 = 128;
-pub const POLLWRNORM: u32 = 256;
-pub const POLLWRBAND: u32 = 512;
-pub const POLLMSG: u32 = 1024;
-pub const POLLREMOVE: u32 = 4096;
-pub const POLLRDHUP: u32 = 8192;
-pub const FPSIMD_MAGIC: u32 = 1179680769;
-pub const ESR_MAGIC: u32 = 1163088385;
-pub const POE_MAGIC: u32 = 1347372336;
-pub const EXTRA_MAGIC: u32 = 1163416577;
-pub const SVE_MAGIC: u32 = 1398162689;
-pub const SVE_SIG_FLAG_SM: u32 = 1;
-pub const TPIDR2_MAGIC: u32 = 1414547714;
-pub const FPMR_MAGIC: u32 = 1179667794;
-pub const ZA_MAGIC: u32 = 1412850501;
-pub const ZT_MAGIC: u32 = 1515474433;
-pub const __SVE_VQ_BYTES: u32 = 16;
-pub const __SVE_VQ_MIN: u32 = 1;
-pub const __SVE_VQ_MAX: u32 = 512;
-pub const __SVE_VL_MIN: u32 = 16;
-pub const __SVE_VL_MAX: u32 = 8192;
-pub const __SVE_NUM_ZREGS: u32 = 32;
-pub const __SVE_NUM_PREGS: u32 = 16;
-pub const __SVE_ZREGS_OFFSET: u32 = 0;
-pub const SVE_VQ_BYTES: u32 = 16;
-pub const SVE_VQ_MIN: u32 = 1;
-pub const SVE_VQ_MAX: u32 = 512;
-pub const SVE_VL_MIN: u32 = 16;
-pub const SVE_VL_MAX: u32 = 8192;
-pub const SVE_NUM_ZREGS: u32 = 32;
-pub const SVE_NUM_PREGS: u32 = 16;
-pub const ZT_SIG_REG_SIZE: u32 = 512;
-pub const ZT_SIG_REG_BYTES: u32 = 64;
-pub const NR_OPEN: u32 = 1024;
-pub const NGROUPS_MAX: u32 = 65536;
-pub const ARG_MAX: u32 = 131072;
-pub const LINK_MAX: u32 = 127;
-pub const MAX_CANON: u32 = 255;
-pub const MAX_INPUT: u32 = 255;
-pub const NAME_MAX: u32 = 255;
-pub const PATH_MAX: u32 = 4096;
-pub const PIPE_BUF: u32 = 4096;
-pub const XATTR_NAME_MAX: u32 = 255;
-pub const XATTR_SIZE_MAX: u32 = 65536;
-pub const XATTR_LIST_MAX: u32 = 65536;
-pub const RTSIG_MAX: u32 = 32;
-pub const NL_ARGMAX: u32 = 9;
-pub const NL_LANGMAX: u32 = 14;
-pub const NL_MSGMAX: u32 = 32767;
-pub const NL_NMAX: u32 = 1;
-pub const NL_SETMAX: u32 = 255;
-pub const NL_TEXTMAX: u32 = 255;
-pub const PASS_MAX: u32 = 128;
-pub const TMP_MAX: u32 = 308915776;
-pub const LONG_BIT: u32 = 64;
-pub const WORD_BIT: u32 = 32;
-pub const NSIG_MAX: u32 = 65;
-pub const MB_LEN_MAX: u32 = 4;
-pub const NZERO: u32 = 20;
-pub const IOV_MAX: u32 = 1024;
-pub const SEM_VALUE_MAX: u32 = 1073741823;
-pub const _POSIX_VERSION: u32 = 200809;
-pub const _POSIX2_VERSION: u32 = 200809;
-pub const _XOPEN_VERSION: u32 = 700;
-pub const __BIONIC_POSIX_FEATURE_MISSING: i32 = -1;
-pub const _POSIX_ASYNCHRONOUS_IO: i32 = -1;
-pub const _POSIX_CHOWN_RESTRICTED: u32 = 1;
-pub const _POSIX_CPUTIME: u32 = 200809;
-pub const _POSIX_FSYNC: u32 = 200809;
-pub const _POSIX_IPV6: u32 = 200809;
-pub const _POSIX_MAPPED_FILES: u32 = 200809;
-pub const _POSIX_MEMLOCK_RANGE: u32 = 200809;
-pub const _POSIX_MEMORY_PROTECTION: u32 = 200809;
-pub const _POSIX_MESSAGE_PASSING: i32 = -1;
-pub const _POSIX_MONOTONIC_CLOCK: u32 = 200809;
-pub const _POSIX_NO_TRUNC: u32 = 1;
-pub const _POSIX_PRIORITIZED_IO: i32 = -1;
-pub const _POSIX_PRIORITY_SCHEDULING: u32 = 200809;
-pub const _POSIX_RAW_SOCKETS: u32 = 200809;
-pub const _POSIX_READER_WRITER_LOCKS: u32 = 200809;
-pub const _POSIX_REGEXP: u32 = 1;
-pub const _POSIX_SAVED_IDS: u32 = 1;
-pub const _POSIX_SEMAPHORES: u32 = 200809;
-pub const _POSIX_SHARED_MEMORY_OBJECTS: i32 = -1;
-pub const _POSIX_SHELL: u32 = 1;
-pub const _POSIX_SPORADIC_SERVER: i32 = -1;
-pub const _POSIX_SYNCHRONIZED_IO: u32 = 200809;
-pub const _POSIX_THREAD_ATTR_STACKADDR: u32 = 200809;
-pub const _POSIX_THREAD_ATTR_STACKSIZE: u32 = 200809;
-pub const _POSIX_THREAD_CPUTIME: u32 = 200809;
-pub const _POSIX_THREAD_PRIO_INHERIT: i32 = -1;
-pub const _POSIX_THREAD_PRIO_PROTECT: i32 = -1;
-pub const _POSIX_THREAD_PRIORITY_SCHEDULING: u32 = 200809;
-pub const _POSIX_THREAD_PROCESS_SHARED: u32 = 200809;
-pub const _POSIX_THREAD_ROBUST_PRIO_INHERIT: i32 = -1;
-pub const _POSIX_THREAD_ROBUST_PRIO_PROTECT: i32 = -1;
-pub const _POSIX_THREAD_SAFE_FUNCTIONS: u32 = 200809;
-pub const _POSIX_THREAD_SPORADIC_SERVER: i32 = -1;
-pub const _POSIX_THREADS: u32 = 200809;
-pub const _POSIX_TIMERS: u32 = 200809;
-pub const _POSIX_TRACE: i32 = -1;
-pub const _POSIX_TRACE_EVENT_FILTER: i32 = -1;
-pub const _POSIX_TRACE_INHERIT: i32 = -1;
-pub const _POSIX_TRACE_LOG: i32 = -1;
-pub const _POSIX_TYPED_MEMORY_OBJECTS: i32 = -1;
-pub const _POSIX_VDISABLE: u8 = 0u8;
-pub const _POSIX2_C_BIND: u32 = 200809;
-pub const _POSIX2_C_DEV: i32 = -1;
-pub const _POSIX2_CHAR_TERM: u32 = 200809;
-pub const _POSIX2_FORT_DEV: i32 = -1;
-pub const _POSIX2_FORT_RUN: i32 = -1;
-pub const _POSIX2_LOCALEDEF: i32 = -1;
-pub const _POSIX2_SW_DEV: i32 = -1;
-pub const _POSIX2_UPE: i32 = -1;
-pub const _POSIX_V7_ILP32_OFF32: i32 = -1;
-pub const _POSIX_V7_ILP32_OFFBIG: i32 = -1;
-pub const _POSIX_V7_LP64_OFF64: u32 = 1;
-pub const _POSIX_V7_LPBIG_OFFBIG: u32 = 1;
-pub const _XOPEN_CRYPT: i32 = -1;
-pub const _XOPEN_ENH_I18N: u32 = 1;
-pub const _XOPEN_LEGACY: i32 = -1;
-pub const _XOPEN_REALTIME: u32 = 1;
-pub const _XOPEN_REALTIME_THREADS: u32 = 1;
-pub const _XOPEN_SHM: u32 = 1;
-pub const _XOPEN_STREAMS: i32 = -1;
-pub const _XOPEN_UNIX: u32 = 1;
-pub const _POSIX_AIO_LISTIO_MAX: u32 = 2;
-pub const _POSIX_AIO_MAX: u32 = 1;
-pub const _POSIX_ARG_MAX: u32 = 4096;
-pub const _POSIX_CHILD_MAX: u32 = 25;
-pub const _POSIX_CLOCKRES_MIN: u32 = 20000000;
-pub const _POSIX_DELAYTIMER_MAX: u32 = 32;
-pub const _POSIX_HOST_NAME_MAX: u32 = 255;
-pub const _POSIX_LINK_MAX: u32 = 8;
-pub const _POSIX_LOGIN_NAME_MAX: u32 = 9;
-pub const _POSIX_MAX_CANON: u32 = 255;
-pub const _POSIX_MAX_INPUT: u32 = 255;
-pub const _POSIX_MQ_OPEN_MAX: u32 = 8;
-pub const _POSIX_MQ_PRIO_MAX: u32 = 32;
-pub const _POSIX_NAME_MAX: u32 = 14;
-pub const _POSIX_NGROUPS_MAX: u32 = 8;
-pub const _POSIX_OPEN_MAX: u32 = 20;
-pub const _POSIX_PATH_MAX: u32 = 256;
-pub const _POSIX_PIPE_BUF: u32 = 512;
-pub const _POSIX_RE_DUP_MAX: u32 = 255;
-pub const _POSIX_RTSIG_MAX: u32 = 8;
-pub const _POSIX_SEM_NSEMS_MAX: u32 = 256;
-pub const _POSIX_SEM_VALUE_MAX: u32 = 32767;
-pub const _POSIX_SIGQUEUE_MAX: u32 = 32;
-pub const _POSIX_SSIZE_MAX: u32 = 32767;
-pub const _POSIX_STREAM_MAX: u32 = 8;
-pub const _POSIX_SS_REPL_MAX: u32 = 4;
-pub const _POSIX_SYMLINK_MAX: u32 = 255;
-pub const _POSIX_SYMLOOP_MAX: u32 = 8;
-pub const _POSIX_THREAD_DESTRUCTOR_ITERATIONS: u32 = 4;
-pub const _POSIX_THREAD_KEYS_MAX: u32 = 128;
-pub const _POSIX_THREAD_THREADS_MAX: u32 = 64;
-pub const _POSIX_TIMER_MAX: u32 = 32;
-pub const _POSIX_TRACE_EVENT_NAME_MAX: u32 = 30;
-pub const _POSIX_TRACE_NAME_MAX: u32 = 8;
-pub const _POSIX_TRACE_SYS_MAX: u32 = 8;
-pub const _POSIX_TRACE_USER_EVENT_MAX: u32 = 32;
-pub const _POSIX_TTY_NAME_MAX: u32 = 9;
-pub const _POSIX_TZNAME_MAX: u32 = 6;
-pub const _POSIX2_BC_BASE_MAX: u32 = 99;
-pub const _POSIX2_BC_DIM_MAX: u32 = 2048;
-pub const _POSIX2_BC_SCALE_MAX: u32 = 99;
-pub const _POSIX2_BC_STRING_MAX: u32 = 1000;
-pub const _POSIX2_CHARCLASS_NAME_MAX: u32 = 14;
-pub const _POSIX2_COLL_WEIGHTS_MAX: u32 = 2;
-pub const _POSIX2_EXPR_NEST_MAX: u32 = 32;
-pub const _POSIX2_LINE_MAX: u32 = 2048;
-pub const _POSIX2_RE_DUP_MAX: u32 = 255;
-pub const _XOPEN_IOV_MAX: u32 = 16;
-pub const _XOPEN_NAME_MAX: u32 = 255;
-pub const _XOPEN_PATH_MAX: u32 = 1024;
-pub const HOST_NAME_MAX: u32 = 255;
-pub const LOGIN_NAME_MAX: u32 = 256;
-pub const TTY_NAME_MAX: u32 = 32;
-pub const PTHREAD_DESTRUCTOR_ITERATIONS: u32 = 4;
-pub const PTHREAD_KEYS_MAX: u32 = 128;
-pub const CHAR_MIN: u32 = 0;
-pub const SA_RESTORER: u32 = 67108864;
-pub const MINSIGSTKSZ: u32 = 5120;
-pub const SIGSTKSZ: u32 = 16384;
-pub const _KERNEL__NSIG: u32 = 64;
-pub const _NSIG_BPW: u32 = 64;
-pub const _NSIG_WORDS: u32 = 1;
-pub const SIGHUP: u32 = 1;
-pub const SIGINT: u32 = 2;
-pub const SIGQUIT: u32 = 3;
-pub const SIGILL: u32 = 4;
-pub const SIGTRAP: u32 = 5;
-pub const SIGABRT: u32 = 6;
-pub const SIGIOT: u32 = 6;
 pub const SIGBUS: u32 = 7;
-pub const SIGFPE: u32 = 8;
 pub const SIGKILL: u32 = 9;
-pub const SIGUSR1: u32 = 10;
-pub const SIGSEGV: u32 = 11;
-pub const SIGUSR2: u32 = 12;
-pub const SIGPIPE: u32 = 13;
-pub const SIGALRM: u32 = 14;
 pub const SIGTERM: u32 = 15;
-pub const SIGSTKFLT: u32 = 16;
-pub const SIGCHLD: u32 = 17;
-pub const SIGCONT: u32 = 18;
-pub const SIGSTOP: u32 = 19;
-pub const SIGTSTP: u32 = 20;
-pub const SIGTTIN: u32 = 21;
-pub const SIGTTOU: u32 = 22;
-pub const SIGURG: u32 = 23;
-pub const SIGXCPU: u32 = 24;
-pub const SIGXFSZ: u32 = 25;
-pub const SIGVTALRM: u32 = 26;
-pub const SIGPROF: u32 = 27;
-pub const SIGWINCH: u32 = 28;
-pub const SIGIO: u32 = 29;
-pub const SIGPOLL: u32 = 29;
-pub const SIGPWR: u32 = 30;
-pub const SIGSYS: u32 = 31;
-pub const SIGUNUSED: u32 = 31;
-pub const __SIGRTMIN: u32 = 32;
-pub const __SIGRTMAX: u32 = 64;
-pub const SA_NOCLDSTOP: u32 = 1;
-pub const SA_NOCLDWAIT: u32 = 2;
 pub const SA_SIGINFO: u32 = 4;
-pub const SA_UNSUPPORTED: u32 = 1024;
-pub const SA_EXPOSE_TAGBITS: u32 = 2048;
-pub const SA_ONSTACK: u32 = 134217728;
-pub const SA_RESTART: u32 = 268435456;
 pub const SA_NODEFER: u32 = 1073741824;
-pub const SA_RESETHAND: u32 = 2147483648;
-pub const SA_NOMASK: u32 = 1073741824;
-pub const SA_ONESHOT: u32 = 2147483648;
-pub const SIG_BLOCK: u32 = 0;
-pub const SIG_UNBLOCK: u32 = 1;
-pub const SIG_SETMASK: u32 = 2;
-pub const SI_MAX_SIZE: u32 = 128;
-pub const SI_USER: u32 = 0;
-pub const SI_KERNEL: u32 = 128;
-pub const SI_QUEUE: i32 = -1;
-pub const SI_TIMER: i32 = -2;
-pub const SI_MESGQ: i32 = -3;
-pub const SI_ASYNCIO: i32 = -4;
-pub const SI_SIGIO: i32 = -5;
-pub const SI_TKILL: i32 = -6;
-pub const SI_DETHREAD: i32 = -7;
-pub const SI_ASYNCNL: i32 = -60;
-pub const ILL_ILLOPC: u32 = 1;
-pub const ILL_ILLOPN: u32 = 2;
-pub const ILL_ILLADR: u32 = 3;
-pub const ILL_ILLTRP: u32 = 4;
-pub const ILL_PRVOPC: u32 = 5;
-pub const ILL_PRVREG: u32 = 6;
-pub const ILL_COPROC: u32 = 7;
-pub const ILL_BADSTK: u32 = 8;
-pub const ILL_BADIADDR: u32 = 9;
-pub const __ILL_BREAK: u32 = 10;
-pub const __ILL_BNDMOD: u32 = 11;
-pub const NSIGILL: u32 = 11;
-pub const FPE_INTDIV: u32 = 1;
-pub const FPE_INTOVF: u32 = 2;
-pub const FPE_FLTDIV: u32 = 3;
-pub const FPE_FLTOVF: u32 = 4;
-pub const FPE_FLTUND: u32 = 5;
-pub const FPE_FLTRES: u32 = 6;
-pub const FPE_FLTINV: u32 = 7;
-pub const FPE_FLTSUB: u32 = 8;
-pub const __FPE_DECOVF: u32 = 9;
-pub const __FPE_DECDIV: u32 = 10;
-pub const __FPE_DECERR: u32 = 11;
-pub const __FPE_INVASC: u32 = 12;
-pub const __FPE_INVDEC: u32 = 13;
-pub const FPE_FLTUNK: u32 = 14;
-pub const FPE_CONDTRAP: u32 = 15;
-pub const NSIGFPE: u32 = 15;
-pub const SEGV_MAPERR: u32 = 1;
-pub const SEGV_ACCERR: u32 = 2;
-pub const SEGV_BNDERR: u32 = 3;
-pub const SEGV_PKUERR: u32 = 4;
-pub const SEGV_ACCADI: u32 = 5;
-pub const SEGV_ADIDERR: u32 = 6;
-pub const SEGV_ADIPERR: u32 = 7;
-pub const SEGV_MTEAERR: u32 = 8;
-pub const SEGV_MTESERR: u32 = 9;
-pub const SEGV_CPERR: u32 = 10;
-pub const NSIGSEGV: u32 = 10;
-pub const BUS_ADRALN: u32 = 1;
-pub const BUS_ADRERR: u32 = 2;
-pub const BUS_OBJERR: u32 = 3;
-pub const BUS_MCEERR_AR: u32 = 4;
-pub const BUS_MCEERR_AO: u32 = 5;
-pub const NSIGBUS: u32 = 5;
-pub const TRAP_BRKPT: u32 = 1;
-pub const TRAP_TRACE: u32 = 2;
-pub const TRAP_BRANCH: u32 = 3;
-pub const TRAP_HWBKPT: u32 = 4;
-pub const TRAP_UNK: u32 = 5;
-pub const TRAP_PERF: u32 = 6;
-pub const NSIGTRAP: u32 = 6;
-pub const TRAP_PERF_FLAG_ASYNC: u32 = 1;
-pub const CLD_EXITED: u32 = 1;
-pub const CLD_KILLED: u32 = 2;
-pub const CLD_DUMPED: u32 = 3;
-pub const CLD_TRAPPED: u32 = 4;
-pub const CLD_STOPPED: u32 = 5;
-pub const CLD_CONTINUED: u32 = 6;
-pub const NSIGCHLD: u32 = 6;
-pub const POLL_IN: u32 = 1;
-pub const POLL_OUT: u32 = 2;
-pub const POLL_MSG: u32 = 3;
-pub const POLL_ERR: u32 = 4;
-pub const POLL_PRI: u32 = 5;
-pub const POLL_HUP: u32 = 6;
-pub const NSIGPOLL: u32 = 6;
-pub const SYS_SECCOMP: u32 = 1;
-pub const SYS_USER_DISPATCH: u32 = 2;
-pub const NSIGSYS: u32 = 2;
-pub const EMT_TAGOVF: u32 = 1;
-pub const NSIGEMT: u32 = 1;
-pub const SIGEV_SIGNAL: u32 = 0;
-pub const SIGEV_NONE: u32 = 1;
-pub const SIGEV_THREAD: u32 = 2;
-pub const SIGEV_THREAD_ID: u32 = 4;
-pub const SIGEV_MAX_SIZE: u32 = 64;
-pub const SS_ONSTACK: u32 = 1;
-pub const SS_DISABLE: u32 = 2;
-pub const SS_AUTODISARM: u32 = 2147483648;
-pub const SS_FLAG_BITS: u32 = 2147483648;
-pub const NSIG: u32 = 65;
-pub const _NSIG: u32 = 65;
-pub const NGREG: u32 = 34;
-pub const SIG2STR_MAX: u32 = 32;
-pub const ITIMER_REAL: u32 = 0;
-pub const ITIMER_VIRTUAL: u32 = 1;
-pub const ITIMER_PROF: u32 = 2;
 pub const CLOCK_REALTIME: u32 = 0;
 pub const CLOCK_MONOTONIC: u32 = 1;
-pub const CLOCK_PROCESS_CPUTIME_ID: u32 = 2;
-pub const CLOCK_THREAD_CPUTIME_ID: u32 = 3;
-pub const CLOCK_MONOTONIC_RAW: u32 = 4;
-pub const CLOCK_REALTIME_COARSE: u32 = 5;
-pub const CLOCK_MONOTONIC_COARSE: u32 = 6;
 pub const CLOCK_BOOTTIME: u32 = 7;
-pub const CLOCK_REALTIME_ALARM: u32 = 8;
-pub const CLOCK_BOOTTIME_ALARM: u32 = 9;
-pub const CLOCK_SGI_CYCLE: u32 = 10;
-pub const CLOCK_TAI: u32 = 11;
-pub const MAX_CLOCKS: u32 = 16;
-pub const CLOCKS_MASK: u32 = 1;
-pub const CLOCKS_MONO: u32 = 1;
 pub const TIMER_ABSTIME: u32 = 1;
-pub const FD_SETSIZE: u32 = 1024;
-pub const CLOCKS_PER_SEC: u32 = 1000000;
-pub const TIME_UTC: u32 = 1;
-pub const TIME_MONOTONIC: u32 = 2;
-pub const TIME_ACTIVE: u32 = 3;
-pub const TIME_THREAD_ACTIVE: u32 = 4;
-pub const CSIGNAL: u32 = 255;
-pub const CLONE_VM: u32 = 256;
-pub const CLONE_FS: u32 = 512;
-pub const CLONE_FILES: u32 = 1024;
-pub const CLONE_SIGHAND: u32 = 2048;
-pub const CLONE_PIDFD: u32 = 4096;
-pub const CLONE_PTRACE: u32 = 8192;
-pub const CLONE_VFORK: u32 = 16384;
-pub const CLONE_PARENT: u32 = 32768;
-pub const CLONE_THREAD: u32 = 65536;
-pub const CLONE_NEWNS: u32 = 131072;
-pub const CLONE_SYSVSEM: u32 = 262144;
-pub const CLONE_SETTLS: u32 = 524288;
-pub const CLONE_PARENT_SETTID: u32 = 1048576;
-pub const CLONE_CHILD_CLEARTID: u32 = 2097152;
-pub const CLONE_DETACHED: u32 = 4194304;
-pub const CLONE_UNTRACED: u32 = 8388608;
-pub const CLONE_CHILD_SETTID: u32 = 16777216;
-pub const CLONE_NEWCGROUP: u32 = 33554432;
-pub const CLONE_NEWUTS: u32 = 67108864;
-pub const CLONE_NEWIPC: u32 = 134217728;
-pub const CLONE_NEWUSER: u32 = 268435456;
-pub const CLONE_NEWPID: u32 = 536870912;
-pub const CLONE_NEWNET: u32 = 1073741824;
-pub const CLONE_IO: u32 = 2147483648;
-pub const CLONE_CLEAR_SIGHAND: u64 = 4294967296;
-pub const CLONE_INTO_CGROUP: u64 = 8589934592;
-pub const CLONE_NEWTIME: u32 = 128;
-pub const CLONE_ARGS_SIZE_VER0: u32 = 64;
-pub const CLONE_ARGS_SIZE_VER1: u32 = 80;
-pub const CLONE_ARGS_SIZE_VER2: u32 = 88;
-pub const SCHED_NORMAL: u32 = 0;
-pub const SCHED_FIFO: u32 = 1;
-pub const SCHED_RR: u32 = 2;
-pub const SCHED_BATCH: u32 = 3;
-pub const SCHED_IDLE: u32 = 5;
-pub const SCHED_DEADLINE: u32 = 6;
-pub const SCHED_EXT: u32 = 7;
-pub const SCHED_RESET_ON_FORK: u32 = 1073741824;
-pub const SCHED_FLAG_RESET_ON_FORK: u32 = 1;
-pub const SCHED_FLAG_RECLAIM: u32 = 2;
-pub const SCHED_FLAG_DL_OVERRUN: u32 = 4;
-pub const SCHED_FLAG_KEEP_POLICY: u32 = 8;
-pub const SCHED_FLAG_KEEP_PARAMS: u32 = 16;
-pub const SCHED_FLAG_UTIL_CLAMP_MIN: u32 = 32;
-pub const SCHED_FLAG_UTIL_CLAMP_MAX: u32 = 64;
-pub const SCHED_FLAG_KEEP_ALL: u32 = 24;
-pub const SCHED_FLAG_UTIL_CLAMP: u32 = 96;
-pub const SCHED_FLAG_ALL: u32 = 127;
-pub const SCHED_ATTR_SIZE_VER0: u32 = 48;
-pub const SCHED_ATTR_SIZE_VER1: u32 = 56;
-pub const SCHED_OTHER: u32 = 0;
-pub const PTHREAD_ONCE_INIT: u32 = 0;
-pub const PTHREAD_BARRIER_SERIAL_THREAD: i32 = -1;
-pub const PTHREAD_STACK_MIN: u32 = 16384;
-pub const PTHREAD_CREATE_DETACHED: u32 = 1;
-pub const PTHREAD_CREATE_JOINABLE: u32 = 0;
-pub const PTHREAD_EXPLICIT_SCHED: u32 = 0;
-pub const PTHREAD_INHERIT_SCHED: u32 = 1;
-pub const PTHREAD_PRIO_NONE: u32 = 0;
-pub const PTHREAD_PRIO_INHERIT: u32 = 1;
-pub const PTHREAD_PROCESS_PRIVATE: u32 = 0;
-pub const PTHREAD_PROCESS_SHARED: u32 = 1;
-pub const PTHREAD_SCOPE_SYSTEM: u32 = 0;
-pub const PTHREAD_SCOPE_PROCESS: u32 = 1;
-pub const NATIVE_APP_GLUE_MAX_INPUT_BUFFERS: u32 = 2;
-unsafe extern "C" {
-    pub fn android_get_device_api_level() -> ::std::os::raw::c_int;
-}
-pub type wchar_t = ::std::os::raw::c_uint;
 #[repr(C)]
 #[repr(align(16))]
 #[derive(Debug, Copy, Clone)]
@@ -751,37 +43,8 @@ const _: () = {
     ["Offset of field: max_align_t::__clang_max_align_nonce2"]
         [::std::mem::offset_of!(max_align_t, __clang_max_align_nonce2) - 16usize];
 };
-pub type __int8_t = ::std::os::raw::c_schar;
-pub type __uint8_t = ::std::os::raw::c_uchar;
-pub type __int16_t = ::std::os::raw::c_short;
-pub type __uint16_t = ::std::os::raw::c_ushort;
-pub type __int32_t = ::std::os::raw::c_int;
-pub type __uint32_t = ::std::os::raw::c_uint;
-pub type __int64_t = ::std::os::raw::c_long;
-pub type __uint64_t = ::std::os::raw::c_ulong;
-pub type __intptr_t = ::std::os::raw::c_long;
-pub type __uintptr_t = ::std::os::raw::c_ulong;
-pub type int_least8_t = i8;
-pub type uint_least8_t = u8;
-pub type int_least16_t = i16;
-pub type uint_least16_t = u16;
-pub type int_least32_t = i32;
-pub type uint_least32_t = u32;
-pub type int_least64_t = i64;
-pub type uint_least64_t = u64;
-pub type int_fast8_t = i8;
-pub type uint_fast8_t = u8;
-pub type int_fast64_t = i64;
-pub type uint_fast64_t = u64;
-pub type int_fast16_t = i64;
-pub type uint_fast16_t = u64;
-pub type int_fast32_t = i64;
-pub type uint_fast32_t = u64;
-pub type uintmax_t = u64;
 pub type intmax_t = i64;
-pub type __s8 = ::std::os::raw::c_schar;
 pub type __u8 = ::std::os::raw::c_uchar;
-pub type __s16 = ::std::os::raw::c_short;
 pub type __u16 = ::std::os::raw::c_ushort;
 pub type __s32 = ::std::os::raw::c_int;
 pub type __u32 = ::std::os::raw::c_uint;
@@ -799,28 +62,12 @@ const _: () = {
     ["Offset of field: __kernel_fd_set::fds_bits"]
         [::std::mem::offset_of!(__kernel_fd_set, fds_bits) - 0usize];
 };
-pub type __kernel_sighandler_t =
-    ::std::option::Option<unsafe extern "C" fn(arg1: ::std::os::raw::c_int)>;
-pub type __kernel_key_t = ::std::os::raw::c_int;
-pub type __kernel_mqd_t = ::std::os::raw::c_int;
-pub type __kernel_old_uid_t = ::std::os::raw::c_ushort;
-pub type __kernel_old_gid_t = ::std::os::raw::c_ushort;
 pub type __kernel_long_t = ::std::os::raw::c_long;
 pub type __kernel_ulong_t = ::std::os::raw::c_ulong;
-pub type __kernel_ino_t = __kernel_ulong_t;
-pub type __kernel_mode_t = ::std::os::raw::c_uint;
 pub type __kernel_pid_t = ::std::os::raw::c_int;
-pub type __kernel_ipc_pid_t = ::std::os::raw::c_int;
-pub type __kernel_uid_t = ::std::os::raw::c_uint;
-pub type __kernel_gid_t = ::std::os::raw::c_uint;
 pub type __kernel_suseconds_t = __kernel_long_t;
-pub type __kernel_daddr_t = ::std::os::raw::c_int;
 pub type __kernel_uid32_t = ::std::os::raw::c_uint;
-pub type __kernel_gid32_t = ::std::os::raw::c_uint;
-pub type __kernel_old_dev_t = ::std::os::raw::c_uint;
 pub type __kernel_size_t = __kernel_ulong_t;
-pub type __kernel_ssize_t = __kernel_long_t;
-pub type __kernel_ptrdiff_t = __kernel_long_t;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct __kernel_fsid_t {
@@ -833,84 +80,21 @@ const _: () = {
     ["Offset of field: __kernel_fsid_t::val"]
         [::std::mem::offset_of!(__kernel_fsid_t, val) - 0usize];
 };
-pub type __kernel_off_t = __kernel_long_t;
-pub type __kernel_loff_t = ::std::os::raw::c_longlong;
 pub type __kernel_old_time_t = __kernel_long_t;
 pub type __kernel_time_t = __kernel_long_t;
 pub type __kernel_time64_t = ::std::os::raw::c_longlong;
 pub type __kernel_clock_t = __kernel_long_t;
 pub type __kernel_timer_t = ::std::os::raw::c_int;
 pub type __kernel_clockid_t = ::std::os::raw::c_int;
-pub type __kernel_caddr_t = *mut ::std::os::raw::c_char;
-pub type __kernel_uid16_t = ::std::os::raw::c_ushort;
-pub type __kernel_gid16_t = ::std::os::raw::c_ushort;
-pub type __s128 = i128;
-pub type __u128 = u128;
-pub type __le16 = __u16;
-pub type __be16 = __u16;
-pub type __le32 = __u32;
-pub type __be32 = __u32;
-pub type __le64 = __u64;
-pub type __be64 = __u64;
-pub type __sum16 = __u16;
-pub type __wsum = __u32;
-pub type __poll_t = ::std::os::raw::c_uint;
-pub type __gid_t = __kernel_gid32_t;
-pub type gid_t = __gid_t;
-pub type __uid_t = __kernel_uid32_t;
-pub type uid_t = __uid_t;
 pub type __pid_t = __kernel_pid_t;
 pub type pid_t = __pid_t;
-pub type __id_t = u32;
-pub type id_t = __id_t;
-pub type blkcnt_t = ::std::os::raw::c_ulong;
-pub type blksize_t = ::std::os::raw::c_ulong;
-pub type caddr_t = __kernel_caddr_t;
 pub type clock_t = __kernel_clock_t;
 pub type __clockid_t = __kernel_clockid_t;
 pub type clockid_t = __clockid_t;
-pub type daddr_t = __kernel_daddr_t;
-pub type fsblkcnt_t = ::std::os::raw::c_ulong;
-pub type fsfilcnt_t = ::std::os::raw::c_ulong;
-pub type __mode_t = __kernel_mode_t;
-pub type mode_t = __mode_t;
-pub type __key_t = __kernel_key_t;
-pub type key_t = __key_t;
-pub type __ino_t = __kernel_ino_t;
-pub type ino_t = __ino_t;
-pub type ino64_t = u64;
-pub type __nlink_t = u32;
-pub type nlink_t = __nlink_t;
-pub type __timer_t = *mut ::std::os::raw::c_void;
-pub type timer_t = __timer_t;
-pub type __suseconds_t = __kernel_suseconds_t;
-pub type suseconds_t = __suseconds_t;
-pub type __useconds_t = u32;
-pub type useconds_t = __useconds_t;
 pub type dev_t = u64;
 pub type __time_t = __kernel_time_t;
 pub type time_t = __time_t;
 pub type off_t = i64;
-pub type loff_t = off_t;
-pub type off64_t = loff_t;
-pub type __socklen_t = u32;
-pub type socklen_t = __socklen_t;
-pub type __va_list = __BindgenOpaqueArray<u64, 4usize>;
-pub type uint_t = ::std::os::raw::c_uint;
-pub type uint = ::std::os::raw::c_uint;
-pub type u_char = ::std::os::raw::c_uchar;
-pub type u_short = ::std::os::raw::c_ushort;
-pub type u_int = ::std::os::raw::c_uint;
-pub type u_long = ::std::os::raw::c_ulong;
-pub type u_int32_t = u32;
-pub type u_int16_t = u16;
-pub type u_int8_t = u8;
-pub type u_int64_t = u64;
-pub const AASSET_MODE_UNKNOWN: _bindgen_ty_1 = 0;
-pub const AASSET_MODE_RANDOM: _bindgen_ty_1 = 1;
-pub const AASSET_MODE_STREAMING: _bindgen_ty_1 = 2;
-pub const AASSET_MODE_BUFFER: _bindgen_ty_1 = 3;
-pub type _bindgen_ty_1 = ::std::os::raw::c_uint;
 pub const AKEYCODE_UNKNOWN: _bindgen_ty_2 = 0;
 pub const AKEYCODE_SOFT_LEFT: _bindgen_ty_2 = 1;
 pub const AKEYCODE_SOFT_RIGHT: _bindgen_ty_2 = 2;
@@ -1200,52 +384,14 @@ pub const AKEYCODE_REFRESH: _bindgen_ty_2 = 285;
 pub const AKEYCODE_THUMBS_UP: _bindgen_ty_2 = 286;
 pub const AKEYCODE_THUMBS_DOWN: _bindgen_ty_2 = 287;
 pub const AKEYCODE_PROFILE_SWITCH: _bindgen_ty_2 = 288;
-pub const AKEYCODE_VIDEO_APP_1: _bindgen_ty_2 = 289;
-pub const AKEYCODE_VIDEO_APP_2: _bindgen_ty_2 = 290;
-pub const AKEYCODE_VIDEO_APP_3: _bindgen_ty_2 = 291;
-pub const AKEYCODE_VIDEO_APP_4: _bindgen_ty_2 = 292;
-pub const AKEYCODE_VIDEO_APP_5: _bindgen_ty_2 = 293;
-pub const AKEYCODE_VIDEO_APP_6: _bindgen_ty_2 = 294;
-pub const AKEYCODE_VIDEO_APP_7: _bindgen_ty_2 = 295;
-pub const AKEYCODE_VIDEO_APP_8: _bindgen_ty_2 = 296;
-pub const AKEYCODE_FEATURED_APP_1: _bindgen_ty_2 = 297;
-pub const AKEYCODE_FEATURED_APP_2: _bindgen_ty_2 = 298;
-pub const AKEYCODE_FEATURED_APP_3: _bindgen_ty_2 = 299;
-pub const AKEYCODE_FEATURED_APP_4: _bindgen_ty_2 = 300;
-pub const AKEYCODE_DEMO_APP_1: _bindgen_ty_2 = 301;
-pub const AKEYCODE_DEMO_APP_2: _bindgen_ty_2 = 302;
-pub const AKEYCODE_DEMO_APP_3: _bindgen_ty_2 = 303;
-pub const AKEYCODE_DEMO_APP_4: _bindgen_ty_2 = 304;
-pub const AKEYCODE_KEYBOARD_BACKLIGHT_DOWN: _bindgen_ty_2 = 305;
-pub const AKEYCODE_KEYBOARD_BACKLIGHT_UP: _bindgen_ty_2 = 306;
-pub const AKEYCODE_KEYBOARD_BACKLIGHT_TOGGLE: _bindgen_ty_2 = 307;
-pub const AKEYCODE_STYLUS_BUTTON_PRIMARY: _bindgen_ty_2 = 308;
-pub const AKEYCODE_STYLUS_BUTTON_SECONDARY: _bindgen_ty_2 = 309;
-pub const AKEYCODE_STYLUS_BUTTON_TERTIARY: _bindgen_ty_2 = 310;
-pub const AKEYCODE_STYLUS_BUTTON_TAIL: _bindgen_ty_2 = 311;
-pub const AKEYCODE_RECENT_APPS: _bindgen_ty_2 = 312;
-pub const AKEYCODE_MACRO_1: _bindgen_ty_2 = 313;
-pub const AKEYCODE_MACRO_2: _bindgen_ty_2 = 314;
-pub const AKEYCODE_MACRO_3: _bindgen_ty_2 = 315;
-pub const AKEYCODE_MACRO_4: _bindgen_ty_2 = 316;
-pub const AKEYCODE_EMOJI_PICKER: _bindgen_ty_2 = 317;
-pub const AKEYCODE_SCREENSHOT: _bindgen_ty_2 = 318;
 pub type _bindgen_ty_2 = ::std::os::raw::c_uint;
-pub const ALOOPER_PREPARE_ALLOW_NON_CALLBACKS: _bindgen_ty_3 = 1;
-pub type _bindgen_ty_3 = ::std::os::raw::c_uint;
 pub const ALOOPER_POLL_WAKE: _bindgen_ty_4 = -1;
 pub const ALOOPER_POLL_CALLBACK: _bindgen_ty_4 = -2;
 pub const ALOOPER_POLL_TIMEOUT: _bindgen_ty_4 = -3;
 pub const ALOOPER_POLL_ERROR: _bindgen_ty_4 = -4;
 pub type _bindgen_ty_4 = ::std::os::raw::c_int;
 pub const ALOOPER_EVENT_INPUT: _bindgen_ty_5 = 1;
-pub const ALOOPER_EVENT_OUTPUT: _bindgen_ty_5 = 2;
-pub const ALOOPER_EVENT_ERROR: _bindgen_ty_5 = 4;
-pub const ALOOPER_EVENT_HANGUP: _bindgen_ty_5 = 8;
-pub const ALOOPER_EVENT_INVALID: _bindgen_ty_5 = 16;
 pub type _bindgen_ty_5 = ::std::os::raw::c_uint;
-pub type __gnuc_va_list = __BindgenOpaqueArray<u64, 4usize>;
-pub type va_list = __BindgenOpaqueArray<u64, 4usize>;
 #[repr(C)]
 pub struct JavaVMAttachArgs {
     pub version: jint,
@@ -1298,56 +444,24 @@ const _: () = {
     ["Offset of field: JavaVMInitArgs::ignoreUnrecognized"]
         [::std::mem::offset_of!(JavaVMInitArgs, ignoreUnrecognized) - 16usize];
 };
-pub const AKEY_STATE_UNKNOWN: _bindgen_ty_6 = -1;
-pub const AKEY_STATE_UP: _bindgen_ty_6 = 0;
-pub const AKEY_STATE_DOWN: _bindgen_ty_6 = 1;
-pub const AKEY_STATE_VIRTUAL: _bindgen_ty_6 = 2;
-pub type _bindgen_ty_6 = ::std::os::raw::c_int;
-pub const AMETA_NONE: _bindgen_ty_7 = 0;
 pub const AMETA_ALT_ON: _bindgen_ty_7 = 2;
 pub const AMETA_ALT_LEFT_ON: _bindgen_ty_7 = 16;
 pub const AMETA_ALT_RIGHT_ON: _bindgen_ty_7 = 32;
 pub const AMETA_SHIFT_ON: _bindgen_ty_7 = 1;
 pub const AMETA_SHIFT_LEFT_ON: _bindgen_ty_7 = 64;
 pub const AMETA_SHIFT_RIGHT_ON: _bindgen_ty_7 = 128;
-pub const AMETA_SYM_ON: _bindgen_ty_7 = 4;
-pub const AMETA_FUNCTION_ON: _bindgen_ty_7 = 8;
 pub const AMETA_CTRL_ON: _bindgen_ty_7 = 4096;
 pub const AMETA_CTRL_LEFT_ON: _bindgen_ty_7 = 8192;
 pub const AMETA_CTRL_RIGHT_ON: _bindgen_ty_7 = 16384;
 pub const AMETA_META_ON: _bindgen_ty_7 = 65536;
 pub const AMETA_META_LEFT_ON: _bindgen_ty_7 = 131072;
 pub const AMETA_META_RIGHT_ON: _bindgen_ty_7 = 262144;
-pub const AMETA_CAPS_LOCK_ON: _bindgen_ty_7 = 1048576;
-pub const AMETA_NUM_LOCK_ON: _bindgen_ty_7 = 2097152;
-pub const AMETA_SCROLL_LOCK_ON: _bindgen_ty_7 = 4194304;
 pub type _bindgen_ty_7 = ::std::os::raw::c_uint;
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct AInputEvent {
-    _unused: [u8; 0],
-}
-pub const AINPUT_EVENT_TYPE_KEY: _bindgen_ty_8 = 1;
-pub const AINPUT_EVENT_TYPE_MOTION: _bindgen_ty_8 = 2;
-pub const AINPUT_EVENT_TYPE_FOCUS: _bindgen_ty_8 = 3;
-pub const AINPUT_EVENT_TYPE_CAPTURE: _bindgen_ty_8 = 4;
-pub const AINPUT_EVENT_TYPE_DRAG: _bindgen_ty_8 = 5;
-pub const AINPUT_EVENT_TYPE_TOUCH_MODE: _bindgen_ty_8 = 6;
-pub type _bindgen_ty_8 = ::std::os::raw::c_uint;
 pub const AKEY_EVENT_ACTION_DOWN: _bindgen_ty_9 = 0;
 pub const AKEY_EVENT_ACTION_UP: _bindgen_ty_9 = 1;
 pub const AKEY_EVENT_ACTION_MULTIPLE: _bindgen_ty_9 = 2;
 pub type _bindgen_ty_9 = ::std::os::raw::c_uint;
-pub const AKEY_EVENT_FLAG_WOKE_HERE: _bindgen_ty_10 = 1;
-pub const AKEY_EVENT_FLAG_SOFT_KEYBOARD: _bindgen_ty_10 = 2;
-pub const AKEY_EVENT_FLAG_KEEP_TOUCH_MODE: _bindgen_ty_10 = 4;
-pub const AKEY_EVENT_FLAG_FROM_SYSTEM: _bindgen_ty_10 = 8;
-pub const AKEY_EVENT_FLAG_EDITOR_ACTION: _bindgen_ty_10 = 16;
 pub const AKEY_EVENT_FLAG_CANCELED: _bindgen_ty_10 = 32;
-pub const AKEY_EVENT_FLAG_VIRTUAL_HARD_KEY: _bindgen_ty_10 = 64;
-pub const AKEY_EVENT_FLAG_LONG_PRESS: _bindgen_ty_10 = 128;
-pub const AKEY_EVENT_FLAG_CANCELED_LONG_PRESS: _bindgen_ty_10 = 256;
-pub const AKEY_EVENT_FLAG_TRACKING: _bindgen_ty_10 = 512;
 pub const AKEY_EVENT_FLAG_FALLBACK: _bindgen_ty_10 = 1024;
 pub type _bindgen_ty_10 = ::std::os::raw::c_uint;
 pub const AMOTION_EVENT_ACTION_MASK: _bindgen_ty_11 = 255;
@@ -1366,9 +480,6 @@ pub const AMOTION_EVENT_ACTION_HOVER_EXIT: _bindgen_ty_11 = 10;
 pub const AMOTION_EVENT_ACTION_BUTTON_PRESS: _bindgen_ty_11 = 11;
 pub const AMOTION_EVENT_ACTION_BUTTON_RELEASE: _bindgen_ty_11 = 12;
 pub type _bindgen_ty_11 = ::std::os::raw::c_uint;
-pub const AMOTION_EVENT_FLAG_WINDOW_IS_OBSCURED: _bindgen_ty_12 = 1;
-pub type _bindgen_ty_12 = ::std::os::raw::c_uint;
-pub const AMOTION_EVENT_EDGE_FLAG_NONE: _bindgen_ty_13 = 0;
 pub const AMOTION_EVENT_EDGE_FLAG_TOP: _bindgen_ty_13 = 1;
 pub const AMOTION_EVENT_EDGE_FLAG_BOTTOM: _bindgen_ty_13 = 2;
 pub const AMOTION_EVENT_EDGE_FLAG_LEFT: _bindgen_ty_13 = 4;
@@ -1419,13 +530,6 @@ pub const AMOTION_EVENT_AXIS_GENERIC_13: _bindgen_ty_14 = 44;
 pub const AMOTION_EVENT_AXIS_GENERIC_14: _bindgen_ty_14 = 45;
 pub const AMOTION_EVENT_AXIS_GENERIC_15: _bindgen_ty_14 = 46;
 pub const AMOTION_EVENT_AXIS_GENERIC_16: _bindgen_ty_14 = 47;
-pub const AMOTION_EVENT_AXIS_GESTURE_X_OFFSET: _bindgen_ty_14 = 48;
-pub const AMOTION_EVENT_AXIS_GESTURE_Y_OFFSET: _bindgen_ty_14 = 49;
-pub const AMOTION_EVENT_AXIS_GESTURE_SCROLL_X_DISTANCE: _bindgen_ty_14 = 50;
-pub const AMOTION_EVENT_AXIS_GESTURE_SCROLL_Y_DISTANCE: _bindgen_ty_14 = 51;
-pub const AMOTION_EVENT_AXIS_GESTURE_PINCH_SCALE_FACTOR: _bindgen_ty_14 = 52;
-pub const AMOTION_EVENT_AXIS_GESTURE_SWIPE_FINGER_COUNT: _bindgen_ty_14 = 53;
-pub const AMOTION_EVENT_MAXIMUM_VALID_AXIS_VALUE: _bindgen_ty_14 = 53;
 pub type _bindgen_ty_14 = ::std::os::raw::c_uint;
 pub const AMOTION_EVENT_BUTTON_PRIMARY: _bindgen_ty_15 = 1;
 pub const AMOTION_EVENT_BUTTON_SECONDARY: _bindgen_ty_15 = 2;
@@ -1442,331 +546,6 @@ pub const AMOTION_EVENT_TOOL_TYPE_MOUSE: _bindgen_ty_16 = 3;
 pub const AMOTION_EVENT_TOOL_TYPE_ERASER: _bindgen_ty_16 = 4;
 pub const AMOTION_EVENT_TOOL_TYPE_PALM: _bindgen_ty_16 = 5;
 pub type _bindgen_ty_16 = ::std::os::raw::c_uint;
-pub const AMotionClassification_AMOTION_EVENT_CLASSIFICATION_NONE: AMotionClassification = 0;
-pub const AMotionClassification_AMOTION_EVENT_CLASSIFICATION_AMBIGUOUS_GESTURE:
-    AMotionClassification = 1;
-pub const AMotionClassification_AMOTION_EVENT_CLASSIFICATION_DEEP_PRESS: AMotionClassification = 2;
-pub const AMotionClassification_AMOTION_EVENT_CLASSIFICATION_TWO_FINGER_SWIPE:
-    AMotionClassification = 3;
-pub const AMotionClassification_AMOTION_EVENT_CLASSIFICATION_MULTI_FINGER_SWIPE:
-    AMotionClassification = 4;
-pub const AMotionClassification_AMOTION_EVENT_CLASSIFICATION_PINCH: AMotionClassification = 5;
-pub type AMotionClassification = u32;
-pub const AINPUT_SOURCE_CLASS_MASK: _bindgen_ty_17 = 255;
-pub const AINPUT_SOURCE_CLASS_NONE: _bindgen_ty_17 = 0;
-pub const AINPUT_SOURCE_CLASS_BUTTON: _bindgen_ty_17 = 1;
-pub const AINPUT_SOURCE_CLASS_POINTER: _bindgen_ty_17 = 2;
-pub const AINPUT_SOURCE_CLASS_NAVIGATION: _bindgen_ty_17 = 4;
-pub const AINPUT_SOURCE_CLASS_POSITION: _bindgen_ty_17 = 8;
-pub const AINPUT_SOURCE_CLASS_JOYSTICK: _bindgen_ty_17 = 16;
-pub type _bindgen_ty_17 = ::std::os::raw::c_uint;
-pub const AINPUT_SOURCE_UNKNOWN: _bindgen_ty_18 = 0;
-pub const AINPUT_SOURCE_KEYBOARD: _bindgen_ty_18 = 257;
-pub const AINPUT_SOURCE_DPAD: _bindgen_ty_18 = 513;
-pub const AINPUT_SOURCE_GAMEPAD: _bindgen_ty_18 = 1025;
-pub const AINPUT_SOURCE_TOUCHSCREEN: _bindgen_ty_18 = 4098;
-pub const AINPUT_SOURCE_MOUSE: _bindgen_ty_18 = 8194;
-pub const AINPUT_SOURCE_STYLUS: _bindgen_ty_18 = 16386;
-pub const AINPUT_SOURCE_BLUETOOTH_STYLUS: _bindgen_ty_18 = 49154;
-pub const AINPUT_SOURCE_TRACKBALL: _bindgen_ty_18 = 65540;
-pub const AINPUT_SOURCE_MOUSE_RELATIVE: _bindgen_ty_18 = 131076;
-pub const AINPUT_SOURCE_TOUCHPAD: _bindgen_ty_18 = 1048584;
-pub const AINPUT_SOURCE_TOUCH_NAVIGATION: _bindgen_ty_18 = 2097152;
-pub const AINPUT_SOURCE_JOYSTICK: _bindgen_ty_18 = 16777232;
-pub const AINPUT_SOURCE_HDMI: _bindgen_ty_18 = 33554433;
-pub const AINPUT_SOURCE_SENSOR: _bindgen_ty_18 = 67108864;
-pub const AINPUT_SOURCE_ROTARY_ENCODER: _bindgen_ty_18 = 4194304;
-pub const AINPUT_SOURCE_ANY: _bindgen_ty_18 = 4294967040;
-pub type _bindgen_ty_18 = ::std::os::raw::c_uint;
-pub const AINPUT_KEYBOARD_TYPE_NONE: _bindgen_ty_19 = 0;
-pub const AINPUT_KEYBOARD_TYPE_NON_ALPHABETIC: _bindgen_ty_19 = 1;
-pub const AINPUT_KEYBOARD_TYPE_ALPHABETIC: _bindgen_ty_19 = 2;
-pub type _bindgen_ty_19 = ::std::os::raw::c_uint;
-pub const AINPUT_MOTION_RANGE_X: _bindgen_ty_20 = 0;
-pub const AINPUT_MOTION_RANGE_Y: _bindgen_ty_20 = 1;
-pub const AINPUT_MOTION_RANGE_PRESSURE: _bindgen_ty_20 = 2;
-pub const AINPUT_MOTION_RANGE_SIZE: _bindgen_ty_20 = 3;
-pub const AINPUT_MOTION_RANGE_TOUCH_MAJOR: _bindgen_ty_20 = 4;
-pub const AINPUT_MOTION_RANGE_TOUCH_MINOR: _bindgen_ty_20 = 5;
-pub const AINPUT_MOTION_RANGE_TOOL_MAJOR: _bindgen_ty_20 = 6;
-pub const AINPUT_MOTION_RANGE_TOOL_MINOR: _bindgen_ty_20 = 7;
-pub const AINPUT_MOTION_RANGE_ORIENTATION: _bindgen_ty_20 = 8;
-pub type _bindgen_ty_20 = ::std::os::raw::c_uint;
-unsafe extern "C" {
-    pub fn AInputEvent_getType(event: *const AInputEvent) -> i32;
-}
-unsafe extern "C" {
-    pub fn AInputEvent_getDeviceId(event: *const AInputEvent) -> i32;
-}
-unsafe extern "C" {
-    pub fn AInputEvent_getSource(event: *const AInputEvent) -> i32;
-}
-unsafe extern "C" {
-    pub fn AInputEvent_release(event: *const AInputEvent);
-}
-unsafe extern "C" {
-    pub fn AKeyEvent_getAction(key_event: *const AInputEvent) -> i32;
-}
-unsafe extern "C" {
-    pub fn AKeyEvent_getFlags(key_event: *const AInputEvent) -> i32;
-}
-unsafe extern "C" {
-    pub fn AKeyEvent_getKeyCode(key_event: *const AInputEvent) -> i32;
-}
-unsafe extern "C" {
-    pub fn AKeyEvent_getScanCode(key_event: *const AInputEvent) -> i32;
-}
-unsafe extern "C" {
-    pub fn AKeyEvent_getMetaState(key_event: *const AInputEvent) -> i32;
-}
-unsafe extern "C" {
-    pub fn AKeyEvent_getRepeatCount(key_event: *const AInputEvent) -> i32;
-}
-unsafe extern "C" {
-    pub fn AKeyEvent_getDownTime(key_event: *const AInputEvent) -> i64;
-}
-unsafe extern "C" {
-    pub fn AKeyEvent_getEventTime(key_event: *const AInputEvent) -> i64;
-}
-unsafe extern "C" {
-    pub fn AKeyEvent_fromJava(env: *mut JNIEnv, keyEvent: jobject) -> *const AInputEvent;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getAction(motion_event: *const AInputEvent) -> i32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getFlags(motion_event: *const AInputEvent) -> i32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getMetaState(motion_event: *const AInputEvent) -> i32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getButtonState(motion_event: *const AInputEvent) -> i32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getEdgeFlags(motion_event: *const AInputEvent) -> i32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getDownTime(motion_event: *const AInputEvent) -> i64;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getEventTime(motion_event: *const AInputEvent) -> i64;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getXOffset(motion_event: *const AInputEvent) -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getYOffset(motion_event: *const AInputEvent) -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getXPrecision(motion_event: *const AInputEvent) -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getYPrecision(motion_event: *const AInputEvent) -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getPointerCount(motion_event: *const AInputEvent) -> usize;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getPointerId(motion_event: *const AInputEvent, pointer_index: usize)
-        -> i32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getToolType(motion_event: *const AInputEvent, pointer_index: usize) -> i32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getRawX(motion_event: *const AInputEvent, pointer_index: usize) -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getRawY(motion_event: *const AInputEvent, pointer_index: usize) -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getX(motion_event: *const AInputEvent, pointer_index: usize) -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getY(motion_event: *const AInputEvent, pointer_index: usize) -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getPressure(motion_event: *const AInputEvent, pointer_index: usize) -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getSize(motion_event: *const AInputEvent, pointer_index: usize) -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getTouchMajor(
-        motion_event: *const AInputEvent,
-        pointer_index: usize,
-    ) -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getTouchMinor(
-        motion_event: *const AInputEvent,
-        pointer_index: usize,
-    ) -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getToolMajor(motion_event: *const AInputEvent, pointer_index: usize)
-        -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getToolMinor(motion_event: *const AInputEvent, pointer_index: usize)
-        -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getOrientation(
-        motion_event: *const AInputEvent,
-        pointer_index: usize,
-    ) -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getAxisValue(
-        motion_event: *const AInputEvent,
-        axis: i32,
-        pointer_index: usize,
-    ) -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getHistorySize(motion_event: *const AInputEvent) -> usize;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getHistoricalEventTime(
-        motion_event: *const AInputEvent,
-        history_index: usize,
-    ) -> i64;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getHistoricalRawX(
-        motion_event: *const AInputEvent,
-        pointer_index: usize,
-        history_index: usize,
-    ) -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getHistoricalRawY(
-        motion_event: *const AInputEvent,
-        pointer_index: usize,
-        history_index: usize,
-    ) -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getHistoricalX(
-        motion_event: *const AInputEvent,
-        pointer_index: usize,
-        history_index: usize,
-    ) -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getHistoricalY(
-        motion_event: *const AInputEvent,
-        pointer_index: usize,
-        history_index: usize,
-    ) -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getHistoricalPressure(
-        motion_event: *const AInputEvent,
-        pointer_index: usize,
-        history_index: usize,
-    ) -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getHistoricalSize(
-        motion_event: *const AInputEvent,
-        pointer_index: usize,
-        history_index: usize,
-    ) -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getHistoricalTouchMajor(
-        motion_event: *const AInputEvent,
-        pointer_index: usize,
-        history_index: usize,
-    ) -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getHistoricalTouchMinor(
-        motion_event: *const AInputEvent,
-        pointer_index: usize,
-        history_index: usize,
-    ) -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getHistoricalToolMajor(
-        motion_event: *const AInputEvent,
-        pointer_index: usize,
-        history_index: usize,
-    ) -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getHistoricalToolMinor(
-        motion_event: *const AInputEvent,
-        pointer_index: usize,
-        history_index: usize,
-    ) -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getHistoricalOrientation(
-        motion_event: *const AInputEvent,
-        pointer_index: usize,
-        history_index: usize,
-    ) -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getHistoricalAxisValue(
-        motion_event: *const AInputEvent,
-        axis: i32,
-        pointer_index: usize,
-        history_index: usize,
-    ) -> f32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getActionButton(motion_event: *const AInputEvent) -> i32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_getClassification(motion_event: *const AInputEvent) -> i32;
-}
-unsafe extern "C" {
-    pub fn AMotionEvent_fromJava(env: *mut JNIEnv, motionEvent: jobject) -> *const AInputEvent;
-}
-unsafe extern "C" {
-    pub fn AInputEvent_toJava(env: *mut JNIEnv, aInputEvent: *const AInputEvent) -> jobject;
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct AInputQueue {
-    _unused: [u8; 0],
-}
-unsafe extern "C" {
-    pub fn AInputQueue_attachLooper(
-        queue: *mut AInputQueue,
-        looper: *mut ALooper,
-        ident: ::std::os::raw::c_int,
-        callback: ALooper_callbackFunc,
-        data: *mut ::std::os::raw::c_void,
-    );
-}
-unsafe extern "C" {
-    pub fn AInputQueue_detachLooper(queue: *mut AInputQueue);
-}
-unsafe extern "C" {
-    pub fn AInputQueue_hasEvents(queue: *mut AInputQueue) -> i32;
-}
-unsafe extern "C" {
-    pub fn AInputQueue_getEvent(queue: *mut AInputQueue, outEvent: *mut *mut AInputEvent) -> i32;
-}
-unsafe extern "C" {
-    pub fn AInputQueue_preDispatchEvent(queue: *mut AInputQueue, event: *mut AInputEvent) -> i32;
-}
-unsafe extern "C" {
-    pub fn AInputQueue_finishEvent(
-        queue: *mut AInputQueue,
-        event: *mut AInputEvent,
-        handled: ::std::os::raw::c_int,
-    );
-}
-unsafe extern "C" {
-    pub fn AInputQueue_fromJava(env: *mut JNIEnv, inputQueue: jobject) -> *mut AInputQueue;
-}
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct imaxdiv_t {
@@ -1780,220 +559,6 @@ const _: () = {
     ["Offset of field: imaxdiv_t::quot"][::std::mem::offset_of!(imaxdiv_t, quot) - 0usize];
     ["Offset of field: imaxdiv_t::rem"][::std::mem::offset_of!(imaxdiv_t, rem) - 8usize];
 };
-unsafe extern "C" {
-    pub fn imaxabs(__i: intmax_t) -> intmax_t;
-}
-unsafe extern "C" {
-    pub fn imaxdiv(__numerator: intmax_t, __denominator: intmax_t) -> imaxdiv_t;
-}
-unsafe extern "C" {
-    pub fn strtoimax(
-        __s: *const ::std::os::raw::c_char,
-        __end_ptr: *mut *mut ::std::os::raw::c_char,
-        __base: ::std::os::raw::c_int,
-    ) -> intmax_t;
-}
-unsafe extern "C" {
-    pub fn strtoumax(
-        __s: *const ::std::os::raw::c_char,
-        __end_ptr: *mut *mut ::std::os::raw::c_char,
-        __base: ::std::os::raw::c_int,
-    ) -> uintmax_t;
-}
-unsafe extern "C" {
-    pub fn wcstoimax(
-        __s: *const wchar_t,
-        __end_ptr: *mut *mut wchar_t,
-        __base: ::std::os::raw::c_int,
-    ) -> intmax_t;
-}
-unsafe extern "C" {
-    pub fn wcstoumax(
-        __s: *const wchar_t,
-        __end_ptr: *mut *mut wchar_t,
-        __base: ::std::os::raw::c_int,
-    ) -> uintmax_t;
-}
-pub const ADataSpace_ADATASPACE_UNKNOWN: ADataSpace = 0;
-pub const ADataSpace_ADATASPACE_STANDARD_MASK: ADataSpace = 4128768;
-pub const ADataSpace_ADATASPACE_STANDARD_UNSPECIFIED: ADataSpace = 0;
-pub const ADataSpace_ADATASPACE_STANDARD_BT709: ADataSpace = 65536;
-pub const ADataSpace_ADATASPACE_STANDARD_BT601_625: ADataSpace = 131072;
-pub const ADataSpace_ADATASPACE_STANDARD_BT601_625_UNADJUSTED: ADataSpace = 196608;
-pub const ADataSpace_ADATASPACE_STANDARD_BT601_525: ADataSpace = 262144;
-pub const ADataSpace_ADATASPACE_STANDARD_BT601_525_UNADJUSTED: ADataSpace = 327680;
-pub const ADataSpace_ADATASPACE_STANDARD_BT2020: ADataSpace = 393216;
-pub const ADataSpace_ADATASPACE_STANDARD_BT2020_CONSTANT_LUMINANCE: ADataSpace = 458752;
-pub const ADataSpace_ADATASPACE_STANDARD_BT470M: ADataSpace = 524288;
-pub const ADataSpace_ADATASPACE_STANDARD_FILM: ADataSpace = 589824;
-pub const ADataSpace_ADATASPACE_STANDARD_DCI_P3: ADataSpace = 655360;
-pub const ADataSpace_ADATASPACE_STANDARD_ADOBE_RGB: ADataSpace = 720896;
-pub const ADataSpace_ADATASPACE_TRANSFER_MASK: ADataSpace = 130023424;
-pub const ADataSpace_ADATASPACE_TRANSFER_UNSPECIFIED: ADataSpace = 0;
-pub const ADataSpace_ADATASPACE_TRANSFER_LINEAR: ADataSpace = 4194304;
-pub const ADataSpace_ADATASPACE_TRANSFER_SRGB: ADataSpace = 8388608;
-pub const ADataSpace_ADATASPACE_TRANSFER_SMPTE_170M: ADataSpace = 12582912;
-pub const ADataSpace_ADATASPACE_TRANSFER_GAMMA2_2: ADataSpace = 16777216;
-pub const ADataSpace_ADATASPACE_TRANSFER_GAMMA2_6: ADataSpace = 20971520;
-pub const ADataSpace_ADATASPACE_TRANSFER_GAMMA2_8: ADataSpace = 25165824;
-pub const ADataSpace_ADATASPACE_TRANSFER_ST2084: ADataSpace = 29360128;
-pub const ADataSpace_ADATASPACE_TRANSFER_HLG: ADataSpace = 33554432;
-pub const ADataSpace_ADATASPACE_RANGE_MASK: ADataSpace = 939524096;
-pub const ADataSpace_ADATASPACE_RANGE_UNSPECIFIED: ADataSpace = 0;
-pub const ADataSpace_ADATASPACE_RANGE_FULL: ADataSpace = 134217728;
-pub const ADataSpace_ADATASPACE_RANGE_LIMITED: ADataSpace = 268435456;
-pub const ADataSpace_ADATASPACE_RANGE_EXTENDED: ADataSpace = 402653184;
-pub const ADataSpace_ADATASPACE_SCRGB_LINEAR: ADataSpace = 406913024;
-pub const ADataSpace_ADATASPACE_SRGB: ADataSpace = 142671872;
-pub const ADataSpace_ADATASPACE_SCRGB: ADataSpace = 411107328;
-pub const ADataSpace_ADATASPACE_DISPLAY_P3: ADataSpace = 143261696;
-pub const ADataSpace_ADATASPACE_BT2020_PQ: ADataSpace = 163971072;
-pub const ADataSpace_ADATASPACE_BT2020_ITU_PQ: ADataSpace = 298188800;
-pub const ADataSpace_ADATASPACE_ADOBE_RGB: ADataSpace = 151715840;
-pub const ADataSpace_ADATASPACE_JFIF: ADataSpace = 146931712;
-pub const ADataSpace_ADATASPACE_BT601_625: ADataSpace = 281149440;
-pub const ADataSpace_ADATASPACE_BT601_525: ADataSpace = 281280512;
-pub const ADataSpace_ADATASPACE_BT2020: ADataSpace = 147193856;
-pub const ADataSpace_ADATASPACE_BT709: ADataSpace = 281083904;
-pub const ADataSpace_ADATASPACE_DCI_P3: ADataSpace = 155844608;
-pub const ADataSpace_ADATASPACE_SRGB_LINEAR: ADataSpace = 138477568;
-pub const ADataSpace_ADATASPACE_BT2020_HLG: ADataSpace = 168165376;
-pub const ADataSpace_ADATASPACE_BT2020_ITU_HLG: ADataSpace = 302383104;
-pub const ADataSpace_ADATASPACE_DEPTH: ADataSpace = 4096;
-pub const ADataSpace_ADATASPACE_DYNAMIC_DEPTH: ADataSpace = 4098;
-pub const ADataSpace_STANDARD_MASK: ADataSpace = 4128768;
-pub const ADataSpace_STANDARD_UNSPECIFIED: ADataSpace = 0;
-pub const ADataSpace_STANDARD_BT709: ADataSpace = 65536;
-pub const ADataSpace_STANDARD_BT601_625: ADataSpace = 131072;
-pub const ADataSpace_STANDARD_BT601_625_UNADJUSTED: ADataSpace = 196608;
-pub const ADataSpace_STANDARD_BT601_525: ADataSpace = 262144;
-pub const ADataSpace_STANDARD_BT601_525_UNADJUSTED: ADataSpace = 327680;
-pub const ADataSpace_STANDARD_BT470M: ADataSpace = 524288;
-pub const ADataSpace_STANDARD_BT2020: ADataSpace = 393216;
-pub const ADataSpace_STANDARD_FILM: ADataSpace = 589824;
-pub const ADataSpace_STANDARD_DCI_P3: ADataSpace = 655360;
-pub const ADataSpace_STANDARD_ADOBE_RGB: ADataSpace = 720896;
-pub const ADataSpace_TRANSFER_MASK: ADataSpace = 130023424;
-pub const ADataSpace_TRANSFER_UNSPECIFIED: ADataSpace = 0;
-pub const ADataSpace_TRANSFER_LINEAR: ADataSpace = 4194304;
-pub const ADataSpace_TRANSFER_SMPTE_170M: ADataSpace = 12582912;
-pub const ADataSpace_TRANSFER_GAMMA2_2: ADataSpace = 16777216;
-pub const ADataSpace_TRANSFER_GAMMA2_6: ADataSpace = 20971520;
-pub const ADataSpace_TRANSFER_GAMMA2_8: ADataSpace = 25165824;
-pub const ADataSpace_TRANSFER_SRGB: ADataSpace = 8388608;
-pub const ADataSpace_TRANSFER_ST2084: ADataSpace = 29360128;
-pub const ADataSpace_TRANSFER_HLG: ADataSpace = 33554432;
-pub const ADataSpace_RANGE_MASK: ADataSpace = 939524096;
-pub const ADataSpace_RANGE_UNSPECIFIED: ADataSpace = 0;
-pub const ADataSpace_RANGE_FULL: ADataSpace = 134217728;
-pub const ADataSpace_RANGE_LIMITED: ADataSpace = 268435456;
-pub const ADataSpace_RANGE_EXTENDED: ADataSpace = 402653184;
-pub type ADataSpace = i32;
-pub const AHardwareBuffer_Format_AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM: AHardwareBuffer_Format = 1;
-pub const AHardwareBuffer_Format_AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM: AHardwareBuffer_Format = 2;
-pub const AHardwareBuffer_Format_AHARDWAREBUFFER_FORMAT_R8G8B8_UNORM: AHardwareBuffer_Format = 3;
-pub const AHardwareBuffer_Format_AHARDWAREBUFFER_FORMAT_R5G6B5_UNORM: AHardwareBuffer_Format = 4;
-pub const AHardwareBuffer_Format_AHARDWAREBUFFER_FORMAT_R16G16B16A16_FLOAT: AHardwareBuffer_Format =
-    22;
-pub const AHardwareBuffer_Format_AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM: AHardwareBuffer_Format =
-    43;
-pub const AHardwareBuffer_Format_AHARDWAREBUFFER_FORMAT_BLOB: AHardwareBuffer_Format = 33;
-pub const AHardwareBuffer_Format_AHARDWAREBUFFER_FORMAT_D16_UNORM: AHardwareBuffer_Format = 48;
-pub const AHardwareBuffer_Format_AHARDWAREBUFFER_FORMAT_D24_UNORM: AHardwareBuffer_Format = 49;
-pub const AHardwareBuffer_Format_AHARDWAREBUFFER_FORMAT_D24_UNORM_S8_UINT: AHardwareBuffer_Format =
-    50;
-pub const AHardwareBuffer_Format_AHARDWAREBUFFER_FORMAT_D32_FLOAT: AHardwareBuffer_Format = 51;
-pub const AHardwareBuffer_Format_AHARDWAREBUFFER_FORMAT_D32_FLOAT_S8_UINT: AHardwareBuffer_Format =
-    52;
-pub const AHardwareBuffer_Format_AHARDWAREBUFFER_FORMAT_S8_UINT: AHardwareBuffer_Format = 53;
-pub const AHardwareBuffer_Format_AHARDWAREBUFFER_FORMAT_Y8Cb8Cr8_420: AHardwareBuffer_Format = 35;
-pub const AHardwareBuffer_Format_AHARDWAREBUFFER_FORMAT_YCbCr_P010: AHardwareBuffer_Format = 54;
-pub const AHardwareBuffer_Format_AHARDWAREBUFFER_FORMAT_YCbCr_P210: AHardwareBuffer_Format = 60;
-pub const AHardwareBuffer_Format_AHARDWAREBUFFER_FORMAT_R8_UNORM: AHardwareBuffer_Format = 56;
-pub const AHardwareBuffer_Format_AHARDWAREBUFFER_FORMAT_R16_UINT: AHardwareBuffer_Format = 57;
-pub const AHardwareBuffer_Format_AHARDWAREBUFFER_FORMAT_R16G16_UINT: AHardwareBuffer_Format = 58;
-pub const AHardwareBuffer_Format_AHARDWAREBUFFER_FORMAT_R10G10B10A10_UNORM: AHardwareBuffer_Format =
-    59;
-pub type AHardwareBuffer_Format = ::std::os::raw::c_uint;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_CPU_READ_NEVER:
-    AHardwareBuffer_UsageFlags = 0;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_CPU_READ_RARELY:
-    AHardwareBuffer_UsageFlags = 2;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN:
-    AHardwareBuffer_UsageFlags = 3;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_CPU_READ_MASK:
-    AHardwareBuffer_UsageFlags = 15;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_CPU_WRITE_NEVER:
-    AHardwareBuffer_UsageFlags = 0;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY:
-    AHardwareBuffer_UsageFlags = 32;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN:
-    AHardwareBuffer_UsageFlags = 48;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_CPU_WRITE_MASK:
-    AHardwareBuffer_UsageFlags = 240;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE:
-    AHardwareBuffer_UsageFlags = 256;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER:
-    AHardwareBuffer_UsageFlags = 512;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT:
-    AHardwareBuffer_UsageFlags = 512;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY:
-    AHardwareBuffer_UsageFlags = 2048;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_PROTECTED_CONTENT:
-    AHardwareBuffer_UsageFlags = 16384;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_VIDEO_ENCODE:
-    AHardwareBuffer_UsageFlags = 65536;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_SENSOR_DIRECT_DATA:
-    AHardwareBuffer_UsageFlags = 8388608;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_GPU_DATA_BUFFER:
-    AHardwareBuffer_UsageFlags = 16777216;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_GPU_CUBE_MAP:
-    AHardwareBuffer_UsageFlags = 33554432;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_GPU_MIPMAP_COMPLETE:
-    AHardwareBuffer_UsageFlags = 67108864;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_FRONT_BUFFER:
-    AHardwareBuffer_UsageFlags = 4294967296;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_VENDOR_0: AHardwareBuffer_UsageFlags =
-    268435456;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_VENDOR_1: AHardwareBuffer_UsageFlags =
-    536870912;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_VENDOR_2: AHardwareBuffer_UsageFlags =
-    1073741824;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_VENDOR_3: AHardwareBuffer_UsageFlags =
-    2147483648;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_VENDOR_4: AHardwareBuffer_UsageFlags =
-    281474976710656;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_VENDOR_5: AHardwareBuffer_UsageFlags =
-    562949953421312;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_VENDOR_6: AHardwareBuffer_UsageFlags =
-    1125899906842624;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_VENDOR_7: AHardwareBuffer_UsageFlags =
-    2251799813685248;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_VENDOR_8: AHardwareBuffer_UsageFlags =
-    4503599627370496;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_VENDOR_9: AHardwareBuffer_UsageFlags =
-    9007199254740992;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_VENDOR_10: AHardwareBuffer_UsageFlags =
-    18014398509481984;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_VENDOR_11: AHardwareBuffer_UsageFlags =
-    36028797018963968;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_VENDOR_12: AHardwareBuffer_UsageFlags =
-    72057594037927936;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_VENDOR_13: AHardwareBuffer_UsageFlags =
-    144115188075855872;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_VENDOR_14: AHardwareBuffer_UsageFlags =
-    288230376151711744;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_VENDOR_15: AHardwareBuffer_UsageFlags =
-    576460752303423488;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_VENDOR_16: AHardwareBuffer_UsageFlags =
-    1152921504606846976;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_VENDOR_17: AHardwareBuffer_UsageFlags =
-    2305843009213693952;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_VENDOR_18: AHardwareBuffer_UsageFlags =
-    4611686018427387904;
-pub const AHardwareBuffer_UsageFlags_AHARDWAREBUFFER_USAGE_VENDOR_19: AHardwareBuffer_UsageFlags =
-    9223372036854775808;
-pub type AHardwareBuffer_UsageFlags = ::std::os::raw::c_ulong;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct AHardwareBuffer_Desc {
@@ -2062,85 +627,6 @@ const _: () = {
     ["Offset of field: AHardwareBuffer_Planes::planes"]
         [::std::mem::offset_of!(AHardwareBuffer_Planes, planes) - 8usize];
 };
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct AHardwareBuffer {
-    _unused: [u8; 0],
-}
-unsafe extern "C" {
-    pub fn AHardwareBuffer_allocate(
-        desc: *const AHardwareBuffer_Desc,
-        outBuffer: *mut *mut AHardwareBuffer,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn AHardwareBuffer_acquire(buffer: *mut AHardwareBuffer);
-}
-unsafe extern "C" {
-    pub fn AHardwareBuffer_release(buffer: *mut AHardwareBuffer);
-}
-unsafe extern "C" {
-    pub fn AHardwareBuffer_describe(
-        buffer: *const AHardwareBuffer,
-        outDesc: *mut AHardwareBuffer_Desc,
-    );
-}
-unsafe extern "C" {
-    pub fn AHardwareBuffer_lock(
-        buffer: *mut AHardwareBuffer,
-        usage: u64,
-        fence: i32,
-        rect: *const ARect,
-        outVirtualAddress: *mut *mut ::std::os::raw::c_void,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn AHardwareBuffer_unlock(
-        buffer: *mut AHardwareBuffer,
-        fence: *mut i32,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn AHardwareBuffer_sendHandleToUnixSocket(
-        buffer: *const AHardwareBuffer,
-        socketFd: ::std::os::raw::c_int,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn AHardwareBuffer_recvHandleFromUnixSocket(
-        socketFd: ::std::os::raw::c_int,
-        outBuffer: *mut *mut AHardwareBuffer,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn AHardwareBuffer_lockPlanes(
-        buffer: *mut AHardwareBuffer,
-        usage: u64,
-        fence: i32,
-        rect: *const ARect,
-        outPlanes: *mut AHardwareBuffer_Planes,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn AHardwareBuffer_isSupported(desc: *const AHardwareBuffer_Desc) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn AHardwareBuffer_lockAndGetInfo(
-        buffer: *mut AHardwareBuffer,
-        usage: u64,
-        fence: i32,
-        rect: *const ARect,
-        outVirtualAddress: *mut *mut ::std::os::raw::c_void,
-        outBytesPerPixel: *mut i32,
-        outBytesPerStride: *mut i32,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn AHardwareBuffer_getId(
-        buffer: *const AHardwareBuffer,
-        outId: *mut u64,
-    ) -> ::std::os::raw::c_int;
-}
 #[doc = " \\brief Describe information about a pointer, found in a\n GameActivityMotionEvent.\n\n You can read values directly from this structure, or use helper functions\n (`GameActivityPointerAxes_getX`, `GameActivityPointerAxes_getY` and\n `GameActivityPointerAxes_getAxisValue`).\n\n The X axis and Y axis are enabled by default but any other axis that you want\n to read **must** be enabled first, using\n `GameActivityPointerAxes_enableAxis`.\n\n \\see GameActivityMotionEvent"]
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -2175,13 +661,6 @@ unsafe extern "C" {
 unsafe extern "C" {
     #[doc = " \\brief Disable the specified axis. Its value won't be reported in the\n GameActivityPointerAxes structures stored in a motion event anymore.\n\n Apart from X and Y, any axis that you want to read **must** be enabled first,\n using `GameActivityPointerAxes_enableAxis`.\n\n If the axis index is out of range, nothing is done."]
     pub fn GameActivityPointerAxes_disableAxis(axis: i32);
-}
-unsafe extern "C" {
-    #[doc = " \\brief Get the value of the requested axis.\n\n Apart from X and Y, any axis that you want to read **must** be enabled first,\n using `GameActivityPointerAxes_enableAxis`.\n\n Find the valid enums for the axis (`AMOTION_EVENT_AXIS_X`,\n `AMOTION_EVENT_AXIS_Y`, `AMOTION_EVENT_AXIS_PRESSURE`...)\n in https://developer.android.com/ndk/reference/group/input.\n\n @param pointerInfo The structure containing information about the pointer,\n obtained from GameActivityMotionEvent.\n @param axis The axis to get the value from\n @return The value of the axis, or 0 if the axis is invalid or was not\n enabled."]
-    pub fn GameActivityPointerAxes_getAxisValue(
-        pointerInfo: *const GameActivityPointerAxes,
-        axis: i32,
-    ) -> f32;
 }
 #[doc = " \\brief Describe a motion event that happened on the GameActivity SurfaceView.\n\n This is 1:1 mapping to the information contained in a Java `MotionEvent`\n (see https://developer.android.com/reference/android/view/MotionEvent)."]
 #[repr(C)]
@@ -2260,10 +739,6 @@ unsafe extern "C" {
         historyPos: ::std::os::raw::c_int,
     ) -> f32;
 }
-unsafe extern "C" {
-    #[doc = " \\brief Handle the freeing of the GameActivityMotionEvent struct."]
-    pub fn GameActivityMotionEvent_destroy(c_event: *mut GameActivityMotionEvent);
-}
 #[doc = " \\brief Describe a key event that happened on the GameActivity SurfaceView.\n\n This is 1:1 mapping to the information contained in a Java `KeyEvent`\n (see https://developer.android.com/reference/android/view/KeyEvent).\n The only exception is the event times, which are reported as\n nanoseconds in this struct."]
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -2325,9 +800,6 @@ const _: () = {
     ["Offset of field: GameTextInputSpan::end"]
         [::std::mem::offset_of!(GameTextInputSpan, end) - 4usize];
 };
-pub const GameTextInputSpanFlag_SPAN_UNDEFINED: GameTextInputSpanFlag = -1;
-#[doc = " Values with special meaning in a GameTextInputSpan."]
-pub type GameTextInputSpanFlag = i32;
 #[doc = " This struct holds the state of an editable section of text.\n The text can have a selection and a composing region defined on it.\n A composing region is used by IMEs that allow input using multiple steps to\n compose a glyph or word. Use functions GameTextInput_getState and\n GameTextInput_setState to read and modify the state that an IME is editing."]
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -2358,250 +830,17 @@ const _: () = {
 pub type GameTextInputGetStateCallback = ::std::option::Option<
     unsafe extern "C" fn(context: *mut ::std::os::raw::c_void, state: *const GameTextInputState),
 >;
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct GameTextInput {
-    _unused: [u8; 0],
-}
-unsafe extern "C" {
-    #[doc = " Initialize the GameTextInput library.\n If called twice without GameTextInput_destroy being called, the same pointer\n will be returned and a warning will be issued.\n @param env A JNI env valid on the calling thread. All other calls to the resulting GameTextInput\n object must be done on the same calling thread.\n @param max_string_size The maximum length of a string that can be edited. If\n zero, the maximum defaults to 65536 bytes. A buffer of this size is allocated\n at initialization.\n @return A handle to the library."]
-    pub fn GameTextInput_init(env: *mut JNIEnv, max_string_size: u32) -> *mut GameTextInput;
-}
-unsafe extern "C" {
-    #[doc = " When using GameTextInput, you need to create a gametextinput.InputConnection\n on the Java side and pass it using this function to the library, unless using\n GameActivity in which case this will be done for you. See the GameActivity\n source code or GameTextInput samples for examples of usage.\n @param input A valid GameTextInput library handle.\n @param inputConnection A gametextinput.InputConnection object."]
-    pub fn GameTextInput_setInputConnection(input: *mut GameTextInput, inputConnection: jobject);
-}
-unsafe extern "C" {
-    #[doc = " Unless using GameActivity, it is required to call this function from your\n Java gametextinput.Listener.stateChanged method to convert eventState and\n trigger any event callbacks. When using GameActivity, this does not need to\n be called as event processing is handled by the Activity.\n @param input A valid GameTextInput library handle.\n @param eventState A Java gametextinput.State object."]
-    pub fn GameTextInput_processEvent(input: *mut GameTextInput, eventState: jobject);
-}
-unsafe extern "C" {
-    #[doc = " Free any resources owned by the GameTextInput library.\n Any subsequent calls to the library will fail until GameTextInput_init is\n called again.\n @param input A valid GameTextInput library handle."]
-    pub fn GameTextInput_destroy(input: *mut GameTextInput);
-}
-pub const ShowImeFlags_SHOW_IME_UNDEFINED: ShowImeFlags = 0;
 pub const ShowImeFlags_SHOW_IMPLICIT: ShowImeFlags = 1;
-pub const ShowImeFlags_SHOW_FORCED: ShowImeFlags = 2;
 #[doc = " Flags to be passed to GameTextInput_showIme."]
 pub type ShowImeFlags = u32;
-unsafe extern "C" {
-    #[doc = " Show the IME. Calls InputMethodManager.showSoftInput().\n @param input A valid GameTextInput library handle.\n @param flags Defined in ShowImeFlags above. For more information see:\n https://developer.android.com/reference/android/view/inputmethod/InputMethodManager"]
-    pub fn GameTextInput_showIme(input: *mut GameTextInput, flags: u32);
-}
-pub const HideImeFlags_HIDE_IME_UNDEFINED: HideImeFlags = 0;
 pub const HideImeFlags_HIDE_IMPLICIT_ONLY: HideImeFlags = 1;
-pub const HideImeFlags_HIDE_NOT_ALWAYS: HideImeFlags = 2;
 #[doc = " Flags to be passed to GameTextInput_hideIme."]
 pub type HideImeFlags = u32;
-unsafe extern "C" {
-    #[doc = " Hide the IME. Calls InputMethodManager.hideSoftInputFromWindow().\n @param input A valid GameTextInput library handle.\n @param flags Defined in HideImeFlags above. For more information see:\n https://developer.android.com/reference/android/view/inputmethod/InputMethodManager"]
-    pub fn GameTextInput_hideIme(input: *mut GameTextInput, flags: u32);
-}
-unsafe extern "C" {
-    #[doc = " Restarts the input method. Calls InputMethodManager.restartInput().\n @param input A valid GameTextInput library handle."]
-    pub fn GameTextInput_restartInput(input: *mut GameTextInput);
-}
-unsafe extern "C" {
-    #[doc = " Call a callback with the current GameTextInput state, which may have been\n modified by changes in the IME and calls to GameTextInput_setState. We use a\n callback rather than returning the state in order to simplify ownership of\n text_UTF8 strings. These strings are only valid during the calling of the\n callback.\n @param input A valid GameTextInput library handle.\n @param callback A function that will be called with valid state.\n @param context Context used by the callback."]
-    pub fn GameTextInput_getState(
-        input: *mut GameTextInput,
-        callback: GameTextInputGetStateCallback,
-        context: *mut ::std::os::raw::c_void,
-    );
-}
-unsafe extern "C" {
-    #[doc = " Set the current GameTextInput state. This state is reflected to any active\n IME.\n @param input A valid GameTextInput library handle.\n @param state The state to set. Ownership is maintained by the caller and must\n remain valid for the duration of the call."]
-    pub fn GameTextInput_setState(input: *mut GameTextInput, state: *const GameTextInputState);
-}
-#[doc = " Type of the callback needed by GameTextInput_setEventCallback that will be\n called every time the IME state changes.\n @param context User-defined context set in GameTextInput_setEventCallback.\n @param current_state Current IME state, owned by the library and valid during\n the callback."]
-pub type GameTextInputEventCallback = ::std::option::Option<
-    unsafe extern "C" fn(
-        context: *mut ::std::os::raw::c_void,
-        current_state: *const GameTextInputState,
-    ),
->;
-unsafe extern "C" {
-    #[doc = " Optionally set a callback to be called whenever the IME state changes.\n Not necessary if you are using GameActivity, which handles these callbacks\n for you.\n @param input A valid GameTextInput library handle.\n @param callback Called by the library when the IME state changes.\n @param context Context passed as first argument to the callback.\n <b>This function is deprecated. Don't perform any complex processing inside\n the callback other than copying the state variable. Using any synchronization\n primitives inside this callback may cause a deadlock.</b>"]
-    pub fn GameTextInput_setEventCallback(
-        input: *mut GameTextInput,
-        callback: GameTextInputEventCallback,
-        context: *mut ::std::os::raw::c_void,
-    );
-}
-#[doc = " Type of the callback needed by GameTextInput_setImeInsetsCallback that will\n be called every time the IME window insets change.\n @param context User-defined context set in\n GameTextInput_setImeWIndowInsetsCallback.\n @param current_insets Current IME insets, owned by the library and valid\n during the callback."]
-pub type GameTextInputImeInsetsCallback = ::std::option::Option<
-    unsafe extern "C" fn(context: *mut ::std::os::raw::c_void, current_insets: *const ARect),
->;
-unsafe extern "C" {
-    #[doc = " Optionally set a callback to be called whenever the IME insets change.\n Not necessary if you are using GameActivity, which handles these callbacks\n for you.\n @param input A valid GameTextInput library handle.\n @param callback Called by the library when the IME insets change.\n @param context Context passed as first argument to the callback."]
-    pub fn GameTextInput_setImeInsetsCallback(
-        input: *mut GameTextInput,
-        callback: GameTextInputImeInsetsCallback,
-        context: *mut ::std::os::raw::c_void,
-    );
-}
-unsafe extern "C" {
-    #[doc = " Get the current window insets for the IME.\n @param input A valid GameTextInput library handle.\n @param insets Filled with the current insets by this function."]
-    pub fn GameTextInput_getImeInsets(input: *const GameTextInput, insets: *mut ARect);
-}
-unsafe extern "C" {
-    #[doc = " Unless using GameActivity, it is required to call this function from your\n Java gametextinput.Listener.onImeInsetsChanged method to\n trigger any event callbacks. When using GameActivity, this does not need to\n be called as insets processing is handled by the Activity.\n @param input A valid GameTextInput library handle.\n @param eventState A Java gametextinput.State object."]
-    pub fn GameTextInput_processImeInsets(input: *mut GameTextInput, insets: *const ARect);
-}
-unsafe extern "C" {
-    #[doc = " Convert a GameTextInputState struct to a Java gametextinput.State object.\n Don't forget to delete the returned Java local ref when you're done.\n @param input A valid GameTextInput library handle.\n @param state Input state to convert.\n @return A Java object of class gametextinput.State. The caller is required to\n delete this local reference."]
-    pub fn GameTextInputState_toJava(
-        input: *const GameTextInput,
-        state: *const GameTextInputState,
-    ) -> jobject;
-}
-unsafe extern "C" {
-    #[doc = " Convert from a Java gametextinput.State object into a C GameTextInputState\n struct.\n @param input A valid GameTextInput library handle.\n @param state A Java gametextinput.State object.\n @param callback A function called with the C struct, valid for the duration\n of the call.\n @param context Context passed to the callback."]
-    pub fn GameTextInputState_fromJava(
-        input: *const GameTextInput,
-        state: jobject,
-        callback: GameTextInputGetStateCallback,
-        context: *mut ::std::os::raw::c_void,
-    );
-}
-#[doc = " Mask of bits that determine the overall class\n of text being given.  Currently supported classes are:\n {@link #TYPE_CLASS_TEXT}, {@link #TYPE_CLASS_NUMBER},\n {@link #TYPE_CLASS_PHONE}, {@link #TYPE_CLASS_DATETIME}.\n <p>IME authors: If the class is not one you\n understand, assume {@link #TYPE_CLASS_TEXT} with NO variation\n or flags.<p>"]
-pub const GameTextInputType_TYPE_MASK_CLASS: GameTextInputType = 15;
-#[doc = " Mask of bits that determine the variation of\n the base content class."]
-pub const GameTextInputType_TYPE_MASK_VARIATION: GameTextInputType = 4080;
-#[doc = " Mask of bits that provide addition bit flags\n of options."]
-pub const GameTextInputType_TYPE_MASK_FLAGS: GameTextInputType = 16773120;
-#[doc = " Special content type for when no explicit type has been specified.\n This should be interpreted to mean that the target input connection\n is not rich, it can not process and show things like candidate text nor\n retrieve the current text, so the input method will need to run in a\n limited \"generate key events\" mode, if it supports it. Note that some\n input methods may not support it, for example a voice-based input\n method will likely not be able to generate key events even if this\n flag is set."]
-pub const GameTextInputType_TYPE_NULL: GameTextInputType = 0;
-#[doc = " Class for normal text.  This class supports the following flags (only\n one of which should be set):\n {@link #TYPE_TEXT_FLAG_CAP_CHARACTERS},\n {@link #TYPE_TEXT_FLAG_CAP_WORDS}, and.\n {@link #TYPE_TEXT_FLAG_CAP_SENTENCES}.  It also supports the\n following variations:\n {@link #TYPE_TEXT_VARIATION_NORMAL}, and\n {@link #TYPE_TEXT_VARIATION_URI}.  If you do not recognize the\n variation, normal should be assumed."]
-pub const GameTextInputType_TYPE_CLASS_TEXT: GameTextInputType = 1;
-#[doc = " Flag for {@link #TYPE_CLASS_TEXT}: capitalize all characters.  Overrides\n {@link #TYPE_TEXT_FLAG_CAP_WORDS} and\n {@link #TYPE_TEXT_FLAG_CAP_SENTENCES}.  This value is explicitly defined\n to be the same as {@link TextUtils#CAP_MODE_CHARACTERS}. Of course,\n this only affects languages where there are upper-case and lower-case\n letters."]
-pub const GameTextInputType_TYPE_TEXT_FLAG_CAP_CHARACTERS: GameTextInputType = 4096;
-#[doc = " Flag for {@link #TYPE_CLASS_TEXT}: capitalize the first character of\n every word.  Overrides {@link #TYPE_TEXT_FLAG_CAP_SENTENCES}.  This\n value is explicitly defined\n to be the same as {@link TextUtils#CAP_MODE_WORDS}. Of course,\n this only affects languages where there are upper-case and lower-case\n letters."]
-pub const GameTextInputType_TYPE_TEXT_FLAG_CAP_WORDS: GameTextInputType = 8192;
-#[doc = " Flag for {@link #TYPE_CLASS_TEXT}: capitalize the first character of\n each sentence.  This value is explicitly defined\n to be the same as {@link TextUtils#CAP_MODE_SENTENCES}. For example\n in English it means to capitalize after a period and a space (note that\n other languages may have different characters for period, or not use\n spaces, or use different grammatical rules). Of course, this only affects\n languages where there are upper-case and lower-case letters."]
-pub const GameTextInputType_TYPE_TEXT_FLAG_CAP_SENTENCES: GameTextInputType = 16384;
-#[doc = " Flag for {@link #TYPE_CLASS_TEXT}: the user is entering free-form\n text that should have auto-correction applied to it. Without this flag,\n the IME will not try to correct typos. You should always set this flag\n unless you really expect users to type non-words in this field, for\n example to choose a name for a character in a game.\n Contrast this with {@link #TYPE_TEXT_FLAG_AUTO_COMPLETE} and\n {@link #TYPE_TEXT_FLAG_NO_SUGGESTIONS}:\n {@code TYPE_TEXT_FLAG_AUTO_CORRECT} means that the IME will try to\n auto-correct typos as the user is typing, but does not define whether\n the IME offers an interface to show suggestions."]
-pub const GameTextInputType_TYPE_TEXT_FLAG_AUTO_CORRECT: GameTextInputType = 32768;
-#[doc = " Flag for {@link #TYPE_CLASS_TEXT}: the text editor (which means\n the application) is performing auto-completion of the text being entered\n based on its own semantics, which it will present to the user as they type.\n This generally means that the input method should not be showing\n candidates itself, but can expect the editor to supply its own\n completions/candidates from\n {@link android.view.inputmethod.InputMethodSession#displayCompletions\n InputMethodSession.displayCompletions()} as a result of the editor calling\n {@link android.view.inputmethod.InputMethodManager#displayCompletions\n InputMethodManager.displayCompletions()}.\n Note the contrast with {@link #TYPE_TEXT_FLAG_AUTO_CORRECT} and\n {@link #TYPE_TEXT_FLAG_NO_SUGGESTIONS}:\n {@code TYPE_TEXT_FLAG_AUTO_COMPLETE} means the editor should show an\n interface for displaying suggestions, but instead of supplying its own\n it will rely on the Editor to pass completions/corrections."]
-pub const GameTextInputType_TYPE_TEXT_FLAG_AUTO_COMPLETE: GameTextInputType = 65536;
-#[doc = " Flag for {@link #TYPE_CLASS_TEXT}: multiple lines of text can be\n entered into the field.  If this flag is not set, the text field\n will be constrained to a single line. The IME may also choose not to\n display an enter key when this flag is not set, as there should be no\n need to create new lines."]
-pub const GameTextInputType_TYPE_TEXT_FLAG_MULTI_LINE: GameTextInputType = 131072;
-#[doc = " Flag for {@link #TYPE_CLASS_TEXT}: the regular text view associated\n with this should not be multi-line, but when a fullscreen input method\n is providing text it should use multiple lines if it can."]
-pub const GameTextInputType_TYPE_TEXT_FLAG_IME_MULTI_LINE: GameTextInputType = 262144;
-#[doc = " Flag for {@link #TYPE_CLASS_TEXT}: the input method does not need to\n display any dictionary-based candidates. This is useful for text views that\n do not contain words from the language and do not benefit from any\n dictionary-based completions or corrections. It overrides the\n {@link #TYPE_TEXT_FLAG_AUTO_CORRECT} value when set.\n Please avoid using this unless you are certain this is what you want.\n Many input methods need suggestions to work well, for example the ones\n based on gesture typing. Consider clearing\n {@link #TYPE_TEXT_FLAG_AUTO_CORRECT} instead if you just do not\n want the IME to correct typos.\n Note the contrast with {@link #TYPE_TEXT_FLAG_AUTO_CORRECT} and\n {@link #TYPE_TEXT_FLAG_AUTO_COMPLETE}:\n {@code TYPE_TEXT_FLAG_NO_SUGGESTIONS} means the IME does not need to\n show an interface to display suggestions. Most IMEs will also take this to\n mean they do not need to try to auto-correct what the user is typing."]
-pub const GameTextInputType_TYPE_TEXT_FLAG_NO_SUGGESTIONS: GameTextInputType = 524288;
-#[doc = " Flag for {@link #TYPE_CLASS_TEXT}: Let the IME know the text conversion\n suggestions are required by the application. Text conversion suggestion is\n for the transliteration languages which has pronunciation characters and\n target characters. When the user is typing the pronunciation charactes, the\n IME could provide the possible target characters to the user. When this\n flag is set, the IME should insert the text conversion suggestions through\n {@link Builder#setTextConversionSuggestions(List)} and\n the {@link TextAttribute} with initialized with the text conversion\n suggestions is provided by the IME to the application. To receive the\n additional information, the application needs to implement {@link\n InputConnection#setComposingText(CharSequence, int, TextAttribute)},\n {@link InputConnection#setComposingRegion(int, int, TextAttribute)}, and\n {@link InputConnection#commitText(CharSequence, int, TextAttribute)}."]
-pub const GameTextInputType_TYPE_TEXT_FLAG_ENABLE_TEXT_CONVERSION_SUGGESTIONS: GameTextInputType =
-    1048576;
-#[doc = " Default variation of {@link #TYPE_CLASS_TEXT}: plain old normal text."]
-pub const GameTextInputType_TYPE_TEXT_VARIATION_NORMAL: GameTextInputType = 0;
-#[doc = " Variation of {@link #TYPE_CLASS_TEXT}: entering a URI."]
-pub const GameTextInputType_TYPE_TEXT_VARIATION_URI: GameTextInputType = 16;
-#[doc = " Variation of {@link #TYPE_CLASS_TEXT}: entering an e-mail address."]
-pub const GameTextInputType_TYPE_TEXT_VARIATION_EMAIL_ADDRESS: GameTextInputType = 32;
-#[doc = " Variation of {@link #TYPE_CLASS_TEXT}: entering the subject line of\n an e-mail."]
-pub const GameTextInputType_TYPE_TEXT_VARIATION_EMAIL_SUBJECT: GameTextInputType = 48;
-#[doc = " Variation of {@link #TYPE_CLASS_TEXT}: entering a short, possibly informal\n message such as an instant message or a text message."]
-pub const GameTextInputType_TYPE_TEXT_VARIATION_SHORT_MESSAGE: GameTextInputType = 64;
-#[doc = " Variation of {@link #TYPE_CLASS_TEXT}: entering the content of a long,\n possibly formal message such as the body of an e-mail."]
-pub const GameTextInputType_TYPE_TEXT_VARIATION_LONG_MESSAGE: GameTextInputType = 80;
-#[doc = " Variation of {@link #TYPE_CLASS_TEXT}: entering the name of a person."]
-pub const GameTextInputType_TYPE_TEXT_VARIATION_PERSON_NAME: GameTextInputType = 96;
-#[doc = " Variation of {@link #TYPE_CLASS_TEXT}: entering a postal mailing address."]
-pub const GameTextInputType_TYPE_TEXT_VARIATION_POSTAL_ADDRESS: GameTextInputType = 112;
-#[doc = " Variation of {@link #TYPE_CLASS_TEXT}: entering a password."]
-pub const GameTextInputType_TYPE_TEXT_VARIATION_PASSWORD: GameTextInputType = 128;
-#[doc = " Variation of {@link #TYPE_CLASS_TEXT}: entering a password, which should\n be visible to the user."]
-pub const GameTextInputType_TYPE_TEXT_VARIATION_VISIBLE_PASSWORD: GameTextInputType = 144;
-#[doc = " Variation of {@link #TYPE_CLASS_TEXT}: entering text inside of a web form."]
-pub const GameTextInputType_TYPE_TEXT_VARIATION_WEB_EDIT_TEXT: GameTextInputType = 160;
-#[doc = " Variation of {@link #TYPE_CLASS_TEXT}: entering text to filter contents\n of a list etc."]
-pub const GameTextInputType_TYPE_TEXT_VARIATION_FILTER: GameTextInputType = 176;
-#[doc = " Variation of {@link #TYPE_CLASS_TEXT}: entering text for phonetic\n pronunciation, such as a phonetic name field in contacts. This is mostly\n useful for languages where one spelling may have several phonetic\n readings, like Japanese."]
-pub const GameTextInputType_TYPE_TEXT_VARIATION_PHONETIC: GameTextInputType = 192;
-#[doc = " Variation of {@link #TYPE_CLASS_TEXT}: entering e-mail address inside\n of a web form.  This was added in\n {@link android.os.Build.VERSION_CODES#HONEYCOMB}.  An IME must target\n this API version or later to see this input type; if it doesn't, a request\n for this type will be seen as {@link #TYPE_TEXT_VARIATION_EMAIL_ADDRESS}\n when passed through {@link\n android.view.inputmethod.EditorInfo#makeCompatible(int)\n EditorInfo.makeCompatible(int)}."]
-pub const GameTextInputType_TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS: GameTextInputType = 208;
-#[doc = " Variation of {@link #TYPE_CLASS_TEXT}: entering password inside\n of a web form.  This was added in\n {@link android.os.Build.VERSION_CODES#HONEYCOMB}.  An IME must target\n this API version or later to see this input type; if it doesn't, a request\n for this type will be seen as {@link #TYPE_TEXT_VARIATION_PASSWORD}\n when passed through {@link\n android.view.inputmethod.EditorInfo#makeCompatible(int)\n EditorInfo.makeCompatible(int)}."]
-pub const GameTextInputType_TYPE_TEXT_VARIATION_WEB_PASSWORD: GameTextInputType = 224;
-#[doc = " Class for numeric text.  This class supports the following flags:\n {@link #TYPE_NUMBER_FLAG_SIGNED} and\n {@link #TYPE_NUMBER_FLAG_DECIMAL}.  It also supports the following\n variations: {@link #TYPE_NUMBER_VARIATION_NORMAL} and\n {@link #TYPE_NUMBER_VARIATION_PASSWORD}.\n <p>IME authors: If you do not recognize\n the variation, normal should be assumed.</p>"]
-pub const GameTextInputType_TYPE_CLASS_NUMBER: GameTextInputType = 2;
-#[doc = " Flag of {@link #TYPE_CLASS_NUMBER}: the number is signed, allowing\n a positive or negative sign at the start."]
-pub const GameTextInputType_TYPE_NUMBER_FLAG_SIGNED: GameTextInputType = 4096;
-#[doc = " Flag of {@link #TYPE_CLASS_NUMBER}: the number is decimal, allowing\n a decimal point to provide fractional values."]
-pub const GameTextInputType_TYPE_NUMBER_FLAG_DECIMAL: GameTextInputType = 8192;
-#[doc = " Default variation of {@link #TYPE_CLASS_NUMBER}: plain normal\n numeric text.  This was added in\n {@link android.os.Build.VERSION_CODES#HONEYCOMB}.  An IME must target\n this API version or later to see this input type; if it doesn't, a request\n for this type will be dropped when passed through\n {@link android.view.inputmethod.EditorInfo#makeCompatible(int)\n EditorInfo.makeCompatible(int)}."]
-pub const GameTextInputType_TYPE_NUMBER_VARIATION_NORMAL: GameTextInputType = 0;
-#[doc = " Variation of {@link #TYPE_CLASS_NUMBER}: entering a numeric password.\n This was added in {@link android.os.Build.VERSION_CODES#HONEYCOMB}.  An\n IME must target this API version or later to see this input type; if it\n doesn't, a request for this type will be dropped when passed\n through {@link android.view.inputmethod.EditorInfo#makeCompatible(int)\n EditorInfo.makeCompatible(int)}."]
-pub const GameTextInputType_TYPE_NUMBER_VARIATION_PASSWORD: GameTextInputType = 16;
-#[doc = " Class for a phone number.  This class currently supports no variations\n or flags."]
-pub const GameTextInputType_TYPE_CLASS_PHONE: GameTextInputType = 3;
-#[doc = " Class for dates and times.  It supports the\n following variations:\n {@link #TYPE_DATETIME_VARIATION_NORMAL}\n {@link #TYPE_DATETIME_VARIATION_DATE}, and\n {@link #TYPE_DATETIME_VARIATION_TIME}."]
-pub const GameTextInputType_TYPE_CLASS_DATETIME: GameTextInputType = 4;
-#[doc = " Default variation of {@link #TYPE_CLASS_DATETIME}: allows entering\n both a date and time."]
-pub const GameTextInputType_TYPE_DATETIME_VARIATION_NORMAL: GameTextInputType = 0;
-#[doc = " Default variation of {@link #TYPE_CLASS_DATETIME}: allows entering\n only a date."]
-pub const GameTextInputType_TYPE_DATETIME_VARIATION_DATE: GameTextInputType = 16;
-#[doc = " Default variation of {@link #TYPE_CLASS_DATETIME}: allows entering\n only a time."]
-pub const GameTextInputType_TYPE_DATETIME_VARIATION_TIME: GameTextInputType = 32;
 #[doc = " Definitions for inputType argument of GameActivity_setImeEditorInfo()\n\n <pre>\n |-------|-------|-------|-------|\n                              1111 TYPE_MASK_CLASS\n                      11111111     TYPE_MASK_VARIATION\n          111111111111             TYPE_MASK_FLAGS\n |-------|-------|-------|-------|\n                                   TYPE_NULL\n |-------|-------|-------|-------|\n                                 1 TYPE_CLASS_TEXT\n                             1     TYPE_TEXT_VARIATION_URI\n                            1      TYPE_TEXT_VARIATION_EMAIL_ADDRESS\n                            11     TYPE_TEXT_VARIATION_EMAIL_SUBJECT\n                           1       TYPE_TEXT_VARIATION_SHORT_MESSAGE\n                           1 1     TYPE_TEXT_VARIATION_LONG_MESSAGE\n                           11      TYPE_TEXT_VARIATION_PERSON_NAME\n                           111     TYPE_TEXT_VARIATION_POSTAL_ADDRESS\n                          1        TYPE_TEXT_VARIATION_PASSWORD\n                          1  1     TYPE_TEXT_VARIATION_VISIBLE_PASSWORD\n                          1 1      TYPE_TEXT_VARIATION_WEB_EDIT_TEXT\n                          1 11     TYPE_TEXT_VARIATION_FILTER\n                          11       TYPE_TEXT_VARIATION_PHONETIC\n                          11 1     TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS\n                          111      TYPE_TEXT_VARIATION_WEB_PASSWORD\n                     1             TYPE_TEXT_FLAG_CAP_CHARACTERS\n                    1              TYPE_TEXT_FLAG_CAP_WORDS\n                   1               TYPE_TEXT_FLAG_CAP_SENTENCES\n                  1                TYPE_TEXT_FLAG_AUTO_CORRECT\n                 1                 TYPE_TEXT_FLAG_AUTO_COMPLETE\n                1                  TYPE_TEXT_FLAG_MULTI_LINE\n               1                   TYPE_TEXT_FLAG_IME_MULTI_LINE\n              1                    TYPE_TEXT_FLAG_NO_SUGGESTIONS\n             1 TYPE_TEXT_FLAG_ENABLE_TEXT_CONVERSION_SUGGESTIONS\n |-------|-------|-------|-------|\n                                1  TYPE_CLASS_NUMBER\n                             1     TYPE_NUMBER_VARIATION_PASSWORD\n                     1             TYPE_NUMBER_FLAG_SIGNED\n                    1              TYPE_NUMBER_FLAG_DECIMAL\n |-------|-------|-------|-------|\n                                11 TYPE_CLASS_PHONE\n |-------|-------|-------|-------|\n                               1   TYPE_CLASS_DATETIME\n                             1     TYPE_DATETIME_VARIATION_DATE\n                            1      TYPE_DATETIME_VARIATION_TIME\n |-------|-------|-------|-------|</pre>"]
 pub type GameTextInputType = u32;
-#[doc = " Set of bits in {@link #imeOptions} that provide alternative actions\n associated with the \"enter\" key.  This both helps the IME provide\n better feedback about what the enter key will do, and also allows it\n to provide alternative mechanisms for providing that command."]
-pub const GameTextInputActionType_IME_MASK_ACTION: GameTextInputActionType = 255;
-#[doc = " Bits of {@link #IME_MASK_ACTION}: no specific action has been\n associated with this editor, let the editor come up with its own if\n it can."]
-pub const GameTextInputActionType_IME_ACTION_UNSPECIFIED: GameTextInputActionType = 0;
-#[doc = " Bits of {@link #IME_MASK_ACTION}: there is no available action."]
-pub const GameTextInputActionType_IME_ACTION_NONE: GameTextInputActionType = 1;
-#[doc = " Bits of {@link #IME_MASK_ACTION}: the action key performs a \"go\"\n operation to take the user to the target of the text they typed.\n Typically used, for example, when entering a URL."]
-pub const GameTextInputActionType_IME_ACTION_GO: GameTextInputActionType = 2;
-#[doc = " Bits of {@link #IME_MASK_ACTION}: the action key performs a \"search\"\n operation, taking the user to the results of searching for the text\n they have typed (in whatever context is appropriate)."]
-pub const GameTextInputActionType_IME_ACTION_SEARCH: GameTextInputActionType = 3;
-#[doc = " Bits of {@link #IME_MASK_ACTION}: the action key performs a \"send\"\n operation, delivering the text to its target.  This is typically used\n when composing a message in IM or SMS where sending is immediate."]
-pub const GameTextInputActionType_IME_ACTION_SEND: GameTextInputActionType = 4;
-#[doc = " Bits of {@link #IME_MASK_ACTION}: the action key performs a \"next\"\n operation, taking the user to the next field that will accept text."]
-pub const GameTextInputActionType_IME_ACTION_NEXT: GameTextInputActionType = 5;
-#[doc = " Bits of {@link #IME_MASK_ACTION}: the action key performs a \"done\"\n operation, typically meaning there is nothing more to input and the\n IME will be closed."]
-pub const GameTextInputActionType_IME_ACTION_DONE: GameTextInputActionType = 6;
-#[doc = " Bits of {@link #IME_MASK_ACTION}: like {@link #IME_ACTION_NEXT}, but\n for moving to the previous field.  This will normally not be used to\n specify an action (since it precludes {@link #IME_ACTION_NEXT}), but\n can be returned to the app if it sets {@link #IME_FLAG_NAVIGATE_PREVIOUS}."]
-pub const GameTextInputActionType_IME_ACTION_PREVIOUS: GameTextInputActionType = 7;
 #[doc = " actionId and imeOptions argument of GameActivity_setImeEditorInfo().\n\n <pre>\n |-------|-------|-------|-------|\n                              1111 IME_MASK_ACTION\n |-------|-------|-------|-------|\n                                   IME_ACTION_UNSPECIFIED\n                                 1 IME_ACTION_NONE\n                                1  IME_ACTION_GO\n                                11 IME_ACTION_SEARCH\n                               1   IME_ACTION_SEND\n                               1 1 IME_ACTION_NEXT\n                               11  IME_ACTION_DONE\n                               111 IME_ACTION_PREVIOUS\n         1                         IME_FLAG_NO_PERSONALIZED_LEARNING\n        1                          IME_FLAG_NO_FULLSCREEN\n       1                           IME_FLAG_NAVIGATE_PREVIOUS\n      1                            IME_FLAG_NAVIGATE_NEXT\n     1                             IME_FLAG_NO_EXTRACT_UI\n    1                              IME_FLAG_NO_ACCESSORY_ACTION\n   1                               IME_FLAG_NO_ENTER_ACTION\n  1                                IME_FLAG_FORCE_ASCII\n |-------|-------|-------|-------|</pre>"]
 pub type GameTextInputActionType = u32;
-#[doc = " Flag of {@link #imeOptions}: used to request that the IME should not update\n any personalized data such as typing history and personalized language\n model based on what the user typed on this text editing object.  Typical\n use cases are: <ul> <li>When the application is in a special mode, where\n user's activities are expected to be not recorded in the application's\n history.  Some web browsers and chat applications may have this kind of\n modes.</li> <li>When storing typing history does not make much sense.\n Specifying this flag in typing games may help to avoid typing history from\n being filled up with words that the user is less likely to type in their\n daily life.  Another example is that when the application already knows\n that the expected input is not a valid word (e.g. a promotion code that is\n     not a valid word in any natural language).</li>\n </ul>\n\n <p>Applications need to be aware that the flag is not a guarantee, and some\n IMEs may not respect it.</p>"]
-pub const GameTextInputImeOptions_IME_FLAG_NO_PERSONALIZED_LEARNING: GameTextInputImeOptions =
-    16777216;
-#[doc = " Flag of {@link #imeOptions}: used to request that the IME never go\n into fullscreen mode.\n By default, IMEs may go into full screen mode when they think\n it's appropriate, for example on small screens in landscape\n orientation where displaying a software keyboard may occlude\n such a large portion of the screen that the remaining part is\n too small to meaningfully display the application UI.\n If this flag is set, compliant IMEs will never go into full screen mode,\n and always leave some space to display the application UI.\n Applications need to be aware that the flag is not a guarantee, and\n some IMEs may ignore it."]
-pub const GameTextInputImeOptions_IME_FLAG_NO_FULLSCREEN: GameTextInputImeOptions = 33554432;
-#[doc = " Flag of {@link #imeOptions}: like {@link #IME_FLAG_NAVIGATE_NEXT}, but\n specifies there is something interesting that a backward navigation\n can focus on.  If the user selects the IME's facility to backward\n navigate, this will show up in the application as an {@link\n #IME_ACTION_PREVIOUS} at {@link InputConnection#performEditorAction(int)\n InputConnection.performEditorAction(int)}."]
-pub const GameTextInputImeOptions_IME_FLAG_NAVIGATE_PREVIOUS: GameTextInputImeOptions = 67108864;
-#[doc = " Flag of {@link #imeOptions}: used to specify that there is something\n interesting that a forward navigation can focus on. This is like using\n {@link #IME_ACTION_NEXT}, except allows the IME to be multiline (with\n an enter key) as well as provide forward navigation.  Note that some\n IMEs may not be able to do this, especially when running on a small\n screen where there is little space.  In that case it does not need to\n present a UI for this option.  Like {@link #IME_ACTION_NEXT}, if the\n user selects the IME's facility to forward navigate, this will show up\n in the application at {@link InputConnection#performEditorAction(int)\n InputConnection.performEditorAction(int)}."]
-pub const GameTextInputImeOptions_IME_FLAG_NAVIGATE_NEXT: GameTextInputImeOptions = 134217728;
-#[doc = " Flag of {@link #imeOptions}: used to specify that the IME does not need\n to show its extracted text UI.  For input methods that may be fullscreen,\n often when in landscape mode, this allows them to be smaller and let part\n of the application be shown behind, through transparent UI parts in the\n fullscreen IME. The part of the UI visible to the user may not be\n responsive to touch because the IME will receive touch events, which may\n confuse the user; use {@link #IME_FLAG_NO_FULLSCREEN} instead for a better\n experience. Using this flag is discouraged and it may become deprecated in\n the future. Its meaning is unclear in some situations and it may not work\n appropriately on older versions of the platform."]
-pub const GameTextInputImeOptions_IME_FLAG_NO_EXTRACT_UI: GameTextInputImeOptions = 268435456;
-#[doc = " Flag of {@link #imeOptions}: used in conjunction with one of the actions\n masked by {@link #IME_MASK_ACTION}, this indicates that the action\n should not be available as an accessory button on the right of the\n extracted text when the input method is full-screen. Note that by setting\n this flag, there can be cases where the action is simply never available to\n the user. Setting this generally means that you think that in fullscreen\n mode, where there is little space to show the text, it's not worth taking\n some screen real estate to display the action and it should be used instead\n to show more text."]
-pub const GameTextInputImeOptions_IME_FLAG_NO_ACCESSORY_ACTION: GameTextInputImeOptions = 536870912;
-#[doc = " Flag of {@link #imeOptions}: used in conjunction with one of the actions\n masked by {@link #IME_MASK_ACTION}. If this flag is not set, IMEs will\n normally replace the \"enter\" key with the action supplied. This flag\n indicates that the action should not be available in-line as a replacement\n for the \"enter\" key. Typically this is because the action has such a\n significant impact or is not recoverable enough that accidentally hitting\n it should be avoided, such as sending a message. Note that\n {@link android.widget.TextView} will automatically set this flag for you\n on multi-line text views."]
-pub const GameTextInputImeOptions_IME_FLAG_NO_ENTER_ACTION: GameTextInputImeOptions = 1073741824;
-#[doc = " Flag of {@link #imeOptions}: used to request an IME that is capable of\n inputting ASCII characters.  The intention of this flag is to ensure that\n the user can type Roman alphabet characters in a {@link\n android.widget.TextView}. It is typically used for an account ID or\n password input. A lot of the time, IMEs are already able to input ASCII\n even without being told so (such IMEs already respect this flag in a\n sense), but there are cases when this is not the default. For instance,\n users of languages using a different script like Arabic, Greek, Hebrew or\n Russian typically have a keyboard that can't input ASCII characters by\n default. Applications need to be aware that the flag is not a guarantee,\n and some IMEs may not respect it. However, it is strongly recommended for\n IME authors to respect this flag especially when their IME could end up\n with a state where only languages using non-ASCII are enabled."]
-pub const GameTextInputImeOptions_IME_FLAG_FORCE_ASCII: GameTextInputImeOptions = 2147483648;
-#[doc = " Flag of {@link #internalImeOptions}: flag is set when app window containing\n this\n {@link EditorInfo} is using {@link Configuration#ORIENTATION_PORTRAIT}\n mode.\n @hide"]
-pub const GameTextInputImeOptions_IME_INTERNAL_FLAG_APP_WINDOW_PORTRAIT: GameTextInputImeOptions =
-    1;
-#[doc = " Generic unspecified type for {@link #imeOptions}."]
-pub const GameTextInputImeOptions_IME_NULL: GameTextInputImeOptions = 0;
 pub type GameTextInputImeOptions = u32;
-pub const GameCommonInsetsType_GAMECOMMON_INSETS_TYPE_CAPTION_BAR: GameCommonInsetsType = 0;
-pub const GameCommonInsetsType_GAMECOMMON_INSETS_TYPE_DISPLAY_CUTOUT: GameCommonInsetsType = 1;
-pub const GameCommonInsetsType_GAMECOMMON_INSETS_TYPE_IME: GameCommonInsetsType = 2;
-pub const GameCommonInsetsType_GAMECOMMON_INSETS_TYPE_MANDATORY_SYSTEM_GESTURES:
-    GameCommonInsetsType = 3;
-pub const GameCommonInsetsType_GAMECOMMON_INSETS_TYPE_NAVIGATION_BARS: GameCommonInsetsType = 4;
-pub const GameCommonInsetsType_GAMECOMMON_INSETS_TYPE_STATUS_BARS: GameCommonInsetsType = 5;
-pub const GameCommonInsetsType_GAMECOMMON_INSETS_TYPE_SYSTEM_BARS: GameCommonInsetsType = 6;
-pub const GameCommonInsetsType_GAMECOMMON_INSETS_TYPE_SYSTEM_GESTURES: GameCommonInsetsType = 7;
-pub const GameCommonInsetsType_GAMECOMMON_INSETS_TYPE_TAPABLE_ELEMENT: GameCommonInsetsType = 8;
-pub const GameCommonInsetsType_GAMECOMMON_INSETS_TYPE_WATERFALL: GameCommonInsetsType = 9;
-pub const GameCommonInsetsType_GAMECOMMON_INSETS_TYPE_COUNT: GameCommonInsetsType = 10;
-#[doc = " The type of a component for which to retrieve insets. See\n https://developer.android.com/reference/androidx/core/view/WindowInsetsCompat.Type"]
-pub type GameCommonInsetsType = u8;
 #[doc = " This structure defines the native side of an android.app.GameActivity.\n It is created by the framework, and handed to the application's native\n code as it is being launched."]
 #[repr(C)]
 pub struct GameActivity {
@@ -2800,84 +1039,10 @@ const _: () = {
     ["Offset of field: GameActivityCallbacks::onEditorAction"]
         [::std::mem::offset_of!(GameActivityCallbacks, onEditorAction) - 160usize];
 };
-#[doc = " This is the function that must be in the native code to instantiate the\n application's native activity.  It is called with the activity instance (see\n above); if the code is being instantiated from a previously saved instance,\n the savedState will be non-NULL and point to the saved data.  You must make\n any copy of this data you need -- it will be released after you return from\n this function."]
-pub type GameActivity_createFunc = ::std::option::Option<
-    unsafe extern "C" fn(
-        activity: *mut GameActivity,
-        savedState: *mut ::std::os::raw::c_void,
-        savedStateSize: usize,
-    ),
->;
 unsafe extern "C" {
     #[doc = " Finish the given activity.  Its finish() method will be called, causing it\n to be stopped and destroyed.  Note that this method can be called from\n *any* thread; it will send a message to the main thread of the process\n where the Java finish call will take place."]
     pub fn GameActivity_finish(activity: *mut GameActivity);
 }
-#[doc = " As long as this window is visible to the user, allow the lock\n screen to activate while the screen is on.  This can be used\n independently, or in combination with {@link\n GAMEACTIVITY_FLAG_KEEP_SCREEN_ON} and/or {@link\n GAMEACTIVITY_FLAG_SHOW_WHEN_LOCKED}"]
-pub const GameActivitySetWindowFlags_GAMEACTIVITY_FLAG_ALLOW_LOCK_WHILE_SCREEN_ON:
-    GameActivitySetWindowFlags = 1;
-#[doc = " Everything behind this window will be dimmed."]
-pub const GameActivitySetWindowFlags_GAMEACTIVITY_FLAG_DIM_BEHIND: GameActivitySetWindowFlags = 2;
-#[doc = " Blur everything behind this window.\n @deprecated Blurring is no longer supported."]
-pub const GameActivitySetWindowFlags_GAMEACTIVITY_FLAG_BLUR_BEHIND: GameActivitySetWindowFlags = 4;
-#[doc = " This window won't ever get key input focus, so the\n user can not send key or other button events to it.  Those will\n instead go to whatever focusable window is behind it.  This flag\n will also enable {@link GAMEACTIVITY_FLAG_NOT_TOUCH_MODAL} whether or not\n that is explicitly set.\n\n Setting this flag also implies that the window will not need to\n interact with\n a soft input method, so it will be Z-ordered and positioned\n independently of any active input method (typically this means it\n gets Z-ordered on top of the input method, so it can use the full\n screen for its content and cover the input method if needed.  You\n can use {@link GAMEACTIVITY_FLAG_ALT_FOCUSABLE_IM} to modify this\n behavior."]
-pub const GameActivitySetWindowFlags_GAMEACTIVITY_FLAG_NOT_FOCUSABLE: GameActivitySetWindowFlags =
-    8;
-#[doc = " This window can never receive touch events."]
-pub const GameActivitySetWindowFlags_GAMEACTIVITY_FLAG_NOT_TOUCHABLE: GameActivitySetWindowFlags =
-    16;
-#[doc = " Even when this window is focusable (its\n {@link GAMEACTIVITY_FLAG_NOT_FOCUSABLE} is not set), allow any pointer\n events outside of the window to be sent to the windows behind it.\n Otherwise it will consume all pointer events itself, regardless of\n whether they are inside of the window."]
-pub const GameActivitySetWindowFlags_GAMEACTIVITY_FLAG_NOT_TOUCH_MODAL: GameActivitySetWindowFlags =
-    32;
-#[doc = " When set, if the device is asleep when the touch\n screen is pressed, you will receive this first touch event.  Usually\n the first touch event is consumed by the system since the user can\n not see what they are pressing on.\n\n @deprecated This flag has no effect."]
-pub const GameActivitySetWindowFlags_GAMEACTIVITY_FLAG_TOUCHABLE_WHEN_WAKING:
-    GameActivitySetWindowFlags = 64;
-#[doc = " As long as this window is visible to the user, keep\n the device's screen turned on and bright."]
-pub const GameActivitySetWindowFlags_GAMEACTIVITY_FLAG_KEEP_SCREEN_ON: GameActivitySetWindowFlags =
-    128;
-#[doc = " Place the window within the entire screen, ignoring\n decorations around the border (such as the status bar).  The\n window must correctly position its contents to take the screen\n decoration into account."]
-pub const GameActivitySetWindowFlags_GAMEACTIVITY_FLAG_LAYOUT_IN_SCREEN:
-    GameActivitySetWindowFlags = 256;
-#[doc = " Allows the window to extend outside of the screen."]
-pub const GameActivitySetWindowFlags_GAMEACTIVITY_FLAG_LAYOUT_NO_LIMITS:
-    GameActivitySetWindowFlags = 512;
-#[doc = " Hide all screen decorations (such as the status\n bar) while this window is displayed.  This allows the window to\n use the entire display space for itself -- the status bar will\n be hidden when an app window with this flag set is on the top\n layer. A fullscreen window will ignore a value of {@link\n GAMEACTIVITY_SOFT_INPUT_ADJUST_RESIZE}; the window will stay\n fullscreen and will not resize."]
-pub const GameActivitySetWindowFlags_GAMEACTIVITY_FLAG_FULLSCREEN: GameActivitySetWindowFlags =
-    1024;
-#[doc = " Override {@link GAMEACTIVITY_FLAG_FULLSCREEN} and force the\n screen decorations (such as the status bar) to be shown."]
-pub const GameActivitySetWindowFlags_GAMEACTIVITY_FLAG_FORCE_NOT_FULLSCREEN:
-    GameActivitySetWindowFlags = 2048;
-#[doc = " Turn on dithering when compositing this window to\n the screen.\n @deprecated This flag is no longer used."]
-pub const GameActivitySetWindowFlags_GAMEACTIVITY_FLAG_DITHER: GameActivitySetWindowFlags = 4096;
-#[doc = " Treat the content of the window as secure, preventing\n it from appearing in screenshots or from being viewed on non-secure\n displays."]
-pub const GameActivitySetWindowFlags_GAMEACTIVITY_FLAG_SECURE: GameActivitySetWindowFlags = 8192;
-#[doc = " A special mode where the layout parameters are used\n to perform scaling of the surface when it is composited to the\n screen."]
-pub const GameActivitySetWindowFlags_GAMEACTIVITY_FLAG_SCALED: GameActivitySetWindowFlags = 16384;
-#[doc = " Intended for windows that will often be used when the user is\n holding the screen against their face, it will aggressively\n filter the event stream to prevent unintended presses in this\n situation that may not be desired for a particular window, when\n such an event stream is detected, the application will receive\n a {@link AMOTION_EVENT_ACTION_CANCEL} to indicate this so\n applications can handle this accordingly by taking no action on\n the event until the finger is released."]
-pub const GameActivitySetWindowFlags_GAMEACTIVITY_FLAG_IGNORE_CHEEK_PRESSES:
-    GameActivitySetWindowFlags = 32768;
-#[doc = " A special option only for use in combination with\n {@link GAMEACTIVITY_FLAG_LAYOUT_IN_SCREEN}.  When requesting layout in\n the screen your window may appear on top of or behind screen decorations\n such as the status bar.  By also including this flag, the window\n manager will report the inset rectangle needed to ensure your\n content is not covered by screen decorations."]
-pub const GameActivitySetWindowFlags_GAMEACTIVITY_FLAG_LAYOUT_INSET_DECOR:
-    GameActivitySetWindowFlags = 65536;
-#[doc = " Invert the state of {@link GAMEACTIVITY_FLAG_NOT_FOCUSABLE} with\n respect to how this window interacts with the current method.\n That is, if FLAG_NOT_FOCUSABLE is set and this flag is set,\n then the window will behave as if it needs to interact with the\n input method and thus be placed behind/away from it; if {@link\n GAMEACTIVITY_FLAG_NOT_FOCUSABLE} is not set and this flag is set,\n then the window will behave as if it doesn't need to interact\n with the input method and can be placed to use more space and\n cover the input method."]
-pub const GameActivitySetWindowFlags_GAMEACTIVITY_FLAG_ALT_FOCUSABLE_IM:
-    GameActivitySetWindowFlags = 131072;
-#[doc = " If you have set {@link GAMEACTIVITY_FLAG_NOT_TOUCH_MODAL}, you\n can set this flag to receive a single special MotionEvent with\n the action\n {@link AMOTION_EVENT_ACTION_OUTSIDE} for\n touches that occur outside of your window.  Note that you will not\n receive the full down/move/up gesture, only the location of the\n first down as an {@link AMOTION_EVENT_ACTION_OUTSIDE}."]
-pub const GameActivitySetWindowFlags_GAMEACTIVITY_FLAG_WATCH_OUTSIDE_TOUCH:
-    GameActivitySetWindowFlags = 262144;
-#[doc = " Special flag to let windows be shown when the screen\n is locked. This will let application windows take precedence over\n key guard or any other lock screens. Can be used with\n {@link GAMEACTIVITY_FLAG_KEEP_SCREEN_ON} to turn screen on and display\n windows directly before showing the key guard window.  Can be used with\n {@link GAMEACTIVITY_FLAG_DISMISS_KEYGUARD} to automatically fully\n dismisss non-secure keyguards.  This flag only applies to the top-most\n full-screen window."]
-pub const GameActivitySetWindowFlags_GAMEACTIVITY_FLAG_SHOW_WHEN_LOCKED:
-    GameActivitySetWindowFlags = 524288;
-#[doc = " Ask that the system wallpaper be shown behind\n your window.  The window surface must be translucent to be able\n to actually see the wallpaper behind it; this flag just ensures\n that the wallpaper surface will be there if this window actually\n has translucent regions."]
-pub const GameActivitySetWindowFlags_GAMEACTIVITY_FLAG_SHOW_WALLPAPER: GameActivitySetWindowFlags =
-    1048576;
-#[doc = " When set as a window is being added or made\n visible, once the window has been shown then the system will\n poke the power manager's user activity (as if the user had woken\n up the device) to turn the screen on."]
-pub const GameActivitySetWindowFlags_GAMEACTIVITY_FLAG_TURN_SCREEN_ON: GameActivitySetWindowFlags =
-    2097152;
-#[doc = " When set the window will cause the keyguard to\n be dismissed, only if it is not a secure lock keyguard.  Because such\n a keyguard is not needed for security, it will never re-appear if\n the user navigates to another window (in contrast to\n {@link GAMEACTIVITY_FLAG_SHOW_WHEN_LOCKED}, which will only temporarily\n hide both secure and non-secure keyguards but ensure they reappear\n when the user moves to another UI that doesn't hide them).\n If the keyguard is currently active and is secure (requires an\n unlock pattern) than the user will still need to confirm it before\n seeing this window, unless {@link GAMEACTIVITY_FLAG_SHOW_WHEN_LOCKED} has\n also been set."]
-pub const GameActivitySetWindowFlags_GAMEACTIVITY_FLAG_DISMISS_KEYGUARD:
-    GameActivitySetWindowFlags = 4194304;
-#[doc = " Flags for GameActivity_setWindowFlags,\n as per the Java API at android.view.WindowManager.LayoutParams."]
-pub type GameActivitySetWindowFlags = u32;
 unsafe extern "C" {
     #[doc = " Change the window flags of the given activity.  Calls getWindow().setFlags()\n of the given activity.\n Note that some flags must be set before the window decoration is created,\n see\n https://developer.android.com/reference/android/view/Window#setFlags(int,%20int).\n Note also that this method can be called from\n *any* thread; it will send a message to the main thread of the process\n where the Java finish call will take place."]
     pub fn GameActivity_setWindowFlags(
@@ -2886,21 +1051,9 @@ unsafe extern "C" {
         removeFlags: u32,
     );
 }
-#[doc = " Implicit request to show the input window, not as the result\n of a direct request by the user."]
-pub const GameActivityShowSoftInputFlags_GAMEACTIVITY_SHOW_SOFT_INPUT_IMPLICIT:
-    GameActivityShowSoftInputFlags = 1;
-#[doc = " The user has forced the input method open (such as by\n long-pressing menu) so it should not be closed until they\n explicitly do so."]
-pub const GameActivityShowSoftInputFlags_GAMEACTIVITY_SHOW_SOFT_INPUT_FORCED:
-    GameActivityShowSoftInputFlags = 2;
-#[doc = " Flags for GameActivity_showSoftInput; see the Java InputMethodManager\n API for documentation."]
-pub type GameActivityShowSoftInputFlags = u8;
 unsafe extern "C" {
     #[doc = " Show the IME while in the given activity.  Calls\n InputMethodManager.showSoftInput() for the given activity.  Note that this\n method can be called from *any* thread; it will send a message to the main\n thread of the process where the Java call will take place."]
     pub fn GameActivity_showSoftInput(activity: *mut GameActivity, flags: u32);
-}
-unsafe extern "C" {
-    #[doc = " Restarts the input method. Calls InputMethodManager.restartInput().\n Note that this method can be called from *any* thread; it will send a message\n to the main thread of the process where the Java call will take place."]
-    pub fn GameActivity_restartInput(activity: *mut GameActivity);
 }
 unsafe extern "C" {
     #[doc = " Set the text entry state (see documentation of the GameTextInputState struct\n in the Game Text Input library reference).\n\n Ownership of the state is maintained by the caller."]
@@ -2918,32 +1071,8 @@ unsafe extern "C" {
     );
 }
 unsafe extern "C" {
-    #[doc = " Get a pointer to the GameTextInput library instance."]
-    pub fn GameActivity_getTextInput(activity: *const GameActivity) -> *mut GameTextInput;
-}
-#[doc = " The soft input window should only be hidden if it was not\n explicitly shown by the user."]
-pub const GameActivityHideSoftInputFlags_GAMEACTIVITY_HIDE_SOFT_INPUT_IMPLICIT_ONLY:
-    GameActivityHideSoftInputFlags = 1;
-#[doc = " The soft input window should normally be hidden, unless it was\n originally shown with {@link GAMEACTIVITY_SHOW_SOFT_INPUT_FORCED}."]
-pub const GameActivityHideSoftInputFlags_GAMEACTIVITY_HIDE_SOFT_INPUT_NOT_ALWAYS:
-    GameActivityHideSoftInputFlags = 2;
-#[doc = " Flags for GameActivity_hideSoftInput; see the Java InputMethodManager\n API for documentation."]
-pub type GameActivityHideSoftInputFlags = u16;
-unsafe extern "C" {
     #[doc = " Hide the IME while in the given activity.  Calls\n InputMethodManager.hideSoftInput() for the given activity.  Note that this\n method can be called from *any* thread; it will send a message to the main\n thread of the process where the Java finish call will take place."]
     pub fn GameActivity_hideSoftInput(activity: *mut GameActivity, flags: u32);
-}
-unsafe extern "C" {
-    #[doc = " Get the current window insets of the particular component. See\n https://developer.android.com/reference/androidx/core/view/WindowInsetsCompat.Type\n for more details.\n You can use these insets to influence what you show on the screen."]
-    pub fn GameActivity_getWindowInsets(
-        activity: *mut GameActivity,
-        type_: GameCommonInsetsType,
-        insets: *mut ARect,
-    );
-}
-unsafe extern "C" {
-    #[doc = " Tells whether the software keyboard is visible or not."]
-    pub fn GameActivity_isSoftwareKeyboardVisible(activity: *mut GameActivity) -> bool;
 }
 unsafe extern "C" {
     #[doc = " Set options on how the IME behaves when it is requested for text input.\n See\n https://developer.android.com/reference/android/view/inputmethod/EditorInfo\n for the meaning of inputType, actionId and imeOptions.\n\n <b>Note:</b> currently only TYPE_NULL AND TYPE_CLASS_NUMBER are supported."]
@@ -2954,194 +1083,6 @@ unsafe extern "C" {
         imeOptions: GameTextInputImeOptions,
     );
 }
-unsafe extern "C" {
-    #[doc = " These are getters for Configuration class members. They may be called from\n any thread."]
-    pub fn GameActivity_getOrientation(activity: *mut GameActivity) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn GameActivity_getColorMode(activity: *mut GameActivity) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn GameActivity_getDensityDpi(activity: *mut GameActivity) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn GameActivity_getFontScale(activity: *mut GameActivity) -> f32;
-}
-unsafe extern "C" {
-    pub fn GameActivity_getFontWeightAdjustment(
-        activity: *mut GameActivity,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn GameActivity_getHardKeyboardHidden(activity: *mut GameActivity)
-        -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn GameActivity_getKeyboard(activity: *mut GameActivity) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn GameActivity_getKeyboardHidden(activity: *mut GameActivity) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn GameActivity_getLocalesCount(activity: *mut GameActivity) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn GameActivity_getMcc(activity: *mut GameActivity) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn GameActivity_getMnc(activity: *mut GameActivity) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn GameActivity_getNavigation(activity: *mut GameActivity) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn GameActivity_getNavigationHidden(activity: *mut GameActivity) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn GameActivity_getScreenHeightDp(activity: *mut GameActivity) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn GameActivity_getScreenLayout(activity: *mut GameActivity) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn GameActivity_getScreenWidthDp(activity: *mut GameActivity) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn GameActivity_getSmallestScreenWidthDp(
-        activity: *mut GameActivity,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn GameActivity_getTouchscreen(activity: *mut GameActivity) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn GameActivity_getUIMode(activity: *mut GameActivity) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    #[doc = " The functions below return Java locale information.\n\n In simple cases there will be just one locale, but it's possible tha\n there are more than one locale objects. Users are encouraged to write code\n that handles all locales and not just the first one.\n\n The functions in the block below return string values in the provided buffer.\n Return value is zero if there were no errors, otherwise it's non-zero.\n If the return value is zero, `dst` will contain a null-terminated string:\n strlen(dst) <= dst_size - 1.\n If the return value is non-zero, the content of dst is undefined.\n\n Parameters:\n\n dst, dst_size: define a receiver buffer. Locale string can be something\n short like \"EN/EN\", but it may be longer. You should be safe with a buffer\n size of 256 bytes.\n\n If the buffer is too small, ENOBUFS is returned. Try allocating a larger\n buffer in this case.\n\n localeIdx must be between 0 and the value of GameActivity_getLocalesCount().\n If localeIdx is out of range, EINVAL is returned.\n\n Refer to Java documentation of locales for more information."]
-    pub fn GameActivity_getLocaleLanguage(
-        dst: *mut ::std::os::raw::c_char,
-        dst_size: usize,
-        activity: *mut GameActivity,
-        localeIdx: usize,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn GameActivity_getLocaleScript(
-        dst: *mut ::std::os::raw::c_char,
-        dst_size: usize,
-        activity: *mut GameActivity,
-        localeIdx: usize,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn GameActivity_getLocaleCountry(
-        dst: *mut ::std::os::raw::c_char,
-        dst_size: usize,
-        activity: *mut GameActivity,
-        localeIdx: usize,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn GameActivity_getLocaleVariant(
-        dst: *mut ::std::os::raw::c_char,
-        dst_size: usize,
-        activity: *mut GameActivity,
-        localeIdx: usize,
-    ) -> ::std::os::raw::c_int;
-}
-pub const ACONFIGURATION_ORIENTATION_ANY: _bindgen_ty_21 = 0;
-pub const ACONFIGURATION_ORIENTATION_PORT: _bindgen_ty_21 = 1;
-pub const ACONFIGURATION_ORIENTATION_LAND: _bindgen_ty_21 = 2;
-pub const ACONFIGURATION_ORIENTATION_SQUARE: _bindgen_ty_21 = 3;
-pub const ACONFIGURATION_TOUCHSCREEN_ANY: _bindgen_ty_21 = 0;
-pub const ACONFIGURATION_TOUCHSCREEN_NOTOUCH: _bindgen_ty_21 = 1;
-pub const ACONFIGURATION_TOUCHSCREEN_STYLUS: _bindgen_ty_21 = 2;
-pub const ACONFIGURATION_TOUCHSCREEN_FINGER: _bindgen_ty_21 = 3;
-pub const ACONFIGURATION_DENSITY_DEFAULT: _bindgen_ty_21 = 0;
-pub const ACONFIGURATION_DENSITY_LOW: _bindgen_ty_21 = 120;
-pub const ACONFIGURATION_DENSITY_MEDIUM: _bindgen_ty_21 = 160;
-pub const ACONFIGURATION_DENSITY_TV: _bindgen_ty_21 = 213;
-pub const ACONFIGURATION_DENSITY_HIGH: _bindgen_ty_21 = 240;
-pub const ACONFIGURATION_DENSITY_XHIGH: _bindgen_ty_21 = 320;
-pub const ACONFIGURATION_DENSITY_XXHIGH: _bindgen_ty_21 = 480;
-pub const ACONFIGURATION_DENSITY_XXXHIGH: _bindgen_ty_21 = 640;
-pub const ACONFIGURATION_DENSITY_ANY: _bindgen_ty_21 = 65534;
-pub const ACONFIGURATION_DENSITY_NONE: _bindgen_ty_21 = 65535;
-pub const ACONFIGURATION_KEYBOARD_ANY: _bindgen_ty_21 = 0;
-pub const ACONFIGURATION_KEYBOARD_NOKEYS: _bindgen_ty_21 = 1;
-pub const ACONFIGURATION_KEYBOARD_QWERTY: _bindgen_ty_21 = 2;
-pub const ACONFIGURATION_KEYBOARD_12KEY: _bindgen_ty_21 = 3;
-pub const ACONFIGURATION_NAVIGATION_ANY: _bindgen_ty_21 = 0;
-pub const ACONFIGURATION_NAVIGATION_NONAV: _bindgen_ty_21 = 1;
-pub const ACONFIGURATION_NAVIGATION_DPAD: _bindgen_ty_21 = 2;
-pub const ACONFIGURATION_NAVIGATION_TRACKBALL: _bindgen_ty_21 = 3;
-pub const ACONFIGURATION_NAVIGATION_WHEEL: _bindgen_ty_21 = 4;
-pub const ACONFIGURATION_KEYSHIDDEN_ANY: _bindgen_ty_21 = 0;
-pub const ACONFIGURATION_KEYSHIDDEN_NO: _bindgen_ty_21 = 1;
-pub const ACONFIGURATION_KEYSHIDDEN_YES: _bindgen_ty_21 = 2;
-pub const ACONFIGURATION_KEYSHIDDEN_SOFT: _bindgen_ty_21 = 3;
-pub const ACONFIGURATION_NAVHIDDEN_ANY: _bindgen_ty_21 = 0;
-pub const ACONFIGURATION_NAVHIDDEN_NO: _bindgen_ty_21 = 1;
-pub const ACONFIGURATION_NAVHIDDEN_YES: _bindgen_ty_21 = 2;
-pub const ACONFIGURATION_SCREENSIZE_ANY: _bindgen_ty_21 = 0;
-pub const ACONFIGURATION_SCREENSIZE_SMALL: _bindgen_ty_21 = 1;
-pub const ACONFIGURATION_SCREENSIZE_NORMAL: _bindgen_ty_21 = 2;
-pub const ACONFIGURATION_SCREENSIZE_LARGE: _bindgen_ty_21 = 3;
-pub const ACONFIGURATION_SCREENSIZE_XLARGE: _bindgen_ty_21 = 4;
-pub const ACONFIGURATION_SCREENLONG_ANY: _bindgen_ty_21 = 0;
-pub const ACONFIGURATION_SCREENLONG_NO: _bindgen_ty_21 = 1;
-pub const ACONFIGURATION_SCREENLONG_YES: _bindgen_ty_21 = 2;
-pub const ACONFIGURATION_SCREENROUND_ANY: _bindgen_ty_21 = 0;
-pub const ACONFIGURATION_SCREENROUND_NO: _bindgen_ty_21 = 1;
-pub const ACONFIGURATION_SCREENROUND_YES: _bindgen_ty_21 = 2;
-pub const ACONFIGURATION_WIDE_COLOR_GAMUT_ANY: _bindgen_ty_21 = 0;
-pub const ACONFIGURATION_WIDE_COLOR_GAMUT_NO: _bindgen_ty_21 = 1;
-pub const ACONFIGURATION_WIDE_COLOR_GAMUT_YES: _bindgen_ty_21 = 2;
-pub const ACONFIGURATION_HDR_ANY: _bindgen_ty_21 = 0;
-pub const ACONFIGURATION_HDR_NO: _bindgen_ty_21 = 1;
-pub const ACONFIGURATION_HDR_YES: _bindgen_ty_21 = 2;
-pub const ACONFIGURATION_UI_MODE_TYPE_ANY: _bindgen_ty_21 = 0;
-pub const ACONFIGURATION_UI_MODE_TYPE_NORMAL: _bindgen_ty_21 = 1;
-pub const ACONFIGURATION_UI_MODE_TYPE_DESK: _bindgen_ty_21 = 2;
-pub const ACONFIGURATION_UI_MODE_TYPE_CAR: _bindgen_ty_21 = 3;
-pub const ACONFIGURATION_UI_MODE_TYPE_TELEVISION: _bindgen_ty_21 = 4;
-pub const ACONFIGURATION_UI_MODE_TYPE_APPLIANCE: _bindgen_ty_21 = 5;
-pub const ACONFIGURATION_UI_MODE_TYPE_WATCH: _bindgen_ty_21 = 6;
-pub const ACONFIGURATION_UI_MODE_TYPE_VR_HEADSET: _bindgen_ty_21 = 7;
-pub const ACONFIGURATION_UI_MODE_NIGHT_ANY: _bindgen_ty_21 = 0;
-pub const ACONFIGURATION_UI_MODE_NIGHT_NO: _bindgen_ty_21 = 1;
-pub const ACONFIGURATION_UI_MODE_NIGHT_YES: _bindgen_ty_21 = 2;
-pub const ACONFIGURATION_SCREEN_WIDTH_DP_ANY: _bindgen_ty_21 = 0;
-pub const ACONFIGURATION_SCREEN_HEIGHT_DP_ANY: _bindgen_ty_21 = 0;
-pub const ACONFIGURATION_SMALLEST_SCREEN_WIDTH_DP_ANY: _bindgen_ty_21 = 0;
-pub const ACONFIGURATION_LAYOUTDIR_ANY: _bindgen_ty_21 = 0;
-pub const ACONFIGURATION_LAYOUTDIR_LTR: _bindgen_ty_21 = 1;
-pub const ACONFIGURATION_LAYOUTDIR_RTL: _bindgen_ty_21 = 2;
-pub const ACONFIGURATION_MCC: _bindgen_ty_21 = 1;
-pub const ACONFIGURATION_MNC: _bindgen_ty_21 = 2;
-pub const ACONFIGURATION_LOCALE: _bindgen_ty_21 = 4;
-pub const ACONFIGURATION_TOUCHSCREEN: _bindgen_ty_21 = 8;
-pub const ACONFIGURATION_KEYBOARD: _bindgen_ty_21 = 16;
-pub const ACONFIGURATION_KEYBOARD_HIDDEN: _bindgen_ty_21 = 32;
-pub const ACONFIGURATION_NAVIGATION: _bindgen_ty_21 = 64;
-pub const ACONFIGURATION_ORIENTATION: _bindgen_ty_21 = 128;
-pub const ACONFIGURATION_DENSITY: _bindgen_ty_21 = 256;
-pub const ACONFIGURATION_SCREEN_SIZE: _bindgen_ty_21 = 512;
-pub const ACONFIGURATION_VERSION: _bindgen_ty_21 = 1024;
-pub const ACONFIGURATION_SCREEN_LAYOUT: _bindgen_ty_21 = 2048;
-pub const ACONFIGURATION_UI_MODE: _bindgen_ty_21 = 4096;
-pub const ACONFIGURATION_SMALLEST_SCREEN_SIZE: _bindgen_ty_21 = 8192;
-pub const ACONFIGURATION_LAYOUTDIR: _bindgen_ty_21 = 16384;
-pub const ACONFIGURATION_SCREEN_ROUND: _bindgen_ty_21 = 32768;
-pub const ACONFIGURATION_COLOR_MODE: _bindgen_ty_21 = 65536;
-pub const ACONFIGURATION_GRAMMATICAL_GENDER: _bindgen_ty_21 = 131072;
-pub const ACONFIGURATION_MNC_ZERO: _bindgen_ty_21 = 65535;
-pub const ACONFIGURATION_GRAMMATICAL_GENDER_ANY: _bindgen_ty_21 = 0;
-pub const ACONFIGURATION_GRAMMATICAL_GENDER_NEUTER: _bindgen_ty_21 = 1;
-pub const ACONFIGURATION_GRAMMATICAL_GENDER_FEMININE: _bindgen_ty_21 = 2;
-pub const ACONFIGURATION_GRAMMATICAL_GENDER_MASCULINE: _bindgen_ty_21 = 3;
-pub type _bindgen_ty_21 = ::std::os::raw::c_uint;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct pollfd {
@@ -3352,7 +1293,6 @@ const _: () = {
     ["Alignment of sigset_t"][::std::mem::align_of::<sigset_t>() - 8usize];
     ["Offset of field: sigset_t::sig"][::std::mem::offset_of!(sigset_t, sig) - 0usize];
 };
-pub type old_sigset_t = ::std::os::raw::c_ulong;
 pub type __signalfn_t = ::std::option::Option<unsafe extern "C" fn(arg1: ::std::os::raw::c_int)>;
 pub type __sighandler_t = __signalfn_t;
 pub type __restorefn_t = ::std::option::Option<unsafe extern "C" fn()>;
@@ -3779,9 +1719,6 @@ const _: () = {
         [::std::mem::offset_of!(sigevent, sigev_notify) - 12usize];
     ["Offset of field: sigevent::_sigev_un"][::std::mem::offset_of!(sigevent, _sigev_un) - 16usize];
 };
-pub type sigevent_t = sigevent;
-pub type sig_atomic_t = ::std::os::raw::c_int;
-pub type sig_t = __sighandler_t;
 pub type sighandler_t = __sighandler_t;
 pub type sigset64_t = sigset_t;
 #[repr(C)]
@@ -3918,9 +1855,6 @@ const _: () = {
     ["Offset of field: user_fpsimd_struct::fpcr"]
         [::std::mem::offset_of!(user_fpsimd_struct, fpcr) - 516usize];
 };
-pub type greg_t = ::std::os::raw::c_ulong;
-pub type gregset_t = [greg_t; 34usize];
-pub type fpregset_t = user_fpsimd_struct;
 pub type mcontext_t = sigcontext;
 #[repr(C)]
 #[repr(align(16))]
@@ -3961,19 +1895,6 @@ const _: () = {
     ["Offset of field: ucontext::uc_mcontext"]
         [::std::mem::offset_of!(ucontext, uc_mcontext) - 176usize];
 };
-pub type ucontext_t = ucontext;
-unsafe extern "C" {
-    pub fn __libc_current_sigrtmin() -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn __libc_current_sigrtmax() -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub static sys_siglist: [*const ::std::os::raw::c_char; 65usize];
-}
-unsafe extern "C" {
-    pub static sys_signame: [*const ::std::os::raw::c_char; 65usize];
-}
 unsafe extern "C" {
     pub fn sigaction(
         __signal: ::std::os::raw::c_int,
@@ -3982,56 +1903,7 @@ unsafe extern "C" {
     ) -> ::std::os::raw::c_int;
 }
 unsafe extern "C" {
-    pub fn siginterrupt(
-        __signal: ::std::os::raw::c_int,
-        __flag: ::std::os::raw::c_int,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
     pub fn signal(__signal: ::std::os::raw::c_int, __handler: sighandler_t) -> sighandler_t;
-}
-unsafe extern "C" {
-    pub fn sigaddset(
-        __set: *mut sigset_t,
-        __signal: ::std::os::raw::c_int,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn sigdelset(
-        __set: *mut sigset_t,
-        __signal: ::std::os::raw::c_int,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn sigemptyset(__set: *mut sigset_t) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn sigfillset(__set: *mut sigset_t) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn sigismember(
-        __set: *const sigset_t,
-        __signal: ::std::os::raw::c_int,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn sigpending(__set: *mut sigset_t) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn sigprocmask(
-        __how: ::std::os::raw::c_int,
-        __new_set: *const sigset_t,
-        __old_set: *mut sigset_t,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn sigsuspend(__mask: *const sigset_t) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn sigwait(
-        __set: *const sigset_t,
-        __signal: *mut ::std::os::raw::c_int,
-    ) -> ::std::os::raw::c_int;
 }
 unsafe extern "C" {
     pub fn raise(__signal: ::std::os::raw::c_int) -> ::std::os::raw::c_int;
@@ -4040,29 +1912,10 @@ unsafe extern "C" {
     pub fn kill(__pid: pid_t, __signal: ::std::os::raw::c_int) -> ::std::os::raw::c_int;
 }
 unsafe extern "C" {
-    pub fn killpg(
-        __pgrp: ::std::os::raw::c_int,
-        __signal: ::std::os::raw::c_int,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn tgkill(
-        __tgid: ::std::os::raw::c_int,
-        __tid: ::std::os::raw::c_int,
-        __signal: ::std::os::raw::c_int,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
     pub fn sigaltstack(
         __new_signal_stack: *const stack_t,
         __old_signal_stack: *mut stack_t,
     ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn psiginfo(__info: *const siginfo_t, __msg: *const ::std::os::raw::c_char);
-}
-unsafe extern "C" {
-    pub fn psignal(__signal: ::std::os::raw::c_int, __msg: *const ::std::os::raw::c_char);
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -4196,75 +2049,6 @@ const _: () = {
     ["Offset of field: fd_set::fds_bits"][::std::mem::offset_of!(fd_set, fds_bits) - 0usize];
 };
 unsafe extern "C" {
-    pub fn __FD_CLR_chk(arg1: ::std::os::raw::c_int, arg2: *mut fd_set, arg3: usize);
-}
-unsafe extern "C" {
-    pub fn __FD_SET_chk(arg1: ::std::os::raw::c_int, arg2: *mut fd_set, arg3: usize);
-}
-unsafe extern "C" {
-    pub fn __FD_ISSET_chk(
-        arg1: ::std::os::raw::c_int,
-        arg2: *const fd_set,
-        arg3: usize,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn select(
-        __max_fd_plus_one: ::std::os::raw::c_int,
-        __read_fds: *mut fd_set,
-        __write_fds: *mut fd_set,
-        __exception_fds: *mut fd_set,
-        __timeout: *mut timeval,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn pselect(
-        __max_fd_plus_one: ::std::os::raw::c_int,
-        __read_fds: *mut fd_set,
-        __write_fds: *mut fd_set,
-        __exception_fds: *mut fd_set,
-        __timeout: *const timespec,
-        __mask: *const sigset_t,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn gettimeofday(__tv: *mut timeval, __tz: *mut timezone) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn settimeofday(__tv: *const timeval, __tz: *const timezone) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn getitimer(
-        __which: ::std::os::raw::c_int,
-        __current_value: *mut itimerval,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn setitimer(
-        __which: ::std::os::raw::c_int,
-        __new_value: *const itimerval,
-        __old_value: *mut itimerval,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn utimes(
-        __path: *const ::std::os::raw::c_char,
-        __times: *const timeval,
-    ) -> ::std::os::raw::c_int;
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct __locale_t {
-    _unused: [u8; 0],
-}
-pub type locale_t = *mut __locale_t;
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct __timezone_t {
-    _unused: [u8; 0],
-}
-pub type timezone_t = *mut __timezone_t;
-unsafe extern "C" {
     pub static mut tzname: [*mut ::std::os::raw::c_char; 0usize];
 }
 unsafe extern "C" {
@@ -4308,85 +2092,10 @@ unsafe extern "C" {
     pub fn time(__t: *mut time_t) -> time_t;
 }
 unsafe extern "C" {
-    pub fn nanosleep(
-        __duration: *const timespec,
-        __remainder: *mut timespec,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn asctime(__tm: *const tm) -> *mut ::std::os::raw::c_char;
-}
-unsafe extern "C" {
-    pub fn asctime_r(
-        __tm: *const tm,
-        __buf: *mut ::std::os::raw::c_char,
-    ) -> *mut ::std::os::raw::c_char;
-}
-unsafe extern "C" {
-    pub fn difftime(__lhs: time_t, __rhs: time_t) -> f64;
-}
-unsafe extern "C" {
-    pub fn mktime(__tm: *mut tm) -> time_t;
-}
-unsafe extern "C" {
     pub fn localtime(__t: *const time_t) -> *mut tm;
 }
 unsafe extern "C" {
-    pub fn localtime_r(__t: *const time_t, __tm: *mut tm) -> *mut tm;
-}
-unsafe extern "C" {
-    pub fn timelocal(__tm: *mut tm) -> time_t;
-}
-unsafe extern "C" {
-    pub fn gmtime(__t: *const time_t) -> *mut tm;
-}
-unsafe extern "C" {
-    pub fn gmtime_r(__t: *const time_t, __tm: *mut tm) -> *mut tm;
-}
-unsafe extern "C" {
-    pub fn timegm(__tm: *mut tm) -> time_t;
-}
-unsafe extern "C" {
-    pub fn strptime(
-        __s: *const ::std::os::raw::c_char,
-        __fmt: *const ::std::os::raw::c_char,
-        __tm: *mut tm,
-    ) -> *mut ::std::os::raw::c_char;
-}
-unsafe extern "C" {
-    pub fn strftime(
-        __buf: *mut ::std::os::raw::c_char,
-        __n: usize,
-        __fmt: *const ::std::os::raw::c_char,
-        __tm: *const tm,
-    ) -> usize;
-}
-unsafe extern "C" {
-    pub fn strftime_l(
-        __buf: *mut ::std::os::raw::c_char,
-        __n: usize,
-        __fmt: *const ::std::os::raw::c_char,
-        __tm: *const tm,
-        __l: locale_t,
-    ) -> usize;
-}
-unsafe extern "C" {
-    pub fn ctime(__t: *const time_t) -> *mut ::std::os::raw::c_char;
-}
-unsafe extern "C" {
-    pub fn ctime_r(
-        __t: *const time_t,
-        __buf: *mut ::std::os::raw::c_char,
-    ) -> *mut ::std::os::raw::c_char;
-}
-unsafe extern "C" {
-    pub fn tzset();
-}
-unsafe extern "C" {
     pub fn clock() -> clock_t;
-}
-unsafe extern "C" {
-    pub fn clock_getres(__clock: clockid_t, __resolution: *mut timespec) -> ::std::os::raw::c_int;
 }
 unsafe extern "C" {
     pub fn clock_gettime(__clock: clockid_t, __ts: *mut timespec) -> ::std::os::raw::c_int;
@@ -4398,33 +2107,6 @@ unsafe extern "C" {
         __time: *const timespec,
         __remainder: *mut timespec,
     ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn clock_settime(__clock: clockid_t, __ts: *const timespec) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn timer_create(
-        __clock: clockid_t,
-        __event: *mut sigevent,
-        __timer_ptr: *mut timer_t,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn timer_delete(__timer: timer_t) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn timer_settime(
-        __timer: timer_t,
-        __flags: ::std::os::raw::c_int,
-        __new_value: *const itimerspec,
-        __old_value: *mut itimerspec,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn timer_gettime(_timer: timer_t, __ts: *mut itimerspec) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn timer_getoverrun(__timer: timer_t) -> ::std::os::raw::c_int;
 }
 pub type nfds_t = ::std::os::raw::c_uint;
 unsafe extern "C" {
@@ -4528,44 +2210,6 @@ const _: () = {
     ["Offset of field: sched_param::sched_priority"]
         [::std::mem::offset_of!(sched_param, sched_priority) - 0usize];
 };
-unsafe extern "C" {
-    pub fn sched_setscheduler(
-        __pid: pid_t,
-        __policy: ::std::os::raw::c_int,
-        __param: *const sched_param,
-    ) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn sched_getscheduler(__pid: pid_t) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn sched_yield() -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn sched_get_priority_max(__policy: ::std::os::raw::c_int) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn sched_get_priority_min(__policy: ::std::os::raw::c_int) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn sched_setparam(__pid: pid_t, __param: *const sched_param) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn sched_getparam(__pid: pid_t, __param: *mut sched_param) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
-    pub fn sched_rr_get_interval(__pid: pid_t, __quantum: *mut timespec) -> ::std::os::raw::c_int;
-}
-pub const PTHREAD_MUTEX_NORMAL: _bindgen_ty_22 = 0;
-pub const PTHREAD_MUTEX_RECURSIVE: _bindgen_ty_22 = 1;
-pub const PTHREAD_MUTEX_ERRORCHECK: _bindgen_ty_22 = 2;
-pub const PTHREAD_MUTEX_ERRORCHECK_NP: _bindgen_ty_22 = 2;
-pub const PTHREAD_MUTEX_RECURSIVE_NP: _bindgen_ty_22 = 1;
-pub const PTHREAD_MUTEX_DEFAULT: _bindgen_ty_22 = 0;
-pub type _bindgen_ty_22 = ::std::os::raw::c_uint;
-pub const PTHREAD_RWLOCK_PREFER_READER_NP: _bindgen_ty_23 = 0;
-pub const PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP: _bindgen_ty_23 = 1;
-pub type _bindgen_ty_23 = ::std::os::raw::c_uint;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct __pthread_cleanup_t {
@@ -4585,16 +2229,6 @@ const _: () = {
     ["Offset of field: __pthread_cleanup_t::__cleanup_arg"]
         [::std::mem::offset_of!(__pthread_cleanup_t, __cleanup_arg) - 16usize];
 };
-unsafe extern "C" {
-    pub fn __pthread_cleanup_push(
-        c: *mut __pthread_cleanup_t,
-        arg1: ::std::option::Option<unsafe extern "C" fn(arg1: *mut ::std::os::raw::c_void)>,
-        arg2: *mut ::std::os::raw::c_void,
-    );
-}
-unsafe extern "C" {
-    pub fn __pthread_cleanup_pop(arg1: *mut __pthread_cleanup_t, arg2: ::std::os::raw::c_int);
-}
 #[doc = " Data associated with an ALooper fd that will be returned as the \"outData\"\n when that source has data ready."]
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -4784,14 +2418,8 @@ const _: () = {
 };
 #[doc = " Looper data ID of commands coming from the app's main thread, which\n is returned as an identifier from ALooper_pollOnce().  The data for this\n identifier is a pointer to an android_poll_source structure.\n These can be retrieved and processed with android_app_read_cmd()\n and android_app_exec_cmd()."]
 pub const NativeAppGlueLooperId_LOOPER_ID_MAIN: NativeAppGlueLooperId = 1;
-#[doc = " Unused. Reserved for future use when usage of AInputQueue will be\n supported."]
-pub const NativeAppGlueLooperId_LOOPER_ID_INPUT: NativeAppGlueLooperId = 2;
-#[doc = " Start of user-defined ALooper identifiers."]
-pub const NativeAppGlueLooperId_LOOPER_ID_USER: NativeAppGlueLooperId = 3;
 #[doc = " Looper ID of commands coming from the app's main thread, an AInputQueue or\n user-defined sources."]
 pub type NativeAppGlueLooperId = i8;
-#[doc = " Unused. Reserved for future use when usage of AInputQueue will be\n supported."]
-pub const NativeAppGlueAppCmd_UNUSED_APP_CMD_INPUT_CHANGED: NativeAppGlueAppCmd = 0;
 #[doc = " Command from main thread: a new ANativeWindow is ready for use.  Upon\n receiving this command, android_app->window will contain the new window\n surface."]
 pub const NativeAppGlueAppCmd_APP_CMD_INIT_WINDOW: NativeAppGlueAppCmd = 1;
 #[doc = " Command from main thread: the existing ANativeWindow needs to be\n terminated.  Upon receiving this command, android_app->window still\n contains the existing window; after calling android_app_exec_cmd\n it will be set to NULL."]
@@ -4857,24 +2485,6 @@ unsafe extern "C" {
 unsafe extern "C" {
     #[doc = " This is a springboard into the Rust glue layer that wraps calling the\n main entry for the app itself."]
     pub fn _rust_glue_entry(app: *mut android_app);
-}
-unsafe extern "C" {
-    #[doc = " Set the filter to use when processing key events.\n Any events for which the filter returns false will be ignored by\n android_native_app_glue. If filter is set to NULL, no filtering is done.\n\n The default key filter will filter out volume and camera button presses."]
-    pub fn android_app_set_key_event_filter(
-        app: *mut android_app,
-        filter: android_key_event_filter,
-    );
-}
-unsafe extern "C" {
-    #[doc = " Set the filter to use when processing touch and motion events.\n Any events for which the filter returns false will be ignored by\n android_native_app_glue. If filter is set to NULL, no filtering is done.\n\n Note that the default motion event filter will only allow touchscreen events\n through, in order to mimic NativeActivity's behaviour, so for controller\n events to be passed to the app, set the filter to NULL."]
-    pub fn android_app_set_motion_event_filter(
-        app: *mut android_app,
-        filter: android_motion_event_filter,
-    );
-}
-unsafe extern "C" {
-    #[doc = " You can send your custom events using the function below.\n\n Make sure your custom codes do not overlap with this library's ones.\n\n Values from 0 to 127 are reserved for this library; values from -128 to -1\n can be used for custom user's events.\n\n The function returns true if the write operation was successful."]
-    pub fn android_app_write_cmd(android_app: *mut android_app, cmd: i8) -> bool;
 }
 unsafe extern "C" {
     #[doc = " Determines if a looper wake up was due to new input becoming available"]

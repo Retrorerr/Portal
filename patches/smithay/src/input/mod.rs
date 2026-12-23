@@ -421,150 +421,16 @@ impl<D: SeatHandler + 'static> Seat<D> {
         self.arc.inner.lock().unwrap().pointer.clone()
     }
 
-    /// Remove the pointer capability from this seat
-    ///
-    /// Clients will be appropriately notified.
-    #[instrument(parent = &self.arc.span, skip(self))]
-    pub fn remove_pointer(&mut self) {
-        let mut inner = self.arc.inner.lock().unwrap();
-        if inner.pointer.is_some() {
-            inner.pointer = None;
-            #[cfg(feature = "wayland_frontend")]
-            inner.send_all_caps();
-        }
-    }
-
-    /// Adds the keyboard capability to this seat
-    ///
-    /// You are provided a [`KeyboardHandle`], which allows you to send input events
-    /// to this keyboard. This handle can be cloned.
-    ///
-    /// You also provide a Model/Layout/Variant/Options specification of the
-    /// keymap to be used for this keyboard, as well as any repeat-info that
-    /// will be forwarded to the clients.
-    ///
-    /// Calling this method on a seat that already has a keyboard capability
-    /// will overwrite it, and will be seen by the clients as if the
-    /// keyboard was unplugged and a new one was plugged.
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// # use smithay::input::{Seat, SeatState, SeatHandler, keyboard::XkbConfig, pointer::CursorImageStatus};
-    /// # use smithay::backend::input::KeyState;
-    /// # use smithay::input::{
-    /// #   pointer::{PointerTarget, AxisFrame, MotionEvent, ButtonEvent, RelativeMotionEvent,
-    /// #             GestureSwipeBeginEvent, GestureSwipeUpdateEvent, GestureSwipeEndEvent,
-    /// #             GesturePinchBeginEvent, GesturePinchUpdateEvent, GesturePinchEndEvent,
-    /// #             GestureHoldBeginEvent, GestureHoldEndEvent},
-    /// #   keyboard::{KeyboardTarget, KeysymHandle, ModifiersState},
-    /// #   touch::{DownEvent, UpEvent, MotionEvent as TouchMotionEvent, ShapeEvent, OrientationEvent, TouchTarget},
-    /// # };
-    /// # use smithay::utils::{IsAlive, Serial};
-    /// #
-    /// # #[derive(Debug, Clone, PartialEq)]
-    /// # struct Target;
-    /// # impl IsAlive for Target {
-    /// #   fn alive(&self) -> bool { true }
-    /// # }
-    /// # impl PointerTarget<State> for Target {
-    /// #   fn enter(&self, seat: &Seat<State>, data: &mut State, event: &MotionEvent) {}
-    /// #   fn motion(&self, seat: &Seat<State>, data: &mut State, event: &MotionEvent) {}
-    /// #   fn relative_motion(&self, seat: &Seat<State>, data: &mut State, event: &RelativeMotionEvent) {}
-    /// #   fn button(&self, seat: &Seat<State>, data: &mut State, event: &ButtonEvent) {}
-    /// #   fn axis(&self, seat: &Seat<State>, data: &mut State, frame: AxisFrame) {}
-    /// #   fn frame(&self, seat: &Seat<State>, data: &mut State) {}
-    /// #   fn leave(&self, seat: &Seat<State>, data: &mut State, serial: Serial, time: u32) {}
-    /// #   fn gesture_swipe_begin(&self, seat: &Seat<State>, data: &mut State, event: &GestureSwipeBeginEvent) {}
-    /// #   fn gesture_swipe_update(&self, seat: &Seat<State>, data: &mut State, event: &GestureSwipeUpdateEvent) {}
-    /// #   fn gesture_swipe_end(&self, seat: &Seat<State>, data: &mut State, event: &GestureSwipeEndEvent) {}
-    /// #   fn gesture_pinch_begin(&self, seat: &Seat<State>, data: &mut State, event: &GesturePinchBeginEvent) {}
-    /// #   fn gesture_pinch_update(&self, seat: &Seat<State>, data: &mut State, event: &GesturePinchUpdateEvent) {}
-    /// #   fn gesture_pinch_end(&self, seat: &Seat<State>, data: &mut State, event: &GesturePinchEndEvent) {}
-    /// #   fn gesture_hold_begin(&self, seat: &Seat<State>, data: &mut State, event: &GestureHoldBeginEvent) {}
-    /// #   fn gesture_hold_end(&self, seat: &Seat<State>, data: &mut State, event: &GestureHoldEndEvent) {}
-    /// # }
-    /// # impl KeyboardTarget<State> for Target {
-    /// #   fn enter(&self, seat: &Seat<State>, data: &mut State, keys: Vec<KeysymHandle<'_>>, serial: Serial) {}
-    /// #   fn leave(&self, seat: &Seat<State>, data: &mut State, serial: Serial) {}
-    /// #   fn key(
-    /// #       &self,
-    /// #       seat: &Seat<State>,
-    /// #       data: &mut State,
-    /// #       key: KeysymHandle<'_>,
-    /// #       state: KeyState,
-    /// #       serial: Serial,
-    /// #       time: u32,
-    /// #   ) {}
-    /// #   fn modifiers(&self, seat: &Seat<State>, data: &mut State, modifiers: ModifiersState, serial: Serial) {}
-    /// # }
-    /// # impl TouchTarget<State> for Target {
-    /// #   fn down(&self, seat: &Seat<State>, data: &mut State, event: &DownEvent, seq: Serial) {}
-    /// #   fn up(&self, seat: &Seat<State>, data: &mut State, event: &UpEvent, seq: Serial) {}
-    /// #   fn motion(&self, seat: &Seat<State>, data: &mut State, event: &TouchMotionEvent, seq: Serial) {}
-    /// #   fn frame(&self, seat: &Seat<State>, data: &mut State, seq: Serial) {}
-    /// #   fn cancel(&self, seat: &Seat<State>, data: &mut State, seq: Serial) {}
-    /// #   fn shape(&self, seat: &Seat<State>, data: &mut State, event: &ShapeEvent, seq: Serial) {}
-    /// #   fn orientation(&self, seat: &Seat<State>, data: &mut State, event: &OrientationEvent, seq: Serial) {}
-    /// # }
-    /// #
-    /// # struct State;
-    /// # impl SeatHandler for State {
-    /// #     type KeyboardFocus = Target;
-    /// #     type PointerFocus = Target;
-    /// #     type TouchFocus = Target;
-    /// #
-    /// #     fn seat_state(&mut self) -> &mut SeatState<Self> { unimplemented!() }
-    /// #     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&Target>) { unimplemented!() }
-    /// #     fn cursor_image(&mut self, seat: &Seat<Self>, image: CursorImageStatus) { unimplemented!() }
-    /// # }
-    /// # let mut seat: Seat<State> = unimplemented!();
-    /// let keyboard = seat
-    ///     .add_keyboard(
-    ///         XkbConfig {
-    ///             layout: "de",
-    ///             variant: "nodeadkeys",
-    ///             ..XkbConfig::default()
-    ///         },
-    ///         200,
-    ///         25,
-    ///     )
-    ///     .expect("Failed to initialize the keyboard");
-    /// ```
-    #[instrument(parent = &self.arc.span, skip(self))]
-    pub fn add_keyboard(
-        &mut self,
-        xkb_config: keyboard::XkbConfig<'_>,
-        repeat_delay: i32,
-        repeat_rate: i32,
-    ) -> Result<KeyboardHandle<D>, KeyboardError> {
-        self.add_keyboard_from(
-            keyboard::KeymapSource::Names(xkb_config),
-            repeat_delay,
-            repeat_rate,
-        )
-    }
-
-    /// Adds the keyboard capability to this seat, as [`add_keyboard`](Self::add_keyboard)
-    /// does, with a complete keymap in XKB_KEYMAP_FORMAT_TEXT_V1 format. Nothing is
-    /// read from the system's keyboard data.
+    /// Adds the keyboard capability to this seat, with a complete keymap in
+    /// XKB_KEYMAP_FORMAT_TEXT_V1 format. Nothing is read from the system's keyboard data.
     pub fn add_keyboard_with_keymap(
         &mut self,
         keymap: &str,
         repeat_delay: i32,
         repeat_rate: i32,
     ) -> Result<KeyboardHandle<D>, KeyboardError> {
-        self.add_keyboard_from(keyboard::KeymapSource::Text(keymap), repeat_delay, repeat_rate)
-    }
-
-    fn add_keyboard_from(
-        &mut self,
-        source: keyboard::KeymapSource<'_>,
-        repeat_delay: i32,
-        repeat_rate: i32,
-    ) -> Result<KeyboardHandle<D>, KeyboardError> {
         let mut inner = self.arc.inner.lock().unwrap();
-        let keyboard = self::keyboard::KeyboardHandle::new(source, repeat_delay, repeat_rate)?;
+        let keyboard = self::keyboard::KeyboardHandle::new(keymap, repeat_delay, repeat_rate)?;
         if inner.keyboard.is_some() {
             // there is already a keyboard, remove it and notify the clients
             // of the change
@@ -581,19 +447,6 @@ impl<D: SeatHandler + 'static> Seat<D> {
     /// Access the keyboard of this seat if any
     pub fn get_keyboard(&self) -> Option<KeyboardHandle<D>> {
         self.arc.inner.lock().unwrap().keyboard.clone()
-    }
-
-    /// Remove the keyboard capability from this seat
-    ///
-    /// Clients will be appropriately notified.
-    #[instrument(parent = &self.arc.span, skip(self))]
-    pub fn remove_keyboard(&mut self) {
-        let mut inner = self.arc.inner.lock().unwrap();
-        if inner.keyboard.is_some() {
-            inner.keyboard = None;
-            #[cfg(feature = "wayland_frontend")]
-            inner.send_all_caps();
-        }
     }
 
     /// Adds the touch capability to this seat
@@ -656,18 +509,6 @@ impl<D: SeatHandler + 'static> Seat<D> {
     /// Access the touch device of this seat, if any.
     pub fn get_touch(&self) -> Option<TouchHandle<D>> {
         self.arc.inner.lock().unwrap().touch.clone()
-    }
-
-    /// Remove the touch capability from this seat
-    ///
-    /// Clients will be appropriately notified.
-    pub fn remove_touch(&mut self) {
-        let mut inner = self.arc.inner.lock().unwrap();
-        if inner.touch.is_some() {
-            inner.touch = None;
-            #[cfg(feature = "wayland_frontend")]
-            inner.send_all_caps();
-        }
     }
 
     /// Gets this seat's name

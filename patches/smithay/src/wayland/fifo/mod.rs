@@ -117,16 +117,6 @@ impl FifoManagerState {
 
     /// Create a new unmanaged [`WpFifoManagerV1`] global
     //
-    /// The id provided by [`FifoManagerState::global`] may be used to
-    /// remove or disable this global in the future.
-    pub fn unmanaged<D>(display: &DisplayHandle) -> Self
-    where
-        D: GlobalDispatch<WpFifoManagerV1, bool>,
-        D: Dispatch<WpFifoManagerV1, bool>,
-        D: 'static,
-    {
-        Self::new_internal::<D>(display, false)
-    }
 
     fn new_internal<D>(display: &DisplayHandle, is_managed: bool) -> Self
     where

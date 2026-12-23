@@ -81,7 +81,6 @@ use std::sync::{
 use crate::output::{Inner, Mode, Output, Scale, Subpixel, WeakOutput};
 
 use tracing::info;
-use wayland_protocols::xdg::xdg_output::zv1::server::zxdg_output_manager_v1::ZxdgOutputManagerV1;
 use wayland_server::{
     backend::{ClientId, GlobalId},
     protocol::{
@@ -119,25 +118,6 @@ impl OutputManagerState {
         Self {
             xdg_output_manager: None,
         }
-    }
-
-    /// Create new output manager with xdg output support
-    pub fn new_with_xdg_output<D>(display: &DisplayHandle) -> Self
-    where
-        D: GlobalDispatch<WlOutput, WlOutputData>,
-        D: GlobalDispatch<ZxdgOutputManagerV1, ()>,
-        D: 'static,
-    {
-        let xdg_output_manager = display.create_global::<D, ZxdgOutputManagerV1, _>(3, ());
-
-        Self {
-            xdg_output_manager: Some(xdg_output_manager),
-        }
-    }
-
-    /// Get global id of xdg output manager
-    pub fn xdg_output_manager_global(&self) -> Option<GlobalId> {
-        self.xdg_output_manager.clone()
     }
 }
 

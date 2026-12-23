@@ -359,18 +359,6 @@ impl<N: Coordinate, Kind> Point<N, Kind> {
         }
     }
 
-    /// Convert this [`Point`] to a [`Size`] with the same coordinates
-    ///
-    /// Ensures that the coordinates are positive by taking their absolute value
-    #[inline]
-    pub fn to_size_abs(self) -> Size<N, Kind> {
-        Size {
-            w: self.x.abs(),
-            h: self.y.abs(),
-            _kind: std::marker::PhantomData,
-        }
-    }
-
     /// Upscale this [`Point`] by a specified [`Scale`]
     #[inline]
     pub fn upscale(self, scale: impl Into<Scale<N>>) -> Point<N, Kind> {
@@ -1112,12 +1100,6 @@ impl<Kind> Rectangle<f64, Kind> {
         }
     }
 
-    /// Convert to i32 by returning the largest integer-space rectangle fitting into the float-based rectangle
-    #[inline]
-    pub fn to_i32_down<N: Coordinate>(self) -> Rectangle<N, Kind> {
-        Rectangle::from_extremities(self.loc.to_i32_ceil(), (self.loc + self.size).to_i32_floor())
-    }
-
     /// Convert to i32 by returning the smallest integet-space rectangle encapsulating the float-based rectangle
     #[inline]
     pub fn to_i32_up<N: Coordinate>(self) -> Rectangle<N, Kind> {
@@ -1126,16 +1108,6 @@ impl<Kind> Rectangle<f64, Kind> {
 }
 
 impl<N: Coordinate, Kind> Rectangle<N, Kind> {
-    /// Create a new [`Rectangle`] from the coordinates of its top-left corner and its dimensions
-    #[deprecated(note = "use new or from_size")]
-    #[inline]
-    pub fn from_loc_and_size(loc: impl Into<Point<N, Kind>>, size: impl Into<Size<N, Kind>>) -> Self {
-        Rectangle {
-            loc: loc.into(),
-            size: size.into(),
-        }
-    }
-
     /// Create a new [`Rectangle`] from the coordinates of its top-left corner and its dimensions
     #[inline]
     pub fn new(loc: Point<N, Kind>, size: Size<N, Kind>) -> Self {
@@ -1158,17 +1130,6 @@ impl<N: Coordinate, Kind> Rectangle<N, Kind> {
             loc: (N::ZERO, N::ZERO).into(),
             size: (N::ZERO, N::ZERO).into(),
         }
-    }
-
-    /// Create a new [`Rectangle`] from the coordinates of its top-left corner and its bottom-right corner
-    #[inline]
-    #[deprecated = "use Rectangle::from_extremities instead"]
-    #[doc(hidden)]
-    pub fn from_extemities(
-        topleft: impl Into<Point<N, Kind>>,
-        bottomright: impl Into<Point<N, Kind>>,
-    ) -> Self {
-        Rectangle::from_extremities(topleft, bottomright)
     }
 
     /// Create a new [`Rectangle`] from the coordinates of its top-left corner and its bottom-right corner
@@ -1295,15 +1256,6 @@ impl<N: Coordinate, Kind> Rectangle<N, Kind> {
         Self::subtract_rects_many_in_place(remaining, others)
     }
 
-    /// Subtract a set of [`Rectangle`]s from a set [`Rectangle`]s
-    pub fn subtract_rects_many(
-        rects: impl IntoIterator<Item = Self>,
-        others: impl IntoIterator<Item = Self>,
-    ) -> Vec<Self> {
-        let remaining = rects.into_iter().collect::<Vec<_>>();
-        Self::subtract_rects_many_in_place(remaining, others)
-    }
-
     /// Subtract a set of [`Rectangle`]s from a set [`Rectangle`]s in-place
     pub fn subtract_rects_many_in_place(
         mut rects: Vec<Self>,
@@ -1419,18 +1371,6 @@ impl<N: Coordinate> Rectangle<N, Logical> {
         scale: impl Into<Scale<S>>,
     ) -> Rectangle<R, Physical> {
         self.to_f64().to_physical(scale.into().to_f64()).to_i32_round()
-    }
-
-    /// Convert this logical rectangle to physical coordinate space according to given scale factor,
-    /// returning the largest N-space rectangle fitting into the N-based rectangle
-    ///
-    /// This will ceil the location and floor the size after applying the scale
-    #[inline]
-    pub fn to_physical_precise_down<S: Coordinate, R: Coordinate>(
-        &self,
-        scale: impl Into<Scale<S>>,
-    ) -> Rectangle<R, Physical> {
-        self.to_f64().to_physical(scale.into().to_f64()).to_i32_down()
     }
 
     /// Convert this logical rectangle to physical coordinate space according to given scale factor,

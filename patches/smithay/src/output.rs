@@ -296,14 +296,6 @@ impl Output {
         }
     }
 
-    /// Adds a mode to the list of known modes to this output
-    pub fn add_mode(&self, mode: Mode) {
-        let mut inner = self.inner.0.lock().unwrap();
-        if inner.modes.iter().all(|&m| m != mode) {
-            inner.modes.push(mode);
-        }
-    }
-
     /// Returns the currently advertised mode of the output
     pub fn current_mode(&self) -> Option<Mode> {
         self.inner.0.lock().unwrap().current_mode
@@ -317,11 +309,6 @@ impl Output {
     /// Returns the currently advertised transformation of the output
     pub fn current_transform(&self) -> Transform {
         self.inner.0.lock().unwrap().transform
-    }
-
-    /// Returns the currenly set scale of the output
-    pub fn current_scale(&self) -> Scale {
-        self.inner.0.lock().unwrap().scale
     }
 
     /// Returns the currenly advertised location of the output
@@ -339,29 +326,9 @@ impl Output {
         self.inner.0.lock().unwrap().description.clone()
     }
 
-    /// Returns the physical properties of the output
-    pub fn physical_properties(&self) -> PhysicalProperties {
-        self.inner.0.lock().unwrap().physical.clone()
-    }
-
     /// Returns the currently advertised modes of the output
     pub fn modes(&self) -> Vec<Mode> {
         self.inner.0.lock().unwrap().modes.clone()
-    }
-
-    /// Removes a mode from the list of known modes
-    ///
-    /// It will not de-advertise it from existing clients (the protocol does not
-    /// allow it), but it won't be advertised to now clients from now on.
-    pub fn delete_mode(&self, mode: Mode) {
-        let mut inner = self.inner.0.lock().unwrap();
-        inner.modes.retain(|&m| m != mode);
-        if inner.current_mode == Some(mode) {
-            inner.current_mode = None;
-        }
-        if inner.preferred_mode == Some(mode) {
-            inner.preferred_mode = None;
-        }
     }
 
     /// Change the current state of this output

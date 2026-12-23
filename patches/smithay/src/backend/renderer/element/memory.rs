@@ -476,50 +476,6 @@ pub struct MemoryRenderBufferRenderElement<R: Renderer> {
 }
 
 impl<R: Renderer> MemoryRenderBufferRenderElement<R> {
-    /// Create a new [`MemoryRenderBufferRenderElement`] for
-    /// a [`MemoryRenderBuffer`]
-    pub fn from_buffer(
-        renderer: &mut R,
-        location: impl Into<Point<f64, Physical>>,
-        buffer: &MemoryRenderBuffer,
-        alpha: Option<f32>,
-        src: Option<Rectangle<f64, Logical>>,
-        size: Option<Size<i32, Logical>>,
-        kind: Kind,
-    ) -> Result<Self, R::Error>
-    where
-        R: ImportMem,
-        R::TextureId: Send + Clone + 'static,
-    {
-        let mut inner = buffer.inner.lock().unwrap();
-        let texture = inner.import_texture(renderer)?;
-
-        let size = size
-            .or_else(|| src.map(|src| Size::from((src.size.w as i32, src.size.h as i32))))
-            .unwrap_or_else(|| inner.mem.size().to_logical(inner.scale, inner.transform));
-
-        let src = src.unwrap_or_else(|| Rectangle::from_size(size.to_f64()));
-
-        Ok(MemoryRenderBufferRenderElement {
-            id: buffer.id.clone(),
-            buffer: inner.mem.clone(),
-            location: location.into(),
-            alpha: alpha.unwrap_or(1.0),
-            src,
-            buffer_scale: inner.scale,
-            buffer_transform: inner.transform,
-            size,
-            opaque_regions: inner
-                .opaque_regions
-                .as_deref()
-                .map(OpaqueRegions::from_slice)
-                .unwrap_or_default(),
-            damage: inner.damage_bag.snapshot(),
-            texture,
-            kind,
-        })
-    }
-
     fn physical_size(&self, scale: Scale<f64>) -> Size<i32, Physical> {
         ((self.size.to_f64().to_physical(scale).to_point() + self.location).to_i32_round()
             - self.location.to_i32_round())

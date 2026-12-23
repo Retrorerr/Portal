@@ -105,16 +105,6 @@ impl<U: Clone + Send + Sync + 'static> SeatData<U> {
         self.send_selection::<D>(dh, SelectionTarget::Primary, None, true)
     }
 
-    /// Get the current selection which will be used as a clipboard selection.
-    pub fn get_clipboard_selection(&self) -> Option<&OfferReplySource<U>> {
-        self.clipboard_selection.as_ref()
-    }
-
-    /// Get the current selection which will be used as a primary selection.
-    pub fn get_primary_selection(&self) -> Option<&OfferReplySource<U>> {
-        self.primary_selection.as_ref()
-    }
-
     /// Send selection for the given [`SelectionTarget`]. The data control devices should only
     /// be update when the new selection is actually being set.
     ///

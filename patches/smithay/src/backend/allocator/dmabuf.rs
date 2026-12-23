@@ -12,7 +12,6 @@
 
 use calloop::generic::Generic;
 use calloop::{EventSource, Interest, Mode, PostAction};
-use rustix::ioctl::{Setter, WriteOpcode};
 
 use super::{Allocator, Buffer, Format, Fourcc, Modifier};
 #[cfg(feature = "backend_drm")]
@@ -202,9 +201,6 @@ impl Dmabuf {
     // Note: the `src` Buffer is only used a reference for size and format.
     // The contents are determined by the provided file descriptors, which
     // do not need to refer to the same buffer `src` does.
-    pub fn builder_from_buffer(src: &impl Buffer, flags: DmabufFlags) -> DmabufBuilder {
-        Self::builder(src.size(), src.format().code, src.format().modifier, flags)
-    }
 
     /// Create a new Dmabuf builder
     pub fn builder(
@@ -277,68 +273,6 @@ impl Dmabuf {
     pub fn set_node(&self, node: impl Into<Option<DrmNode>>) {
         *self.0.node.lock().unwrap() = node.into();
     }
-
-    /// Create an [`calloop::EventSource`] and [`Blocker`] for this [`Dmabuf`].
-    ///
-    /// Usually used to block applying surface state on the readiness of an attached dmabuf.
-    #[cfg(feature = "wayland_frontend")]
-    #[profiling::function]
-    pub fn generate_blocker(
-        &self,
-        interest: Interest,
-    ) -> Result<(DmabufBlocker, DmabufSource), AlreadyReady> {
-        let source = DmabufSource::new(self.clone(), interest)?;
-        let blocker = DmabufBlocker(source.signal.clone());
-        Ok((blocker, source))
-    }
-
-    /// Map the plane at specified index with the specified mode
-    ///
-    /// Returns `Err` if the plane with the specified index does not exist or
-    /// mmap failed
-    pub fn map_plane(
-        &self,
-        idx: usize,
-        mode: DmabufMappingMode,
-    ) -> Result<DmabufMapping, DmabufMappingFailed> {
-        let plane = self
-            .0
-            .planes
-            .get(idx)
-            .ok_or(DmabufMappingFailed::PlaneIndexOutOfBound)?;
-
-        let size = rustix::fs::seek(&plane.fd, rustix::fs::SeekFrom::End(0)).map_err(std::io::Error::from)?;
-        rustix::fs::seek(&plane.fd, rustix::fs::SeekFrom::Start(0)).map_err(std::io::Error::from)?;
-
-        let len = (size - plane.offset as u64) as usize;
-        let ptr = unsafe {
-            rustix::mm::mmap(
-                std::ptr::null_mut(),
-                len,
-                mode.into(),
-                rustix::mm::MapFlags::SHARED,
-                &plane.fd,
-                plane.offset as u64,
-            )
-        }
-        .map_err(std::io::Error::from)?;
-        Ok(DmabufMapping { len, ptr })
-    }
-
-    /// Synchronize access for the plane at the specified index
-    ///
-    /// Returns `Err` if the plane with the specified index does not exist or
-    /// the dmabuf_sync ioctl failed
-    pub fn sync_plane(&self, idx: usize, flags: DmabufSyncFlags) -> Result<(), DmabufSyncFailed> {
-        let plane = self
-            .0
-            .planes
-            .get(idx)
-            .ok_or(DmabufSyncFailed::PlaneIndexOutOfBound)?;
-        unsafe { rustix::ioctl::ioctl(&plane.fd, Setter::<DmaBufSync, _>::new(dma_buf_sync { flags })) }
-            .map_err(std::io::Error::from)?;
-        Ok(())
-    }
 }
 
 bitflags::bitflags! {
@@ -368,52 +302,6 @@ impl From<DmabufMappingMode> for rustix::mm::ProtFlags {
         flags
     }
 }
-
-/// Dmabuf mapping errors
-#[derive(Debug, thiserror::Error)]
-#[error("Mapping the dmabuf failed")]
-pub enum DmabufMappingFailed {
-    /// The supplied index for the plane is out of bounds
-    #[error("The supplied index for the plane is out of bounds")]
-    PlaneIndexOutOfBound,
-    /// Io error during map operation
-    Io(#[from] std::io::Error),
-}
-
-/// Dmabuf sync errors
-#[derive(Debug, thiserror::Error)]
-#[error("Sync of the dmabuf failed")]
-pub enum DmabufSyncFailed {
-    /// The supplied index for the plane is out of bounds
-    #[error("The supplied index for the plane is out of bounds")]
-    PlaneIndexOutOfBound,
-    /// Io error during sync operation
-    Io(#[from] std::io::Error),
-}
-
-bitflags::bitflags! {
-    /// Flags for the [`Dmabuf::sync_plane`](Dmabuf::sync_plane) operation
-    #[derive(Copy, Clone)]
-    pub struct DmabufSyncFlags: std::ffi::c_ulonglong {
-        /// Read from the dmabuf
-        const READ = 1 << 0;
-        /// Write to the dmabuf
-        #[allow(clippy::identity_op)]
-        const WRITE = 2 << 0;
-        /// Start of read/write
-        const START = 0 << 2;
-        /// End of read/write
-        const END = 1 << 2;
-    }
-}
-
-#[repr(C)]
-#[allow(non_camel_case_types)]
-struct dma_buf_sync {
-    flags: DmabufSyncFlags,
-}
-
-type DmaBufSync = WriteOpcode<b'b', 0, dma_buf_sync>;
 
 /// A mapping into a [`Dmabuf`]
 #[derive(Debug)]

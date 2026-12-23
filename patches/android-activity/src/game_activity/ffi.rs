@@ -14,7 +14,7 @@
 
 use jni::sys::*;
 use libc::{pthread_cond_t, pthread_mutex_t, pthread_t};
-use ndk_sys::{AAssetManager, AConfiguration, ALooper, ALooper_callbackFunc, ANativeWindow, ARect};
+use ndk_sys::{AAssetManager, AConfiguration, ALooper, ANativeWindow, ARect};
 
 #[cfg(all(any(target_os = "android"), target_arch = "arm"))]
 include!("ffi_arm.rs");

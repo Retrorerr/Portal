@@ -12,13 +12,7 @@ impl Color32F {
     }
 }
 
-impl Color32F {
-    /// Transparent color
-    pub const TRANSPARENT: Color32F = Color32F::new(0.0, 0.0, 0.0, 0.0);
-
-    /// Solid black color
-    pub const BLACK: Color32F = Color32F::new(0f32, 0f32, 0f32, 1f32);
-}
+impl Color32F {}
 
 impl Color32F {
     /// Red color component

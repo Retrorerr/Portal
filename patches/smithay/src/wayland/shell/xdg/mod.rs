@@ -123,11 +123,9 @@ use crate::utils::{user_data::UserDataMap, Logical, Point, Rectangle, Size};
 use crate::utils::{Serial, SERIAL_COUNTER};
 use crate::wayland::compositor;
 use crate::wayland::compositor::Cacheable;
-use std::cmp::min;
 use std::{collections::HashSet, fmt::Debug, sync::Mutex};
 
 use wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1;
-use wayland_protocols::xdg::shell::server::xdg_positioner::{Anchor, ConstraintAdjustment, Gravity};
 use wayland_protocols::xdg::shell::server::xdg_surface;
 use wayland_protocols::xdg::shell::server::xdg_wm_base::XdgWmBase;
 use wayland_protocols::xdg::shell::server::{xdg_popup, xdg_positioner, xdg_toplevel, xdg_wm_base};
@@ -136,8 +134,6 @@ use wayland_server::{
     protocol::{wl_output, wl_seat, wl_surface},
     DisplayHandle, GlobalDispatch, Resource,
 };
-
-use super::PingError;
 
 pub mod decoration;
 pub mod dialog;
@@ -675,176 +671,6 @@ impl PositionerState {
 
         geometry
     }
-
-    /// Get the geometry for a popup as defined by this positioner, after trying to fit the popup into the
-    /// target rectangle.
-    ///
-    /// `Rectangle::width` and `Rectangle::height` corresponds to the size set by `xdg_positioner.set_size`.
-    ///
-    /// `Rectangle::x` and `Rectangle::y` define the position of the popup relative to its parent surface's
-    /// `window_geometry`. The position is calculated according to the rules defined in the `xdg_shell`
-    /// protocol.
-    ///
-    /// This method does consider `constrain_adjustment` by trying to fit the popup into the provided target
-    /// rectangle. The target rectangle is in the same coordinate system as the rectangle returned by this
-    /// method. So, it is relative to the parent surface's geometry.
-    pub fn get_unconstrained_geometry(mut self, target: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
-        // The protocol defines the following order for adjustments: flip, slide, resize. If the flip fails
-        // to remove the constraints, it is reverted.
-        //
-        // The adjustments are applied individually between axes. We can do that reasonably safely, given
-        // that both our target and our popup are simple rectangles. The code is grouped per adjustment for
-        // easier copy-paste checking, and because flips replace the geometry entirely, while further
-        // adjustments change individual fields.
-        let mut geo = self.get_geometry();
-        let (mut off_left, mut off_right, mut off_top, mut off_bottom) = compute_offsets(target, geo);
-
-        // Try to flip horizontally.
-        if (off_left > 0 || off_right > 0) && self.constraint_adjustment.contains(ConstraintAdjustment::FlipX)
-        {
-            let mut new = self;
-            new.anchor_edges = invert_anchor_x(new.anchor_edges);
-            new.gravity = invert_gravity_x(new.gravity);
-            let new_geo = new.get_geometry();
-            let (new_off_left, new_off_right, _, _) = compute_offsets(target, new_geo);
-
-            // Apply flip only if it removed the constraint.
-            if new_off_left <= 0 && new_off_right <= 0 {
-                self = new;
-                geo = new_geo;
-                off_left = 0;
-                off_right = 0;
-                // off_top and off_bottom are unchanged since we're using rectangles.
-            }
-        }
-
-        // Try to flip vertically.
-        if (off_top > 0 || off_bottom > 0) && self.constraint_adjustment.contains(ConstraintAdjustment::FlipY)
-        {
-            let mut new = self;
-            new.anchor_edges = invert_anchor_y(new.anchor_edges);
-            new.gravity = invert_gravity_y(new.gravity);
-            let new_geo = new.get_geometry();
-            let (_, _, new_off_top, new_off_bottom) = compute_offsets(target, new_geo);
-
-            // Apply flip only if it removed the constraint.
-            if new_off_top <= 0 && new_off_bottom <= 0 {
-                self = new;
-                geo = new_geo;
-                off_top = 0;
-                off_bottom = 0;
-                // off_left and off_right are unchanged since we're using rectangles.
-            }
-        }
-
-        // Try to slide horizontally.
-        if (off_left > 0 || off_right > 0)
-            && self.constraint_adjustment.contains(ConstraintAdjustment::SlideX)
-        {
-            // Prefer to show the top-left corner of the popup so that we can easily do a resize
-            // adjustment next.
-            if off_left > 0 {
-                geo.loc.x += off_left;
-            } else if off_right > 0 {
-                geo.loc.x -= min(off_right, -off_left);
-            }
-
-            (_, off_right, _, _) = compute_offsets(target, geo);
-            // off_top and off_bottom are the same since we're using rectangles.
-        }
-
-        // Try to slide vertically.
-        if (off_top > 0 || off_bottom > 0)
-            && self.constraint_adjustment.contains(ConstraintAdjustment::SlideY)
-        {
-            // Prefer to show the top-left corner of the popup so that we can easily do a resize
-            // adjustment next.
-            if off_top > 0 {
-                geo.loc.y += off_top;
-            } else if off_bottom > 0 {
-                geo.loc.y -= min(off_bottom, -off_top);
-            }
-
-            (_, _, _, off_bottom) = compute_offsets(target, geo);
-            // off_left and off_right are the same since we're using rectangles.
-        }
-
-        // Try to resize horizontally. This makes sense only if the popup is at least partially to the left
-        // of the right target edge, which is the same as checking that the offset is smaller than the width.
-        if off_right > 0
-            && off_right < geo.size.w
-            && self.constraint_adjustment.contains(ConstraintAdjustment::ResizeX)
-        {
-            geo.size.w -= off_right;
-        }
-
-        // Try to resize vertically. This makes sense only if the popup is at least partially to the top of
-        // the bottom target edge, which is the same as checking that the offset is smaller than the height.
-        if off_bottom > 0
-            && off_bottom < geo.size.h
-            && self.constraint_adjustment.contains(ConstraintAdjustment::ResizeY)
-        {
-            geo.size.h -= off_bottom;
-        }
-
-        geo
-    }
-}
-
-fn compute_offsets(target: Rectangle<i32, Logical>, popup: Rectangle<i32, Logical>) -> (i32, i32, i32, i32) {
-    let off_left = target.loc.x - popup.loc.x;
-    let off_right = (popup.loc.x + popup.size.w) - (target.loc.x + target.size.w);
-    let off_top = target.loc.y - popup.loc.y;
-    let off_bottom = (popup.loc.y + popup.size.h) - (target.loc.y + target.size.h);
-    (off_left, off_right, off_top, off_bottom)
-}
-
-fn invert_anchor_x(anchor: Anchor) -> Anchor {
-    match anchor {
-        Anchor::Left => Anchor::Right,
-        Anchor::Right => Anchor::Left,
-        Anchor::TopLeft => Anchor::TopRight,
-        Anchor::TopRight => Anchor::TopLeft,
-        Anchor::BottomLeft => Anchor::BottomRight,
-        Anchor::BottomRight => Anchor::BottomLeft,
-        x => x,
-    }
-}
-
-fn invert_anchor_y(anchor: Anchor) -> Anchor {
-    match anchor {
-        Anchor::Top => Anchor::Bottom,
-        Anchor::Bottom => Anchor::Top,
-        Anchor::TopLeft => Anchor::BottomLeft,
-        Anchor::TopRight => Anchor::BottomRight,
-        Anchor::BottomLeft => Anchor::TopLeft,
-        Anchor::BottomRight => Anchor::TopRight,
-        x => x,
-    }
-}
-
-fn invert_gravity_x(gravity: Gravity) -> Gravity {
-    match gravity {
-        Gravity::Left => Gravity::Right,
-        Gravity::Right => Gravity::Left,
-        Gravity::TopLeft => Gravity::TopRight,
-        Gravity::TopRight => Gravity::TopLeft,
-        Gravity::BottomLeft => Gravity::BottomRight,
-        Gravity::BottomRight => Gravity::BottomLeft,
-        x => x,
-    }
-}
-
-fn invert_gravity_y(gravity: Gravity) -> Gravity {
-    match gravity {
-        Gravity::Top => Gravity::Bottom,
-        Gravity::Bottom => Gravity::Top,
-        Gravity::TopLeft => Gravity::BottomLeft,
-        Gravity::TopRight => Gravity::BottomRight,
-        Gravity::BottomLeft => Gravity::TopLeft,
-        Gravity::BottomRight => Gravity::TopRight,
-        x => x,
-    }
 }
 
 /// State of a regular toplevel surface
@@ -1247,15 +1073,6 @@ impl XdgShellState {
         }
     }
 
-    /// Replace the capabilities of this global
-    ///
-    /// *Note*: This does not update the capabilities on existing toplevels, only new
-    /// toplevels are affected. To update existing toplevels iterate over them,
-    /// update their capabilities and send a configure.
-    pub fn replace_capabilities(&mut self, capabilities: impl Into<WmCapabilitySet>) {
-        self.default_capabilities = capabilities.into();
-    }
-
     /// Access all the shell surfaces known by this handler
     pub fn toplevel_surfaces(&self) -> &[ToplevelSurface] {
         &self.known_toplevels
@@ -1266,19 +1083,6 @@ impl XdgShellState {
         self.known_toplevels
             .iter()
             .find(|surface| surface.xdg_toplevel() == toplevel)
-            .cloned()
-    }
-
-    /// Access all the popup surfaces known by this handler
-    pub fn popup_surfaces(&self) -> &[PopupSurface] {
-        &self.known_popups
-    }
-
-    /// Returns a [`PopupSurface`] from an underlying popup surface.
-    pub fn get_popup(&self, popup: &xdg_popup::XdgPopup) -> Option<PopupSurface> {
-        self.known_popups
-            .iter()
-            .find(|surface| surface.xdg_popup() == popup)
             .cloned()
     }
 
@@ -1327,45 +1131,6 @@ impl ShellClient {
     #[inline]
     pub fn alive(&self) -> bool {
         self.kind.alive()
-    }
-
-    /// Send a ping request to this shell client
-    ///
-    /// You'll receive the reply as a [`XdgShellHandler::client_pong`] request.
-    ///
-    /// A typical use is to start a timer at the same time you send this ping
-    /// request, and cancel it when you receive the pong. If the timer runs
-    /// down to 0 before a pong is received, mark the client as unresponsive.
-    ///
-    /// Fails if this shell client already has a pending ping or is already dead.
-    pub fn send_ping(&self, serial: Serial) -> Result<(), PingError> {
-        if !self.alive() {
-            return Err(PingError::DeadSurface);
-        }
-        let user_data = self.kind.data::<self::handlers::XdgWmBaseUserData>().unwrap();
-        let mut guard = user_data.client_data.lock().unwrap();
-        if let Some(pending_ping) = guard.pending_ping {
-            return Err(PingError::PingAlreadyPending(pending_ping));
-        }
-        guard.pending_ping = Some(serial);
-        self.kind.ping(serial.into());
-
-        Ok(())
-    }
-
-    /// Kill the shell client for being unresponsive.
-    ///
-    /// Generally this will be used if the client does not respond to a ping in a reasonable amount of time.
-    pub fn unresponsive(&self) -> Result<(), crate::utils::DeadResource> {
-        if !self.alive() {
-            return Err(crate::utils::DeadResource);
-        }
-        self.kind.post_error(
-            xdg_wm_base::Error::Unresponsive,
-            "client did not respond to ping on time",
-        );
-
-        Ok(())
     }
 
     /// Access the user data associated with this shell client
@@ -1660,11 +1425,6 @@ impl ToplevelSurface {
         configured
     }
 
-    /// Send a "close" event to the client
-    pub fn send_close(&self) {
-        self.shell_surface.close()
-    }
-
     /// Access the underlying `wl_surface` of this toplevel surface
     #[inline]
     pub fn wl_surface(&self) -> &wl_surface::WlSurface {
@@ -1720,20 +1480,6 @@ impl ToplevelSurface {
         })
     }
 
-    /// Gets a copy of the current state of this toplevel
-    pub fn current_state(&self) -> ToplevelState {
-        compositor::with_states(&self.wl_surface, |states| {
-            let attributes = states
-                .data_map
-                .get::<XdgToplevelSurfaceData>()
-                .unwrap()
-                .lock()
-                .unwrap();
-
-            attributes.current.clone()
-        })
-    }
-
     /// Returns the parent of this toplevel surface.
     pub fn parent(&self) -> Option<wl_surface::WlSurface> {
         handlers::get_parent(&self.shell_surface)
@@ -1778,21 +1524,6 @@ impl PopupSurface {
     #[inline]
     pub fn alive(&self) -> bool {
         self.wl_surface.alive() && self.shell_surface.alive()
-    }
-
-    /// Gets a reference of the parent WlSurface of
-    /// this popup.
-    pub fn get_parent_surface(&self) -> Option<wl_surface::WlSurface> {
-        compositor::with_states(&self.wl_surface, |states| {
-            states
-                .data_map
-                .get::<XdgPopupSurfaceData>()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .parent
-                .clone()
-        })
     }
 
     /// Retrieve the shell client owning this popup surface
@@ -1941,14 +1672,6 @@ impl PopupSurface {
         });
     }
 
-    /// Send a configure event, including the `repositioned` event to the client
-    /// in response to a `reposition` request.
-    ///
-    /// For further information see [`send_configure`](#method.send_configure)
-    pub fn send_repositioned(&self, token: u32) -> Serial {
-        self.send_configure_internal(Some(token))
-    }
-
     /// Handles the role specific commit error checking
     ///
     /// This should be called when the underlying WlSurface
@@ -2051,14 +1774,6 @@ impl PopupSurface {
             );
         }
         configured
-    }
-
-    /// Send a `popup_done` event to the popup surface
-    ///
-    /// It means that the use has dismissed the popup surface, or that
-    /// the pointer has left the area of popup grab if there was a grab.
-    pub fn send_popup_done(&self) {
-        self.shell_surface.popup_done();
     }
 
     /// Access the underlying `wl_surface` of this popup surface

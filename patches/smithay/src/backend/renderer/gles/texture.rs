@@ -56,28 +56,6 @@ impl GlesTexture {
             destruction_callback_sender: renderer.destruction_callback_sender.clone(),
         }))
     }
-
-
-    /// OpenGL texture id of this texture
-    ///
-    /// This id will become invalid, when the GlesTexture is dropped and does not transfer ownership.
-    pub fn tex_id(&self) -> ffi::types::GLuint {
-        self.0.texture
-    }
-
-    /// Whether the texture is upside down
-    pub fn is_y_inverted(&self) -> bool {
-        self.0.y_inverted
-    }
-
-    /// Whether this is the only reference to this texture (strong or weak)
-    ///
-    /// Note that this tracks only references to this Smithay object (that you can get by cloning
-    /// it). If you make a reference via OpenGL directly somehow, you need to keep track of it on
-    /// your own.
-    pub fn is_unique_reference(&mut self) -> bool {
-        Arc::get_mut(&mut self.0).is_some()
-    }
 }
 
 #[derive(Debug, Default)]

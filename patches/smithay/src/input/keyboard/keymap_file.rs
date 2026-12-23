@@ -3,7 +3,7 @@ use std::os::unix::io::{AsFd, BorrowedFd};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tracing::error;
-use xkbcommon::xkb::{self, Keymap, KEYMAP_FORMAT_TEXT_V1};
+use xkbcommon::xkb::{Keymap, KEYMAP_FORMAT_TEXT_V1};
 
 use crate::utils::SealedFile;
 
@@ -36,22 +36,6 @@ impl KeymapFile {
             keymap,
             id,
         }
-    }
-
-    #[cfg(feature = "wayland_frontend")]
-    pub(crate) fn change_keymap(&mut self, keymap: &Keymap) {
-        let keymap = keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1);
-
-        let name = c"smithay-keymap-file";
-        let sealed = SealedFile::with_content(name, &CString::new(keymap.clone()).unwrap());
-
-        if let Err(err) = sealed.as_ref() {
-            error!("Error when creating sealed keymap file: {}", err);
-        }
-
-        self.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        self.sealed = sealed.ok();
-        self.keymap = keymap;
     }
 
     #[cfg(feature = "wayland_frontend")]

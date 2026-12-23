@@ -134,42 +134,6 @@ impl InnerPool {
             }
         })
     }
-
-    #[instrument(level = "trace", skip_all, name = "wayland_shm")]
-    pub fn with_data_mut<T, F: FnOnce(*mut u8, usize) -> T>(&self, f: F) -> Result<T, ()> {
-        // Place the sigbus handler
-        unsafe { place_sigbus_handler() };
-
-        // This is actually a write access.
-        #[allow(clippy::readonly_write_lock)]
-        let pool_guard = self.map.write().unwrap();
-
-        trace!(fd = ?self.fd, "Mutable buffer access on shm pool");
-
-        // Prepare the access
-        SIGBUS_GUARD.with(|guard| {
-            let (p, _) = guard.get();
-            if !p.is_null() {
-                // Recursive call of this method is not supported
-                panic!("Recursive access to a SHM pool content is not supported.");
-            }
-            guard.set((&*pool_guard as *const MemMap, false))
-        });
-
-        let t = f(pool_guard.ptr, pool_guard.size);
-
-        // Cleanup Post-access
-        SIGBUS_GUARD.with(|guard| {
-            let (_, triggered) = guard.get();
-            guard.set((ptr::null_mut(), false));
-            if triggered {
-                debug!(fd = ?self.fd, "SIGBUS caught on access on shm pool");
-                Err(())
-            } else {
-                Ok(t)
-            }
-        })
-    }
 }
 
 impl Pool {
@@ -187,10 +151,6 @@ impl Pool {
 
     pub fn with_data<T, F: FnOnce(*const u8, usize) -> T>(&self, f: F) -> Result<T, ()> {
         self.inner.as_ref().unwrap().with_data(f)
-    }
-
-    pub fn with_data_mut<T, F: FnOnce(*mut u8, usize) -> T>(&self, f: F) -> Result<T, ()> {
-        self.inner.as_ref().unwrap().with_data_mut(f)
     }
 }
 

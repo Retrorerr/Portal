@@ -1724,16 +1724,6 @@ impl ModifiersState {
     }
 }
 
-/// The state of the particular modifiers key.
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModifiersKeyState {
-    /// The particular key is pressed.
-    Pressed,
-    /// The state of the key is unknown.
-    #[default]
-    Unknown,
-}
-
 // NOTE: the exact modifier key is not used to represent modifiers state in the
 // first place due to a fact that modifiers state could be changed without any
 // key being pressed and on some platforms like Wayland/X11 which key resulted

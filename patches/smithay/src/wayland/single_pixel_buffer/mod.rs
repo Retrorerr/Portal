@@ -101,18 +101,6 @@ impl SinglePixelBufferUserData {
         self.a != u32::MAX
     }
 
-    /// RGAB8888 color buffer
-    pub fn rgba8888(&self) -> [u8; 4] {
-        let divisor = u32::MAX / 255;
-
-        [
-            (self.r / divisor) as u8,
-            (self.g / divisor) as u8,
-            (self.b / divisor) as u8,
-            (self.a / divisor) as u8,
-        ]
-    }
-
     /// Color represented as rgba32f
     ///
     /// Ranges from `0f32` to `1f32`

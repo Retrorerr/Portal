@@ -89,7 +89,7 @@ use wayland_server::{
         wl_surface,
         wl_touch::WlTouch,
     },
-    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
+    DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
 };
 
 use super::compositor::CompositorHandler;
@@ -192,19 +192,6 @@ impl<D: SeatHandler + 'static> Seat<D> {
         seat.data::<SeatUserData<D>>()
             .map(|d| d.arc.clone())
             .map(|arc| Self { arc })
-    }
-
-    /// Retrieves [`WlSeat`] resources for a given client
-    pub fn client_seats(&self, client: &Client) -> Vec<WlSeat> {
-        self.arc
-            .inner
-            .lock()
-            .unwrap()
-            .known_seats
-            .iter()
-            .filter_map(|w| w.upgrade().ok())
-            .filter(|s| s.client().is_some_and(|c| &c == client))
-            .collect()
     }
 
     /// Get the id of WlSeat global

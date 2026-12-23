@@ -204,12 +204,12 @@ use wayland_protocols::wp::linux_dmabuf::zv1::server::{
     zwp_linux_dmabuf_feedback_v1, zwp_linux_dmabuf_v1,
 };
 use wayland_server::{
-    backend::{GlobalId, InvalidId},
+    backend::GlobalId,
     protocol::{
         wl_buffer::{self, WlBuffer},
         wl_surface::WlSurface,
     },
-    Client, Dispatch, DisplayHandle, GlobalDispatch, Resource, WEnum,
+    Client, DisplayHandle, GlobalDispatch, Resource, WEnum,
 };
 
 #[cfg(feature = "backend_drm")]
@@ -327,60 +327,6 @@ impl DmabufFeedbackBuilder {
             main_tranche,
             preferred_tranches: Vec::new(),
         }
-    }
-
-    /// Adds a preference tranche to the builder
-    ///
-    /// The tranches will be reported in the order they have been added with
-    /// this function.
-    ///
-    /// Note: Formats already present in a previously added preference tranche with the
-    /// same target device and flags will be skipped.
-    /// If all formats are already included in a previously added tranche
-    /// with the same target device and flags this tranche will be skipped.
-    pub fn add_preference_tranche(
-        mut self,
-        target_device: libc::dev_t,
-        flags: Option<zwp_linux_dmabuf_feedback_v1::TrancheFlags>,
-        formats: impl IntoIterator<Item = Format>,
-    ) -> Self {
-        let flags = flags.unwrap_or(zwp_linux_dmabuf_feedback_v1::TrancheFlags::empty());
-
-        let mut tranche = DmabufFeedbackTranche {
-            target_device,
-            flags,
-            indices: Default::default(),
-        };
-
-        for format in formats {
-            let (format_index, added) = self.formats.insert_full(format);
-
-            // Compositors must not send duplicate format + modifier pairs within
-            // the same tranche or across two different tranches with the same target device and flags.
-            //
-            // if the format has just been added there is no need to test if a previous tranche
-            // with the same target device and flags already contains the format
-            let duplicate_format = !added
-                && self.preferred_tranches.iter().any(|tranche| {
-                    tranche.target_device == target_device
-                        && tranche.flags == flags
-                        && tranche.indices.contains(&format_index)
-                });
-
-            if duplicate_format {
-                continue;
-            }
-
-            // ...Compositors must not send duplicate format + modifier pairs within the same tranche...
-            // this is handled by using a IndexSet which won't hold duplicates
-            tranche.indices.insert(format_index);
-        }
-
-        if !tranche.indices.is_empty() {
-            self.preferred_tranches.push(tranche);
-        }
-
-        self
     }
 
     /// Build the [`DmabufFeedback`]
@@ -506,25 +452,6 @@ impl SurfaceDmabufFeedbackState {
         states.data_map.get::<SurfaceDmabufFeedbackState>()
     }
 
-    /// Set the feedback for this surface
-    ///
-    /// Note: If the surface did not request feedback or the feedback equals
-    /// the current feedback this function does nothing
-    pub fn set_feedback(&self, feedback: &DmabufFeedback) {
-        let mut guard = self.inner.lock().unwrap();
-        if let Some(inner) = guard.as_mut() {
-            if &inner.feedback == feedback {
-                return;
-            }
-
-            for instance in inner.known_instances.iter().filter_map(|i| i.upgrade().ok()) {
-                feedback.send(&instance);
-            }
-
-            inner.feedback = feedback.clone();
-        }
-    }
-
     fn add_instance<F>(
         &self,
         instance: &zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1,
@@ -639,51 +566,6 @@ impl DmabufState {
         )
     }
 
-    /// Creates a dmabuf global with the specified default feedback.
-    ///
-    /// Clients binding to version 3 or lower will receive the formats from the main tranche.
-    pub fn create_global_with_default_feedback<D>(
-        &mut self,
-        display: &DisplayHandle,
-        default_feedback: &DmabufFeedback,
-    ) -> DmabufGlobal
-    where
-        D: GlobalDispatch<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, DmabufGlobalData>
-            + BufferHandler
-            + DmabufHandler
-            + 'static,
-    {
-        self.create_global_with_filter_and_default_feedback::<D, _>(display, default_feedback, |_| true)
-    }
-
-    /// Creates a dmabuf global with the specified supported formats and default feedback
-    ///
-    /// This function unlike [`DmabufState::create_global_with_default_feedback`] also allows you to specify a filter function to
-    /// determine which clients may see this global. This functionality may be used on multi-gpu systems in
-    /// order to make a client choose the correct gpu.
-    ///
-    /// Clients binding to version 3 or lower will receive the formats from the main tranche.
-    pub fn create_global_with_filter_and_default_feedback<D, F>(
-        &mut self,
-        display: &DisplayHandle,
-        default_feedback: &DmabufFeedback,
-        filter: F,
-    ) -> DmabufGlobal
-    where
-        D: GlobalDispatch<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, DmabufGlobalData>
-            + BufferHandler
-            + DmabufHandler
-            + 'static,
-        F: for<'c> Fn(&'c Client) -> bool + Send + Sync + 'static,
-    {
-        self.create_global_with_filter_and_optional_default_feedback::<D, _>(
-            display,
-            None,
-            Some(default_feedback),
-            filter,
-        )
-    }
-
     fn create_global_with_filter_and_optional_default_feedback<D, F>(
         &mut self,
         display: &DisplayHandle,
@@ -743,51 +625,12 @@ impl DmabufState {
         DmabufGlobal { id }
     }
 
-    /// Set the default [`DmabufFeedback`] for the specified global and send it to
-    /// all known default feedbacks.
-    ///
-    /// Note: This will do nothing if the global is not found, the global has been
-    /// initialized without feedback or the feedback equals the current default feedback.
-    pub fn set_default_feedback(&self, global: &DmabufGlobal, default_feedback: &DmabufFeedback) {
-        let Some(global) = self.globals.get(&global.id) else {
-            return;
-        };
-
-        let Some(mut current_feedback) = global.default_feedback.as_ref().map(|f| f.lock().unwrap()) else {
-            return;
-        };
-
-        // No need to update if the feedback did not change
-        if &*current_feedback == default_feedback {
-            return;
-        }
-
-        let known_default_feedbacks = global.known_default_feedbacks.lock().unwrap();
-        for feedback in known_default_feedbacks.iter().filter_map(|f| f.upgrade().ok()) {
-            default_feedback.send(&feedback);
-        }
-
-        *current_feedback = default_feedback.clone();
-    }
-
     /// Disables a dmabuf global.
     ///
     /// This operation is permanent and there is no way to re-enable a global.
     pub fn disable_global<D: 'static>(&mut self, display: &DisplayHandle, global: &DmabufGlobal) {
         if let Some(global_state) = self.globals.get(&global.id) {
             display.disable_global::<D>(global_state.id.clone());
-        }
-    }
-
-    /// Destroys a dmabuf global.
-    ///
-    /// It is highly recommended you disable the global before destroying it and ensure all child objects have
-    /// been destroyed.
-    pub fn destroy_global<D: 'static>(&mut self, display: &DisplayHandle, global: DmabufGlobal) {
-        if global_id::remove(global.id) {
-            if let Some(global_state) = self.globals.remove(&global.id) {
-                display.remove_global::<D>(global_state.id);
-            }
         }
     }
 }
@@ -873,84 +716,6 @@ impl ImportNotifier {
     /// Returns the client trying to import this dmabuf, if not dead.
     pub fn client(&self) -> Option<Client> {
         self.inner.client()
-    }
-
-    /// Dmabuf import was successful.
-    ///
-    /// This can return [`InvalidId`] if the client the buffer was imported from has died.
-    pub fn successful<D>(mut self) -> Result<WlBuffer, InvalidId>
-    where
-        D: Dispatch<zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, DmabufParamsData>
-            + Dispatch<wl_buffer::WlBuffer, Dmabuf>
-            + BufferHandler
-            + DmabufHandler
-            + 'static,
-    {
-        let client = self.inner.client();
-
-        let result = match self.import {
-            Import::Falliable => {
-                if let Some(client) = client {
-                    match client.create_resource::<wl_buffer::WlBuffer, Dmabuf, D>(
-                        &self.display,
-                        1,
-                        self.dmabuf.clone(),
-                    ) {
-                        Ok(buffer) => {
-                            self.inner.created(&buffer);
-                            Ok(buffer)
-                        }
-
-                        Err(err) => {
-                            tracing::error!("failed to create protocol object for \"create\" request");
-                            Err(err)
-                        }
-                    }
-                } else {
-                    tracing::error!("client was dead while creating wl_buffer resource");
-                    self.inner.post_error(
-                        zwp_linux_buffer_params_v1::Error::InvalidWlBuffer,
-                        "create_immed failed and produced an invalid wl_buffer",
-                    );
-                    Err(InvalidId)
-                }
-            }
-            Import::Infallible(ref buffer) => Ok(buffer.clone()),
-        };
-
-        self.drop_ignore = true;
-        result
-    }
-
-    /// The buffer being imported is incomplete.
-    ///
-    /// This may be the result of too few or too many planes being used when creating a buffer.
-    pub fn incomplete(mut self) {
-        self.inner.post_error(
-            zwp_linux_buffer_params_v1::Error::Incomplete,
-            "missing or too many planes to create a buffer",
-        );
-        self.drop_ignore = true;
-    }
-
-    /// The buffer being imported has an invalid width or height.
-    pub fn invalid_dimensions(mut self) {
-        self.inner.post_error(
-            zwp_linux_buffer_params_v1::Error::InvalidDimensions,
-            "width or height of dmabuf is invalid",
-        );
-        self.drop_ignore = true;
-    }
-
-    /// Import failed due to an invalid format and plane combination.
-    ///
-    /// This is always a client error and will result in the client being killed.
-    pub fn invalid_format(mut self) {
-        self.inner.post_error(
-            zwp_linux_buffer_params_v1::Error::InvalidFormat,
-            "format and plane combination are not valid",
-        );
-        self.drop_ignore = true;
     }
 
     /// Import failed for an implementation dependent reason.

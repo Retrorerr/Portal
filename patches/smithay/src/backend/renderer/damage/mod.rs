@@ -104,7 +104,7 @@ use tracing::{info_span, instrument, trace};
 
 use crate::{
     backend::renderer::{element::RenderElementPresentationState, Frame},
-    output::{Output, OutputModeSource, OutputNoMode},
+    output::{OutputModeSource, OutputNoMode},
     utils::{Buffer as BufferCoords, Physical, Rectangle, Scale, Size, Transform},
 };
 
@@ -263,46 +263,6 @@ impl OutputDamageTracker {
         }
     }
 
-    /// Initialize a new [`OutputDamageTracker`] from an [`Output`]
-    ///
-    /// The renderer will keep track of changes to the [`Output`]
-    /// and handle size and scaling changes automatically on the
-    /// next call to [`render_output`](OutputDamageTracker::render_output)
-    pub fn from_output(output: &Output) -> Self {
-        Self {
-            mode: OutputModeSource::Auto(output.clone()),
-            damage_shaper: Default::default(),
-            damage: Default::default(),
-            element_damage: Default::default(),
-            opaque_regions: Default::default(),
-            opaque_regions_index: Default::default(),
-            element_opaque_regions: Default::default(),
-            element_visible_area_workhouse: Default::default(),
-            last_state: Default::default(),
-            span: info_span!("renderer_damage", output = output.name()),
-        }
-    }
-
-    /// Initialize a new [`OutputDamageTracker`] from an [`OutputModeSource`].
-    ///
-    /// This should only be used when trying to support both static and automatic output mode
-    /// sources. For known modes use [`OutputDamageTracker::new`] or
-    /// [`OutputDamageTracker::from_output`] instead.
-    pub fn from_mode_source(output_mode_source: impl Into<OutputModeSource>) -> Self {
-        Self {
-            mode: output_mode_source.into(),
-            span: info_span!("render_damage"),
-            damage_shaper: Default::default(),
-            damage: Default::default(),
-            element_damage: Default::default(),
-            element_opaque_regions: Default::default(),
-            opaque_regions: Default::default(),
-            opaque_regions_index: Default::default(),
-            element_visible_area_workhouse: Default::default(),
-            last_state: Default::default(),
-        }
-    }
-
     /// Get the [`OutputModeSource`] of the [`OutputDamageTracker`]
     pub fn mode(&self) -> &OutputModeSource {
         &self.mode
@@ -453,48 +413,6 @@ impl OutputDamageTracker {
                 self.last_state = Default::default();
                 Err(Error::Rendering(err))
             }
-        }
-    }
-
-    /// Damage this output and return the damage without actually rendering the difference
-    ///
-    /// - `elements` for this output in front-to-back order
-    #[instrument(level = "trace", parent = &self.span, skip(elements))]
-    #[profiling::function]
-    pub fn damage_output<'a, 'e, E>(
-        &'a mut self,
-        age: usize,
-        elements: &'e [E],
-    ) -> Result<(Option<&'a Vec<Rectangle<i32, Physical>>>, RenderElementStates), OutputNoMode>
-    where
-        E: Element,
-    {
-        let (output_size, output_scale, output_transform) = self.mode.clone().try_into()?;
-
-        // Output transform is specified in surface-rotation, so inversion gives us the
-        // render transform for the output itself.
-        let output_transform = output_transform.invert();
-
-        // We have to apply to output transform to the output size so that the intersection
-        // tests in damage_output_internal produces the correct results and do not crop
-        // damage with the wrong size
-        let output_geo = Rectangle::from_size(output_transform.transform_size(output_size));
-
-        let mut render_elements: Vec<&E> = Vec::with_capacity(elements.len());
-        let states = self.damage_output_internal(
-            age,
-            elements,
-            output_scale,
-            output_transform,
-            output_geo,
-            self.last_state.clear_color,
-            &mut render_elements,
-        );
-
-        if self.damage.is_empty() {
-            Ok((None, states))
-        } else {
-            Ok((Some(&self.damage), states))
         }
     }
 

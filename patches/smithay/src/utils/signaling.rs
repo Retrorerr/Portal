@@ -183,15 +183,6 @@ impl<S> SignalInner<S> {
     }
 }
 
-/// Trait representing the capability of an object to listen for some signals
-///
-/// It is provided so that the signaling system can play nicely into generic
-/// constructs.
-pub trait Linkable<S> {
-    /// Make this object listen for signals from given signaler
-    fn link(&mut self, signaler: Signaler<S>);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

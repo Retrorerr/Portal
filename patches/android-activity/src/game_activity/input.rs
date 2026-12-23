@@ -17,8 +17,8 @@ use std::iter::FusedIterator;
 
 use super::ffi::{self, GameActivityKeyEvent, GameActivityMotionEvent};
 use crate::input::{
-    Axis, Button, ButtonState, EdgeFlags, KeyAction, KeyEventFlags, Keycode, MetaState,
-    MotionAction, MotionEventFlags, Pointer, PointersIter, Source, ToolType,
+    Axis, Button, ButtonState, KeyAction, KeyEventFlags, Keycode, MetaState, MotionAction,
+    MotionEventFlags, Pointer, PointersIter, Source, ToolType,
 };
 
 // Note: try to keep this wrapper API compatible with the AInputEvent API if possible
@@ -171,15 +171,6 @@ impl<'a> MotionEvent<'a> {
         self.ga_event.downTime
     }
 
-    /// Returns a bitfield indicating which edges were touched by this event.
-    ///
-    /// See [the NDK
-    /// docs](https://developer.android.com/ndk/reference/group/input#amotionevent_getedgeflags)
-    #[inline]
-    pub fn edge_flags(&self) -> EdgeFlags {
-        EdgeFlags(self.ga_event.edgeFlags as u32)
-    }
-
     /// Returns the time of this event, in the `java.lang.System.nanoTime()` time base
     ///
     /// See [the NDK
@@ -217,24 +208,6 @@ impl<'a> MotionEvent<'a> {
         self.ga_event.y_offset
     }
     */
-
-    /// Returns the precision of the x value of the coordinates
-    ///
-    /// See [the NDK
-    /// docs](https://developer.android.com/ndk/reference/group/input#amotionevent_getxprecision)
-    #[inline]
-    pub fn x_precision(&self) -> f32 {
-        self.ga_event.precisionX
-    }
-
-    /// Returns the precision of the y value of the coordinates
-    ///
-    /// See [the NDK
-    /// docs](https://developer.android.com/ndk/reference/group/input#amotionevent_getyprecision)
-    #[inline]
-    pub fn y_precision(&self) -> f32 {
-        self.ga_event.precisionY
-    }
 }
 
 /// A view into the data of a specific pointer in a motion event.

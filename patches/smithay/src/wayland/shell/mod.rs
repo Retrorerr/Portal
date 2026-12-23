@@ -15,25 +15,12 @@
 //!   protocol, which is for windows rendering above/below normal XDG windows
 //! - The [`kde`](kde/index.html) module provides handlers for KDE-specific protocols
 
-use crate::{utils::Serial, wayland::compositor};
-use thiserror::Error;
+use crate::wayland::compositor;
 use wayland_server::protocol::wl_surface::WlSurface;
 use xdg::XdgToplevelSurfaceData;
 
 pub mod kde;
 pub mod xdg;
-
-/// Represents the possible errors returned from
-/// a surface ping
-#[derive(Debug, Error)]
-pub enum PingError {
-    /// The operation failed because the underlying surface has been destroyed
-    #[error("the ping failed cause the underlying surface has been destroyed")]
-    DeadSurface,
-    /// There is already a pending ping
-    #[error("there is already a ping pending `{0:?}`")]
-    PingAlreadyPending(Serial),
-}
 
 /// Returns true if the surface is toplevel equivalent.
 ///

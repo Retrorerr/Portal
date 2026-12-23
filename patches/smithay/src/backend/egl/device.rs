@@ -1,8 +1,8 @@
-use std::{ffi::CStr, os::raw::c_void, path::PathBuf, ptr};
+use std::{ffi::CStr, path::PathBuf, ptr};
 
 use super::{
     ffi::{self, egl::types::EGLDeviceEXT},
-    wrap_egl_call_bool, wrap_egl_call_ptr, EGLDisplay, EGLError, Error,
+    wrap_egl_call_bool, wrap_egl_call_ptr, EGLError, Error,
 };
 
 #[cfg(feature = "backend_drm")]
@@ -82,52 +82,6 @@ impl EGLDevice {
             .into_iter())
     }
 
-    /// Returns the [`EGLDevices`](EGLDevice) related to the given `EGLDisplay`.
-    ///
-    /// This function will return an error if the following extensions are not available:
-    /// - [`EGL_EXT_device_base`](https://www.khronos.org/registry/EGL/extensions/EXT/EGL_EXT_device_base.txt)
-    /// - [`EGL_EXT_device_query`](https://www.khronos.org/registry/EGL/extensions/EXT/EGL_EXT_device_query.txt)
-    pub fn device_for_display(display: &EGLDisplay) -> Result<EGLDevice, Error> {
-        // Check the required extensions are present:
-        let extensions = ffi::make_sure_egl_is_loaded()?;
-
-        if !extensions.iter().any(|s| s == "EGL_EXT_device_base") {
-            return Err(Error::EglExtensionNotSupported(&["EGL_EXT_device_base"]));
-        }
-
-        if !extensions.iter().any(|s| s == "EGL_EXT_device_query") {
-            return Err(Error::EglExtensionNotSupported(&["EGL_EXT_device_query"]));
-        }
-
-        let mut device: ffi::egl::types::EGLAttrib = 0;
-        if unsafe {
-            ffi::egl::QueryDisplayAttribEXT(
-                display.get_display_handle().handle,
-                ffi::egl::DEVICE_EXT as i32,
-                &mut device as *mut _,
-            )
-        } != ffi::egl::TRUE
-        {
-            return Err(Error::DisplayNotSupported);
-        }
-
-        let device = device as EGLDeviceEXT;
-
-        // Per the EGL specification:
-        //
-        // > Functions with a return type of EGLDeviceEXT will return this value on failure: EGL_NO_DEVICE_EXT
-        if device == ffi::egl::NO_DEVICE_EXT {
-            return Err(Error::DisplayNotSupported);
-        }
-
-        // SAFETY: We have queried that the extensions are valid and the device pointer is valid.
-        let device_extensions = unsafe { device_extensions(device) }.map_err(Error::QueryDevices)?;
-        Ok(EGLDevice {
-            inner: device,
-            device_extensions,
-        })
-    }
-
     /// Returns a list of extensions the device supports.
     pub fn extensions(&self) -> Vec<String> {
         self.device_extensions.clone()
@@ -202,43 +156,6 @@ impl EGLDevice {
 
             Ok(PathBuf::from(device_path))
         }
-    }
-
-    /// Returns the drm node beloging to this device.
-    /// Tries to optain a render_node first through `EGL_EXT_device_drm_render_node`
-    /// (see also [`EGLDevice::render_device_path`]) and then falls back to
-    /// get a render_node from `EGL_EXT_device_drm` (see also [`EGLDevice::drm_device_path`]).
-    /// If both fail to produce a render node, whichever device returned by
-    /// `EGL_EXT_device_drm` is returned.
-    #[cfg(feature = "backend_drm")]
-    pub fn try_get_render_node(&self) -> Result<Option<DrmNode>, Error> {
-        // first lets try to get a render_node directly
-        match self
-            .render_device_path()
-            .ok()
-            .and_then(|path| DrmNode::from_path(path).ok())
-        {
-            Some(node) => Ok(Some(node)),
-            // else we take a drm_path
-            None => {
-                let path = self.drm_device_path()?;
-                let node = DrmNode::from_path(path).ok();
-                // and try to convert it to a render_node
-                Ok(node.map(|node| {
-                    node.node_with_type(NodeType::Render)
-                        .and_then(Result::ok)
-                        // and otherwise go with whatever we got initially
-                        .unwrap_or(node)
-                }))
-            }
-        }
-    }
-
-    /// Returns the pointer to the raw [`EGLDevice`].
-    ///
-    /// The pointer will become invalid, when this struct is destroyed.
-    pub fn get_device_handle(&self) -> *const c_void {
-        self.inner
     }
 }
 

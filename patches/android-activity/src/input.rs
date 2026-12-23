@@ -92,33 +92,7 @@ bitflags! {
     }
 }
 
-impl Source {
-    #[inline]
-    pub fn is_button_class(self) -> bool {
-        let class = SourceFlags::from_bits_truncate(self.into());
-        class.contains(SourceFlags::BUTTON)
-    }
-    #[inline]
-    pub fn is_pointer_class(self) -> bool {
-        let class = SourceFlags::from_bits_truncate(self.into());
-        class.contains(SourceFlags::POINTER)
-    }
-    #[inline]
-    pub fn is_trackball_class(self) -> bool {
-        let class = SourceFlags::from_bits_truncate(self.into());
-        class.contains(SourceFlags::TRACKBALL)
-    }
-    #[inline]
-    pub fn is_position_class(self) -> bool {
-        let class = SourceFlags::from_bits_truncate(self.into());
-        class.contains(SourceFlags::POSITION)
-    }
-    #[inline]
-    pub fn is_joystick_class(self) -> bool {
-        let class = SourceFlags::from_bits_truncate(self.into());
-        class.contains(SourceFlags::JOYSTICK)
-    }
-}
+impl Source {}
 
 /// A bitfield representing the state of modifier keys during an event.
 ///
@@ -126,76 +100,7 @@ impl Source {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct MetaState(pub u32);
 
-impl MetaState {
-    #[inline]
-    pub fn alt_on(self) -> bool {
-        self.0 & ndk_sys::AMETA_ALT_ON != 0
-    }
-    #[inline]
-    pub fn alt_left_on(self) -> bool {
-        self.0 & ndk_sys::AMETA_ALT_LEFT_ON != 0
-    }
-    #[inline]
-    pub fn alt_right_on(self) -> bool {
-        self.0 & ndk_sys::AMETA_ALT_RIGHT_ON != 0
-    }
-    #[inline]
-    pub fn shift_on(self) -> bool {
-        self.0 & ndk_sys::AMETA_SHIFT_ON != 0
-    }
-    #[inline]
-    pub fn shift_left_on(self) -> bool {
-        self.0 & ndk_sys::AMETA_SHIFT_LEFT_ON != 0
-    }
-    #[inline]
-    pub fn shift_right_on(self) -> bool {
-        self.0 & ndk_sys::AMETA_SHIFT_RIGHT_ON != 0
-    }
-    #[inline]
-    pub fn sym_on(self) -> bool {
-        self.0 & ndk_sys::AMETA_SYM_ON != 0
-    }
-    #[inline]
-    pub fn function_on(self) -> bool {
-        self.0 & ndk_sys::AMETA_FUNCTION_ON != 0
-    }
-    #[inline]
-    pub fn ctrl_on(self) -> bool {
-        self.0 & ndk_sys::AMETA_CTRL_ON != 0
-    }
-    #[inline]
-    pub fn ctrl_left_on(self) -> bool {
-        self.0 & ndk_sys::AMETA_CTRL_LEFT_ON != 0
-    }
-    #[inline]
-    pub fn ctrl_right_on(self) -> bool {
-        self.0 & ndk_sys::AMETA_CTRL_RIGHT_ON != 0
-    }
-    #[inline]
-    pub fn meta_on(self) -> bool {
-        self.0 & ndk_sys::AMETA_META_ON != 0
-    }
-    #[inline]
-    pub fn meta_left_on(self) -> bool {
-        self.0 & ndk_sys::AMETA_META_LEFT_ON != 0
-    }
-    #[inline]
-    pub fn meta_right_on(self) -> bool {
-        self.0 & ndk_sys::AMETA_META_RIGHT_ON != 0
-    }
-    #[inline]
-    pub fn caps_lock_on(self) -> bool {
-        self.0 & ndk_sys::AMETA_CAPS_LOCK_ON != 0
-    }
-    #[inline]
-    pub fn num_lock_on(self) -> bool {
-        self.0 & ndk_sys::AMETA_NUM_LOCK_ON != 0
-    }
-    #[inline]
-    pub fn scroll_lock_on(self) -> bool {
-        self.0 & ndk_sys::AMETA_SCROLL_LOCK_ON != 0
-    }
-}
+impl MetaState {}
 
 impl From<ndk::event::MetaState> for MetaState {
     fn from(value: ndk::event::MetaState) -> Self {
@@ -461,12 +366,7 @@ impl From<ndk::event::EdgeFlags> for EdgeFlags {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct MotionEventFlags(pub u32);
 
-impl MotionEventFlags {
-    #[inline]
-    pub fn window_is_obscured(self) -> bool {
-        self.0 & ndk_sys::AMOTION_EVENT_FLAG_WINDOW_IS_OBSCURED != 0
-    }
-}
+impl MotionEventFlags {}
 
 impl From<ndk::event::MotionEventFlags> for MotionEventFlags {
     fn from(value: ndk::event::MotionEventFlags) -> Self {
@@ -824,44 +724,8 @@ impl KeyEventFlags {
         self.0 & ndk_sys::AKEY_EVENT_FLAG_CANCELED != 0
     }
     #[inline]
-    pub fn cancelled_long_press(&self) -> bool {
-        self.0 & ndk_sys::AKEY_EVENT_FLAG_CANCELED_LONG_PRESS != 0
-    }
-    #[inline]
-    pub fn editor_action(&self) -> bool {
-        self.0 & ndk_sys::AKEY_EVENT_FLAG_EDITOR_ACTION != 0
-    }
-    #[inline]
     pub fn fallback(&self) -> bool {
         self.0 & ndk_sys::AKEY_EVENT_FLAG_FALLBACK != 0
-    }
-    #[inline]
-    pub fn from_system(&self) -> bool {
-        self.0 & ndk_sys::AKEY_EVENT_FLAG_FROM_SYSTEM != 0
-    }
-    #[inline]
-    pub fn keep_touch_mode(&self) -> bool {
-        self.0 & ndk_sys::AKEY_EVENT_FLAG_KEEP_TOUCH_MODE != 0
-    }
-    #[inline]
-    pub fn long_press(&self) -> bool {
-        self.0 & ndk_sys::AKEY_EVENT_FLAG_LONG_PRESS != 0
-    }
-    #[inline]
-    pub fn soft_keyboard(&self) -> bool {
-        self.0 & ndk_sys::AKEY_EVENT_FLAG_SOFT_KEYBOARD != 0
-    }
-    #[inline]
-    pub fn tracking(&self) -> bool {
-        self.0 & ndk_sys::AKEY_EVENT_FLAG_TRACKING != 0
-    }
-    #[inline]
-    pub fn virtual_hard_key(&self) -> bool {
-        self.0 & ndk_sys::AKEY_EVENT_FLAG_VIRTUAL_HARD_KEY != 0
-    }
-    #[inline]
-    pub fn woke_here(&self) -> bool {
-        self.0 & ndk_sys::AKEY_EVENT_FLAG_WOKE_HERE != 0
     }
 }
 
@@ -1018,18 +882,6 @@ bitflags! {
 }
 
 impl ImeOptions {
-    /// Specify what action the IME's "enter" key should perform.
-    ///
-    /// This helps the IME provide clear feedback for what the key will do and provide alternative
-    /// mechanisms for taking the same action.
-    pub fn set_action(&mut self, action: TextInputAction) {
-        let action: i32 = action.into();
-        let action = action as u32;
-        *self = Self::from_bits_truncate(
-            (self.bits() & !Self::IME_MASK_ACTION.bits()) | (action & Self::IME_MASK_ACTION.bits()),
-        );
-    }
-
     /// Get the current action of the IME's "enter" key.
     pub fn action(&self) -> TextInputAction {
         let action_bits = self.bits() & Self::IME_MASK_ACTION.bits();

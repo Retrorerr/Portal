@@ -63,11 +63,7 @@
 //! // You're now ready to go!
 //! ```
 
-use std::{
-    cell::{Ref, RefCell},
-    os::unix::io::OwnedFd,
-    sync::Arc,
-};
+use std::{cell::RefCell, sync::Arc};
 
 use tracing::instrument;
 use wayland_protocols::wp::primary_selection::zv1::server::zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1 as PrimaryDeviceManager;
@@ -213,78 +209,6 @@ pub enum SelectionRequestError {
     /// There is no active selection
     #[error("No active selection to query")]
     NoSelection,
-}
-
-/// Request the current primary selection of the given seat
-/// to be written to the provided file descriptor with the given mime type.
-pub fn request_primary_client_selection<D>(
-    seat: &Seat<D>,
-    mime_type: String,
-    fd: OwnedFd,
-) -> Result<(), SelectionRequestError>
-where
-    D: SeatHandler + PrimarySelectionHandler + 'static,
-{
-    seat.user_data()
-        .insert_if_missing(|| RefCell::new(SeatData::<D::SelectionUserData>::new()));
-    let seat_data = seat
-        .user_data()
-        .get::<RefCell<SeatData<D::SelectionUserData>>>()
-        .unwrap();
-    match seat_data.borrow().get_primary_selection() {
-        None => Err(SelectionRequestError::NoSelection),
-        Some(OfferReplySource::Client(source)) => {
-            if !source.contains_mime_type(&mime_type) {
-                Err(SelectionRequestError::InvalidMimetype)
-            } else {
-                source.send(mime_type, fd);
-                Ok(())
-            }
-        }
-        Some(OfferReplySource::Compositor(selection)) => {
-            if !selection.mime_types.contains(&mime_type) {
-                Err(SelectionRequestError::InvalidMimetype)
-            } else {
-                Err(SelectionRequestError::ServerSideSelection)
-            }
-        }
-    }
-}
-
-/// Gets the user_data for the currently active selection, if set by the compositor
-#[instrument(name = "wayland_primary_selection", level = "debug", skip_all, fields(seat = seat.name()))]
-pub fn current_primary_selection_userdata<D>(seat: &Seat<D>) -> Option<Ref<'_, D::SelectionUserData>>
-where
-    D: SeatHandler + PrimarySelectionHandler + 'static,
-{
-    seat.user_data()
-        .insert_if_missing(|| RefCell::new(SeatData::<D::SelectionUserData>::new()));
-    let seat_data = seat
-        .user_data()
-        .get::<RefCell<SeatData<D::SelectionUserData>>>()
-        .unwrap();
-    Ref::filter_map(seat_data.borrow(), |data| match data.get_primary_selection() {
-        Some(OfferReplySource::Compositor(CompositorSelectionProvider { ref user_data, .. })) => {
-            Some(user_data)
-        }
-        _ => None,
-    })
-    .ok()
-}
-
-/// Clear the current selection for this seat
-#[instrument(name = "wayland_primary_selection", level = "debug", skip_all, fields(seat = seat.name()))]
-pub fn clear_primary_selection<D>(dh: &DisplayHandle, seat: &Seat<D>)
-where
-    D: SeatHandler + PrimarySelectionHandler + 'static,
-{
-    seat.user_data()
-        .insert_if_missing(|| RefCell::new(SeatData::<D::SelectionUserData>::new()));
-    let seat_data = seat
-        .user_data()
-        .get::<RefCell<SeatData<D::SelectionUserData>>>()
-        .unwrap();
-    seat_data.borrow_mut().set_primary_selection::<D>(dh, None);
 }
 
 mod handlers {

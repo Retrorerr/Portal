@@ -110,7 +110,6 @@ mod handlers;
 mod transaction;
 mod tree;
 
-use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::{any::Any, sync::Mutex};
@@ -119,10 +118,9 @@ pub use self::cache::{Cacheable, CachedState, MultiCache};
 pub use self::handlers::{RegionUserData, SubsurfaceCachedState, SubsurfaceUserData, SurfaceUserData};
 use self::transaction::TransactionQueue;
 pub use self::transaction::{Barrier, Blocker, BlockerState};
+use self::tree::PrivateSurfaceData;
 pub use self::tree::{AlreadyHasRole, TraversalAction};
-use self::tree::{PrivateSurfaceData, SuggestedSurfaceState};
 pub use crate::utils::hook::HookId;
-use crate::utils::Transform;
 use crate::utils::{user_data::UserDataMap, Buffer, Logical, Point, Rectangle};
 use wayland_server::backend::GlobalId;
 use wayland_server::protocol::wl_compositor::WlCompositor;
@@ -402,32 +400,6 @@ where
     PrivateSurfaceData::with_states(surface, f)
 }
 
-/// Send the `scale` and `transform` preferences for the given surface when it supports them.
-///
-/// The new state is only send when it differs from the already cached one on the calling thread.
-pub fn send_surface_state(surface: &WlSurface, data: &SurfaceData, scale: i32, transform: Transform) {
-    if surface.version() < 6 {
-        return;
-    }
-
-    // NOTE we insert default for checks below to work properly.
-    let mut storage = data
-        .data_map
-        .get_or_insert(|| RefCell::new(SuggestedSurfaceState::default()))
-        .borrow_mut();
-
-    if storage.scale != scale {
-        surface.preferred_buffer_scale(scale);
-        storage.scale = scale;
-    }
-
-    let transform = transform.into();
-    if storage.transform != transform {
-        surface.preferred_buffer_transform(transform);
-        storage.transform = transform;
-    }
-}
-
 /// Retrieve the metadata associated with a `wl_region`
 ///
 /// If the region is not managed by the `CompositorGlobal` that provided this token, this
@@ -626,35 +598,6 @@ impl Default for CompositorClientState {
 }
 
 impl CompositorClientState {
-    /// To be called, when a previously added blocker (via [`add_blocker`])
-    /// got `Released` or `Cancelled` from being `Pending` previously for any
-    /// surface belonging to this client.
-    pub fn blocker_cleared<D: CompositorHandler + 'static>(&self, state: &mut D, dh: &DisplayHandle) {
-        let transactions = if let Some(queue) = self.queue.lock().unwrap().as_mut() {
-            queue.take_ready()
-        } else {
-            Vec::new()
-        };
-
-        for transaction in transactions {
-            transaction.apply(dh, state)
-        }
-    }
-
-    /// Set an additionally mapping between smithay's `Logical` coordinate space
-    /// and this clients logical coordinate space.
-    ///
-    /// This is used in the same way as if the client was setting the
-    /// surface.buffer_scale on every surface i.e a value of 2.0 will make
-    /// the windows appear smaller on a regular DPI monitor.
-    ///
-    /// Only the minimal set of protocols used by xwayland are guaranteed to be supported.
-    ///
-    /// Buffer sizes are unaffected.
-    pub fn set_client_scale(&self, new_scale: u32) {
-        self.scale_override.store(new_scale, Ordering::Release);
-    }
-
     /// Get the scale factor of the additional mapping between smithay's `Logical`
     /// coordinate space and this clients logical coordinate space.
     ///
@@ -683,20 +626,6 @@ impl CompositorState {
         Self::new_with_version::<D>(display, 5)
     }
 
-    /// The same as [`new`], but binds at least version 6 of [`wl_compositor`].
-    ///
-    /// This means that for clients to scale and apply transformation with
-    /// non-default values [`send_surface_state`] must be used.
-    ///
-    /// [`new`]: Self::new
-    /// [`wl_compositor`]: wayland_server::protocol::wl_compositor
-    pub fn new_v6<D>(display: &DisplayHandle) -> Self
-    where
-        D: GlobalDispatch<WlCompositor, ()> + GlobalDispatch<WlSubcompositor, ()> + 'static,
-    {
-        Self::new_with_version::<D>(display, 6)
-    }
-
     fn new_with_version<D>(display: &DisplayHandle, version: u32) -> Self
     where
         D: GlobalDispatch<WlCompositor, ()> + GlobalDispatch<WlSubcompositor, ()> + 'static,
@@ -709,16 +638,6 @@ impl CompositorState {
             subcompositor,
             surfaces: Vec::new(),
         }
-    }
-
-    /// Get id of compositor global
-    pub fn compositor_global(&self) -> GlobalId {
-        self.compositor.clone()
-    }
-
-    /// Get id of subcompositor global
-    pub fn subcompositor_global(&self) -> GlobalId {
-        self.subcompositor.clone()
     }
 }
 

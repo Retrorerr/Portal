@@ -59,15 +59,6 @@ impl PixelShaderElement {
             self.commit_counter.increment();
         }
     }
-
-    /// Update the additional uniforms
-    /// (see [`GlesRenderer::compile_custom_pixel_shader`] and [`GlesFrame::render_pixel_shader_to`]).
-    ///
-    /// This replaces the stored uniforms, you have to update all of them, partial updates are not possible.
-    pub fn update_uniforms(&mut self, additional_uniforms: Vec<Uniform<'_>>) {
-        self.additional_uniforms = additional_uniforms.into_iter().map(|u| u.into_owned()).collect();
-        self.commit_counter.increment();
-    }
 }
 
 impl Element for PixelShaderElement {

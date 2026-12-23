@@ -159,15 +159,6 @@ impl<D: SeatHandler + 'static> PointerConstraintRef<'_, D> {
 }
 
 impl PointerConstraint {
-    /// Constraint is active
-    pub fn is_active(&self) -> bool {
-        match self {
-            PointerConstraint::Confined(confined) => &confined.active,
-            PointerConstraint::Locked(locked) => &locked.active,
-        }
-        .load(Ordering::SeqCst)
-    }
-
     /// Region in which to lock or confine the pointer
     pub fn region(&self) -> Option<&RegionAttributes> {
         match self {

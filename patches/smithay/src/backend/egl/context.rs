@@ -120,15 +120,6 @@ impl EGLContext {
         Self::new_internal(display, None, None, None)
     }
 
-    /// Creates a new configless `EGLContext` with the specified priority from a given `EGLDisplay`
-    ///
-    /// Note: The priority is a hint that might be ignored by the underlying platform.
-    /// It also requires `EGL_IMG_context_priority` to be available, otherwise the priority will be
-    /// ignored.
-    pub fn new_with_priority(display: &EGLDisplay, priority: ContextPriority) -> Result<EGLContext, Error> {
-        Self::new_internal(display, None, None, Some(priority))
-    }
-
     /// Create a new [`EGLContext`] from a given `EGLDisplay` and configuration requirements
     pub fn new_with_config(
         display: &EGLDisplay,
@@ -136,63 +127,6 @@ impl EGLContext {
         reqs: PixelFormatRequirements,
     ) -> Result<EGLContext, Error> {
         Self::new_internal(display, None, Some((attributes, reqs)), None)
-    }
-
-    /// Create a new [`EGLContext`] from a given `EGLDisplay`, configuration requirements and priority
-    ///
-    /// Note: The priority is a hint that might be ignored by the underlying platform.
-    /// It also requires `EGL_IMG_context_priority` to be available, otherwise the priority will be
-    /// ignored.
-    pub fn new_with_config_and_priority(
-        display: &EGLDisplay,
-        attributes: GlAttributes,
-        reqs: PixelFormatRequirements,
-        priority: ContextPriority,
-    ) -> Result<EGLContext, Error> {
-        Self::new_internal(display, None, Some((attributes, reqs)), Some(priority))
-    }
-
-    /// Create a new configless `EGLContext` from a given `EGLDisplay` sharing resources with another context
-    pub fn new_shared(display: &EGLDisplay, share: &EGLContext) -> Result<EGLContext, Error> {
-        Self::new_internal(display, Some(share), None, None)
-    }
-
-    /// Create a new configless `EGLContext` with the specified priority from a given `EGLDisplay` sharing resources with another context
-    ///
-    /// Note: The priority is a hint that might be ignored by the underlying platform.
-    /// It also requires `EGL_IMG_context_priority` to be available, otherwise the priority will be
-    /// ignored.
-    pub fn new_shared_with_priority(
-        display: &EGLDisplay,
-        share: &EGLContext,
-        priority: ContextPriority,
-    ) -> Result<EGLContext, Error> {
-        Self::new_internal(display, Some(share), None, Some(priority))
-    }
-
-    /// Create a new `EGLContext` from a given `EGLDisplay` and configuration requirements sharing resources with another context
-    pub fn new_shared_with_config(
-        display: &EGLDisplay,
-        share: &EGLContext,
-        attributes: GlAttributes,
-        reqs: PixelFormatRequirements,
-    ) -> Result<EGLContext, Error> {
-        Self::new_internal(display, Some(share), Some((attributes, reqs)), None)
-    }
-
-    /// Create a new `EGLContext` with the specified priority from a given `EGLDisplay` and configuration requirements sharing resources with another context
-    ///
-    /// Note: The priority is a hint that might be ignored by the underlying platform.
-    /// It also requires `EGL_IMG_context_priority` to be available, otherwise the priority will be
-    /// ignored.
-    pub fn new_shared_with_config_and_priority(
-        display: &EGLDisplay,
-        share: &EGLContext,
-        attributes: GlAttributes,
-        reqs: PixelFormatRequirements,
-        priority: ContextPriority,
-    ) -> Result<EGLContext, Error> {
-        Self::new_internal(display, Some(share), Some((attributes, reqs)), Some(priority))
     }
 
     fn new_internal(
@@ -307,10 +241,7 @@ impl EGLContext {
         let context_attributes = build_context_attributes(false);
         let context = match create_context(&context_attributes) {
             Ok(context) => context,
-            Err(EGLError::BadAttribute)
-                if config.is_some()
-                    && display.get_egl_version() >= (1, 5) =>
-            {
+            Err(EGLError::BadAttribute) if config.is_some() && display.get_egl_version() >= (1, 5) => {
                 warn!(
                     "CreateContext rejected core EGL 1.5 context attributes, retrying with CONTEXT_CLIENT_VERSION"
                 );
@@ -531,13 +462,6 @@ impl EGLContext {
     pub fn user_data(&self) -> &UserDataMap {
         &self.user_data
     }
-
-    /// Get a raw handle to the underlying context.
-    ///
-    /// The pointer will become invalid, when this struct is destroyed.
-    pub fn get_context_handle(&self) -> ffi::egl::types::EGLContext {
-        self.context
-    }
 }
 
 impl Drop for EGLContext {
@@ -626,19 +550,6 @@ impl PixelFormatRequirements {
             color_bits: Some(30),
             float_color_buffer: false,
             alpha_bits: Some(2),
-            depth_bits: Some(24),
-            stencil_bits: Some(8),
-            multisampling: None,
-        }
-    }
-
-    /// Format selection to get a 10-bit color format based on floating point values with alpha, depth and stencil bits
-    pub fn _10f_bit() -> Self {
-        PixelFormatRequirements {
-            hardware_accelerated: Some(true),
-            color_bits: Some(48),
-            float_color_buffer: true,
-            alpha_bits: Some(16),
             depth_bits: Some(24),
             stencil_bits: Some(8),
             multisampling: None,

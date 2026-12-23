@@ -58,24 +58,12 @@ impl SyncPoint {
         }
     }
 
-    /// Returns `true` if `SyncPoint` contains a [`Fence`]
-    pub fn contains_fence(&self) -> bool {
-        self.fence.is_some()
-    }
-
     /// Get a reference to the underlying [`Fence`] if any
     ///
     /// Returns `None` if the sync point does not contain a fence
     /// or contains a different type of fence
     pub fn get<F: Fence + 'static>(&self) -> Option<&F> {
         self.fence.as_ref().and_then(|f| f.downcast_ref())
-    }
-
-    /// Queries the state of the sync point
-    ///
-    /// Will always return `true` in case the sync point does not contain a fence
-    pub fn is_reached(&self) -> bool {
-        self.fence.as_ref().map(|f| f.is_signaled()).unwrap_or(true)
     }
 
     /// Blocks the current thread until the sync point is signaled

@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::{error, fmt};
 
 #[cfg(not(web_platform))]
-use std::time::{Duration, Instant};
+use std::time::Instant;
 #[cfg(web_platform)]
 use web_time::{Duration, Instant};
 
@@ -126,11 +126,6 @@ impl<T> EventLoopBuilder<T> {
             _marker: PhantomData,
         })
     }
-
-    #[cfg(web_platform)]
-    pub(crate) fn allow_event_loop_recreation() {
-        EVENT_LOOP_CREATED.store(false, Ordering::Relaxed);
-    }
 }
 
 impl<T> fmt::Debug for EventLoop<T> {
@@ -173,21 +168,7 @@ pub enum ControlFlow {
     WaitUntil(Instant),
 }
 
-impl ControlFlow {
-    /// Creates a [`ControlFlow`] that waits until a timeout has expired.
-    ///
-    /// In most cases, this is set to [`WaitUntil`]. However, if the timeout overflows, it is
-    /// instead set to [`Wait`].
-    ///
-    /// [`WaitUntil`]: Self::WaitUntil
-    /// [`Wait`]: Self::Wait
-    pub fn wait_duration(timeout: Duration) -> Self {
-        match Instant::now().checked_add(timeout) {
-            Some(instant) => Self::WaitUntil(instant),
-            None => Self::Wait,
-        }
-    }
-}
+impl ControlFlow {}
 
 impl EventLoop<()> {
     /// Create the event loop.

@@ -14,13 +14,12 @@ use std::{
 use thiserror::Error;
 use tracing::{debug, info, info_span, instrument, trace};
 
-use xkbcommon::xkb::ffi::XKB_STATE_LAYOUT_EFFECTIVE;
 pub use xkbcommon::xkb::{self, keysyms, Keycode, Keysym};
 
 use super::{GrabStatus, Seat, SeatHandler};
 
 #[cfg(feature = "wayland_frontend")]
-use wayland_server::{Resource, Weak};
+use wayland_server::Weak;
 #[cfg(feature = "wayland_frontend")]
 mod keymap_file;
 #[cfg(feature = "wayland_frontend")]
@@ -28,9 +27,6 @@ pub use keymap_file::KeymapFile;
 
 mod modifiers_state;
 pub use modifiers_state::{ModifiersState, SerializedMods};
-
-mod xkb_config;
-pub use xkb_config::XkbConfig;
 
 /// Trait representing object that can receive keyboard interactions
 pub trait KeyboardTarget<D>: IsAlive + PartialEq + Clone + fmt::Debug + Send
@@ -164,28 +160,9 @@ impl Xkb {
         &self.state
     }
 
-    /// Get the active layout of the keyboard.
-    pub fn active_layout(&self) -> Layout {
-        (0..self.keymap.num_layouts())
-            .find(|&idx| self.state.layout_index_is_active(idx, XKB_STATE_LAYOUT_EFFECTIVE))
-            .map(Layout)
-            .unwrap_or_default()
-    }
-
-    /// Get the human readable name for the layout.
-    pub fn layout_name(&self, layout: Layout) -> &str {
-        self.keymap.layout_get_name(layout.0)
-    }
-
     /// Iterate over layouts present in the keymap.
     pub fn layouts(&self) -> impl Iterator<Item = Layout> {
         (0..self.keymap.num_layouts()).map(Layout)
-    }
-
-    /// Returns the syms for the underlying keycode without any modifications by the current keymap
-    /// state applied.
-    pub fn raw_syms_for_key_in_layout(&self, keycode: Keycode, layout: Layout) -> &[Keysym] {
-        self.keymap.key_get_syms_by_level(keycode, layout.0, 0)
     }
 }
 
@@ -237,49 +214,27 @@ impl<D: SeatHandler> fmt::Debug for KbdInternal<D> {
 // same thread
 unsafe impl<D: SeatHandler> Send for KbdInternal<D> {}
 
-/// Where a new keyboard's keymap comes from.
-pub(crate) enum KeymapSource<'a> {
-    /// Rules looked up in the system's keyboard data.
-    Names(XkbConfig<'a>),
-    /// A complete keymap in XKB_KEYMAP_FORMAT_TEXT_V1 format.
-    Text(&'a str),
-}
-
 impl<D: SeatHandler + 'static> KbdInternal<D> {
-    fn new(source: KeymapSource<'_>, repeat_rate: i32, repeat_delay: i32) -> Result<KbdInternal<D>, ()> {
+    fn new(keymap: &str, repeat_rate: i32, repeat_delay: i32) -> Result<KbdInternal<D>, ()> {
         // we create a new context for each keyboard because libxkbcommon is actually NOT threadsafe
         // so confining it inside the KbdInternal allows us to use Rusts mutability rules to make
         // sure nothing goes wrong.
         //
         // FIXME: This is an issue with the xkbcommon-rs crate that does not reflect this
         // non-threadsafety properly.
-        let (context, keymap) = match source {
-            KeymapSource::Names(xkb_config) => {
-                let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-                // xkbcommon returns no context when none of its data
-                // directories exist, and crashes when that is used.
-                if context.get_raw_ptr().is_null() {
-                    return Err(());
-                }
-                let keymap = xkb_config.compile_keymap(&context)?;
-                (context, keymap)
-            }
-            KeymapSource::Text(text) => {
-                // A complete keymap needs no data directory.
-                let context = xkb::Context::new(xkb::CONTEXT_NO_DEFAULT_INCLUDES);
-                if context.get_raw_ptr().is_null() {
-                    return Err(());
-                }
-                let keymap = xkb::Keymap::new_from_string(
-                    &context,
-                    text.to_owned(),
-                    xkb::KEYMAP_FORMAT_TEXT_V1,
-                    xkb::KEYMAP_COMPILE_NO_FLAGS,
-                )
-                .ok_or(())?;
-                (context, keymap)
-            }
-        };
+        //
+        // A complete keymap needs no data directory.
+        let context = xkb::Context::new(xkb::CONTEXT_NO_DEFAULT_INCLUDES);
+        if context.get_raw_ptr().is_null() {
+            return Err(());
+        }
+        let keymap = xkb::Keymap::new_from_string(
+            &context,
+            keymap.to_owned(),
+            xkb::KEYMAP_FORMAT_TEXT_V1,
+            xkb::KEYMAP_COMPILE_NO_FLAGS,
+        )
+        .ok_or(())?;
         let state = xkb::State::new(&keymap);
         let led_mapping = LedMapping::from_keymap(&keymap);
         let led_state = LedState::from_state(&state, &led_mapping);
@@ -443,65 +398,6 @@ impl<'a> KeysymHandle<'a> {
         self.xkb.lock().unwrap().state.key_get_one_sym(self.keycode)
     }
 
-    /// Returns the syms for the underlying keycode with all modifications by the current keymap state applied.
-    pub fn modified_syms(&self) -> Vec<Keysym> {
-        self.xkb.lock().unwrap().state.key_get_syms(self.keycode).to_vec()
-    }
-
-    /// Returns the syms for the underlying keycode without any modifications by the current keymap state applied.
-    pub fn raw_syms(&self) -> Vec<Keysym> {
-        let xkb = self.xkb.lock().unwrap();
-        xkb.keymap
-            .key_get_syms_by_level(self.keycode, xkb.state.key_get_layout(self.keycode), 0)
-            .to_vec()
-    }
-
-    /// Get the raw latin keysym or fallback to current raw keysym.
-    ///
-    /// This method is handy to implement layout agnostic bindings. Keep in mind that
-    /// it could be not-ideal to use just this function, since some layouts utilize non-standard
-    /// shift levels and you should look into [`Self::modified_sym`] first.
-    ///
-    /// The `None` is returned when the underlying keycode doesn't produce a valid keysym.
-    pub fn raw_latin_sym_or_raw_current_sym(&self) -> Option<Keysym> {
-        let xkb = self.xkb.lock().unwrap();
-        let effective_layout = Layout(xkb.state.key_get_layout(self.keycode));
-
-        // don't call `self.raw_syms()` to avoid a deadlock
-        // and an unnecessary allocation into a Vec
-        let raw_syms =
-            xkb.keymap
-                .key_get_syms_by_level(self.keycode, xkb.state.key_get_layout(self.keycode), 0);
-        // NOTE: There's always a keysym in the current layout given that we have modified_sym.
-        let base_sym = *raw_syms.first()?;
-
-        // If the character is ascii or non-printable, return it.
-        if base_sym.key_char().map(|ch| ch.is_ascii()).unwrap_or(true) {
-            return Some(base_sym);
-        };
-
-        // Try to look other layouts and find the one with ascii character.
-        for layout in xkb.layouts() {
-            if layout == effective_layout {
-                continue;
-            }
-
-            if let Some(keysym) = xkb.raw_syms_for_key_in_layout(self.keycode, layout).first() {
-                // NOTE: Only check for ascii non-control characters, since control ones are
-                // layout agnostic.
-                if keysym
-                    .key_char()
-                    .map(|key| key.is_ascii() && !key.is_ascii_control())
-                    .unwrap_or(false)
-                {
-                    return Some(*keysym);
-                }
-            }
-        }
-
-        Some(base_sym)
-    }
-
     /// Returns the raw code in X keycode system (shifted by 8)
     pub fn raw_code(&'a self) -> Keycode {
         self.keycode
@@ -523,44 +419,6 @@ impl XkbContext<'_> {
     pub fn xkb(&self) -> &Mutex<Xkb> {
         self.xkb
     }
-
-    /// Set layout of the keyboard to the given index.
-    pub fn set_layout(&mut self, layout: Layout) {
-        let mut xkb = self.xkb.lock().unwrap();
-
-        let state = xkb.state.update_mask(
-            self.mods_state.serialized.depressed,
-            self.mods_state.serialized.latched,
-            self.mods_state.serialized.locked,
-            0,
-            0,
-            layout.0,
-        );
-
-        if state != 0 {
-            self.mods_state.update_with(&xkb.state);
-            *self.mods_changed = true;
-        }
-
-        *self.leds_changed = self.leds_state.update_with(&xkb.state, self.leds_mapping);
-    }
-
-    /// Switches layout forward cycling when it reaches the end.
-    pub fn cycle_next_layout(&mut self) {
-        let xkb = self.xkb.lock().unwrap();
-        let next_layout = (xkb.active_layout().0 + 1) % xkb.keymap.num_layouts();
-        drop(xkb);
-        self.set_layout(Layout(next_layout));
-    }
-
-    /// Switches layout backward cycling when it reaches the start.
-    pub fn cycle_prev_layout(&mut self) {
-        let xkb = self.xkb.lock().unwrap();
-        let num_layouts = xkb.keymap.num_layouts();
-        let next_layout = (num_layouts + xkb.active_layout().0 - 1) % num_layouts;
-        drop(xkb);
-        self.set_layout(Layout(next_layout));
-    }
 }
 
 impl fmt::Debug for XkbContext<'_> {
@@ -574,7 +432,6 @@ impl fmt::Debug for XkbContext<'_> {
 
 /// Reference to the XkbLayout in the active keymap.
 ///
-/// The layout may become invalid after calling [`KeyboardHandle::set_xkb_config`]
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layout(pub xkb::LayoutIndex);
 
@@ -697,13 +554,13 @@ impl<D: SeatHandler> ::std::cmp::PartialEq for KeyboardHandle<D> {
 }
 
 impl<D: SeatHandler + 'static> KeyboardHandle<D> {
-    /// Create a keyboard handler from a set of RMLVO rules or a complete keymap
-    pub(crate) fn new(source: KeymapSource<'_>, repeat_delay: i32, repeat_rate: i32) -> Result<Self, Error> {
+    /// Create a keyboard handler from a complete keymap
+    pub(crate) fn new(keymap: &str, repeat_delay: i32, repeat_rate: i32) -> Result<Self, Error> {
         let span = info_span!("input_keyboard");
         let _guard = span.enter();
 
         info!("Initializing a xkbcommon handler with keymap query");
-        let internal = KbdInternal::new(source, repeat_rate, repeat_delay).map_err(|_| {
+        let internal = KbdInternal::new(keymap, repeat_rate, repeat_delay).map_err(|_| {
             debug!("Loading keymap failed");
             Error::BadKeymap
         })?;
@@ -733,21 +590,6 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
                 span,
             }),
         })
-    }
-
-    #[cfg(feature = "wayland_frontend")]
-    #[instrument(parent = &self.arc.span, skip(self, data, keymap))]
-    pub(crate) fn change_keymap(
-        &self,
-        data: &mut D,
-        focus: &Option<&mut <D as SeatHandler>::KeyboardFocus>,
-        keymap: &xkb::Keymap,
-        mods: ModifiersState,
-    ) {
-        let mut keymap_file = self.arc.keymap.lock().unwrap();
-        keymap_file.change_keymap(keymap);
-
-        self.send_keymap(data, focus, &keymap_file, mods);
     }
 
     /// Send a new wl_keyboard keymap, without updating the internal keymap.
@@ -798,116 +640,6 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
         }
 
         true
-    }
-
-    fn update_xkb_state(&self, data: &mut D, keymap: xkb::Keymap) {
-        let mut internal = self.arc.internal.lock().unwrap();
-
-        let mut state = xkb::State::new(&keymap);
-        for key in &internal.pressed_keys {
-            state.update_key(*key, xkb::KeyDirection::Down);
-        }
-
-        let led_mapping = LedMapping::from_keymap(&keymap);
-        internal.led_mapping = led_mapping;
-        internal.mods_state.update_with(&state);
-        let leds_changed = internal.led_state.update_with(&state, &led_mapping);
-        let mut xkb = internal.xkb.lock().unwrap();
-        xkb.keymap = keymap.clone();
-        xkb.state = state;
-        drop(xkb);
-
-        let mods = internal.mods_state;
-        let focus = internal.focus.as_mut().map(|(focus, _)| focus);
-
-        #[cfg(not(feature = "wayland_frontend"))]
-        if let Some(focus) = focus.as_ref() {
-            let seat = self.get_seat(data);
-            focus.modifiers(&seat, data, mods, SERIAL_COUNTER.next_serial());
-        };
-
-        #[cfg(feature = "wayland_frontend")]
-        self.change_keymap(data, &focus, &keymap, mods);
-
-        if leds_changed {
-            let led_state = internal.led_state;
-            std::mem::drop(internal);
-            let seat = self.get_seat(data);
-            data.led_state_changed(&seat, led_state);
-        }
-    }
-
-    /// Change the [`Keymap`](xkb::Keymap) used by the keyboard.
-    ///
-    /// The input is a keymap in XKB_KEYMAP_FORMAT_TEXT_V1 format.
-    pub fn set_keymap_from_string(&self, data: &mut D, keymap: String) -> Result<(), Error> {
-        // Construct the Keymap internally instead of accepting one as input
-        // because libxkbcommon is not thread-safe.
-        let keymap = xkb::Keymap::new_from_string(
-            &self.arc.internal.lock().unwrap().xkb.lock().unwrap().context,
-            keymap,
-            xkb::KEYMAP_FORMAT_TEXT_V1,
-            xkb::KEYMAP_COMPILE_NO_FLAGS,
-        )
-        .ok_or_else(|| {
-            debug!("Loading keymap from string failed");
-            Error::BadKeymap
-        })?;
-        self.update_xkb_state(data, keymap);
-        Ok(())
-    }
-
-    /// Change the [`XkbConfig`] used by the keyboard.
-    pub fn set_xkb_config(&self, data: &mut D, xkb_config: XkbConfig<'_>) -> Result<(), Error> {
-        let keymap = xkb_config
-            .compile_keymap(&self.arc.internal.lock().unwrap().xkb.lock().unwrap().context)
-            .map_err(|_| {
-                debug!("Loading keymap from XkbConfig failed");
-                Error::BadKeymap
-            })?;
-        self.update_xkb_state(data, keymap);
-        Ok(())
-    }
-
-    /// Access the underlying Xkb state and perform mutable operations on it, like
-    /// changing layouts.
-    ///
-    /// The changes to the state are automatically broadcasted to the focused client on exit.
-    pub fn with_xkb_state<F, T>(&self, data: &mut D, mut callback: F) -> T
-    where
-        F: FnMut(XkbContext<'_>) -> T,
-    {
-        let (result, new_led_state) = {
-            let internal = &mut *self.arc.internal.lock().unwrap();
-            let mut mods_changed = false;
-            let mut leds_changed = false;
-            let state = XkbContext {
-                mods_state: &mut internal.mods_state,
-                xkb: &mut internal.xkb,
-                mods_changed: &mut mods_changed,
-                leds_state: &mut internal.led_state,
-                leds_changed: &mut leds_changed,
-                leds_mapping: &internal.led_mapping,
-            };
-
-            let result = callback(state);
-
-            if mods_changed {
-                if let Some((focus, _)) = internal.focus.as_mut() {
-                    let seat = self.get_seat(data);
-                    focus.modifiers(&seat, data, internal.mods_state, SERIAL_COUNTER.next_serial());
-                };
-            }
-
-            (result, leds_changed.then_some(internal.led_state))
-        };
-
-        if let Some(led_state) = new_led_state {
-            let seat = self.get_seat(data);
-            data.led_state_changed(&seat, led_state)
-        }
-
-        result
     }
 
     /// Change the current grab on this keyboard to the provided grab
@@ -1125,28 +857,6 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
     /// Get the current led state
     pub fn led_state(&self) -> LedState {
         self.arc.internal.lock().unwrap().led_state
-    }
-
-    /// Check if keyboard has focus
-    pub fn is_focused(&self) -> bool {
-        self.arc.internal.lock().unwrap().focus.is_some()
-    }
-
-    /// Change the repeat info configured for this keyboard
-    #[instrument(parent = &self.arc.span, skip(self))]
-    pub fn change_repeat_info(&self, rate: i32, delay: i32) {
-        let mut guard = self.arc.internal.lock().unwrap();
-        guard.repeat_delay = delay;
-        guard.repeat_rate = rate;
-        #[cfg(feature = "wayland_frontend")]
-        for kbd in &*self.arc.known_kbds.lock().unwrap() {
-            let Ok(kbd) = kbd.upgrade() else {
-                continue;
-            };
-            if kbd.version() >= 4 {
-                kbd.repeat_info(rate, delay);
-            }
-        }
     }
 
     /// Access the [`Serial`] of the last `keyboard_enter` event, if that focus is still active.

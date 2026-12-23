@@ -163,21 +163,6 @@ impl ShmState {
     pub fn global(&self) -> GlobalId {
         self.shm.clone()
     }
-
-    /// Updates the list of formats advertised by the global.
-    ///
-    /// This will only affect new binds to the wl_shm global.
-    ///
-    /// Removing formats will cause old clients trying to create
-    /// a buffer of a now unsupported format to be killed.
-    ///
-    /// This function will never remove the mandatory formats `ARGB8888` and `XRGB8888`.
-    pub fn update_formats(&mut self, formats: impl IntoIterator<Item = wl_shm::Format>) {
-        self.formats = formats.into_iter().collect::<HashSet<_>>();
-        // Mandatory formats
-        self.formats.insert(wl_shm::Format::Argb8888);
-        self.formats.insert(wl_shm::Format::Xrgb8888);
-    }
 }
 
 /// Shm global handler
@@ -247,44 +232,6 @@ where
         .ok_or(BufferAccessError::NotManaged)?;
 
     match data.pool.with_data(|ptr, len| f(ptr, len, data.data)) {
-        Ok(t) => Ok(t),
-        Err(()) => {
-            // SIGBUS error occurred
-            buffer.post_error(wl_shm::Error::InvalidFd, "Bad pool size.");
-            Err(BufferAccessError::BadMap)
-        }
-    }
-}
-
-/// Call given closure with the contents of the given buffer for mutable access
-///
-/// If the buffer is managed by the provided `ShmGlobal`, its contents are
-/// extracted and the closure is extracted with them:
-///
-/// - The first argument is a pointer to the contents of the pool
-/// - The second argument is the length of the contents of the pool
-/// - The third argument is the specification of this buffer is this pool
-///
-/// The pool cannot be provided as a slice since it is shared memory that could be mutated
-/// by the client.
-///
-/// If the buffer is not managed by the provided `ShmGlobal`, the closure is not called
-/// and this method will return `Err(BufferAccessError::NotManaged)` (this will be the case for an
-/// EGL buffer for example).
-///
-/// # Safety
-/// The pointer passed to the callback is only valid while the callback is running. The shared
-/// memory may be mutated by the client at any time. Creating a reference or slice into this memory
-/// is undefined behavior if it is mutated by the client while the reference exists.
-pub fn with_buffer_contents_mut<F, T>(buffer: &wl_buffer::WlBuffer, f: F) -> Result<T, BufferAccessError>
-where
-    F: FnOnce(*mut u8, usize, BufferData) -> T,
-{
-    let data = buffer
-        .data::<ShmBufferUserData>()
-        .ok_or(BufferAccessError::NotManaged)?;
-
-    match data.pool.with_data_mut(|ptr, len| f(ptr, len, data.data)) {
         Ok(t) => Ok(t),
         Err(()) => {
             // SIGBUS error occurred

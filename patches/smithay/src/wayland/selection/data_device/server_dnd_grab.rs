@@ -61,43 +61,7 @@ impl<D: SeatHandler + 'static> fmt::Debug for ServerDnDGrab<D> {
     }
 }
 
-impl<D: SeatHandler> ServerDnDGrab<D> {
-    pub(crate) fn new_pointer(
-        dh: &DisplayHandle,
-        start_data: PointerGrabStartData<D>,
-        metadata: super::SourceMetadata,
-        seat: Seat<D>,
-    ) -> Self {
-        Self {
-            dh: dh.clone(),
-            pointer_start_data: Some(start_data),
-            touch_start_data: None,
-            metadata,
-            current_focus: None,
-            pending_offers: Vec::with_capacity(1),
-            offer_data: None,
-            seat,
-        }
-    }
-
-    pub(crate) fn new_touch(
-        dh: &DisplayHandle,
-        start_data: TouchGrabStartData<D>,
-        metadata: super::SourceMetadata,
-        seat: Seat<D>,
-    ) -> Self {
-        Self {
-            dh: dh.clone(),
-            pointer_start_data: None,
-            touch_start_data: Some(start_data),
-            metadata,
-            current_focus: None,
-            pending_offers: Vec::with_capacity(1),
-            offer_data: None,
-            seat,
-        }
-    }
-}
+impl<D: SeatHandler> ServerDnDGrab<D> {}
 
 impl<D> ServerDnDGrab<D>
 where

@@ -212,11 +212,6 @@ pub enum Refresh {
 }
 
 impl Refresh {
-    /// Construct a [`Refresh::Variable`] from a [`Duration`]
-    pub fn variable(min: impl Into<Duration>) -> Self {
-        Self::Variable(min.into())
-    }
-
     /// Construct a [`Refresh::Fixed`] from a [`Duration`]
     pub fn fixed(rate: impl Into<Duration>) -> Self {
         Self::Fixed(rate.into())
