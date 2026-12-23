@@ -562,7 +562,8 @@ fun PortalSetupScreen(
                                 message = nativeInstallState.message,
                                 errorMessage = installSubmissionError
                                     ?: nativeInstallState.error?.takeIf { it.isNotBlank() },
-                                summary = acceptedPlan?.let {
+                                // Setup says here when it had to use another shell.
+                                summary = app.polarbear.ComposeOverlay.archShellState().value.error ?: acceptedPlan?.let {
                                     planSummary(
                                         it,
                                         archAur = if (isArch) setupArchAur else null,

@@ -1131,13 +1131,21 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
                     return Ok(());
                 };
                 // Something upstream broke must not leave a system that can
-                // never start: drop the extras first, then the shell. Without
-                // a network this fails too, and the request stays for the
-                // next try.
-                let without_extras = (want_aur || apps != 0).then_some(shell);
+                // never start: try without the extras, then another shell with
+                // them, then that shell alone. Without a network this fails
+                // too, and the request stays for the next try.
+                let extras = want_aur || apps != 0;
                 let fallback = super::optional_apps::fallback_arch_shell(shell);
-                for used in without_extras.into_iter().chain(fallback) {
-                    log::error!("Arch setup continues with {} alone", used.id());
+                let attempts = [
+                    extras.then_some((false, shell, 0)),
+                    fallback.map(|used| (want_aur, used, apps)),
+                    fallback.filter(|_| extras).map(|used| (false, used, 0)),
+                ];
+                for (aur, used, apps) in attempts.into_iter().flatten() {
+                    log::error!(
+                        "Arch setup continues with {}, aur={aur} apps={apps:#x}",
+                        used.id()
+                    );
                     if used != shell {
                         extras_report(
                             0.0,
@@ -1148,7 +1156,7 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
                             ),
                         );
                     }
-                    if let Err(error) = install(false, used, 0) {
+                    if let Err(error) = install(aur, used, apps) {
                         log::error!("{} failed too: {error:#}", used.id());
                         continue;
                     }

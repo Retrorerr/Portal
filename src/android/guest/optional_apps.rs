@@ -2738,13 +2738,14 @@ pub(super) fn fallback_arch_shell(shell: ArchDesktopShell) -> Option<ArchDesktop
     }
 }
 
-/// Leaves a note in the shell picker after setup used the fallback.
+/// Tells the setup screen and the shell picker that setup used the fallback.
 pub(super) fn note_arch_shell_fallback(wanted: ArchDesktopShell, used: ArchDesktopShell) {
     if let Ok(mut state) = arch_shell_state().lock() {
         state.error = Some(format!(
-            "{} couldn't be installed, so Portal set up {}. You can try it again here.",
+            "{} couldn't be installed, so Portal set up {}. You can switch in Portal's settings.",
             wanted.display_name(),
             used.display_name()
         ));
     }
+    publish_arch_shell_state();
 }
