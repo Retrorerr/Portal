@@ -3882,22 +3882,6 @@ pub fn prepare_desktop_login(migrate_legacy: bool) -> anyhow::Result<()> {
         distro.short_name(),
         String::from_utf8_lossy(&output.stderr)
     );
-    let active_user = crate::core::desktop_account::active_desktop_user(&rootfs());
-    let expected_home = crate::core::desktop_account::desktop_home_guest(&active_user);
-    let validation = GuestRuntime::active().execute(
-        ProcessSpec::new(
-            "test \"$(id -u)\" = 1000 && test \"$(id -g)\" = 1000 && test \"$HOME\" = \"$PORTAL_EXPECTED_HOME\" && test \"$(stat -c '%u:%g:%a' /run/user/1000)\" = 1000:1000:700 && test \"$(stat -c '%u:%g:%a' /var/lib/localdesktop/session)\" = 1000:1000:700"
-        )
-        .with_user(&active_user)
-        .with_env("PORTAL_EXPECTED_HOME", &expected_home),
-        None,
-        None,
-    );
-    anyhow::ensure!(
-        validation.status.success(),
-        "the desktop login did not validate as UID/GID 1000 with a private runtime: {}",
-        String::from_utf8_lossy(&validation.stderr)
-    );
     Ok(())
 }
 
@@ -4031,7 +4015,7 @@ const DESKTOP_EXTRA_PACKAGES: &[&str] = &[
 ];
 
 /// man-db's trigger rebuilds the whole manual index after every package
-/// change, which takes minutes under PRoot; `man` itself does not need it.
+/// change, which slows every install; `man` itself does not need it.
 const MAN_DB_NO_AUTO_UPDATE: &str =
     "echo 'man-db man-db/auto-update boolean false' | debconf-set-selections";
 
@@ -4040,13 +4024,10 @@ const MAN_DB_NO_AUTO_UPDATE: &str =
 /// refuses every later install, these jobs' retries and the user's own
 /// `sudo apt install` included, until the interrupted work is finished.
 fn finish_interrupted_package_work(root: &Path) {
-    // dpkg journals each step here and empties it once the step completes.
-    if fs::read_dir(root.join("var/lib/dpkg/updates"))
-        .map(|mut entries| entries.next().is_some())
-        .unwrap_or(false)
-    {
-        log::info!("dpkg was interrupted; finishing its work before installing");
+    if !dpkg_work_pending(root) {
+        return;
     }
+    log::info!("dpkg was interrupted; finishing its work before installing");
     let command = format!(
         "{MAN_DB_NO_AUTO_UPDATE}; {}",
         crate::core::optional_apps::FINISH_INTERRUPTED_DPKG
@@ -4062,6 +4043,19 @@ fn finish_interrupted_package_work(root: &Path) {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+}
+
+/// Read from the host, so a normal launch starts no guest process for it.
+fn dpkg_work_pending(root: &Path) -> bool {
+    let database = root.join("var/lib/dpkg");
+    // dpkg journals each step here and empties it once the step completes.
+    let journaled =
+        fs::read_dir(database.join("updates")).is_ok_and(|mut entries| entries.next().is_some());
+    journaled
+        || fs::symlink_metadata(root.join("usr/bin/awk")).is_err()
+        || fs::read(database.join("status")).is_ok_and(|status| {
+            crate::core::optional_apps::has_unfinished_packages(&String::from_utf8_lossy(&status))
+        })
 }
 
 /// The image leaves out packages other installed packages depend on
@@ -4220,7 +4214,6 @@ fn ensure_app_compatibility(root: &Path, current: &dyn Fn() -> bool) {
             None,
             None,
         );
-        repair_accounts(root);
         if !result.status.success() {
             log::warn!(
                 "Desktop toolkit upgrade deferred; retrying next launch: {}",
@@ -4247,7 +4240,7 @@ fn ensure_app_compatibility(root: &Path, current: &dyn Fn() -> bool) {
 
 /// Every launch, so the old `.debian-esr` layout is moved over and an ESR
 /// reinstalled since gets its diversion; a dpkg state file read skips the
-/// PRoot call when nothing is to do. Returns whether the layout is right.
+/// guest call when nothing is to do. Returns whether the layout is right.
 fn sync_firefox_esr_diversion(root: &Path) -> bool {
     let diversions = fs::read_to_string(root.join("var/lib/dpkg/diversions")).unwrap_or_default();
     let esr_diverted = diversions
@@ -4286,30 +4279,7 @@ fn ensure_apt_lock_wait(root: &Path) {
 /// Firefox, optional apps first setup deferred) run here, behind the running
 /// desktop instead of in front of it. Each keeps its own marker, so an
 /// offline launch simply leaves it for the next one.
-/// useradd (systemd, udev and other packages adding system users) rewrites
-/// /etc/passwd and /etc/group with the old mode masked by 0666, which under
-/// PRoot lands as root-only. The login script repairs them, but these apt runs
-/// happen inside a running session, whose D-Bus daemon then refuses every new
-/// client because it cannot look up UID 1000. The mode PRoot reports lives in
-/// its own metadata, so the chmod runs in the guest.
-pub(crate) fn keep_account_databases_readable() {
-    repair_accounts(&rootfs());
-}
-
-fn repair_accounts(root: &Path) {
-    let output = GuestRuntime::new(root).execute(
-        ProcessSpec::new("chmod 0644 /etc/passwd /etc/group"),
-        None,
-        None,
-    );
-    if !output.status.success() {
-        log::warn!(
-            "could not make /etc/passwd and /etc/group readable: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-}
-
+///
 /// The launch guard joins this worker before releasing the active workspace.
 /// Never cancel inside a package transaction. The switch and update gates
 /// reject new shutdowns while the package mutex is held.
@@ -4356,11 +4326,9 @@ pub fn spawn_background_installs(cancel: Arc<AtomicBool>) -> JoinHandle<()> {
                 |root, _| finish_interrupted_package_work(root),
                 repair_package_dependencies,
                 |root, _| provision_ibus_packages(root),
-                |root, _| repair_accounts(root),
                 ensure_app_compatibility,
                 ensure_desktop_extras,
                 ensure_battery_widget,
-                |root, _| repair_accounts(root),
             ];
             for step in steps {
                 if !current() {
@@ -4370,9 +4338,6 @@ pub fn spawn_background_installs(cancel: Arc<AtomicBool>) -> JoinHandle<()> {
             }
             if current() && sync_firefox_esr_diversion(&root) && current() {
                 install_mozilla_firefox(&root, &current);
-                if current() {
-                    repair_accounts(&root);
-                }
             }
         }
         if current() {

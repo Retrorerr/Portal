@@ -71,7 +71,7 @@ def own_tree(path):
 
 
 def clear_runtime_directory():
-    """Recreate logind's per-login cleanup for this persistent PRoot rootfs."""
+    """Recreate logind's per-login cleanup for this persistent rootfs."""
     for entry in RUNTIME.iterdir():
         mode = entry.lstat().st_mode
         if stat.S_ISDIR(mode):
@@ -170,11 +170,8 @@ def prepare_account_database():
     for path in (PASSWD, GROUP):
         if path.is_symlink() or not path.is_file():
             raise RuntimeError(f"unsafe Debian account database: {path}")
-        # D-Bus and desktop applications must look up UID 1000. Checked on
-        # every login, not once: useradd (any package that adds a system
-        # user, e.g. tpm-udev's tss) rewrites these with the old file's mode
-        # masked by 0666, which under PRoot reads as 0700 and lands as 0600.
-        # /etc/shadow remains private and is never touched.
+        # D-Bus and desktop applications must look up UID 1000. Older
+        # releases could leave these private; /etc/shadow stays so.
         if stat.S_IMODE(path.stat().st_mode) != 0o644:
             os.chmod(path, 0o644)
             repaired = True
@@ -202,9 +199,7 @@ def prepare_account_database():
 
 
 def validate_desktop_ownership():
-    # PRoot's --root-id deliberately reports app-owned files as UID 0 to
-    # privileged setup. Query from the intended login instead: that is the
-    # identity Plasma and its applications will actually use.
+    # Asked as the login itself: that is the identity the desktop will use.
     paths = (HOME, RUNTIME, SESSION)
     result = subprocess.run(
         ["/usr/sbin/runuser", "-u", USER, "--", "/usr/bin/stat", "-c", "%u:%g:%a",

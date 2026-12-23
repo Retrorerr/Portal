@@ -23,10 +23,6 @@ if [ ! -x /usr/bin/quickshell ] || [ ! -f "$CAELESTIA_QML" ]; then
     exit 1
 fi
 
-# Ensure /usr/bin/quickshell reports root ownership even under PRoot fallback
-# (tawcroot already reports 0:0 for /usr/**).
-chown 0:0 /usr/bin/quickshell 2>/dev/null || true
-
 # Ensure user directories exist.
 mkdir -p "$DESKTOP_HOME/.config/caelestia" \
          "$DESKTOP_HOME/.local/share/applications" \

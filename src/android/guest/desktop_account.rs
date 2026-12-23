@@ -435,7 +435,6 @@ fn run_guest_rename(fs_root: &Path, intent: &RenameIntent) -> anyhow::Result<()>
         None,
         None,
     );
-    crate::android::guest::setup::keep_account_databases_readable();
     ensure!(
         output.status.success(),
         "Couldn't rename the Linux user: {}",

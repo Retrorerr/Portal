@@ -73,6 +73,20 @@ pub const FINISH_INTERRUPTED_DPKG: &str = "(test -x /usr/bin/awk || \
      update-alternatives --quiet --install /usr/bin/awk awk /usr/bin/gawk 10) && \
      dpkg --force-confdef --force-confold --configure -a";
 
+/// Whether dpkg's status file lists a package it has not finished unpacking,
+/// configuring or running triggers for.
+pub fn has_unfinished_packages(status: &str) -> bool {
+    status
+        .lines()
+        .filter_map(|line| line.strip_prefix("Status: "))
+        .any(|line| {
+            !matches!(
+                line.split(' ').nth(2),
+                Some("installed" | "config-files" | "not-installed")
+            )
+        })
+}
+
 /// Bring dpkg/apt to a usable state before installing anything.
 pub fn prepare_apt_command() -> String {
     format!(
@@ -440,6 +454,21 @@ mod tests {
     }
 
     #[test]
+    fn unfinished_packages_are_told_from_settled_ones() {
+        let settled = "Package: a\nStatus: install ok installed\n\nPackage: b\nStatus: deinstall ok config-files\n\nPackage: c\nStatus: hold ok installed\n";
+        assert!(!has_unfinished_packages(settled));
+        for state in [
+            "unpacked",
+            "half-configured",
+            "half-installed",
+            "triggers-pending",
+        ] {
+            let status = format!("{settled}\nPackage: d\nStatus: install ok {state}\n");
+            assert!(has_unfinished_packages(&status), "{state}");
+        }
+    }
+
+    #[test]
     fn install_commands_use_only_allowlisted_packages_and_report_progress() {
         for app in OptionalApp::ALL {
             let command = install_command(app);
@@ -551,14 +580,24 @@ mod tests {
         assert!(arch_steam.contains("libibus"));
         assert!(arch_steam.contains("bubblewrap"));
         let omarchy_steam = install_command_for(OptionalApp::Steam, GuestDistro::Omarchy).unwrap();
-        assert!(omarchy_steam.contains("pacman -S --noconfirm --needed steam zenity bubblewrap lsb-release"));
-        assert_eq!(unavailable_reason_for(OptionalApp::Steam, GOOD, GuestDistro::Omarchy), None);
+        assert!(omarchy_steam
+            .contains("pacman -S --noconfirm --needed steam zenity bubblewrap lsb-release"));
+        assert_eq!(
+            unavailable_reason_for(OptionalApp::Steam, GOOD, GuestDistro::Omarchy),
+            None
+        );
         assert_eq!(
             unavailable_reason_for(OptionalApp::Vlc, GOOD, GuestDistro::Omarchy),
             Some("Install from Omarchy menu")
         );
-        assert_eq!(install_command_for(OptionalApp::Vlc, GuestDistro::Omarchy), None);
-        assert_eq!(remove_command_for(OptionalApp::Steam, GuestDistro::Omarchy), None);
+        assert_eq!(
+            install_command_for(OptionalApp::Vlc, GuestDistro::Omarchy),
+            None
+        );
+        assert_eq!(
+            remove_command_for(OptionalApp::Steam, GuestDistro::Omarchy),
+            None
+        );
         assert!(!is_installed_for(
             OptionalApp::Steam,
             GuestDistro::Omarchy,

@@ -480,7 +480,6 @@ fn run_apt_lines(
         })),
         None,
     );
-    crate::android::guest::setup::keep_account_databases_readable();
     if !output.status.success() {
         let detail = last_error
             .lock()
@@ -559,7 +558,6 @@ fn run_pacman_lines_once(
         })),
         None,
     );
-    crate::android::guest::setup::keep_account_databases_readable();
     if !output.status.success() {
         let tail = last_lines
             .lock()

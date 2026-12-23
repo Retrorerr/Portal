@@ -24,10 +24,6 @@ if [ ! -x "$NOCTALIA_BIN" ]; then
     exit 1
 fi
 
-# Ensure /usr/bin/noctalia reports root ownership even under PRoot fallback
-# (tawcroot already reports 0:0 for /usr/**).
-chown 0:0 "$NOCTALIA_BIN" 2>/dev/null || true
-
 # Ensure user directories exist.
 mkdir -p "$DESKTOP_HOME/.config/noctalia" \
          "$DESKTOP_HOME/.local/share/applications" \

@@ -40,12 +40,6 @@ if [ ! -x /usr/bin/quickshell ] && [ ! -x /usr/bin/qs ]; then
     exit 1
 fi
 
-# Ensure quickshell/qs report root ownership even under PRoot fallback
-# (tawcroot already reports 0:0 for /usr/**).
-for bin in /usr/bin/quickshell /usr/bin/qs; do
-    [ -e "$bin" ] && chown 0:0 "$bin" 2>/dev/null || true
-done
-
 mkdir -p "$DESKTOP_HOME/.config/autostart" \
          "$DESKTOP_HOME/.local/share/kos" \
          /var/lib/localdesktop

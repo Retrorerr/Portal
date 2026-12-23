@@ -435,8 +435,8 @@ fi
 # drkonqi waits forever with no display, while the shell supervisor keeps
 # respawning plasmashell. Once ksmserver is gone, end the whole session so
 # Portal can close instead of showing a frozen desktop.
-# Spawning pgrep and sleep every second for the whole session costs two
-# execs a second under PRoot, so wait on ksmserver's PID with tail instead,
+# Spawning pgrep and sleep every second for the whole session wastes
+# battery, so wait on ksmserver's PID with tail instead,
 # which only wakes in-process, and look again once it is gone.
 (
     [ "$XDG_CURRENT_DESKTOP" = KDE ] || exit 0
