@@ -94,7 +94,7 @@ seed waybar.json 644 <<'JSON'
   "height": 44,
   "modules-left": ["custom/apps", "hyprland/workspaces"],
   "modules-center": ["clock"],
-  "modules-right": ["tray", "pulseaudio", "custom/close"],
+  "modules-right": ["tray", "pulseaudio", "battery", "custom/close"],
   "custom/apps": {
     "format": "Apps",
     "tooltip": false,
@@ -114,9 +114,15 @@ seed waybar.json 644 <<'JSON'
   "clock": {"format": "{:%a  %H:%M}", "tooltip-format": "{:%A, %e %B}"},
   "tray": {"icon-size": 20, "spacing": 12},
   "pulseaudio": {
-    "format": "{volume}%",
+    "format": "Vol {volume}%",
     "format-muted": "Muted",
+    "tooltip-format": "Click to mute, scroll to change the volume",
     "on-click": "pactl set-sink-mute @DEFAULT_SINK@ toggle"
+  },
+  "battery": {
+    "format": "Bat {capacity}%",
+    "format-charging": "Bat {capacity}% +",
+    "states": {"low": 15}
   }
 }
 JSON
@@ -137,8 +143,8 @@ window#waybar { background: rgba(12, 21, 30, 0.94); color: #ecf6ff; }
 }
 #workspaces button.active { color: #72f2d1; box-shadow: inset 0 -3px #72f2d1; }
 #workspaces button:hover, #pulseaudio:hover { background: rgba(123, 224, 245, 0.12); }
-#tray, #pulseaudio { padding: 0 14px; }
-#pulseaudio.muted { color: #ffaf96; }
+#tray, #pulseaudio, #battery { padding: 0 10px; }
+#pulseaudio.muted, #battery.low:not(.charging) { color: #ffaf96; }
 #custom-close { min-width: 44px; font-size: 20px; }
 #custom-close:hover { background: rgba(255, 175, 150, 0.2); }
 CSS
