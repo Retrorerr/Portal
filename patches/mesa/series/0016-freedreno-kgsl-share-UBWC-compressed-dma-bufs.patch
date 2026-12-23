@@ -1,0 +1,205 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Retrorerr <116828772+Retrorerr@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 12:35:21 +0000
+Subject: [PATCH] freedreno/kgsl: share UBWC compressed dma-bufs
+
+The KGSL dma-buf path was linear only, so every window and the whole
+screen went through memory uncompressed, and compressed buffers from
+gralloc could not be imported.
+
+List DRM_FORMAT_MOD_QCOM_COMPRESSED next to LINEAR for formats of 32 bits
+and more, import such buffers, and allocate them when the caller's modifier
+list has the modifier. Video formats stay linear, MediaCodec writes those.
+
+Nobody else sees a compressed buffer: a texture which was not allocated from
+a modifier list is still made linear when it is first exported. Report
+that modifier when it is asked for before the export too. Xwayland asks
+first and refuses a window whose answer is neither linear nor unknown.
+---
+ .../drivers/freedreno/freedreno_resource.c    | 29 +++++---
+ .../drivers/freedreno/freedreno_screen.c      | 66 +++++++++----------
+ .../drivers/freedreno/freedreno_screen.h      |  2 +
+ 3 files changed, 55 insertions(+), 42 deletions(-)
+
+diff --git a/src/gallium/drivers/freedreno/freedreno_resource.c b/src/gallium/drivers/freedreno/freedreno_resource.c
+index c4e2245..cdca76a 100644
+--- a/src/gallium/drivers/freedreno/freedreno_resource.c
++++ b/src/gallium/drivers/freedreno/freedreno_resource.c
+@@ -1186,10 +1186,20 @@ fd_resource_modifier(struct fd_resource *rsc)
+    struct fd_screen *screen = fd_screen(rsc->b.b.screen);
+ 
+    if (screen->kgsl_dmabuf) {
+-      if (rsc->layout.tile_mode == 0 && !rsc->layout.ubwc_layer_size)
++      /* Whoever receives a buffer without having chosen its modifier takes
++       * it for linear.  So private storage is made linear when it is first
++       * exported, and only storage that was allocated from a modifier list,
++       * or imported, leaves compressed.
++       */
++      if (!(rsc->b.b.bind & PIPE_BIND_SHARED) && !rsc->b.is_shared)
+          return DRM_FORMAT_MOD_LINEAR;
+ 
+-      return DRM_FORMAT_MOD_INVALID;
++      if (rsc->layout.ubwc_layer_size)
++         return fd_kgsl_dmabuf_ubwc(screen, rsc->b.b.format)
++                   ? DRM_FORMAT_MOD_QCOM_COMPRESSED : DRM_FORMAT_MOD_INVALID;
++
++      return rsc->layout.tile_mode ? DRM_FORMAT_MOD_INVALID
++                                   : DRM_FORMAT_MOD_LINEAR;
+    }
+ 
+    if (rsc->layout.ubwc_layer_size)
+@@ -1220,16 +1230,14 @@ fd_resource_get_handle(struct pipe_screen *pscreen, struct pipe_context *pctx,
+     * so it must be sampled before this function marks the resource shared. */
+    const bool imported = rsc->b.is_shared;
+ 
++   handle->modifier = fd_resource_modifier(rsc);
++
+    rsc->b.is_shared = true;
+ 
+    if (prsc->target == PIPE_BUFFER)
+       tc_buffer_disable_cpu_storage(&rsc->b.b);
+ 
+-   handle->modifier = fd_resource_modifier(rsc);
+-
+    if (fd_screen(pscreen)->kgsl_dmabuf) {
+-      handle->modifier = DRM_FORMAT_MOD_LINEAR;
+-
+       if (!(prsc->bind & PIPE_BIND_SHARED)) {
+          /* Preserve the shared binding for callers which cache the resource
+           * usage, but never replace storage that was imported from an
+@@ -1453,7 +1461,10 @@ get_best_layout(struct fd_screen *screen,
+        return FD_LAYOUT_LINEAR;
+ 
+    if (screen->kgsl_dmabuf &&
+-       (tmpl->bind & (PIPE_BIND_SHARED | PIPE_BIND_SCANOUT))) {
++       (tmpl->bind & (PIPE_BIND_SHARED | PIPE_BIND_SCANOUT)) &&
++       !(fd_kgsl_dmabuf_ubwc(screen, tmpl->format) &&
++         !(tmpl->bind & (PIPE_BIND_USE_FRONT_RENDERING | PIPE_BIND_CONST_BW)) &&
++         drm_find_modifier(DRM_FORMAT_MOD_QCOM_COMPRESSED, modifiers, count))) {
+       if (has_implicit_modifier(modifiers, count) ||
+           drm_find_modifier(DRM_FORMAT_MOD_LINEAR, modifiers, count)) {
+          perf_debug("%" PRSC_FMT ": forcing linear: kgsl shared/scanout resource",
+@@ -1744,7 +1755,9 @@ fd_resource_from_handle(struct pipe_screen *pscreen,
+ 
+    if (screen->kgsl_dmabuf &&
+        handle->modifier != DRM_FORMAT_MOD_LINEAR &&
+-       handle->modifier != DRM_FORMAT_MOD_INVALID) {
++       handle->modifier != DRM_FORMAT_MOD_INVALID &&
++       !(handle->modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED &&
++         fd_kgsl_dmabuf_ubwc(screen, tmpl->format))) {
+       if (FD_DBG(LAYOUT))
+          mesa_loge("kgsl cannot import non-linear modifier %" PRIx64,
+                    handle->modifier);
+diff --git a/src/gallium/drivers/freedreno/freedreno_screen.c b/src/gallium/drivers/freedreno/freedreno_screen.c
+index 72ac080..635e9ac 100644
+--- a/src/gallium/drivers/freedreno/freedreno_screen.c
++++ b/src/gallium/drivers/freedreno/freedreno_screen.c
+@@ -895,29 +895,42 @@ is_rendering_supported(struct pipe_screen *pscreen, enum pipe_format format)
+    return pscreen->is_format_supported(pscreen, format, PIPE_TEXTURE_2D, 0, 0, PIPE_BIND_RENDER_TARGET);
+ }
+ 
++/* Whether KGSL dma-bufs of this format may be UBWC compressed: a window's or
++ * screen's pixels.  Video planes stay linear, MediaCodec's are too.
++ */
++bool
++fd_kgsl_dmabuf_ubwc(struct fd_screen *screen, enum pipe_format format)
++{
++   return screen->kgsl_dmabuf && is_a6xx(screen) && !FD_DBG(NOUBWC) &&
++          !util_format_is_yuv(format) && util_format_get_blocksize(format) >= 4 &&
++          screen->is_format_supported(&screen->base, format,
++                                      DRM_FORMAT_MOD_QCOM_COMPRESSED);
++}
++
++static bool
++fd_screen_is_dmabuf_modifier_supported(struct pipe_screen *pscreen,
++                                       uint64_t modifier,
++                                       enum pipe_format format,
++                                       bool *external_only)
++{
++   struct fd_screen *screen = fd_screen(pscreen);
++
++   if (screen->kgsl_dmabuf &&
++       modifier != DRM_FORMAT_MOD_LINEAR &&
++       modifier != DRM_FORMAT_MOD_INVALID &&
++       !(modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED &&
++         fd_kgsl_dmabuf_ubwc(screen, format)))
++      return false;
++
++   return is_format_supported(pscreen, format, modifier);
++}
++
+ static void
+ fd_screen_query_dmabuf_modifiers(struct pipe_screen *pscreen,
+                                  enum pipe_format format, int max,
+                                  uint64_t *modifiers,
+                                  unsigned int *external_only, int *count)
+ {
+-   struct fd_screen *screen = fd_screen(pscreen);
+-
+-   if (screen->kgsl_dmabuf) {
+-      *count = is_format_supported(pscreen, format,
+-                                   DRM_FORMAT_MOD_LINEAR) ? 1 : 0;
+-
+-      if (*count && max > 0) {
+-         if (modifiers)
+-            modifiers[0] = DRM_FORMAT_MOD_LINEAR;
+-
+-         if (external_only)
+-            external_only[0] = !is_rendering_supported(pscreen, format);
+-      }
+-
+-      return;
+-   }
+-
+    const uint64_t all_modifiers[] = {
+       DRM_FORMAT_MOD_LINEAR,
+       DRM_FORMAT_MOD_QCOM_COMPRESSED,
+@@ -927,7 +940,8 @@ fd_screen_query_dmabuf_modifiers(struct pipe_screen *pscreen,
+    int num = 0;
+ 
+    for (int i = 0; i < ARRAY_SIZE(all_modifiers); i++) {
+-      if (!is_format_supported(pscreen, format, all_modifiers[i]))
++      if (!fd_screen_is_dmabuf_modifier_supported(pscreen, all_modifiers[i],
++                                                  format, NULL))
+          continue;
+ 
+       if (num < max) {
+@@ -944,22 +958,6 @@ fd_screen_query_dmabuf_modifiers(struct pipe_screen *pscreen,
+    *count = num;
+ }
+ 
+-static bool
+-fd_screen_is_dmabuf_modifier_supported(struct pipe_screen *pscreen,
+-                                       uint64_t modifier,
+-                                       enum pipe_format format,
+-                                       bool *external_only)
+-{
+-   struct fd_screen *screen = fd_screen(pscreen);
+-
+-   if (screen->kgsl_dmabuf &&
+-       modifier != DRM_FORMAT_MOD_LINEAR &&
+-       modifier != DRM_FORMAT_MOD_INVALID)
+-      return false;
+-
+-   return is_format_supported(pscreen, format, modifier);
+-}
+-
+ struct fd_bo *
+ fd_screen_bo_from_handle(struct pipe_screen *pscreen,
+                          struct winsys_handle *whandle)
+diff --git a/src/gallium/drivers/freedreno/freedreno_screen.h b/src/gallium/drivers/freedreno/freedreno_screen.h
+index f91b72b..2b6c13d 100644
+--- a/src/gallium/drivers/freedreno/freedreno_screen.h
++++ b/src/gallium/drivers/freedreno/freedreno_screen.h
+@@ -286,6 +286,8 @@ is_a6xx(struct fd_screen *screen)
+    return screen->gen >= 6;
+ }
+ 
++bool fd_kgsl_dmabuf_ubwc(struct fd_screen *screen, enum pipe_format format);
++
+ /* is it using the ir3 compiler (shader isa introduced with a3xx)? */
+ static inline bool
+ is_ir3(struct fd_screen *screen)
+-- 
+2.47.3
+
