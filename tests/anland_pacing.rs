@@ -13,18 +13,25 @@ mod vsync;
 #[path = "../src/android/anland/wake.rs"]
 mod wake;
 
-/// sys.rs asks which Android it runs on; here it is one with memfd_create.
+/// sys.rs gets its shared memory from here.
 mod android {
     pub mod utils {
         pub mod ndk {
-            pub fn api_level() -> i32 {
-                36
-            }
-            pub fn shared_memory(
-                _: &std::ffi::CStr,
-                _: usize,
-            ) -> std::io::Result<std::os::fd::OwnedFd> {
-                Err(std::io::ErrorKind::Unsupported.into())
+            use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+            pub fn memory_file(name: &std::ffi::CStr, size: usize) -> std::io::Result<OwnedFd> {
+                // SAFETY: a valid name; the result is a new descriptor or -1.
+                let file = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
+                if file < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // SAFETY: nothing else owns the descriptor.
+                let file = unsafe { OwnedFd::from_raw_fd(file) };
+                // SAFETY: no pointers are passed.
+                match unsafe { libc::ftruncate(file.as_raw_fd(), size as libc::off_t) } {
+                    0 => Ok(file),
+                    _ => Err(std::io::Error::last_os_error()),
+                }
             }
         }
     }
