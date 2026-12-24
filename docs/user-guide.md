@@ -362,6 +362,10 @@ Linux apps see the tablet's cameras as ordinary video devices and its microphone
 
 Grant **All files access** only if you want the Linux guest to work with shared Android files. Fully close and reopen Portal after granting permission, then type `/android` into Dolphin's address bar or run `ls /android` in a terminal. Android downloads are in `/android/Download`, and photos taken on the device are in `/android/DCIM`. Drag the folder to Dolphin's Places sidebar to keep a shortcut. Removing the shortcut leaves your files in place. Editing a file under `/android` changes the original. **Add files** in Portal's Files panel makes a separate copy in Linux without requiring broad storage access.
 
+### USB drives and SD cards
+
+With **All files access** granted, a USB drive or SD card you plug in shows up in Dolphin and other file managers under its own name, and in a terminal under `/run/media/`. No restart is needed. Eject it in the file manager before pulling it out: that writes everything to the drive and hides it from Linux. To remove it safely from Android too, use Android's own drive notification. Portal can use drives in the formats Android supports, usually FAT32 and exFAT.
+
 Uninstalling Portal removes that private storage. Export important files before uninstalling, changing signing keys, or moving between incompatible builds.
 
 ## Reporting problems and compatibility

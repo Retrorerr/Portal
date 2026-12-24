@@ -239,7 +239,9 @@ fn spawn_failure_monitor(cancel: Arc<Signal>) -> JoinHandle<()> {
             // and a change it missed.
             if changed || last_net_sync.elapsed() >= NETWORK_SYNC {
                 last_net_sync = Instant::now();
-                crate::android::guest::network_files::sync_guest_network_config(runtime.rootfs_path());
+                crate::android::guest::network_files::sync_guest_network_config(
+                    runtime.rootfs_path(),
+                );
                 crate::android::guest::network_files::sync_android_timezone(runtime.rootfs_path());
             }
             // A presentation keeps the desktop surface attached. Only reduce
@@ -356,8 +358,8 @@ fn prepare_session_runtime() -> Result<(bool, Vec<BindMount>), &'static str> {
     let runtime = crate::android::runtime::guest::GuestRuntime::active();
     let rootfs = runtime.rootfs_path();
     let committed = crate::core::provisioning::RuntimeArtifact::is_installed(rootfs);
-    let pending_initial_preferences =
-        !committed && crate::android::guest::first_look::can_launch_pending_initial_preferences(rootfs);
+    let pending_initial_preferences = !committed
+        && crate::android::guest::first_look::can_launch_pending_initial_preferences(rootfs);
     if !committed && !pending_initial_preferences {
         log::error!("Refusing to launch an incomplete or incompatible Debian runtime");
         return Err(
@@ -375,7 +377,8 @@ fn prepare_session_runtime() -> Result<(bool, Vec<BindMount>), &'static str> {
         log::info!("launch: using validated Anland repair handoff assets");
     } else if let Err(error) = {
         let started = Instant::now();
-        let synced = crate::android::guest::session_files::try_sync_session_runtime_files(rootfs, 1);
+        let synced =
+            crate::android::guest::session_files::try_sync_session_runtime_files(rootfs, 1);
         // Plasma can't start until this is done, so it counts in every switch.
         diagnostics::host_event(
             "launch",
@@ -460,9 +463,10 @@ pub fn launch() {
         diagnostics::host_event("desktop-launch", "starting configured Plasma session");
 
         let login_start = Instant::now();
-        if let Err(error) =
-            crate::android::guest::session_files::prepare_desktop_login(committed, thread_cancel.clone())
-        {
+        if let Err(error) = crate::android::guest::session_files::prepare_desktop_login(
+            committed,
+            thread_cancel.clone(),
+        ) {
             log::error!("Refusing graphical launch: {error:#}");
             report_failure(format!(
                 "Portal could not prepare the Linux desktop user: {error:#}"
@@ -486,6 +490,7 @@ pub fn launch() {
         crate::android::guest::network_files::sync_guest_network_config(runtime.rootfs_path());
         crate::android::battery::sync(runtime.rootfs_path());
         crate::android::network::sync(runtime.rootfs_path());
+        crate::android::drives::sync(runtime.rootfs_path());
 
         let started = Instant::now();
         let broker_environment = crate::android::clipboard::ClipboardBridge::broker_environment();

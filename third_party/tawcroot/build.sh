@@ -187,6 +187,7 @@ SRC_C_PROD=(
     "$TAWCROOT_DIR/src/rescue.c"
     "$TAWCROOT_DIR/src/path.c"
     "$TAWCROOT_DIR/src/path_scratch.c"
+    "$TAWCROOT_DIR/src/drives.c"
     "$TAWCROOT_DIR/src/path_fold.c"
     "$TAWCROOT_DIR/src/path_orchestrate.c"
     "$TAWCROOT_DIR/src/path_resolve.c"

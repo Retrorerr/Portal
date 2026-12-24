@@ -66,6 +66,7 @@ pub mod android {
     pub mod clipboard;
     pub mod clipboard_broker;
     pub mod diagnostics;
+    pub mod drives;
     pub mod file_transfer;
     pub mod function_keys;
     pub mod gamepad;

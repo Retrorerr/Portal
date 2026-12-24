@@ -29,6 +29,7 @@
 
 #include <sys/stat.h>
 
+#include "drives.h"
 #include "errno_neg.h"
 #include "fdtab.h"
 #include "io.h"
@@ -213,6 +214,10 @@ long tawcroot_host_path_to_guest_abs(const char *host, size_t n,
 		}
 	}
 
+	if (best_bind && tawc_starts_with(best_bind->dst, TAWCROOT_DRIVES_BIND)) {
+		long named = tawcroot_drive_guest_abs(host, n, out, out_cap);
+		if (named != TAWC_ENOENT) return named;
+	}
 	if (best_bind)
 		return write_guest_abs_suffix(out, out_cap, host,
 		                              best_pl, n,

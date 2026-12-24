@@ -31,10 +31,14 @@
  *                                  read 0:0 under root and 1000:1000
  *                                  via `runuser -u desktop` — exactly
  *                                  the production prepare-login flow
- *   3. setgid/uid file under a dropped identity, or any other inode
+ *   3. a file on Android's shared storage or a removable drive
+ *                                → the caller's, the way a desktop mounts a
+ *                                  FAT drive for whoever plugged it in.
+ *                                  Android itself decides who may write.
+ *   4. setgid/uid file under a dropped identity, or any other inode
  *                                  under a fake-root caller
  *                                → 0:0 (vanilla `proot -0` view)
- *   4. otherwise                 → kernel values untouched (dropped
+ *   5. otherwise                 → kernel values untouched (dropped
  *                                  identity + foreign owner)
  *
  * Meta files are engine-internal and must be invisible to the guest
@@ -381,6 +385,14 @@ long tawcroot_fakeown_guard_leaf(const char *rel)
 	return 0;
 }
 
+/* The groups Android gives files on storage shared between apps. */
+static int is_shared_storage_group(unsigned int gid)
+{
+	return gid == 1015 /* sdcard_rw */ || gid == 1023 /* media_rw */ ||
+	       gid == 1077 /* external_storage */ || gid == 1078 /* ext_data_rw */ ||
+	       gid == 1079 /* ext_obb_rw */;
+}
+
 void tawcroot_fakeown_decorate(const struct fakeown_path_ctx *ctx,
 			       unsigned int disk_uid, unsigned int disk_gid,
 			       unsigned int disk_mode,
@@ -394,6 +406,13 @@ void tawcroot_fakeown_decorate(const struct fakeown_path_ctx *ctx,
 		return;
 	}
 
+	uint32_t euid, egid;
+	tawcroot_identity_effective_ids(&euid, &egid);
+	if (is_shared_storage_group(disk_gid)) {
+		*uid_out = euid;
+		*gid_out = egid;
+		return;
+	}
 	if (disk_mode & 06000) {
 		/* Setuid/setgid safety rule for dropped callers
 		 * (pre-existing behaviour, preserved verbatim). */
@@ -401,8 +420,6 @@ void tawcroot_fakeown_decorate(const struct fakeown_path_ctx *ctx,
 		*gid_out = 0;
 		return;
 	}
-	uint32_t euid, egid;
-	tawcroot_identity_effective_ids(&euid, &egid);
 	if (euid == 0) {
 		*uid_out = 0;
 		*gid_out = 0;

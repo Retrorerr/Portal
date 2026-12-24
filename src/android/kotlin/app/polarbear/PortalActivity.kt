@@ -170,6 +170,7 @@ open class PortalActivity : GameActivity() {
         DesktopBridge.start(this) { onScreen || presentedDisplay != null }
         retireMenuShortcut()
         AndroidBattery.start(this)
+        RemovableDrives.start(this, AndroidBattery.handler)
         DesktopBrightness.start(this)
         watchEnvironment()
         applyScreenTimeout()

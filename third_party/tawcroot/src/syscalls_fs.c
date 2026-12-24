@@ -755,25 +755,25 @@ static long finish_stat(long rv, struct stat *local, struct stat *guest_out,
 	return ce < 0 ? ce : 0;
 }
 
-/* Synthesize stat metadata for the guest rootfs backing filesystem's
- * block device when Android's SELinux denies getattr on `/dev/block/...`.
+/* Synthesize stat metadata for a mounted filesystem's block device when
+ * Android's SELinux denies getattr on `/dev/block/...`.
  *
  * Linux storage monitors (`QStorageInfo` + `Storage::resolveToPhysicalDisks`
  * in Caelestia, `lsblk`, etc.) stat the device path named in
  * `/proc/self/mountinfo` for the active volume and check `S_ISBLK(st_mode)`
- * + `st_rdev` before looking up `/sys/dev/block/<major>:<minor>`. On a
+ * + `st_rdev` before looking up `/sys/dev/block/<major>:<minor>`; GVfs pairs
+ * a removable drive's mount with its UDisks2 device the same way. On a
  * desktop Linux host, non-root users can stat `/dev/nvme0n1p2` (mode 0660)
  * while open() returns EACCES; on Android, SELinux blocks even stat().
  *
  * Only fires AFTER the real stat/translate returned EACCES/ENOENT and ONLY
- * when `guest_path` starts with `/dev/block/` and matches the mountinfo
- * source for the rootfs's real `st_dev`. Streams `/proc/self/mountinfo`
+ * when `guest_path` starts with `/dev/block/` and is the source of a mount
+ * on a real device (major not 0). Streams `/proc/self/mountinfo`
  * through the caller's scratch buffer to handle long Android mount tables
  * within the SIGSYS stack frame budget. */
 static int match_mountinfo_blkdev_line(const char *line, const char *line_end,
-				       unsigned int target_maj,
-				       unsigned int target_min,
-				       const char *guest_path, size_t gpath_len)
+				       const char *guest_path, size_t gpath_len,
+				       unsigned long long *rdev)
 {
 	/* Fields: id parent maj:min root mountpoint opts ... - fstype source */
 	const char *c = line;
@@ -804,7 +804,7 @@ static int match_mountinfo_blkdev_line(const char *line, const char *line_end,
 		min = min * 10u + (unsigned int)(*m - '0');
 		m++;
 	}
-	if (m != mend || maj != target_maj || min != target_min) return 0;
+	if (m != mend || !maj) return 0;
 
 	/* Advance past mountpoint and optional fields to "-" separator. */
 	while (c < line_end) {
@@ -820,26 +820,21 @@ static int match_mountinfo_blkdev_line(const char *line, const char *line_end,
 			const char *src = c;
 			while (c < line_end && *c != ' ' && *c != '\t') c++;
 			size_t slen = (size_t)(c - src);
-			return slen == gpath_len && memcmp(src, guest_path, slen) == 0;
+			if (slen != gpath_len || memcmp(src, guest_path, slen) != 0)
+				return 0;
+			*rdev = TAWC_MKDEV(maj, min);
+			return 1;
 		}
 	}
 	return 0;
 }
 
-static int stat_root_block_dev(const char *guest_path, char *buf,
+static int stat_mounted_block_dev(const char *guest_path, char *buf,
 			       size_t buf_cap, struct stat *st)
 {
 	if (!guest_path || !tawc_starts_with(guest_path, "/dev/block/") ||
-	    buf_cap < 128 || tawcroot_rootfs_fd < 0)
+	    buf_cap < 128)
 		return 0;
-
-	struct stat root_st;
-	if (TAWC_RAW(TAWC_SYS_fstat, tawcroot_rootfs_fd, (long)&root_st,
-		     0, 0, 0, 0) != 0)
-		return 0;
-	unsigned long long d = (unsigned long long)root_st.st_dev;
-	unsigned int target_maj = (unsigned int)(((d >> 8) & 0xfff) | ((d >> 32) & ~0xfffULL));
-	unsigned int target_min = (unsigned int)((d & 0xff) | ((d >> 12) & ~0xffULL));
 
 	long fd = TAWC_RAW(TAWC_SYS_openat, AT_FDCWD,
 			   (long)"/proc/self/mountinfo",
@@ -849,14 +844,14 @@ static int stat_root_block_dev(const char *guest_path, char *buf,
 	size_t gpath_len = tawc_strlen(guest_path);
 	size_t carry = 0;
 	int found = 0;
+	unsigned long long rdev = 0;
 	while (!found) {
 		long n = TAWC_RAW(TAWC_SYS_read, fd, (long)(buf + carry),
 				  (long)(buf_cap - 1 - carry), 0, 0, 0);
 		if (n <= 0) {
 			if (carry > 0 &&
 			    match_mountinfo_blkdev_line(buf, buf + carry,
-							target_maj, target_min,
-							guest_path, gpath_len))
+							guest_path, gpath_len, &rdev))
 				found = 1;
 			break;
 		}
@@ -867,9 +862,8 @@ static int stat_root_block_dev(const char *guest_path, char *buf,
 			const char *nl = p;
 			while (nl < end && *nl != '\n') nl++;
 			if (nl == end) break;
-			if (match_mountinfo_blkdev_line(p, nl,
-							target_maj, target_min,
-							guest_path, gpath_len)) {
+			if (match_mountinfo_blkdev_line(p, nl, guest_path,
+							gpath_len, &rdev)) {
 				found = 1;
 				break;
 			}
@@ -890,7 +884,7 @@ static int stat_root_block_dev(const char *guest_path, char *buf,
 	memset(st, 0, sizeof *st);
 	st->st_mode = S_IFBLK | 0660;
 	st->st_nlink = 1;
-	st->st_rdev = TAWC_MKDEV(target_maj, target_min);
+	st->st_rdev = rdev;
 	st->st_blksize = 4096;
 	return 1;
 }
@@ -1009,7 +1003,7 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 				 TAWCROOT_PATH_INTENT_READ, &t);
 	if (e) {
 		if ((e == TAWC_EACCES || e == TAWC_ENOENT) &&
-		    stat_root_block_dev(scratch->buf[0], scratch->buf[2],
+		    stat_mounted_block_dev(scratch->buf[0], scratch->buf[2],
 					TAWCROOT_PATH_SCRATCH_SIZE, &local))
 			return finish_stat(0, &local, out, NULL, -1, NULL);
 		return e;
@@ -1025,7 +1019,7 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 	long rv = TAWC_RAW(TAWC_SYS_fstatat, t.fd, (long)resolved,
 			   (long)&local, rv_flags, 0, 0);
 	if ((rv == TAWC_EACCES || rv == TAWC_ENOENT) &&
-	    stat_root_block_dev(scratch->buf[0], scratch->buf[2],
+	    stat_mounted_block_dev(scratch->buf[0], scratch->buf[2],
 				TAWCROOT_PATH_SCRATCH_SIZE, &local))
 		return finish_stat(0, &local, out, NULL, -1, NULL);
 	/* A namespace the kernel lacks but the emulation provides: lstat
@@ -2545,7 +2539,7 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 	if (e) {
 		if (e == TAWC_EACCES || e == TAWC_ENOENT) {
 			struct stat blk_st;
-			if (stat_root_block_dev(scratch->buf[0], scratch->buf[2],
+			if (stat_mounted_block_dev(scratch->buf[0], scratch->buf[2],
 						TAWCROOT_PATH_SCRATCH_SIZE, &blk_st)) {
 				tawcroot_stat_to_statx(&blk_st, &local);
 				return finish_statx(0, &local, out, NULL, -1, NULL);
@@ -2562,7 +2556,7 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 			   rv_flags, mask, &local);
 	if (rv == TAWC_EACCES || rv == TAWC_ENOENT) {
 		struct stat blk_st;
-		if (stat_root_block_dev(scratch->buf[0], scratch->buf[2],
+		if (stat_mounted_block_dev(scratch->buf[0], scratch->buf[2],
 					TAWCROOT_PATH_SCRATCH_SIZE, &blk_st)) {
 			tawcroot_stat_to_statx(&blk_st, &local);
 			return finish_statx(0, &local, out, NULL, -1, NULL);

@@ -1,10 +1,15 @@
 """Check what the desktop is told about Android's network, without a system bus."""
 from pathlib import Path
 import runpy
+import sys
 import unittest
 import xml.etree.ElementTree as ElementTree
 
-net = runpy.run_path(str(Path(__file__).resolve().parents[1] / "assets/portal-network.py"))
+ASSETS = Path(__file__).resolve().parents[1] / "assets"
+sys.path.insert(0, str(ASSETS))
+import portal_objects  # noqa: E402
+
+net = runpy.run_path(str(ASSETS / "portal-network.py"))
 NM, MANAGER, DEVICE = net["NM"], net["BUS_NAME"], net["DEVICE"]
 WIFI = """transport=wifi
 validated=1
@@ -45,7 +50,8 @@ class NetworkTest(unittest.TestCase):
             objects = table(text)
             for path, interfaces in objects.items():
                 for name, properties in interfaces.items():
-                    ElementTree.fromstring(net["introspection"](name, properties))
+                    ElementTree.fromstring(portal_objects.introspection(
+                        name, properties, net["METHODS"].get(name, {}), net["SIGNALS"].get(name, {})))
                     for kind, value in properties.values():
                         for target in [value] if kind == "o" else value if kind == "ao" else []:
                             self.assertTrue(target == "/" or target in objects, (path, target))
@@ -70,8 +76,8 @@ class NetworkTest(unittest.TestCase):
         self.assertEqual(net["strength"]({"rssi": "-2147483648"}), 100)
 
     def test_signatures_split_into_arguments(self):
-        self.assertEqual(net["split_type"]("a{sa{sv}}ooa{sv}"), ["a{sa{sv}}", "o", "o", "a{sv}"])
-        self.assertEqual(net["split_type"]("aa{sv}as(uu)"), ["aa{sv}", "as", "(uu)"])
+        self.assertEqual(portal_objects.split_type("a{sa{sv}}ooa{sv}"), ["a{sa{sv}}", "o", "o", "a{sv}"])
+        self.assertEqual(portal_objects.split_type("aa{sv}as(uu)"), ["aa{sv}", "as", "(uu)"])
 
 
 if __name__ == "__main__":

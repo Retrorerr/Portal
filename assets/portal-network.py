@@ -13,6 +13,8 @@ import re
 import subprocess
 import uuid
 
+from portal_objects import MANAGER as OBJECT_MANAGER, Objects, Refused
+
 READING = "/run/portal/network"
 BUS_NAME = "org.freedesktop.NetworkManager"
 ROOT = "/org/freedesktop"
@@ -78,7 +80,6 @@ METHODS = {
     PREFIX + "AgentManager": {
         "Register": ("s", ""), "RegisterWithCapabilities": ("su", ""), "Unregister": ("", ""),
     },
-    "org.freedesktop.DBus.ObjectManager": {"GetManagedObjects": ("", "a{oa{sa{sv}}}")},
 }
 SIGNALS = {
     BUS_NAME: {"CheckPermissions": "", "StateChanged": "u", "DeviceAdded": "o", "DeviceRemoved": "o"},
@@ -87,9 +88,6 @@ SIGNALS = {
     PREFIX + "Settings": {"NewConnection": "o", "ConnectionRemoved": "o"},
     CONNECTION: {"Updated": "", "Removed": ""},
     ACTIVE: {"StateChanged": "uu"},
-    "org.freedesktop.DBus.ObjectManager": {
-        "InterfacesAdded": "oa{sa{sv}}", "InterfacesRemoved": "oas",
-    },
 }
 PERMISSIONS = (
     "enable-disable-network", "enable-disable-wifi", "enable-disable-wwan", "enable-disable-wimax",
@@ -132,17 +130,6 @@ def connectivity(values):
     if values.get("captive") == "1":
         return CONNECTIVITY_PORTAL
     return CONNECTIVITY_FULL if values.get("validated") == "1" else CONNECTIVITY_LIMITED
-
-
-def split_type(signature):
-    """The complete types in a D-Bus signature, for one <arg> each."""
-    types, start, depth = [], 0, 0
-    for index, char in enumerate(signature):
-        depth += (char in "({") - (char in ")}")
-        if depth == 0 and char != "a":
-            types.append(signature[start:index + 1])
-            start = index + 1
-    return types
 
 
 def ip_config(values, version):
@@ -315,7 +302,7 @@ def objects(values, version=(1, 50, 0)):
         "ConnectivityCheckAvailable": ("b", False), "ConnectivityCheckEnabled": ("b", False),
         "ConnectivityCheckUri": ("s", ""), "GlobalDnsConfiguration": ("a{sv}", {}),
     }}
-    result[ROOT] = {"org.freedesktop.DBus.ObjectManager": {}}
+    result[ROOT] = {OBJECT_MANAGER: {}}
     return result
 
 
@@ -339,54 +326,18 @@ def connection_settings(table, path):
     return settings
 
 
-def introspection(interface, properties):
-    escape = lambda text: text.replace("&", "&amp;")
-    parts = [f'<node><interface name="{interface}">']
-    for method, (inputs, outputs) in METHODS.get(interface, {}).items():
-        arguments = [f'<arg type="{t}" direction="in"/>' for t in split_type(inputs)]
-        arguments += [f'<arg type="{t}" direction="out"/>' for t in split_type(outputs)]
-        parts.append(f'<method name="{method}">{"".join(arguments)}</method>')
-    for signal, signature in SIGNALS.get(interface, {}).items():
-        arguments = "".join(f'<arg type="{t}"/>' for t in split_type(signature))
-        parts.append(f'<signal name="{signal}">{arguments}</signal>')
-    parts += [f'<property name="{name}" type="{escape(kind)}" access="read"/>'
-              for name, (kind, _) in properties.items()]
-    return "".join(parts) + "</interface></node>"
+class Service(Objects):
+    METHODS, SIGNALS = METHODS, SIGNALS
+    ROOT, MANAGED = ROOT, NM
+    REFUSED = BUS_NAME + ".PermissionDenied"
 
-
-class Refused(Exception):
-    pass
-
-
-class Service:
     def __init__(self, bus, Gio, GLib):
-        self.bus, self.Gio, self.GLib = bus, Gio, GLib
-        self.registrations = {}
-        self.table = {}
+        super().__init__(bus, Gio, GLib)
         self.version = client_version()
 
-    def wrap(self, value):
-        """Turn the (type, value) pairs inside a{sv} into variants."""
-        if isinstance(value, dict):
-            return {key: self.GLib.Variant(v[0], self.wrap(v[1])) if isinstance(v, tuple) else self.wrap(v)
-                    for key, v in value.items()}
-        if isinstance(value, list):
-            return [self.wrap(item) for item in value]
-        return value
-
-    def variant(self, pair):
-        return self.GLib.Variant(pair[0], self.wrap(pair[1]))
-
-    def interfaces(self, path):
-        return {interface: {name: self.variant(pair) for name, pair in properties.items()}
-                for interface, properties in self.table[path].items()}
-
     def answer(self, path, interface, method, arguments):
-        """A method's result values, or Refused for anything Android decides."""
         table = self.table
         manager = table[NM][BUS_NAME]
-        if method == "GetManagedObjects":
-            return ({p: self.interfaces(p) for p in table if p.startswith(NM)},)
         if method in ("GetDevices", "GetAllDevices"):
             return (manager["Devices"][1],)
         if method == "GetDeviceByIpIface":
@@ -426,27 +377,26 @@ class Service:
             return ()
         raise Refused("Android manages this network. Change it in Android's settings.")
 
-    def method_call(self, connection, sender, path, interface, method, arguments, invocation):
-        try:
-            result = self.answer(path, interface, method, arguments.unpack())
-        except Refused as error:
-            invocation.return_dbus_error(BUS_NAME + ".PermissionDenied", str(error))
+    def added(self, path):
+        if DEVICE in self.table[path]:
+            self.emit(NM, BUS_NAME, "DeviceAdded", "o", (path,))
+        if CONNECTION in self.table[path]:
+            self.emit(SETTINGS, PREFIX + "Settings", "NewConnection", "o", (path,))
+
+    def changed(self, path, interface, names, before):
+        if "State" not in names:
             return
-        signature = METHODS[interface][method][1]
-        invocation.return_value(self.GLib.Variant(f"({signature})", result) if signature else None)
+        state = self.table[path][interface]["State"][1]
+        if interface == BUS_NAME:
+            self.emit(path, interface, "StateChanged", "u", (state,))
+        elif interface == DEVICE:
+            self.emit(path, interface, "StateChanged", "uuu", (state, before["State"][1], 0))
 
-    def get_property(self, connection, sender, path, interface, name):
-        return self.variant(self.table[path][interface][name])
-
-    def register(self, path):
-        self.registrations[path] = [
-            self.bus.register_object(
-                path, self.Gio.DBusNodeInfo.new_for_xml(introspection(interface, properties)).interfaces[0],
-                self.method_call, self.get_property, None)
-            for interface, properties in self.table[path].items()]
-
-    def emit(self, path, interface, signal, signature, values):
-        self.bus.emit_signal(None, path, interface, signal, self.GLib.Variant(f"({signature})", values))
+    def removed(self, path, interfaces):
+        if DEVICE in interfaces:
+            self.emit(NM, BUS_NAME, "DeviceRemoved", "o", (path,))
+        if CONNECTION in interfaces:
+            self.emit(SETTINGS, PREFIX + "Settings", "ConnectionRemoved", "o", (path,))
 
     def read(self):
         try:
@@ -457,46 +407,8 @@ class Service:
 
     def reload(self):
         values = self.read()
-        if values is None:
-            return
-        old, self.table = self.table, objects(values, self.version)
-        if old == self.table:
-            return
-        manager = "org.freedesktop.DBus.ObjectManager"
-        for path in old.keys() - self.table.keys():
-            for registration in self.registrations.pop(path, []):
-                self.bus.unregister_object(registration)
-        added = self.table.keys() - old.keys()
-        for path in added:
-            self.register(path)
-        if not old:
-            return
-        # Announce new objects before the properties that point at them.
-        for path in added:
-            self.emit(ROOT, manager, "InterfacesAdded", "oa{sa{sv}}", (path, self.interfaces(path)))
-            if DEVICE in self.table[path]:
-                self.emit(NM, BUS_NAME, "DeviceAdded", "o", (path,))
-            if CONNECTION in self.table[path]:
-                self.emit(SETTINGS, PREFIX + "Settings", "NewConnection", "o", (path,))
-        for path in self.table.keys() & old.keys():
-            for interface, properties in self.table[path].items():
-                before = old[path].get(interface, {})
-                changed = {name: self.variant(pair) for name, pair in properties.items() if before.get(name) != pair}
-                if not changed:
-                    continue
-                self.emit(path, "org.freedesktop.DBus.Properties", "PropertiesChanged", "sa{sv}as",
-                          (interface, changed, []))
-                if "State" in changed and interface == BUS_NAME:
-                    self.emit(path, interface, "StateChanged", "u", (properties["State"][1],))
-                if "State" in changed and interface == DEVICE:
-                    self.emit(path, interface, "StateChanged", "uuu",
-                              (properties["State"][1], before["State"][1], 0))
-        for path in old.keys() - self.table.keys():
-            if DEVICE in old[path]:
-                self.emit(NM, BUS_NAME, "DeviceRemoved", "o", (path,))
-            if CONNECTION in old[path]:
-                self.emit(SETTINGS, PREFIX + "Settings", "ConnectionRemoved", "o", (path,))
-            self.emit(ROOT, manager, "InterfacesRemoved", "oas", (path, list(old[path])))
+        if values is not None:
+            self.replace(objects(values, self.version))
 
 
 def start(bus, Gio, GLib):
@@ -506,10 +418,6 @@ def start(bus, Gio, GLib):
     if service.read() is None:
         return None
     service.reload()
-    reply = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
-                          GLib.Variant("(su)", (BUS_NAME, 4)), None, Gio.DBusCallFlags.NONE, -1, None)
-    if reply.unpack()[0] != 1:
+    if not service.own(BUS_NAME):
         return None
-    monitor = Gio.File.new_for_path(READING).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)
-    monitor.connect("changed", lambda *_: service.reload())
-    return service, monitor
+    return service, service.follow(READING, service.reload)

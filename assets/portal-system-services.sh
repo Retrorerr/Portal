@@ -173,7 +173,7 @@ prepare_scheduling() {
 # would find no battery.
 start_portal_bus() {
 	[ -x "$portal_bus" ] && command -v python3 >/dev/null || return 0
-	set -- "$portal_lib/portal-upower.py" "$portal_lib/portal-network.py"
+	set -- "$portal_lib/portal-upower.py" "$portal_lib/portal-network.py" "$portal_lib/portal-udisks.py"
 	# Android owns the display: this needs the per-process socket name
 	# inherited from the launcher and the distribution's login1 policy.
 	if [ -n "${PORTAL_SCREEN_INHIBIT_SOCKET:-}" ] &&

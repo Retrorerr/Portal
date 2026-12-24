@@ -27,6 +27,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "drives.h"
 #include "errno_neg.h"
 #include "fakeown.h"
 #include "io.h"
@@ -440,6 +441,9 @@ tawcroot_path_result tawcroot_path_translate_with_ctx(
 			trusted_len = tawc_strlen(prefix);
 		}
 	}
+	/* A drive's link stands for a mount, which has no link to show. */
+	if (mode == TAWCROOT_PATH_NOFOLLOW && tawcroot_drive_is_mount_point(out_suffix))
+		walk_mode = TAWCROOT_PATH_FOLLOW;
 
 	/* Bind first. If matched, the bind src takes over — skip memo
 	 * and resolver, both of which are rootfs-view-only. */

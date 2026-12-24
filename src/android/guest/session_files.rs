@@ -273,24 +273,30 @@ polkit.addRule(function(action, subject) {\n    \
 if (subject.isInGroup(\"sudo\") || subject.isInGroup(\"wheel\"))\n        \
 return polkit.Result.YES;\n});\n";
 
-/// Lets `portal-bus` (started by portal-system-services) own UPower's and
-/// NetworkManager's names on the system bus. The packages ship the same rules.
-const PORTAL_UPOWER_BUS_POLICY: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
+/// Lets `portal-bus` (started by portal-system-services) own the names of the
+/// services it stands in for. Their packages ship the same rules.
+const PORTAL_BUS_POLICY: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig>
   <policy user="root">
     <allow own="org.freedesktop.UPower"/>
     <allow own="org.freedesktop.NetworkManager"/>
+    <allow own="org.freedesktop.UDisks2"/>
   </policy>
   <policy context="default">
     <allow send_destination="org.freedesktop.UPower"/>
     <allow send_destination="org.freedesktop.NetworkManager"/>
+    <allow send_destination="org.freedesktop.UDisks2"/>
   </policy>
 </busconfig>
 "#;
 
-const PORTAL_UPOWER_ACTIVATION: &str =
-    "[D-BUS Service]\nName=org.freedesktop.UPower\nExec=/usr/local/lib/portal/portal-bus /usr/local/lib/portal/portal-upower.py\nUser=root\n";
+/// Has the bus start a stand-in for a service's name. Portal starts them all
+/// with the session; this covers one that ended, and comes before the real
+/// package's file, whose daemon finds no hardware here.
+fn stand_in_activation(name: &str, script: &str) -> String {
+    format!("[D-BUS Service]\nName={name}\nExec=/usr/local/lib/portal/portal-bus /usr/local/lib/portal/{script}\nUser=root\n")
+}
 
 /// Answers the desktop's clock settings and `timedatectl`. systemd's own
 /// daemon is only ever started by systemd.
@@ -1098,9 +1104,17 @@ pub(super) fn sync_system_services(assets: &GuestAssets) {
             "portal-login.py",
             include_str!("../../../assets/portal-login.py"),
         ),
+        (
+            "portal-udisks.py",
+            include_str!("../../../assets/portal-udisks.py"),
+        ),
     ] {
         assets.script(format!("usr/local/lib/portal/{name}"), contents);
     }
+    assets.python_module(
+        "portal_objects",
+        include_str!("../../../assets/portal_objects.py"),
+    );
     // Each was a program of its own until portal-bus.
     for retired in ["portal-upower", "portal-scheduling", "portal-login"] {
         let _ = fs::remove_file(assets.join("usr/local/bin").join(retired));
@@ -1123,13 +1137,7 @@ pub(super) fn sync_system_services(assets: &GuestAssets) {
         ),
         (
             "usr/share/dbus-1/system.d/portal-upower.conf",
-            PORTAL_UPOWER_BUS_POLICY,
-        ),
-        // Takes precedence over an installed upower package's activation
-        // file, so the bus never starts upowerd, which finds no battery here.
-        (
-            "usr/local/share/dbus-1/system-services/org.freedesktop.UPower.service",
-            PORTAL_UPOWER_ACTIVATION,
+            PORTAL_BUS_POLICY,
         ),
         (
             "usr/local/share/dbus-1/system-services/org.freedesktop.timedate1.service",
@@ -1137,6 +1145,15 @@ pub(super) fn sync_system_services(assets: &GuestAssets) {
         ),
     ] {
         assets.text(relative, contents);
+    }
+    for (name, script) in [
+        ("org.freedesktop.UPower", "portal-upower.py"),
+        ("org.freedesktop.UDisks2", "portal-udisks.py"),
+    ] {
+        assets.text(
+            format!("usr/local/share/dbus-1/system-services/{name}.service"),
+            &stand_in_activation(name, script),
+        );
     }
 }
 

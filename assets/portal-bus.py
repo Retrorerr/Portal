@@ -9,6 +9,9 @@ portal-system-services starts it with the system bus.
 import importlib.util
 import sys
 
+# Isolated mode leaves out Portal's own modules (portal_objects).
+sys.path.append("/usr/local/lib/portal/python")
+
 
 def load(script):
     """The script as a module, whose bytecode Python keeps for next time."""

@@ -334,6 +334,9 @@ impl GuestRuntime {
             process
                 .args(bind("/sdcard", Some("/android")))
                 .args(bind("/sdcard", Some("/root/Android")));
+            for (host, guest) in crate::android::drives::binds(&self.rootfs) {
+                process.args(bind(host, Some(guest)));
+            }
         }
 
         process

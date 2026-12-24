@@ -5,6 +5,7 @@
 
 #include <sys/stat.h>
 
+#include "drives.h"
 #include "errno_neg.h"
 #include "id_beacon.h"
 #include "identity.h"
@@ -1156,7 +1157,10 @@ static int bind_under(const struct tawcroot_bind *outer,
  * file's st_dev against this field). Left out: Portal's file-level
  * shadows (/proc/cpuinfo, /sys/class/net, ...), which are no mount on
  * Linux, the link store and instance binds, and device-node binds under
- * /dev. Android's security labels (seclabel, context=) are dropped. */
+ * /dev. Android's security labels (seclabel, context=) are dropped.
+ *
+ * Removable drives (drives.h) are listed too, and skipped once Android no
+ * longer has them mounted. */
 
 struct host_mount {
 	unsigned maj, min;
@@ -1383,13 +1387,52 @@ static int session_listed(const struct tawcroot_bind *b)
 	if (!b->active || !b->dst_len || b->leaf[0] || b->pinned ||
 	    b->dst[0] == '.')
 		return 0;
-	if (tawc_starts_with(b->dst, "proc/") || tawc_starts_with(b->dst, "sys/"))
+	if (tawc_starts_with(b->dst, "proc/") || tawc_starts_with(b->dst, "sys/") ||
+	    tawc_starts_with(b->dst, "run/portal/"))
 		return 0;
 	if (tawc_starts_with(b->dst, "dev/"))
 		return tawc_streq(b->dst, "dev/shm") || tawc_streq(b->dst, "dev/pts") ||
 		       tawc_streq(b->dst, "dev/mqueue") ||
 		       tawc_streq(b->dst, "dev/hugepages");
 	return 1;
+}
+
+/* The host mount at exactly `path` (the last one, which is on top). */
+static int mi_find_at(const char *buf, size_t len, const char *path,
+		      struct host_mount *out)
+{
+	const char *p = buf, *end = buf + len;
+	long path_len = (long)tawc_strlen(path);
+	int found = 0;
+	while (p < end) {
+		const char *nl = p;
+		while (nl < end && *nl != '\n') nl++;
+		struct host_mount m;
+		if (mi_parse_line(p, nl, &m) &&
+		    mi_prefix(m.mp, m.mp_len, path) == path_len) {
+			*out = m;
+			found = 1;
+		}
+		p = nl + 1;
+	}
+	return found;
+}
+
+/* Append the removable drives; `list` has TAWCROOT_DRIVES_MAX bytes. */
+static int session_drives(char *buf, size_t cap, size_t *pos, int info,
+			  unsigned next, unsigned parent, char *list,
+			  const char *hbuf, size_t hlen)
+{
+	struct tawcroot_drive d;
+	int bad = 0;
+	for (char *at = tawcroot_drives_read(list); !bad && tawcroot_drives_next(&at, &d);) {
+		struct host_mount hm;
+		if (!mi_find_at(hbuf, hlen, d.device_mount, &hm)) continue;
+		int ro = hm.opts_len >= 2 && memcmp(hm.opts, "ro", 2) == 0;
+		bad = session_line(buf, cap, pos, info, next++, parent, hm.maj, hm.min,
+				   d.guest, tawc_strlen(d.guest), ro, 0, &hm);
+	}
+	return bad;
 }
 
 __attribute__((noinline)) static long session_table(int info)
@@ -1406,7 +1449,7 @@ __attribute__((noinline)) static long session_table(int info)
 	}
 	const char *hbuf = in_region >= 0 ? (const char *)(uintptr_t)in_region : "";
 
-	size_t cap = (size_t)TAWCROOT_MAX_BINDS * 1024 + 8192;
+	size_t cap = (size_t)TAWCROOT_MAX_BINDS * 1024 + 16384;
 	long map = maps_mmap(cap);
 	if (map < 0) {
 		if (in_region >= 0) tawc_munmap((void *)(uintptr_t)in_region, in_cap);
@@ -1416,11 +1459,13 @@ __attribute__((noinline)) static long session_table(int info)
 	size_t pos = 0;
 	int bad = 0;
 	/* Mount ids as a booted system numbers them; parents by index. The
-	 * id array lives at the end of the mapping (signal-stack budget). */
+	 * id array and the drives file live at the end of the mapping
+	 * (signal-stack budget). */
 	enum { ROOT_ID = 21 };
-	size_t ids_bytes = (size_t)TAWCROOT_MAX_BINDS * sizeof(unsigned);
-	unsigned *ids = (unsigned *)(void *)(buf + cap - ids_bytes);
-	cap -= ids_bytes;
+	size_t tail_bytes = (size_t)TAWCROOT_MAX_BINDS * sizeof(unsigned) + TAWCROOT_DRIVES_MAX;
+	cap -= tail_bytes;
+	char *drives = buf + cap;
+	unsigned *ids = (unsigned *)(void *)(drives + TAWCROOT_DRIVES_MAX);
 
 	struct stat st;
 	struct host_mount hm;
@@ -1501,11 +1546,14 @@ __attribute__((noinline)) static long session_table(int info)
 			}
 		}
 	}
+	if (!bad)
+		bad = session_drives(buf, cap, &pos, info, next, ROOT_ID, drives,
+				     hbuf, (size_t)in_len);
 	if (in_region >= 0) tawc_munmap((void *)(uintptr_t)in_region, in_cap);
 	long fd = bad ? TAWC_ENOMEM
 		      : memfd_from_bytes(info ? "tawcroot-mountinfo" : "tawcroot-mounts",
 					 buf, pos);
-	tawc_munmap(buf, cap + ids_bytes);
+	tawc_munmap(buf, cap + tail_bytes);
 	return fd;
 }
 
