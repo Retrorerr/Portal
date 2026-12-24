@@ -232,7 +232,9 @@ it can by itself:
 - If your Linux apps together use more memory than the tablet allows one app in
   the background, Portal hibernates the largest ones about 15 seconds after you
   leave. They stand still, with everything in them kept, and go on where they
-  were a moment after you return. Idle apps go first, and apps that work or
+  were after you return. When there is much to bring back, the Portal screen
+  shows the progress for a moment and lifts by itself, and the apps you used
+  last wake first. Idle apps go first, and apps that work or
   download only when that is not enough. Smaller apps and the desktop itself
   keep running.
 - When the tablet runs short of memory, Portal hibernates every large idle app,

@@ -325,6 +325,7 @@ open class PortalActivity : GameActivity() {
     override fun onStart() {
         super.onStart()
         onScreen = true
+        DesktopSleep.returning()
         SessionService.sync(this)
         SetupService.setPortalVisible(this, true)
         DesktopMedia.visibilityChanged(this)
@@ -387,6 +388,7 @@ open class PortalActivity : GameActivity() {
         GamepadBridge.releaseAll()
         AppUpdateInstaller.onActivityPaused(this)
         LinuxPrinting.paused(this)
+        DesktopSleep.leaving(desktopSurface())
         super.onPause()
     }
 

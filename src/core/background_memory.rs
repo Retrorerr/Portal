@@ -132,6 +132,67 @@ pub fn choose(processes: Vec<Process>, room: Room, more: bool) -> Vec<Process> {
     chosen
 }
 
+/// What the user worked with of late, told from the time each process ran while
+/// the desktop was on screen: whoever is typed into or scrolled has work to do.
+#[derive(Debug, Default)]
+pub struct Recent {
+    /// Seconds on any clock.
+    at: f64,
+    /// By process: clock ticks it ran for ever, and of late.
+    ran: HashMap<i32, (u64, f64)>,
+}
+
+impl Recent {
+    /// Half as much counts after so many seconds.
+    const HALF: f64 = 45.0;
+    /// This part of the work was in what the user worked with.
+    const MOST: f64 = 0.9;
+
+    /// Tell of all processes and the clock ticks they ran for.
+    pub fn note(&mut self, now: f64, processes: impl Iterator<Item = (i32, u64)>) {
+        let fade = 0.5f64.powf((now - self.at).max(0.0) / Self::HALF);
+        self.at = now;
+        let before = std::mem::take(&mut self.ran);
+        self.ran = processes
+            .map(|(pid, ran)| {
+                let (then, recent) = before.get(&pid).copied().unwrap_or((ran, 0.0));
+                (pid, (ran, recent * fade + ran.saturating_sub(then) as f64))
+            })
+            .collect();
+    }
+
+    fn of(&self, pid: i32) -> f64 {
+        self.ran.get(&pid).map_or(0.0, |(_, recent)| *recent)
+    }
+
+    /// Put the processes the user is most likely back for at the front, and say
+    /// how many they are. The rest follows with the smallest first.
+    pub fn sort<T>(
+        &self,
+        sleeping: &mut [T],
+        pid: impl Fn(&T) -> i32,
+        size: impl Fn(&T) -> u64,
+    ) -> usize {
+        let mut wanted = self.of_all(sleeping, &pid) * Self::MOST;
+        sleeping.sort_by(|a, b| self.of(pid(b)).total_cmp(&self.of(pid(a))));
+        let mut first = 0;
+        while wanted > 0.0 && first < sleeping.len() {
+            wanted -= self.of(pid(&sleeping[first]));
+            first += 1;
+        }
+        // Nothing is known of them.
+        if first == 0 {
+            first = sleeping.len();
+        }
+        sleeping[first..].sort_by_key(|sleeper| size(sleeper));
+        first
+    }
+
+    fn of_all<T>(&self, sleeping: &[T], pid: &impl Fn(&T) -> i32) -> f64 {
+        sleeping.iter().map(|sleeper| self.of(pid(sleeper))).sum()
+    }
+}
+
 /// How much may still go to storage, which wears out: Android allows itself as
 /// much a day for its own swap.
 #[derive(Debug, Default)]
@@ -393,6 +454,26 @@ mod tests {
         let room = Room::new(&device(12 * GIB), false);
         assert!(choose(desktop.clone(), room, false).is_empty());
         assert_eq!(choose(desktop, room, true).len(), 1);
+    }
+
+    #[test]
+    fn what_was_used_last_wakes_first() {
+        let mut recent = Recent::default();
+        recent.note(0.0, [(1, 5000), (2, 100), (3, 0), (4, 0)].into_iter());
+        // An app that was busy long ago, and the one in use now with a helper.
+        recent.note(5.0, [(1, 5400), (2, 100), (3, 0), (4, 0)].into_iter());
+        recent.note(600.0, [(1, 5400), (2, 400), (3, 100), (4, 2)].into_iter());
+        let mut sleeping = [(4, 50), (1, 900), (3, 10), (2, 700)];
+        let first = recent.sort(&mut sleeping, |of| of.0, |of| of.1);
+        assert_eq!(first, 2);
+        assert_eq!(sleeping, [(2, 700), (3, 10), (4, 50), (1, 900)]);
+    }
+
+    #[test]
+    fn all_wake_first_when_nothing_is_known_of_them() {
+        let mut sleeping = [(1, 900), (2, 700)];
+        let first = Recent::default().sort(&mut sleeping, |of| of.0, |of| of.1);
+        assert_eq!(first, 2);
     }
 
     #[test]

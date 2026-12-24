@@ -118,7 +118,9 @@ A foreground service (`SessionService`) keeps the session's process alive, but t
 
 Every thread of the app is stopped with `ptrace`; its private memory is copied into a memfd that no process keeps mapped, and dropped from the app by a `madvise(MADV_DONTNEED)` that one of its own threads runs from the vDSO's `svc` instruction. Android compresses the memfd like other memory, but no more than leaves a quarter of the swap free: below a fifth Android starts to end apps. The memfd moves on to an unlinked file in Portal's own storage when the device is short of memory or swap, when Portal keeps more than three eighths of the memory in all, or after 10 minutes. That is limited to 24 GiB a day for the sake of the storage, leaves 4 GiB free, and is skipped on slow storage unless there is need. Reading it back is faster than decompressing swap.
 
-When the desktop is back on screen, the pages return to their addresses before the threads go on. Interrupted system calls start over instead of reporting `EINTR`. The apps are bound to the thread that holds them (`PTRACE_O_EXITKILL`): without it their memory would be gone.
+When the desktop is back on screen, up to six threads return the pages to their addresses, and each app goes on as soon as its own are back. The apps that used the processor most before the desktop was left come first (`background_memory::Recent`). From 512 MB asleep, the veil is already down when Android shows the window, over a blurred picture of the desktop taken on leaving. It shows how much is back and lifts once the apps that come first are awake (`DesktopSleep.kt`, `WakeProgress.kt`).
+
+All pages of an app are back before its threads go on. Interrupted system calls start over instead of reporting `EINTR`. The apps are bound to the thread that holds them (`PTRACE_O_EXITKILL`): without it their memory would be gone.
 
 `DesktopWake` holds a partial wake lock while there is a reason to work with the screen off: the user's setting, a Linux app that inhibits sleep, or music. `SessionEnds` reads Android's record of how the last process ended, and the Portal screen explains it when Android ended a running desktop.
 

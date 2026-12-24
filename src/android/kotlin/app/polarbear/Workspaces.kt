@@ -456,29 +456,32 @@ object Workspaces {
      * Capture one 1/6-resolution frame of the newly settled desktop for the
      * veil's frosted glass handoff, then run [then] on the main thread.
      */
-    fun captureSettledFrost(surface: SurfaceView?, then: () -> Unit) {
+    fun captureSettledFrost(surface: SurfaceView?, then: () -> Unit) = copyForFrost(surface) { copy ->
+        if (copy != null) settledFrost.value = copy
+        then()
+    }
+
+    /** One small copy of the desktop, or null where there is none. Main thread. */
+    fun copyForFrost(surface: SurfaceView?, done: (ImageBitmap?) -> Unit) {
         val divisor = app.polarbear.setup.components.PortalFrostStyle.SnapshotDivisor
         val width = (surface?.width ?: 0) / divisor
         val height = (surface?.height ?: 0) / divisor
         if (Build.VERSION.SDK_INT < 31 || surface == null ||
             width < 8 || height < 8 || surface.holder.surface?.isValid != true
         ) {
-            then()
+            done(null)
             return
         }
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         try {
             PixelCopy.request(surface, bitmap, { code ->
-                if (code == PixelCopy.SUCCESS) {
-                    bitmap.prepareToDraw()
-                    settledFrost.value = bitmap.asImageBitmap()
-                }
-                then()
+                if (code == PixelCopy.SUCCESS) bitmap.prepareToDraw()
+                done(bitmap.takeIf { code == PixelCopy.SUCCESS }?.asImageBitmap())
             }, main)
         } catch (_: IllegalArgumentException) {
-            then()
+            done(null)
         } catch (_: IllegalStateException) {
-            then()
+            done(null)
         }
     }
 

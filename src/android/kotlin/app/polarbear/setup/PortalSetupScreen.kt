@@ -96,6 +96,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import app.polarbear.ComposeOverlay
+import app.polarbear.DesktopSleep
 import app.polarbear.Workspaces
 import app.polarbear.setup.components.ARCH_INCLUDED_APPS
 import app.polarbear.setup.components.INCLUDED_APPS
@@ -689,8 +690,16 @@ internal fun PortalAmbientBackground(
     val switchTarget = if (workspaceSwitchFrost) (workspaceOpening ?: workspacesState.switching) else null
     val switching = switchTarget != null
     val switchPreview = if (switching && !presenting) Workspaces.previews[switchTarget] else null
-    LaunchedEffect(readyPrelude, presenting, switching) {
-        val target = if (readyPrelude && !presenting && !switching) READY_BACKGROUND_ALPHA else 1f
+    val veil = LocalPortalVeil.current
+    // The desktop as it was left stands in until it has drawn itself again.
+    val screen = androidx.compose.ui.platform.LocalConfiguration.current
+    val left = DesktopSleep.picture.value.takeIf {
+        DesktopSleep.waking.value && !presenting && it != null &&
+            (it.width > it.height) == (screen.screenWidthDp > screen.screenHeightDp)
+    }
+    val nothingBehind = DesktopSleep.waking.value && !veil.eligible
+    LaunchedEffect(readyPrelude, presenting, switching, nothingBehind) {
+        val target = if (readyPrelude && !presenting && !switching && !nothingBehind) READY_BACKGROUND_ALPHA else 1f
         if (ValueAnimator.areAnimatorsEnabled()) {
             finalLayerAlpha.animateTo(target, tween(if (switching) 320 else 720))
         } else {
@@ -706,7 +715,6 @@ internal fun PortalAmbientBackground(
     // frame so logout/splash frames never bleed into the glass; the target
     // workspace's saved preview crossfades over it, then dissolves into the
     // newly settled desktop's live frost before the veil glides up.
-    val veil = LocalPortalVeil.current
     val snapshot = rememberPlasmaSnapshot(
         active = readyPrelude && veil.eligible && !presenting && !switching,
         holdLast = switching && !presenting,
@@ -736,18 +744,18 @@ internal fun PortalAmbientBackground(
     val baseSnapshot = when {
         presenting -> null
         switching && settledFrost != null -> settledFrost
-        else -> snapshot.value
+        else -> snapshot.value ?: left
     }
-    val hasFrost by remember(switching, presenting, switchPreview, settledFrost) {
+    val hasFrost by remember(switching, presenting, switchPreview, settledFrost, left) {
         derivedStateOf {
             when {
                 presenting -> false
                 switching -> settledFrost != null || switchPreview != null
-                else -> snapshot.value != null
+                else -> snapshot.value != null || left != null
             }
         }
     }
-    val frost = remember { Animatable(0f) }
+    val frost = remember { Animatable(if (left != null) 1f else 0f) }
     LaunchedEffect(hasFrost, switching, settledFrost != null) {
         val target = if (hasFrost) 1f else 0f
         if (ValueAnimator.areAnimatorsEnabled()) {

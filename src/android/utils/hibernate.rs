@@ -18,13 +18,15 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::android::utils::ndk;
-use crate::core::background_memory::{self as memory, Blocked, Device, Process, Room, Wear};
+use crate::core::background_memory::{
+    self as memory, Blocked, Device, Process, Recent, Room, Wear,
+};
 use crate::core::signal::{self, Signal};
 
 /// Long enough that a glance at another app costs nothing. OxygenOS wants to
@@ -44,8 +46,8 @@ const LETTING_GO: Duration = Duration::from_secs(5);
 /// Coming back to the desktop waits for at most one step of this size, and
 /// each hand uses memory twice for no more than that.
 const STEP: u64 = 32 << 20;
-/// Threads that put memory back.
-const HANDS: usize = 4;
+/// Threads that put memory back, where the device has two cores to spare.
+const HANDS: usize = 6;
 /// Bytes that stay free in storage.
 const SPARE_STORAGE: u64 = 4 << 30;
 /// Storage that writes fewer bytes a second would have the user wait too long
@@ -62,6 +64,12 @@ const SVC: u32 = 0xd400_0001;
 
 static HIDDEN: AtomicBool = AtomicBool::new(false);
 static SPARED: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+static RECENT: Mutex<Option<Recent>> = Mutex::new(None);
+/// Bytes of all sleeping apps.
+static ASLEEP: AtomicU64 = AtomicU64::new(0);
+/// Bytes of the apps the user is back for, and how many of them are in place.
+static WANTED: AtomicU64 = AtomicU64::new(0);
+static BACK: AtomicU64 = AtomicU64::new(0);
 
 fn changed() -> &'static Signal {
     static CHANGED: OnceLock<Signal> = OnceLock::new();
@@ -90,6 +98,41 @@ pub fn spare(stream: &impl AsRawFd) {
     let mut spared = SPARED.lock().unwrap_or_else(PoisonError::into_inner);
     spared.retain(|&pid| pid != peer.pid && Path::new(&format!("/proc/{pid}")).exists());
     spared.push(peer.pid);
+}
+
+/// Tell what each process ran for, in clock ticks. What works while the
+/// desktop is on screen is what the user is in.
+pub fn note_use(processes: impl Iterator<Item = (i32, u64)>) {
+    if !HIDDEN.load(Ordering::SeqCst) {
+        with_recent(|recent| recent.note(awake_and_asleep().as_secs_f64(), processes));
+    }
+}
+
+fn with_recent<T>(then: impl FnOnce(&mut Recent) -> T) -> T {
+    let mut recent = RECENT.lock().unwrap_or_else(PoisonError::into_inner);
+    then(recent.get_or_insert_default())
+}
+
+/// Bytes of all sleeping apps.
+pub fn asleep() -> u64 {
+    ASLEEP.load(Ordering::Relaxed)
+}
+
+/// How many bytes of the apps the user is back for are in place again, and of
+/// how many. `None` once they all go on.
+pub fn waking() -> Option<(u64, u64)> {
+    let wanted = WANTED.load(Ordering::Relaxed);
+    (wanted > 0).then(|| (BACK.load(Ordering::Relaxed).min(wanted), wanted))
+}
+
+/// Have the ones the user will want first at the front. Returns how many.
+fn line_up(sleeping: &mut [Sleeper]) -> usize {
+    let first = with_recent(|recent| recent.sort(sleeping, |one| one.pid, Sleeper::stored));
+    let stored = |sleeping: &[Sleeper]| sleeping.iter().map(Sleeper::stored).sum();
+    ASLEEP.store(stored(sleeping), Ordering::Relaxed);
+    BACK.store(0, Ordering::Relaxed);
+    WANTED.store(stored(&sleeping[..first]), Ordering::Relaxed);
+    first
 }
 
 /// The desktop left the screen or came back to it.
@@ -121,6 +164,8 @@ fn watch() {
         }
         let hidden = awake_and_asleep();
         let mut before = Look::new();
+        let ran = before.found.iter().map(|(pid, seen)| (*pid, seen.ran));
+        with_recent(|recent| recent.note(before.at.as_secs_f64(), ran));
         let mut pause = FIRST;
         let mut short = false;
         let mut unfit = HashSet::new();
@@ -141,6 +186,7 @@ fn watch() {
             }
             let long = awake_and_asleep().saturating_sub(hidden) >= LONG;
             storage.take(&mut sleeping, now.held(), long);
+            line_up(&mut sleeping);
             before = now;
         }
     }
@@ -359,33 +405,109 @@ fn put_to_sleep(
     true
 }
 
+/// Put everything back, and let each app go on as soon as its own is.
 fn wake(sleeping: &mut Vec<Sleeper>) {
+    sleeping.retain_mut(Sleeper::is_alive);
+    let first = line_up(sleeping);
     if sleeping.is_empty() {
         return;
     }
     let started = Instant::now();
-    // The most apps soonest.
-    sleeping.sort_by_key(Sleeper::stored);
-    let (count, stored) = (
-        sleeping.len(),
-        sleeping.iter().map(Sleeper::stored).sum::<u64>(),
-    );
-    for mut sleeper in sleeping.drain(..) {
-        if !sleeper.is_alive() {
-            continue;
+    let all: Vec<_> = sleeping.iter_mut().map(Sleeper::take_stored).collect();
+    let work: Vec<_> = all
+        .iter()
+        .flat_map(|stored| (0..stored.pieces.len()).map(move |index| (stored, index)))
+        .collect();
+    let next = AtomicUsize::new(0);
+    let put_back_next = || {
+        let piece = work.get(next.fetch_add(1, Ordering::Relaxed));
+        if let Some((stored, index)) = piece {
+            stored.put_back(*index);
         }
-        if let Err(error) = sleeper.restore() {
-            // It would go on with holes in its memory.
-            log::error!("Could not wake process {}: {error}", sleeper.pid);
-            // SAFETY: no pointers are passed.
-            unsafe { libc::kill(sleeper.pid, libc::SIGKILL) };
+        piece.is_some()
+    };
+    // Only this thread can let them go.
+    let mut waiting: Vec<_> = sleeping.drain(..).map(Some).collect();
+    let mut let_go = |all_done: bool| {
+        for (sleeper, stored) in waiting.iter_mut().zip(&all) {
+            let left = stored.left.load(Ordering::Acquire);
+            if sleeper.is_none() || (left > 0 && !all_done) {
+                continue;
+            }
+            if left > 0 || stored.failed.load(Ordering::Relaxed) {
+                // It would go on with holes in its memory.
+                log::error!("Could not wake process {}", stored.pid);
+                // SAFETY: no pointers are passed.
+                unsafe { libc::kill(stored.pid, libc::SIGKILL) };
+            }
+            *sleeper = None;
         }
-    }
+        let wanted = waiting[..first].iter().any(Option::is_some);
+        if !wanted && WANTED.swap(0, Ordering::Relaxed) > 0 {
+            log::info!(
+                "[memory] desktop back: {first} processes of {} awake after {} ms",
+                all.len(),
+                started.elapsed().as_millis()
+            );
+        }
+    };
+    let cores = thread::available_parallelism().map_or(1, usize::from);
+    let hands = cores.saturating_sub(2).clamp(2, HANDS);
+    thread::scope(|scope| {
+        for _ in 1..hands.min(work.len()) {
+            scope.spawn(|| while put_back_next() {});
+        }
+        while put_back_next() {
+            let_go(false);
+        }
+    });
+    let_go(true);
     log::info!(
-        "[memory] desktop back: {count} processes with {} MB awake after {} ms",
-        stored >> 20,
+        "[memory] desktop back: all {} MB awake after {} ms",
+        ASLEEP.swap(0, Ordering::Relaxed) >> 20,
         started.elapsed().as_millis()
     );
+}
+
+/// What was moved out of a process.
+struct Stored {
+    pid: i32,
+    runs: Vec<(u64, u64)>,
+    pieces: Vec<Piece>,
+    file: Option<OwnedFd>,
+    /// Where the first so many of the `pieces` are instead.
+    storage: Option<OwnedFd>,
+    moved: usize,
+    /// Pieces that are not back.
+    left: AtomicUsize,
+    failed: AtomicBool,
+}
+
+impl Stored {
+    fn put_back(&self, index: usize) {
+        if let Err(error) = self.try_put_back(index) {
+            log::error!("Part of process {} is lost: {error}", self.pid);
+            self.failed.store(true, Ordering::Relaxed);
+        }
+        BACK.fetch_add(self.pieces[index].length, Ordering::Relaxed);
+        self.left.fetch_sub(1, Ordering::Release);
+    }
+
+    fn try_put_back(&self, index: usize) -> io::Result<()> {
+        let piece = &self.pieces[index];
+        let storage = self.storage.as_ref().filter(|_| index < self.moved);
+        let file = storage.or(self.file.as_ref());
+        let file = file.ok_or(io::ErrorKind::NotFound)?;
+        let window = Window::new(file, piece.offset, piece.length)?;
+        if storage.is_some() {
+            window.fetch();
+        }
+        window.copy(self.pid, &self.runs[piece.runs.clone()], Direction::In)?;
+        if storage.is_none() {
+            window.free();
+        }
+        Ok(())
+    }
 }
 
 /// A process with every thread stopped. Dropping it lets it go on, which is
@@ -588,45 +710,18 @@ impl Sleeper {
         Ok(done)
     }
 
-    fn restore(&mut self) -> io::Result<()> {
-        let Some(file) = self.file.take() else {
-            return Ok(());
-        };
-        let storage = self.storage.take().map(OwnedFd::from);
+    fn take_stored(&mut self) -> Stored {
         let pieces = self.pieces();
-        let next = AtomicUsize::new(0);
-        let work = || -> io::Result<()> {
-            loop {
-                let index = next.fetch_add(1, Ordering::Relaxed);
-                let Some(piece) = pieces.get(index) else {
-                    break;
-                };
-                let runs = &self.runs[piece.runs.clone()];
-                let storage = storage.as_ref().filter(|_| index < self.moved);
-                let window = Window::new(storage.unwrap_or(&file), piece.offset, piece.length)?;
-                if storage.is_some() {
-                    window.fetch();
-                }
-                window.copy(self.pid, runs, Direction::In)?;
-                if storage.is_none() {
-                    window.free();
-                }
-            }
-            Ok(())
-        };
-        thread::scope(|scope| {
-            let hands: Vec<_> = (1..HANDS.min(pieces.len()))
-                .map(|_| scope.spawn(work))
-                .collect();
-            let mut result = work();
-            for hand in hands {
-                let done = hand
-                    .join()
-                    .unwrap_or_else(|_| Err(io::Error::other("a hand failed")));
-                result = result.and(done);
-            }
-            result
-        })
+        Stored {
+            pid: self.pid,
+            runs: std::mem::take(&mut self.runs),
+            left: pieces.len().into(),
+            pieces,
+            file: self.file.take(),
+            storage: self.storage.take().map(OwnedFd::from),
+            moved: self.moved,
+            failed: false.into(),
+        }
     }
 }
 

@@ -220,6 +220,7 @@ fun PortalLaunchTransition(
 
     val eligible = resolved && setupReady && desktopReady && !returnRepairBlocked
     val panelOpen = app.polarbear.ComposeOverlay.activePanel != null
+    val waking = app.polarbear.DesktopSleep.waking.value && !panelOpen
     val workspaces by app.polarbear.Workspaces.state
     val workspaceOpening by app.polarbear.Workspaces.opening
     val workspaceSwitching = workspaceOpening != null || workspaces.switching != null
@@ -236,8 +237,9 @@ fun PortalLaunchTransition(
             onCommitted = onRevealCommitted,
             onFinished = onRevealFinished,
             enterFromAbove = enterFromAbove,
-            hintPaused = panelOpen || workspaceSwitching,
+            hintPaused = panelOpen || workspaceSwitching || waking,
             suppressAffordance = workspaceSwitching,
+            hideAffordance = waking,
             dismissSignal = dismissSignal,
             dismissGentle = dismissGentle,
         ) {

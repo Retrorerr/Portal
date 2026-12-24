@@ -766,6 +766,12 @@ pub fn refresh(sample_threads: bool) {
     if let Ok(mut slot) = STEAM.lock() {
         *slot = Some(steam);
     }
+    #[cfg(target_arch = "aarch64")]
+    crate::android::utils::hibernate::note_use(
+        samples
+            .iter()
+            .map(|sample| (sample.pid as i32, sample.cpu_ticks)),
+    );
     let last_pid = samples.iter().map(|sample| sample.pid).max().unwrap_or(1);
     let Ok(mut guard) = ACCOUNT.lock() else {
         return;

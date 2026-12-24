@@ -1,0 +1,70 @@
+package app.polarbear
+
+import android.view.SurfaceView
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.ImageBitmap
+
+/**
+ * The veil over a desktop that comes back while its large apps still sleep
+ * (`hibernate.rs`). It shows the desktop as it was left, frosted, and how far
+ * the apps are, and lifts by itself once those the user is back for go on.
+ * Main thread.
+ */
+internal object DesktopSleep {
+    @JvmStatic private external fun nativeAsleep(): Long
+    @JvmStatic private external fun nativeWaking(): Long
+    @JvmStatic private external fun nativeShowVeil(): Boolean
+
+    /** Less is back before the veil could tell of it. */
+    private const val WORTH_A_VEIL_MB = 512L
+
+    /** Megabytes in place again, of those waited for. */
+    data class Progress(val back: Int, val wanted: Int) {
+        val fraction get() = back.toFloat() / wanted
+    }
+
+    /** From the return to the desktop until the veil has told of it. */
+    val waking = mutableStateOf(false)
+    /** The desktop as it was left. */
+    val picture = mutableStateOf<ImageBitmap?>(null)
+    /** Counts the returns, each with progress of its own. */
+    val returns = mutableIntStateOf(0)
+    private var ownVeil = false
+
+    /** Null once there is nothing left to wait for. */
+    fun progress(): Progress? {
+        val packed = try { nativeWaking() } catch (_: UnsatisfiedLinkError) { 0L }
+        return if (packed == 0L) null else Progress(back = packed.toInt(), wanted = (packed shr 32).toInt())
+    }
+
+    /** Portal may leave the screen, and only now can its desktop be copied. */
+    fun leaving(surface: SurfaceView?) {
+        Workspaces.copyForFrost(surface) { copy -> if (!waking.value) picture.value = copy }
+    }
+
+    /** Portal is about to draw its first frame on screen again. */
+    fun returning() {
+        val asleep = try { nativeAsleep() } catch (_: UnsatisfiedLinkError) { 0L }
+        if (asleep < WORTH_A_VEIL_MB) return
+        waking.value = true
+        returns.intValue++
+        if (ComposeOverlay.isShowing()) return
+        ownVeil = true
+        if (!nativeShowVeil()) over()
+    }
+
+    /** The apps go on. */
+    fun awake() {
+        // A page that was opened on the veil stays.
+        if (ownVeil && ComposeOverlay.activePanel == null) ComposeOverlay.requestReturnToDesktop(gentle = true)
+        else over()
+    }
+
+    /** The veil is gone, or is the ordinary one again. */
+    fun over() {
+        ownVeil = false
+        waking.value = false
+        picture.value = null
+    }
+}
