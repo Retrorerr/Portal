@@ -112,7 +112,9 @@ impl Ring {
 
     fn buffered(&self) -> u64 {
         let read = self.read_frame.load(Ordering::Acquire);
-        self.write_frame.load(Ordering::Acquire).saturating_sub(read)
+        self.write_frame
+            .load(Ordering::Acquire)
+            .saturating_sub(read)
     }
 
     fn clear(&self) {
@@ -212,7 +214,10 @@ struct Yuv420<'a> {
 impl Yuv420<'_> {
     #[inline]
     fn luma(&self, x: usize, y: usize) -> u8 {
-        self.y.get(y * self.y_row + x * self.y_pixel).copied().unwrap_or(16)
+        self.y
+            .get(y * self.y_row + x * self.y_pixel)
+            .copied()
+            .unwrap_or(16)
     }
 
     #[inline]
@@ -240,7 +245,11 @@ struct Mapping {
 
 impl Mapping {
     fn new(src_w: usize, src_h: usize, out_w: usize, out_h: usize, rotation: u32) -> Mapping {
-        let (rot_w, rot_h) = if rotation % 180 == 90 { (src_h, src_w) } else { (src_w, src_h) };
+        let (rot_w, rot_h) = if rotation % 180 == 90 {
+            (src_h, src_w)
+        } else {
+            (src_w, src_h)
+        };
         // Fit (rot_w × rot_h) inside (out_w × out_h), even sizes and offsets
         // so chroma pairs stay aligned.
         let (fit_w, fit_h) = if rot_w * out_h > rot_h * out_w {
@@ -253,9 +262,7 @@ impl Mapping {
         let off_y = ((out_h - fit_h.min(out_h)) / 2) & !1;
         let axis = |out: usize, off: usize, fit: usize, rot: usize| -> Vec<Option<usize>> {
             (0..out)
-                .map(|i| {
-                    (i >= off && i < off + fit).then(|| ((i - off) * rot / fit).min(rot - 1))
-                })
+                .map(|i| (i >= off && i < off + fit).then(|| ((i - off) * rot / fit).min(rot - 1)))
                 .collect()
         };
         Mapping {
@@ -310,7 +317,14 @@ fn fill_black(format: PixelFormat, width: usize, height: usize, dst: &mut [u8]) 
 }
 
 /// Convert one camera image into `dst` (`format`, `out_w` × `out_h`).
-fn convert(src: &Yuv420, map: &Mapping, format: PixelFormat, out_w: usize, out_h: usize, dst: &mut [u8]) {
+fn convert(
+    src: &Yuv420,
+    map: &Mapping,
+    format: PixelFormat,
+    out_w: usize,
+    out_h: usize,
+    dst: &mut [u8],
+) {
     let luma = out_w * out_h;
     if dst.len() < format.frame_size(out_w, out_h) {
         return;
@@ -351,7 +365,9 @@ fn convert(src: &Yuv420, map: &Mapping, format: PixelFormat, out_w: usize, out_h
                 for y in 0..out_h {
                     let line = &mut y_plane[y * out_w..(y + 1) * out_w];
                     for (x, out) in line.iter_mut().enumerate() {
-                        *out = map.sample(x, y).map_or(BLACK_Y, |(sx, sy)| src.luma(sx, sy));
+                        *out = map
+                            .sample(x, y)
+                            .map_or(BLACK_Y, |(sx, sy)| src.luma(sx, sy));
                     }
                 }
             }
@@ -451,7 +467,9 @@ fn parse_args(argv: &[String]) -> Result<Option<Args>, String> {
             "--mic" => mode = Some(Mode::Mic),
             "--camera" => mode = Some(Mode::Camera),
             flag @ ("--package" | "--rate" | "--preset") => {
-                let value = argv.get(i + 1).ok_or_else(|| format!("{flag} needs a value"))?;
+                let value = argv
+                    .get(i + 1)
+                    .ok_or_else(|| format!("{flag} needs a value"))?;
                 match flag {
                     "--package" => args.package = Some(value.clone()),
                     "--rate" => {
@@ -481,8 +499,10 @@ fn parse_args(argv: &[String]) -> Result<Option<Args>, String> {
 mod android {
     use super::*;
 
+    use std::cell::{OnceCell, RefCell};
     use std::ffi::{c_char, c_void, CStr, CString};
     use std::io::Cursor;
+    use std::rc::Rc;
     use std::sync::atomic::{AtomicI64, AtomicPtr, AtomicUsize};
     use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
@@ -492,17 +512,25 @@ mod android {
     use pw::spa;
 
     unsafe fn sym<T: Copy>(lib: &Library, name: &[u8]) -> Result<T, String> {
-        lib.get::<T>(name).map(|s| *s).map_err(|e| {
-            format!("missing symbol {}: {e}", String::from_utf8_lossy(&name[..name.len() - 1]))
-        })
+        unsafe {
+            lib.get::<T>(name).map(|s| *s).map_err(|e| {
+                format!(
+                    "missing symbol {}: {e}",
+                    String::from_utf8_lossy(&name[..name.len() - 1])
+                )
+            })
+        }
     }
 
     unsafe fn opt_sym<T: Copy>(lib: &Library, name: &[u8]) -> Option<T> {
-        lib.get::<T>(name).ok().map(|s| *s)
+        unsafe { lib.get::<T>(name).ok().map(|s| *s) }
     }
 
     fn monotonic_ns() -> i64 {
-        let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
         unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
         now.tv_sec * 1_000_000_000 + now.tv_nsec
     }
@@ -549,8 +577,10 @@ mod android {
     }
 
     fn update_params(stream: &pw::stream::Stream, pods: &[Vec<u8>]) {
-        let mut params: Vec<&spa::pod::Pod> =
-            pods.iter().filter_map(|bytes| spa::pod::Pod::from_bytes(bytes)).collect();
+        let mut params: Vec<&spa::pod::Pod> = pods
+            .iter()
+            .filter_map(|bytes| spa::pod::Pod::from_bytes(bytes))
+            .collect();
         if let Err(e) = stream.update_params(&mut params) {
             note!("failed to update stream params: {e}");
         }
@@ -561,29 +591,78 @@ mod android {
     impl<T> Keep for T {}
 
     fn run_loop_with(
-        setup: impl for<'a> FnOnce(&'a pw::main_loop::MainLoopRc, &pw::core::CoreRc) -> Result<Box<dyn Keep + 'a>, String>,
+        setup: impl FnOnce(
+            &'static pw::main_loop::MainLoopRc,
+            &pw::core::CoreRc,
+        ) -> Result<Box<dyn Keep>, String>,
     ) -> Result<(), String> {
         pw::init();
         let result = (|| {
-            let mainloop = pw::main_loop::MainLoopRc::new(None)
-                .map_err(|e| format!("failed to create PipeWire main loop: {e}"))?;
+            // The loop is the whole process: leaking it lets its callbacks hold
+            // sources of its own.
+            let mainloop: &'static _ = Box::leak(Box::new(
+                pw::main_loop::MainLoopRc::new(None)
+                    .map_err(|e| format!("failed to create PipeWire main loop: {e}"))?,
+            ));
             let quit = {
                 let mainloop = mainloop.clone();
                 move || mainloop.quit()
             };
-            let _sigint = mainloop.loop_().add_signal_local(pw::loop_::Signal::INT, quit.clone());
-            let _sigterm = mainloop.loop_().add_signal_local(pw::loop_::Signal::TERM, quit);
-            let context = pw::context::ContextRc::new(&mainloop, None)
+            let _sigint = mainloop
+                .loop_()
+                .add_signal_local(pw::loop_::Signal::INT, quit.clone());
+            let _sigterm = mainloop
+                .loop_()
+                .add_signal_local(pw::loop_::Signal::TERM, quit);
+            let context = pw::context::ContextRc::new(mainloop, None)
                 .map_err(|e| format!("failed to create PipeWire context: {e}"))?;
             let core = context
                 .connect_rc(None)
                 .map_err(|e| format!("failed to connect to PipeWire: {e}"))?;
-            let _keep = setup(&mainloop, &core)?;
+            let _keep = setup(mainloop, &core)?;
             mainloop.run();
             Ok(())
         })();
         unsafe { pw::deinit() };
         result
+    }
+
+    /// Repeats a job while it has something to do, and leaves the process
+    /// asleep otherwise: these helpers run all day and are rarely used.
+    #[derive(Clone)]
+    struct Worker {
+        timer: Rc<OnceCell<pw::loop_::TimerSource<'static>>>,
+        period: Duration,
+    }
+
+    impl Worker {
+        /// `job` says whether to run again; `wake` starts it.
+        fn new(
+            mainloop: &'static pw::main_loop::MainLoopRc,
+            period: Duration,
+            job: impl FnMut() -> bool + 'static,
+        ) -> Worker {
+            let timer: Rc<OnceCell<pw::loop_::TimerSource<'static>>> = Rc::default();
+            let own = Rc::downgrade(&timer);
+            let job = RefCell::new(job);
+            let source = mainloop.loop_().add_timer(move |_| {
+                if !(job.borrow_mut())() {
+                    if let Some(timer) = own.upgrade() {
+                        if let Some(timer) = timer.get() {
+                            timer.update_timer(None, None);
+                        }
+                    }
+                }
+            });
+            let _ = timer.set(source);
+            Worker { timer, period }
+        }
+
+        fn wake(&self) {
+            if let Some(timer) = self.timer.get() {
+                timer.update_timer(Some(self.period), Some(self.period));
+            }
+        }
     }
 
     // -- Microphone ----------------------------------------------------------
@@ -602,7 +681,8 @@ mod android {
         pub const SHARING_MODE_SHARED: i32 = 1;
         pub const CALLBACK_RESULT_CONTINUE: i32 = 0;
 
-        pub type DataCallback = unsafe extern "C" fn(*mut Stream, *mut c_void, *mut c_void, i32) -> i32;
+        pub type DataCallback =
+            unsafe extern "C" fn(*mut Stream, *mut c_void, *mut c_void, i32) -> i32;
         pub type ErrorCallback = unsafe extern "C" fn(*mut Stream, *mut c_void, Res);
 
         pub struct Api {
@@ -639,7 +719,10 @@ mod android {
                         builder_delete: sym(&lib, b"AAudioStreamBuilder_delete\0")?,
                         set_direction: sym(&lib, b"AAudioStreamBuilder_setDirection\0")?,
                         set_format: sym(&lib, b"AAudioStreamBuilder_setFormat\0")?,
-                        set_performance_mode: sym(&lib, b"AAudioStreamBuilder_setPerformanceMode\0")?,
+                        set_performance_mode: sym(
+                            &lib,
+                            b"AAudioStreamBuilder_setPerformanceMode\0",
+                        )?,
                         set_sharing_mode: sym(&lib, b"AAudioStreamBuilder_setSharingMode\0")?,
                         set_sample_rate: sym(&lib, b"AAudioStreamBuilder_setSampleRate\0")?,
                         set_channel_count: sym(&lib, b"AAudioStreamBuilder_setChannelCount\0")?,
@@ -691,24 +774,32 @@ mod android {
         audio_data: *mut c_void,
         num_frames: i32,
     ) -> i32 {
-        let Some(mic) = MIC.get() else {
-            return aaudio::CALLBACK_RESULT_CONTINUE;
-        };
-        let channels = mic.channels.load(Ordering::Acquire).max(1);
-        let frames = num_frames.max(0) as usize;
-        let src = std::slice::from_raw_parts(audio_data as *const f32, frames * channels);
-        mic.ring.write(
-            src.chunks_exact(channels)
-                .map(|frame| frame.iter().sum::<f32>() / channels as f32),
-        );
-        aaudio::CALLBACK_RESULT_CONTINUE
+        unsafe {
+            let Some(mic) = MIC.get() else {
+                return aaudio::CALLBACK_RESULT_CONTINUE;
+            };
+            let channels = mic.channels.load(Ordering::Acquire).max(1);
+            let frames = num_frames.max(0) as usize;
+            let src = std::slice::from_raw_parts(audio_data as *const f32, frames * channels);
+            mic.ring.write(
+                src.chunks_exact(channels)
+                    .map(|frame| frame.iter().sum::<f32>() / channels as f32),
+            );
+            aaudio::CALLBACK_RESULT_CONTINUE
+        }
     }
 
-    unsafe extern "C" fn mic_error_callback(_stream: *mut aaudio::Stream, _userdata: *mut c_void, error: aaudio::Res) {
-        if let Some(mic) = MIC.get() {
-            let text = CStr::from_ptr((mic.api.result_text)(error)).to_string_lossy();
-            note!("AAudio input error: {text}");
-            mic.failed.store(true, Ordering::Release);
+    unsafe extern "C" fn mic_error_callback(
+        _stream: *mut aaudio::Stream,
+        _userdata: *mut c_void,
+        error: aaudio::Res,
+    ) {
+        unsafe {
+            if let Some(mic) = MIC.get() {
+                let text = CStr::from_ptr((mic.api.result_text)(error)).to_string_lossy();
+                note!("AAudio input error: {text}");
+                mic.failed.store(true, Ordering::Release);
+            }
         }
     }
 
@@ -733,7 +824,9 @@ mod android {
                 if let Some(set_input_preset) = api.set_input_preset {
                     set_input_preset(builder, self.preset);
                 }
-                if let (Some(set_package_name), Some(package)) = (api.set_package_name, &self.package) {
+                if let (Some(set_package_name), Some(package)) =
+                    (api.set_package_name, &self.package)
+                {
                     set_package_name(builder, package.as_ptr());
                 }
                 (api.set_data_callback)(builder, mic_data_callback, std::ptr::null_mut());
@@ -751,7 +844,10 @@ mod android {
                     // The PipeWire node runs at self.rate; a different
                     // device rate would play back at the wrong pitch.
                     (api.close)(stream);
-                    return Err(format!("AAudio input opened at {rate} Hz, not {}", self.rate));
+                    return Err(format!(
+                        "AAudio input opened at {rate} Hz, not {}",
+                        self.rate
+                    ));
                 }
                 self.channels.store(channels, Ordering::Release);
                 self.ring.clear();
@@ -805,9 +901,16 @@ mod android {
                 prop(spa::sys::SPA_PARAM_BUFFERS_blocks, spa::pod::Value::Int(1)),
                 prop(
                     spa::sys::SPA_PARAM_BUFFERS_size,
-                    int_range((rate / 100).max(256) as i32 * frame, frame * 256, frame * 8192),
+                    int_range(
+                        (rate / 100).max(256) as i32 * frame,
+                        frame * 256,
+                        frame * 8192,
+                    ),
                 ),
-                prop(spa::sys::SPA_PARAM_BUFFERS_stride, spa::pod::Value::Int(frame)),
+                prop(
+                    spa::sys::SPA_PARAM_BUFFERS_stride,
+                    spa::pod::Value::Int(frame),
+                ),
             ],
         }))
     }
@@ -830,6 +933,26 @@ mod android {
         let rate = args.rate;
 
         run_loop_with(move |mainloop, core| {
+            // While a guest app records, keep the Android device in step.
+            let mut state = Episode::default();
+            let worker = Worker::new(mainloop, Duration::from_millis(250), move || {
+                let streaming = mic.streaming.load(Ordering::Acquire);
+                match state.tick(streaming, mic.is_open(), mic.failed.load(Ordering::Acquire)) {
+                    Action::Open => {
+                        if let Err(e) = mic.open() {
+                            note!("{e}");
+                            state.retry_at = Some(Instant::now() + Duration::from_secs(2));
+                        }
+                    }
+                    Action::Close => mic.close(),
+                    Action::Reopen => {
+                        mic.close();
+                        state.retry_at = Some(Instant::now() + Duration::from_secs(1));
+                    }
+                    Action::None => {}
+                }
+                state.active || mic.is_open()
+            });
             let props = pw::properties::properties! {
                 *pw::keys::MEDIA_CLASS => "Audio/Source",
                 *pw::keys::NODE_NAME => "portal-microphone",
@@ -848,10 +971,16 @@ mod android {
                 .map_err(|e| format!("failed to create PipeWire stream: {e}"))?;
             let listener = stream
                 .add_local_listener_with_user_data(mic)
-                .state_changed(|_stream, mic, old, new| {
-                    mic.streaming
-                        .store(new == pw::stream::StreamState::Streaming, Ordering::Release);
-                    note!("microphone stream {old:?} -> {new:?}");
+                .state_changed({
+                    let worker = worker.clone();
+                    move |_stream, mic, old, new| {
+                        let streaming = new == pw::stream::StreamState::Streaming;
+                        mic.streaming.store(streaming, Ordering::Release);
+                        note!("microphone stream {old:?} -> {new:?}");
+                        if streaming {
+                            worker.wake();
+                        }
+                    }
                 })
                 .param_changed(move |stream, _mic, id, param| {
                     if param.is_some() && id == spa::param::ParamType::Format.as_raw() {
@@ -859,17 +988,24 @@ mod android {
                     }
                 })
                 .process(move |stream, mic| {
-                    let Some(mut buffer) = stream.dequeue_buffer() else { return };
+                    let Some(mut buffer) = stream.dequeue_buffer() else {
+                        return;
+                    };
                     let requested = buffer.requested() as usize;
                     if let Some(data) = buffer.datas_mut().first_mut() {
                         let Some(bytes) = data.data() else { return };
                         let capacity = bytes.len() / 4;
-                        let frames = if requested > 0 { requested.min(capacity) } else { capacity.min(1024) };
+                        let frames = if requested > 0 {
+                            requested.min(capacity)
+                        } else {
+                            capacity.min(1024)
+                        };
                         let samples = unsafe {
                             std::slice::from_raw_parts_mut(bytes.as_mut_ptr() as *mut f32, frames)
                         };
                         // Keep at most ~2 quanta queued (40 ms floor).
-                        mic.ring.read(samples, (frames as u64 * 2).max(rate as u64 / 25));
+                        mic.ring
+                            .read(samples, (frames as u64 * 2).max(rate as u64 / 25));
                         let chunk = data.chunk_mut();
                         *chunk.offset_mut() = 0;
                         *chunk.stride_mut() = 4;
@@ -890,29 +1026,8 @@ mod android {
                 )
                 .map_err(|e| format!("failed to connect PipeWire stream: {e}"))?;
 
-            // Reconcile the Android device with what the guest wants, 4×/s.
-            let state = std::cell::RefCell::new(Episode::default());
-            let timer = mainloop.loop_().add_timer(move |_| {
-                let streaming = mic.streaming.load(Ordering::Acquire);
-                let mut state = state.borrow_mut();
-                match state.tick(streaming, mic.is_open(), mic.failed.load(Ordering::Acquire)) {
-                    Action::Open => {
-                        if let Err(e) = mic.open() {
-                            note!("{e}");
-                            state.retry_at = Some(Instant::now() + Duration::from_secs(2));
-                        }
-                    }
-                    Action::Close => mic.close(),
-                    Action::Reopen => {
-                        mic.close();
-                        state.retry_at = Some(Instant::now() + Duration::from_secs(1));
-                    }
-                    Action::None => {}
-                }
-            });
-            timer.update_timer(Some(Duration::from_millis(250)), Some(Duration::from_millis(250)));
             note!("running node=portal-microphone rate={rate}");
-            Ok(Box::new((stream, listener, timer)))
+            Ok(Box::new((stream, listener, worker)))
         })
     }
 
@@ -1036,10 +1151,16 @@ mod android {
             pub manager_create: unsafe extern "C" fn() -> *mut Manager,
             pub get_camera_id_list: unsafe extern "C" fn(*mut Manager, *mut *mut IdList) -> i32,
             pub delete_camera_id_list: unsafe extern "C" fn(*mut IdList),
-            pub get_characteristics: unsafe extern "C" fn(*mut Manager, *const c_char, *mut *mut Metadata) -> i32,
+            pub get_characteristics:
+                unsafe extern "C" fn(*mut Manager, *const c_char, *mut *mut Metadata) -> i32,
             pub metadata_get: unsafe extern "C" fn(*const Metadata, u32, *mut ConstEntry) -> i32,
             pub metadata_free: unsafe extern "C" fn(*mut Metadata),
-            pub open_camera: unsafe extern "C" fn(*mut Manager, *const c_char, *mut DeviceCallbacks, *mut *mut Device) -> i32,
+            pub open_camera: unsafe extern "C" fn(
+                *mut Manager,
+                *const c_char,
+                *mut DeviceCallbacks,
+                *mut *mut Device,
+            ) -> i32,
             pub device_close: unsafe extern "C" fn(*mut Device) -> i32,
             pub create_request: unsafe extern "C" fn(*const Device, i32, *mut *mut Request) -> i32,
             pub request_free: unsafe extern "C" fn(*mut Request),
@@ -1047,23 +1168,38 @@ mod android {
             pub request_set_i32: unsafe extern "C" fn(*mut Request, u32, u32, *const i32) -> i32,
             pub container_create: unsafe extern "C" fn(*mut *mut OutputContainer) -> i32,
             pub container_free: unsafe extern "C" fn(*mut OutputContainer),
-            pub container_add: unsafe extern "C" fn(*mut OutputContainer, *const SessionOutput) -> i32,
+            pub container_add:
+                unsafe extern "C" fn(*mut OutputContainer, *const SessionOutput) -> i32,
             pub output_create: unsafe extern "C" fn(*mut Window, *mut *mut SessionOutput) -> i32,
             pub output_free: unsafe extern "C" fn(*mut SessionOutput),
             pub target_create: unsafe extern "C" fn(*mut Window, *mut *mut OutputTarget) -> i32,
             pub target_free: unsafe extern "C" fn(*mut OutputTarget),
-            pub create_session: unsafe extern "C" fn(*mut Device, *const OutputContainer, *const SessionCallbacks, *mut *mut Session) -> i32,
+            pub create_session: unsafe extern "C" fn(
+                *mut Device,
+                *const OutputContainer,
+                *const SessionCallbacks,
+                *mut *mut Session,
+            ) -> i32,
             pub session_close: unsafe extern "C" fn(*mut Session),
-            pub set_repeating: unsafe extern "C" fn(*mut Session, *mut c_void, i32, *mut *mut Request, *mut i32) -> i32,
+            pub set_repeating: unsafe extern "C" fn(
+                *mut Session,
+                *mut c_void,
+                i32,
+                *mut *mut Request,
+                *mut i32,
+            ) -> i32,
             pub reader_new: unsafe extern "C" fn(i32, i32, i32, i32, *mut *mut ImageReader) -> i32,
             pub reader_delete: unsafe extern "C" fn(*mut ImageReader),
             pub reader_get_window: unsafe extern "C" fn(*mut ImageReader, *mut *mut Window) -> i32,
-            pub reader_set_listener: unsafe extern "C" fn(*mut ImageReader, *mut ImageListener) -> i32,
-            pub reader_acquire_latest: unsafe extern "C" fn(*mut ImageReader, *mut *mut Image) -> i32,
+            pub reader_set_listener:
+                unsafe extern "C" fn(*mut ImageReader, *mut ImageListener) -> i32,
+            pub reader_acquire_latest:
+                unsafe extern "C" fn(*mut ImageReader, *mut *mut Image) -> i32,
             pub image_delete: unsafe extern "C" fn(*mut Image),
             pub image_width: unsafe extern "C" fn(*const Image, *mut i32) -> i32,
             pub image_height: unsafe extern "C" fn(*const Image, *mut i32) -> i32,
-            pub image_plane_data: unsafe extern "C" fn(*const Image, i32, *mut *mut u8, *mut i32) -> i32,
+            pub image_plane_data:
+                unsafe extern "C" fn(*const Image, i32, *mut *mut u8, *mut i32) -> i32,
             pub image_row_stride: unsafe extern "C" fn(*const Image, i32, *mut i32) -> i32,
             pub image_pixel_stride: unsafe extern "C" fn(*const Image, i32, *mut i32) -> i32,
         }
@@ -1072,19 +1208,23 @@ mod android {
         /// app process gets binder threads from zygote; this executable has
         /// none, so without them the camera streams but no callback runs.
         unsafe fn start_binder_threads() {
-            let Ok(lib) = Library::new("libbinder_ndk.so") else {
-                note!("libbinder_ndk.so unavailable; camera callbacks may stall");
-                return;
-            };
-            if let Ok(max) = lib.get::<unsafe extern "C" fn(u32) -> bool>(
-                b"ABinderProcess_setThreadPoolMaxThreadCount\0",
-            ) {
-                max(4);
+            unsafe {
+                let Ok(lib) = Library::new("libbinder_ndk.so") else {
+                    note!("libbinder_ndk.so unavailable; camera callbacks may stall");
+                    return;
+                };
+                if let Ok(max) = lib.get::<unsafe extern "C" fn(u32) -> bool>(
+                    b"ABinderProcess_setThreadPoolMaxThreadCount\0",
+                ) {
+                    max(4);
+                }
+                if let Ok(start) =
+                    lib.get::<unsafe extern "C" fn()>(b"ABinderProcess_startThreadPool\0")
+                {
+                    start();
+                }
+                std::mem::forget(lib);
             }
-            if let Ok(start) = lib.get::<unsafe extern "C" fn()>(b"ABinderProcess_startThreadPool\0") {
-                start();
-            }
-            std::mem::forget(lib);
         }
 
         impl Api {
@@ -1202,31 +1342,39 @@ mod android {
     unsafe impl Sync for Camera {}
 
     unsafe extern "C" fn on_disconnected(context: *mut c_void, _device: *mut ndk::Device) {
-        let camera = &*(context as *const Camera);
-        note!("{}: camera disconnected", camera.node_name);
-        camera.failed.store(true, Ordering::Release);
+        unsafe {
+            let camera = &*(context as *const Camera);
+            note!("{}: camera disconnected", camera.node_name);
+            camera.failed.store(true, Ordering::Release);
+        }
     }
 
     unsafe extern "C" fn on_error(context: *mut c_void, _device: *mut ndk::Device, error: i32) {
-        let camera = &*(context as *const Camera);
-        note!("{}: camera error {error}", camera.node_name);
-        camera.failed.store(true, Ordering::Release);
+        unsafe {
+            let camera = &*(context as *const Camera);
+            note!("{}: camera error {error}", camera.node_name);
+            camera.failed.store(true, Ordering::Release);
+        }
     }
 
     unsafe extern "C" fn on_session_state(_context: *mut c_void, _session: *mut ndk::Session) {}
 
     unsafe extern "C" fn on_image_available(context: *mut c_void, reader: *mut ndk::ImageReader) {
-        let camera = &*(context as *const Camera);
-        let api = api();
-        let mut image: *mut ndk::Image = std::ptr::null_mut();
-        if (api.reader_acquire_latest)(reader, &mut image) != 0 || image.is_null() {
-            return;
+        unsafe {
+            let camera = &*(context as *const Camera);
+            let api = api();
+            let mut image: *mut ndk::Image = std::ptr::null_mut();
+            if (api.reader_acquire_latest)(reader, &mut image) != 0 || image.is_null() {
+                return;
+            }
+            camera.take_image(image);
+            (api.image_delete)(image);
+            camera.live.store(true, Ordering::Release);
+            camera
+                .last_frame_ns
+                .store(monotonic_ns(), Ordering::Release);
+            camera.trigger();
         }
-        camera.take_image(image);
-        (api.image_delete)(image);
-        camera.live.store(true, Ordering::Release);
-        camera.last_frame_ns.store(monotonic_ns(), Ordering::Release);
-        camera.trigger();
     }
 
     impl Camera {
@@ -1238,41 +1386,70 @@ mod android {
         }
 
         unsafe fn take_image(&self, image: *mut ndk::Image) {
-            let api = api();
-            let (mut width, mut height) = (0, 0);
-            (api.image_width)(image, &mut width);
-            (api.image_height)(image, &mut height);
-            let plane = |index: i32| -> Option<(&[u8], usize, usize)> {
-                let (mut data, mut len, mut row, mut pixel) = (std::ptr::null_mut(), 0, 0, 0);
-                if (api.image_plane_data)(image, index, &mut data, &mut len) != 0 || data.is_null() {
-                    return None;
+            unsafe {
+                let api = api();
+                let (mut width, mut height) = (0, 0);
+                (api.image_width)(image, &mut width);
+                (api.image_height)(image, &mut height);
+                let plane = |index: i32| -> Option<(&[u8], usize, usize)> {
+                    let (mut data, mut len, mut row, mut pixel) = (std::ptr::null_mut(), 0, 0, 0);
+                    if (api.image_plane_data)(image, index, &mut data, &mut len) != 0
+                        || data.is_null()
+                    {
+                        return None;
+                    }
+                    (api.image_row_stride)(image, index, &mut row);
+                    (api.image_pixel_stride)(image, index, &mut pixel);
+                    Some((
+                        std::slice::from_raw_parts(data, len.max(0) as usize),
+                        row.max(0) as usize,
+                        pixel.max(1) as usize,
+                    ))
+                };
+                let (Some(y), Some(u), Some(v)) = (plane(0), plane(1), plane(2)) else {
+                    return;
+                };
+                let src = Yuv420 {
+                    width: width.max(0) as usize,
+                    height: height.max(0) as usize,
+                    y: y.0,
+                    y_row: y.1,
+                    y_pixel: y.2,
+                    u: u.0,
+                    v: v.0,
+                    uv_row: u.1,
+                    uv_pixel: u.2,
+                };
+                let rotation = upright_rotation(
+                    self.sensor_orientation,
+                    ROTATION.load(Ordering::Acquire),
+                    self.front,
+                );
+                let mut frame = self.frame.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(format) = frame.format else { return };
+                let key = (src.width, src.height, format.width, format.height, rotation);
+                if frame.map.as_ref().is_none_or(|map| map.key != key) {
+                    frame.map = Some(Mapping::new(
+                        src.width,
+                        src.height,
+                        format.width,
+                        format.height,
+                        rotation,
+                    ));
                 }
-                (api.image_row_stride)(image, index, &mut row);
-                (api.image_pixel_stride)(image, index, &mut pixel);
-                Some((std::slice::from_raw_parts(data, len.max(0) as usize), row.max(0) as usize, pixel.max(1) as usize))
-            };
-            let (Some(y), Some(u), Some(v)) = (plane(0), plane(1), plane(2)) else { return };
-            let src = Yuv420 {
-                width: width.max(0) as usize,
-                height: height.max(0) as usize,
-                y: y.0,
-                y_row: y.1,
-                y_pixel: y.2,
-                u: u.0,
-                v: v.0,
-                uv_row: u.1,
-                uv_pixel: u.2,
-            };
-            let rotation = upright_rotation(self.sensor_orientation, ROTATION.load(Ordering::Acquire), self.front);
-            let mut frame = self.frame.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(format) = frame.format else { return };
-            let key = (src.width, src.height, format.width, format.height, rotation);
-            if frame.map.as_ref().is_none_or(|map| map.key != key) {
-                frame.map = Some(Mapping::new(src.width, src.height, format.width, format.height, rotation));
+                let Frame {
+                    data, map, fresh, ..
+                } = &mut *frame;
+                convert(
+                    &src,
+                    map.as_ref().unwrap(),
+                    format.format,
+                    format.width,
+                    format.height,
+                    data,
+                );
+                *fresh = true;
             }
-            let Frame { data, map, fresh, .. } = &mut *frame;
-            convert(&src, map.as_ref().unwrap(), format.format, format.width, format.height, data);
-            *fresh = true;
         }
 
         /// Size the frame buffer for a (re)negotiated format, starting black.
@@ -1293,7 +1470,10 @@ mod android {
         }
 
         fn open_format(&self) -> Option<StreamFormat> {
-            self.opened.lock().ok().and_then(|o| o.as_ref().map(|o| o.format))
+            self.opened
+                .lock()
+                .ok()
+                .and_then(|o| o.as_ref().map(|o| o.format))
         }
 
         fn open(&'static self, manager: *mut ndk::Manager) -> Result<(), String> {
@@ -1324,22 +1504,61 @@ mod android {
                     if status != 0 {
                         return Err(format!("AImageReader_new failed: {status}"));
                     }
-                    *self.listener.get() = ndk::ImageListener { context, on_image_available };
+                    *self.listener.get() = ndk::ImageListener {
+                        context,
+                        on_image_available,
+                    };
                     (api.reader_set_listener)(opened.reader, self.listener.get());
                     let mut window: *mut ndk::Window = std::ptr::null_mut();
                     (api.reader_get_window)(opened.reader, &mut window);
-                    *self.device_callbacks.get() = ndk::DeviceCallbacks { context, on_disconnected, on_error };
-                    let status = (api.open_camera)(manager, self.id.as_ptr(), self.device_callbacks.get(), &mut opened.device);
+                    *self.device_callbacks.get() = ndk::DeviceCallbacks {
+                        context,
+                        on_disconnected,
+                        on_error,
+                    };
+                    let status = (api.open_camera)(
+                        manager,
+                        self.id.as_ptr(),
+                        self.device_callbacks.get(),
+                        &mut opened.device,
+                    );
                     if status != ndk::OK {
                         return Err(format!("ACameraManager_openCamera failed: {status}"));
                     }
-                    check((api.create_request)(opened.device, ndk::TEMPLATE_RECORD, &mut opened.request), "createCaptureRequest")?;
-                    check((api.target_create)(window, &mut opened.target), "ACameraOutputTarget_create")?;
-                    check((api.request_add_target)(opened.request, opened.target), "ACaptureRequest_addTarget")?;
-                    (api.request_set_i32)(opened.request, ndk::TAG_AE_TARGET_FPS_RANGE, 2, self.fps_range.as_ptr());
-                    check((api.container_create)(&mut opened.container), "ACaptureSessionOutputContainer_create")?;
-                    check((api.output_create)(window, &mut opened.output), "ACaptureSessionOutput_create")?;
-                    check((api.container_add)(opened.container, opened.output), "ACaptureSessionOutputContainer_add")?;
+                    check(
+                        (api.create_request)(
+                            opened.device,
+                            ndk::TEMPLATE_RECORD,
+                            &mut opened.request,
+                        ),
+                        "createCaptureRequest",
+                    )?;
+                    check(
+                        (api.target_create)(window, &mut opened.target),
+                        "ACameraOutputTarget_create",
+                    )?;
+                    check(
+                        (api.request_add_target)(opened.request, opened.target),
+                        "ACaptureRequest_addTarget",
+                    )?;
+                    (api.request_set_i32)(
+                        opened.request,
+                        ndk::TAG_AE_TARGET_FPS_RANGE,
+                        2,
+                        self.fps_range.as_ptr(),
+                    );
+                    check(
+                        (api.container_create)(&mut opened.container),
+                        "ACaptureSessionOutputContainer_create",
+                    )?;
+                    check(
+                        (api.output_create)(window, &mut opened.output),
+                        "ACaptureSessionOutput_create",
+                    )?;
+                    check(
+                        (api.container_add)(opened.container, opened.output),
+                        "ACaptureSessionOutputContainer_add",
+                    )?;
                     *self.session_callbacks.get() = ndk::SessionCallbacks {
                         context,
                         on_closed: on_session_state,
@@ -1347,12 +1566,23 @@ mod android {
                         on_active: on_session_state,
                     };
                     check(
-                        (api.create_session)(opened.device, opened.container, self.session_callbacks.get(), &mut opened.session),
+                        (api.create_session)(
+                            opened.device,
+                            opened.container,
+                            self.session_callbacks.get(),
+                            &mut opened.session,
+                        ),
                         "createCaptureSession",
                     )?;
                     let mut request = opened.request;
                     check(
-                        (api.set_repeating)(opened.session, std::ptr::null_mut(), 1, &mut request, std::ptr::null_mut()),
+                        (api.set_repeating)(
+                            opened.session,
+                            std::ptr::null_mut(),
+                            1,
+                            &mut request,
+                            std::ptr::null_mut(),
+                        ),
                         "setRepeatingRequest",
                     )?;
                     Ok(())
@@ -1400,38 +1630,47 @@ mod android {
     /// Tear down in dependency order: session, device, then the objects the
     /// session referenced, and the image reader last.
     unsafe fn release(opened: Opened) {
-        let api = api();
-        if !opened.session.is_null() {
-            (api.session_close)(opened.session);
-        }
-        if !opened.device.is_null() {
-            (api.device_close)(opened.device);
-        }
-        if !opened.request.is_null() {
-            (api.request_free)(opened.request);
-        }
-        if !opened.target.is_null() {
-            (api.target_free)(opened.target);
-        }
-        if !opened.output.is_null() {
-            (api.output_free)(opened.output);
-        }
-        if !opened.container.is_null() {
-            (api.container_free)(opened.container);
-        }
-        if !opened.reader.is_null() {
-            (api.reader_delete)(opened.reader);
+        unsafe {
+            let api = api();
+            if !opened.session.is_null() {
+                (api.session_close)(opened.session);
+            }
+            if !opened.device.is_null() {
+                (api.device_close)(opened.device);
+            }
+            if !opened.request.is_null() {
+                (api.request_free)(opened.request);
+            }
+            if !opened.target.is_null() {
+                (api.target_free)(opened.target);
+            }
+            if !opened.output.is_null() {
+                (api.output_free)(opened.output);
+            }
+            if !opened.container.is_null() {
+                (api.container_free)(opened.container);
+            }
+            if !opened.reader.is_null() {
+                (api.reader_delete)(opened.reader);
+            }
         }
     }
 
-    unsafe fn entry(api: &ndk::Api, metadata: *const ndk::Metadata, tag: u32) -> Option<ndk::ConstEntry> {
-        let mut entry = ndk::ConstEntry {
-            tag: 0,
-            type_: 0,
-            count: 0,
-            data: std::ptr::null(),
-        };
-        ((api.metadata_get)(metadata, tag, &mut entry) == ndk::OK && !entry.data.is_null()).then_some(entry)
+    unsafe fn entry(
+        api: &ndk::Api,
+        metadata: *const ndk::Metadata,
+        tag: u32,
+    ) -> Option<ndk::ConstEntry> {
+        unsafe {
+            let mut entry = ndk::ConstEntry {
+                tag: 0,
+                type_: 0,
+                count: 0,
+                data: std::ptr::null(),
+            };
+            ((api.metadata_get)(metadata, tag, &mut entry) == ndk::OK && !entry.data.is_null())
+                .then_some(entry)
+        }
     }
 
     /// Every camera Android lists, described from its characteristics. Needs
@@ -1448,7 +1687,9 @@ mod android {
             let (mut fronts, mut backs, mut externals) = (0, 0, 0);
             for &id in ids {
                 let mut metadata: *mut ndk::Metadata = std::ptr::null_mut();
-                if (api.get_characteristics)(manager, id, &mut metadata) != ndk::OK || metadata.is_null() {
+                if (api.get_characteristics)(manager, id, &mut metadata) != ndk::OK
+                    || metadata.is_null()
+                {
                     continue;
                 }
                 let facing = entry(api, metadata, ndk::TAG_LENS_FACING)
@@ -1476,7 +1717,12 @@ mod android {
                         .chunks_exact(2)
                         .filter(|r| r[1] == 30)
                         .max_by_key(|r| r[0])
-                        .or_else(|| values.chunks_exact(2).filter(|r| r[1] <= 30).max_by_key(|r| (r[1], r[0])))
+                        .or_else(|| {
+                            values
+                                .chunks_exact(2)
+                                .filter(|r| r[1] <= 30)
+                                .max_by_key(|r| (r[1], r[0]))
+                        })
                     {
                         fps_range = [best[0], best[1]];
                     }
@@ -1493,7 +1739,11 @@ mod android {
                     _ => ("back", &mut backs),
                 };
                 *count += 1;
-                let suffix = if *count > 1 { format!("-{count}") } else { String::new() };
+                let suffix = if *count > 1 {
+                    format!("-{count}")
+                } else {
+                    String::new()
+                };
                 let label = match kind {
                     "front" => "Front",
                     "external" => "External",
@@ -1506,7 +1756,11 @@ mod android {
                     node_name: format!("portal-camera-{kind}{suffix}"),
                     description: format!(
                         "Portal {label} Camera{}",
-                        if *count > 1 { format!(" {count}") } else { String::new() }
+                        if *count > 1 {
+                            format!(" {count}")
+                        } else {
+                            String::new()
+                        }
                     ),
                     front: facing == ndk::LENS_FACING_FRONT,
                     sensor_orientation: orientation,
@@ -1571,7 +1825,10 @@ mod android {
                             spa::sys::SPA_FORMAT_mediaSubtype,
                             spa::pod::Value::Id(spa::utils::Id(spa::sys::SPA_MEDIA_SUBTYPE_raw)),
                         ),
-                        prop(spa::sys::SPA_FORMAT_VIDEO_format, spa::pod::Value::Id(spa::utils::Id(raw))),
+                        prop(
+                            spa::sys::SPA_FORMAT_VIDEO_format,
+                            spa::pod::Value::Id(spa::utils::Id(raw)),
+                        ),
                         prop(
                             spa::sys::SPA_FORMAT_VIDEO_size,
                             spa::pod::Value::Rectangle(spa::utils::Rectangle { width, height }),
@@ -1596,7 +1853,9 @@ mod android {
                 prop(spa::sys::SPA_PARAM_BUFFERS_blocks, spa::pod::Value::Int(1)),
                 prop(
                     spa::sys::SPA_PARAM_BUFFERS_size,
-                    spa::pod::Value::Int(format.format.frame_size(format.width, format.height) as i32),
+                    spa::pod::Value::Int(
+                        format.format.frame_size(format.width, format.height) as i32
+                    ),
                 ),
                 prop(
                     spa::sys::SPA_PARAM_BUFFERS_stride,
@@ -1701,6 +1960,63 @@ mod android {
 
         run_loop_with(move |mainloop, core| {
             let mut keep: Vec<Box<dyn Keep>> = Vec::new();
+            // While a guest app uses a camera, keep the Android one in step.
+            // Without live images (no permission yet, paused, opening) the
+            // node still delivers black frames at ~5 fps so apps never stall.
+            let mut episodes: Vec<Episode> = cameras.iter().map(|_| Episode::default()).collect();
+            let manager = manager;
+            let watched = cameras.clone();
+            let worker = Worker::new(mainloop, Duration::from_millis(100), move || {
+                let mut busy = false;
+                for (camera, episode) in watched.iter().zip(episodes.iter_mut()) {
+                    let streaming = camera.streaming.load(Ordering::Acquire);
+                    let open = camera.is_open();
+                    // A renegotiated size needs a new capture session.
+                    let stale = open
+                        && camera.open_format()
+                            != *camera.format.lock().unwrap_or_else(|e| e.into_inner());
+                    match episode.tick(
+                        streaming,
+                        open,
+                        camera.failed.load(Ordering::Acquire) || stale,
+                    ) {
+                        Action::Open => {
+                            if let Err(e) = camera.open(manager.0) {
+                                note!("{}: {e}", camera.node_name);
+                                episode.retry_at = Some(Instant::now() + Duration::from_secs(2));
+                            }
+                        }
+                        Action::Close => camera.close(),
+                        Action::Reopen => {
+                            camera.close();
+                            episode.retry_at = Some(
+                                Instant::now()
+                                    + Duration::from_millis(if stale { 0 } else { 1000 }),
+                            );
+                        }
+                        Action::None => {}
+                    }
+                    if streaming {
+                        let quiet_ns =
+                            monotonic_ns() - camera.last_frame_ns.load(Ordering::Acquire);
+                        if !camera.is_open() || quiet_ns > 500_000_000 {
+                            if camera.live.swap(false, Ordering::AcqRel) {
+                                let format =
+                                    *camera.format.lock().unwrap_or_else(|e| e.into_inner());
+                                camera.set_format(format);
+                            }
+                            if quiet_ns > 200_000_000 {
+                                camera
+                                    .last_frame_ns
+                                    .store(monotonic_ns(), Ordering::Release);
+                                camera.trigger();
+                            }
+                        }
+                    }
+                    busy |= episode.active || camera.is_open();
+                }
+                busy
+            });
             for (index, &camera) in cameras.iter().enumerate() {
                 let props = pw::properties::properties! {
                     *pw::keys::MEDIA_CLASS => "Video/Source",
@@ -1716,13 +2032,17 @@ mod android {
                     .map_err(|e| format!("failed to create PipeWire stream: {e}"))?;
                 let listener = stream
                     .add_local_listener_with_user_data(camera)
-                    .state_changed(|_stream, camera, old, new| {
-                        let streaming = new == pw::stream::StreamState::Streaming;
-                        camera.streaming.store(streaming, Ordering::Release);
-                        note!("{} stream {old:?} -> {new:?}", camera.node_name);
-                        if streaming {
-                            // Show something at once (black until live).
-                            camera.trigger();
+                    .state_changed({
+                        let worker = worker.clone();
+                        move |_stream, camera, old, new| {
+                            let streaming = new == pw::stream::StreamState::Streaming;
+                            camera.streaming.store(streaming, Ordering::Release);
+                            note!("{} stream {old:?} -> {new:?}", camera.node_name);
+                            if streaming {
+                                // Show something at once (black until live).
+                                camera.trigger();
+                                worker.wake();
+                            }
                         }
                     })
                     .param_changed(|stream, camera, id, param| {
@@ -1758,51 +2078,7 @@ mod android {
                 keep.push(Box::new((stream, listener)));
             }
 
-            // Reconcile each Android camera with its node, 10×/s. Without
-            // live images (no permission yet, paused, opening) the node
-            // still delivers black frames at ~5 fps so apps never stall.
-            let episodes = std::cell::RefCell::new(
-                cameras.iter().map(|_| Episode::default()).collect::<Vec<_>>(),
-            );
-            let manager = manager;
-            let timer = mainloop.loop_().add_timer(move |_| {
-                let mut episodes = episodes.borrow_mut();
-                for (camera, episode) in cameras.iter().zip(episodes.iter_mut()) {
-                    let streaming = camera.streaming.load(Ordering::Acquire);
-                    let open = camera.is_open();
-                    // A renegotiated size needs a new capture session.
-                    let stale = open && camera.open_format() != *camera.format.lock().unwrap_or_else(|e| e.into_inner());
-                    match episode.tick(streaming, open, camera.failed.load(Ordering::Acquire) || stale) {
-                        Action::Open => {
-                            if let Err(e) = camera.open(manager.0) {
-                                note!("{}: {e}", camera.node_name);
-                                episode.retry_at = Some(Instant::now() + Duration::from_secs(2));
-                            }
-                        }
-                        Action::Close => camera.close(),
-                        Action::Reopen => {
-                            camera.close();
-                            episode.retry_at = Some(Instant::now() + Duration::from_millis(if stale { 0 } else { 1000 }));
-                        }
-                        Action::None => {}
-                    }
-                    if streaming {
-                        let quiet_ns = monotonic_ns() - camera.last_frame_ns.load(Ordering::Acquire);
-                        if !camera.is_open() || quiet_ns > 500_000_000 {
-                            if camera.live.swap(false, Ordering::AcqRel) {
-                                let format = *camera.format.lock().unwrap_or_else(|e| e.into_inner());
-                                camera.set_format(format);
-                            }
-                            if quiet_ns > 200_000_000 {
-                                camera.last_frame_ns.store(monotonic_ns(), Ordering::Release);
-                                camera.trigger();
-                            }
-                        }
-                    }
-                }
-            });
-            timer.update_timer(Some(Duration::from_millis(100)), Some(Duration::from_millis(100)));
-            keep.push(Box::new(timer));
+            keep.push(Box::new(worker));
             Ok(Box::new(keep))
         })
     }
@@ -1853,10 +2129,16 @@ mod tests {
 
     #[test]
     fn args_need_a_mode() {
-        let parse = |argv: &[&str]| parse_args(&argv.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let parse =
+            |argv: &[&str]| parse_args(&argv.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert!(parse(&[]).is_err());
-        let mic = parse(&["--mic", "--package", "app.polarbear"]).unwrap().unwrap();
-        assert_eq!((mic.mode, mic.package.as_deref(), mic.rate), (Mode::Mic, Some("app.polarbear"), 48000));
+        let mic = parse(&["--mic", "--package", "app.polarbear"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (mic.mode, mic.package.as_deref(), mic.rate),
+            (Mode::Mic, Some("app.polarbear"), 48000)
+        );
         assert_eq!(parse(&["--camera"]).unwrap().unwrap().mode, Mode::Camera);
         assert!(parse(&["--mic", "--rate", "0"]).is_err());
         assert!(parse(&["--mic", "--bogus"]).is_err());
@@ -1907,12 +2189,20 @@ mod tests {
 
     fn gradient(width: usize, height: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         let y = (0..width * height).map(|i| (i % 251) as u8).collect();
-        let u = (0..width * height / 4).map(|i| (i % 7) as u8 + 100).collect();
-        let v = (0..width * height / 4).map(|i| (i % 5) as u8 + 150).collect();
+        let u = (0..width * height / 4)
+            .map(|i| (i % 7) as u8 + 100)
+            .collect();
+        let v = (0..width * height / 4)
+            .map(|i| (i % 5) as u8 + 150)
+            .collect();
         (y, u, v)
     }
 
-    fn image<'a>(width: usize, height: usize, planes: &'a (Vec<u8>, Vec<u8>, Vec<u8>)) -> Yuv420<'a> {
+    fn image<'a>(
+        width: usize,
+        height: usize,
+        planes: &'a (Vec<u8>, Vec<u8>, Vec<u8>),
+    ) -> Yuv420<'a> {
         Yuv420 {
             width,
             height,
@@ -1940,14 +2230,25 @@ mod tests {
         let mut nv12 = vec![0; PixelFormat::Nv12.frame_size(8, 4)];
         convert(&src, &map, PixelFormat::Nv12, 8, 4, &mut nv12);
         assert_eq!(&nv12[..32], &planes.0[..]);
-        let uv: Vec<u8> = planes.1.iter().zip(&planes.2).flat_map(|(&u, &v)| [u, v]).collect();
+        let uv: Vec<u8> = planes
+            .1
+            .iter()
+            .zip(&planes.2)
+            .flat_map(|(&u, &v)| [u, v])
+            .collect();
         assert_eq!(&nv12[32..], &uv[..]);
 
         let mut yuy2 = vec![0; PixelFormat::Yuy2.frame_size(8, 4)];
         convert(&src, &map, PixelFormat::Yuy2, 8, 4, &mut yuy2);
-        assert_eq!(&yuy2[..4], &[planes.0[0], planes.1[0], planes.0[1], planes.2[0]]);
+        assert_eq!(
+            &yuy2[..4],
+            &[planes.0[0], planes.1[0], planes.0[1], planes.2[0]]
+        );
         // Row 1 reuses chroma row 0.
-        assert_eq!(&yuy2[16..20], &[planes.0[8], planes.1[0], planes.0[9], planes.2[0]]);
+        assert_eq!(
+            &yuy2[16..20],
+            &[planes.0[8], planes.1[0], planes.0[9], planes.2[0]]
+        );
     }
 
     #[test]
@@ -1994,8 +2295,14 @@ mod tests {
     #[test]
     fn offered_sizes_prefer_720p() {
         let available = [(1920, 1080), (1280, 720), (640, 480), (4000, 3000)];
-        assert_eq!(offered_sizes(&available), vec![(1280, 720), (640, 480), (1920, 1080)]);
-        assert_eq!(offered_sizes(&[(1440, 1080), (4000, 3000)]), vec![(1440, 1080)]);
+        assert_eq!(
+            offered_sizes(&available),
+            vec![(1280, 720), (640, 480), (1920, 1080)]
+        );
+        assert_eq!(
+            offered_sizes(&[(1440, 1080), (4000, 3000)]),
+            vec![(1440, 1080)]
+        );
         assert!(offered_sizes(&[(4000, 3000)]).is_empty());
     }
 }
