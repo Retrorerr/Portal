@@ -29,12 +29,14 @@ import java.io.IOException
 class SessionService : Service() {
     private var memoryMonitor: HandlerThread? = null
     private var memoryWarning = false
+    /** What a desktop in the background holds, in the words of the notification. */
+    private var memory: DesktopMemory? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         try {
-            val notification = notification(this, memoryWarning)
+            val notification = notification(this, memoryWarning, memory)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
             } else {
@@ -84,10 +86,21 @@ class SessionService : Service() {
 
             override fun run() {
                 sampleMemory()
+                sampleDesktop()
                 // Nobody sees the warning with the screen off; one already
                 // shown is still taken back in time.
                 val idle = !memoryWarning && power?.isInteractive == false
                 handler.postDelayed(this, if (idle) MEMORY_SAMPLE_IDLE_MS else MEMORY_SAMPLE_MS)
+            }
+
+            private fun sampleDesktop() {
+                val now = DesktopSleep.memory(look = false)
+                main.post {
+                    if (instance !== this@SessionService || memoryMonitor !== worker) return@post
+                    val changed = now?.summary() != memory?.summary()
+                    memory = now
+                    if (changed && !memoryWarning) refreshNotification()
+                }
             }
 
             private fun sampleMemory() {
@@ -160,7 +173,7 @@ class SessionService : Service() {
             val service = instance ?: return
             try {
                 val manager = service.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-                manager.notify(NOTIFICATION_ID, notification(service, service.memoryWarning))
+                manager.notify(NOTIFICATION_ID, notification(service, service.memoryWarning, service.memory))
             } catch (e: Exception) {
                 Log.d(TAG, "session notification not updated", e)
             }
@@ -216,7 +229,7 @@ class SessionService : Service() {
             )
         }
 
-        private fun notification(context: Context, memoryWarning: Boolean): Notification {
+        private fun notification(context: Context, memoryWarning: Boolean, memory: DesktopMemory?): Notification {
             val open = PendingIntent.getActivity(
                 context,
                 0,
@@ -228,7 +241,13 @@ class SessionService : Service() {
             // On another display, the notification is the tablet's way back to it.
             val projected = DesktopControlActivity.projectedDesktop()
             val display = projected?.desktopDisplay()
-            var contentText = "Tap to return to Portal"
+            var contentText = memory?.summary() ?: "Tap to return to Portal"
+            if (memory != null && memory.asleep > 0) {
+                builder.setStyle(
+                    Notification.BigTextStyle()
+                        .bigText("$contentText. Hibernated apps go on where they were when you open Portal."),
+                )
+            }
             var content = open
             if (projected != null && display != null) {
                 val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT

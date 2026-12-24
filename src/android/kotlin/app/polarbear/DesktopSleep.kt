@@ -15,6 +15,7 @@ internal object DesktopSleep {
     @JvmStatic private external fun nativeAsleep(): Long
     @JvmStatic private external fun nativeWaking(): Long
     @JvmStatic private external fun nativeShowVeil(): Boolean
+    @JvmStatic private external fun nativeMemory(look: Boolean): LongArray?
 
     /** Less is back before the veil could tell of it. */
     private const val WORTH_A_VEIL_MB = 512L
@@ -31,6 +32,13 @@ internal object DesktopSleep {
     /** Counts the returns, each with progress of its own. */
     val returns = mutableIntStateOf(0)
     private var ownVeil = false
+
+    /**
+     * What a desktop in the background holds, or null for one on screen, unless
+     * asked to [look] now, which takes a few milliseconds.
+     */
+    fun memory(look: Boolean): DesktopMemory? =
+        try { DesktopMemory.of(nativeMemory(look)) } catch (_: UnsatisfiedLinkError) { null }
 
     /** Null once there is nothing left to wait for. */
     fun progress(): Progress? {

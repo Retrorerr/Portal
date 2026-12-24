@@ -486,6 +486,36 @@ pub extern "system" fn Java_app_polarbear_DesktopSleep_nativeAsleep(
     (asleep >> 20) as jni::sys::jlong
 }
 
+/// `DesktopMemory`, or null while the desktop is on screen, unless asked to
+/// `look` now.
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_DesktopSleep_nativeMemory(
+    env: JNIEnv,
+    _class: JObject,
+    look: jni::sys::jboolean,
+) -> jni::sys::jlongArray {
+    #[cfg(target_arch = "aarch64")]
+    let figures = super::hibernate::figures(look != 0).map(|figures| {
+        [
+            figures.used,
+            figures.asleep,
+            figures.stored,
+            figures.written,
+            figures.writable,
+            figures.device,
+        ]
+    });
+    #[cfg(not(target_arch = "aarch64"))]
+    let figures = (look > 1).then_some([0u64; 6]);
+    let array = figures.and_then(|figures| {
+        let array = env.new_long_array(figures.len() as jni::sys::jsize).ok()?;
+        let figures = figures.map(|figure| figure as jni::sys::jlong);
+        env.set_long_array_region(&array, 0, &figures).ok()?;
+        Some(array.into_raw())
+    });
+    array.unwrap_or(std::ptr::null_mut())
+}
+
 /// MB the user waits for in the upper half and those already back in the
 /// lower; 0 once there is nothing to wait for.
 #[no_mangle]

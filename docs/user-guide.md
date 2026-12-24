@@ -241,8 +241,18 @@ it can by itself:
   so that your Android apps have room. A hibernated app cannot notify you.
 - After 10 minutes, or sooner when memory is short, hibernated apps move from
   memory to the tablet's storage. That needs a few gigabytes of free space, and
-  they are gone if the tablet restarts.
+  they are gone if the tablet restarts. Storage wears out with what is written
+  to it, so Portal writes at most a sixteenth of its size in a day: 16 GB on a
+  256 GB tablet. That is a full rewrite 23 times a year at most, and even simple
+  storage is made for hundreds.
+- Portal's notification says how much memory the desktop uses, and how much of
+  it is hibernated or in storage.
 - Music and videos keep playing. Pausing them lets the tablet sleep.
+
+**Portal settings → In the background** also has a switch for hibernation and
+one for using storage. With storage off, hibernated apps stay in memory,
+compressed. With hibernation off, all apps keep running, and Android closes a
+large desktop sooner.
 
 Three settings help more:
 

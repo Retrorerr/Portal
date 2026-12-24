@@ -193,31 +193,76 @@ impl Recent {
     }
 }
 
-/// How much may still go to storage, which wears out: Android allows itself as
-/// much a day for its own swap.
-#[derive(Debug, Default)]
+/// What went to storage within a day. Storage wears out with what is written.
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Wear {
-    /// Seconds on any clock.
+    /// Unix time.
     since: u64,
     written: u64,
 }
 
 impl Wear {
-    const A_DAY: u64 = 24 << 30;
+    const DAY: u64 = 24 * 60 * 60;
 
-    /// Whether so many bytes may be written now. They count from here on.
-    pub fn allows(&mut self, now: u64, bytes: u64) -> bool {
-        if now.saturating_sub(self.since) >= 24 * 60 * 60 {
-            *self = Wear {
-                since: now,
-                written: 0,
-            };
+    /// The most to write in a day. A sixteenth of what storage holds fills it
+    /// 23 times a year, and the cheapest lasts for hundreds of times.
+    pub fn most(capacity: u64) -> u64 {
+        (capacity / 16).min(24 << 30)
+    }
+
+    /// Bytes that may go to storage now. Half is kept for when it is `needed`.
+    pub fn left(&self, now: u64, capacity: u64, needed: bool) -> u64 {
+        let most = Self::most(capacity) / if needed { 1 } else { 2 };
+        most.saturating_sub(self.written(now))
+    }
+
+    pub fn written(&self, now: u64) -> u64 {
+        let over = now
+            .checked_sub(self.since)
+            .is_none_or(|time| time >= Self::DAY);
+        if over {
+            0
+        } else {
+            self.written
         }
-        let allowed = self.written + bytes <= Self::A_DAY;
-        if allowed {
-            self.written += bytes;
+    }
+
+    pub fn add(&mut self, now: u64, bytes: u64) {
+        let written = self.written(now);
+        if written == 0 {
+            self.since = now;
         }
-        allowed
+        self.written = written + bytes;
+    }
+
+    pub fn read(text: &str) -> Option<Wear> {
+        let (since, written) = text.trim().split_once(' ')?;
+        Some(Wear {
+            since: since.parse().ok()?,
+            written: written.parse().ok()?,
+        })
+    }
+}
+
+impl std::fmt::Display for Wear {
+    fn fmt(&self, to: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(to, "{} {}", self.since, self.written)
+    }
+}
+
+/// What the user lets Portal do with idle apps: `<files>/hibernation`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Allowed {
+    pub sleep: bool,
+    pub storage: bool,
+}
+
+impl Allowed {
+    pub fn read(setting: &str) -> Allowed {
+        Allowed {
+            sleep: setting.trim() != "off",
+            storage: setting.trim().is_empty(),
+        }
     }
 }
 
@@ -515,11 +560,28 @@ mod tests {
 
     #[test]
     fn storage_is_worn_only_so_much_a_day() {
+        const PHONE: u64 = 128 << 30;
         let mut wear = Wear::default();
-        assert!(wear.allows(100, 20 << 30));
-        assert!(!wear.allows(200, 5 << 30));
-        assert!(wear.allows(300, 4 << 30));
-        assert!(wear.allows(100 + 24 * 60 * 60, 5 << 30));
+        assert_eq!(wear.left(1_000_000, PHONE, true), 8 << 30);
+        wear.add(1_000_000, 3 << 30);
+        assert_eq!(wear.left(1_000_100, PHONE, false), 1 << 30);
+        wear.add(1_000_100, 2 << 30);
+        assert_eq!(wear.left(1_000_200, PHONE, false), 0);
+        assert_eq!(wear.left(1_000_200, PHONE, true), 3 << 30);
+        assert_eq!(Wear::read(&wear.to_string()).as_ref(), Some(&wear));
+        // It counts from the first bytes, and a clock set back starts over.
+        assert_eq!(wear.written(1_000_000 + Wear::DAY), 0);
+        assert_eq!(wear.written(900_000), 0);
+        assert_eq!(Wear::most(1 << 40), 24 << 30);
+        assert_eq!(Wear::read("nonsense"), None);
+    }
+
+    #[test]
+    fn the_user_decides_what_is_allowed() {
+        let allowed = |sleep, storage| Allowed { sleep, storage };
+        assert_eq!(Allowed::read(""), allowed(true, true));
+        assert_eq!(Allowed::read("memory\n"), allowed(true, false));
+        assert_eq!(Allowed::read("off\n"), allowed(false, false));
     }
 
     #[test]

@@ -21,11 +21,11 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::android::utils::ndk;
 use crate::core::background_memory::{
-    self as memory, Blocked, Device, Process, Recent, Room, Wear,
+    self as memory, Allowed, Blocked, Device, Process, Recent, Room, Wear,
 };
 use crate::core::signal::{self, Signal};
 
@@ -53,6 +53,8 @@ const SPARE_STORAGE: u64 = 4 << 30;
 /// Storage that writes fewer bytes a second would have the user wait too long
 /// for the apps.
 const SLOW: u64 = 200 << 20;
+/// In Portal's files: what went to storage lately.
+const WEAR: &str = "hibernation-written";
 const PTRACE_SEIZE: libc::c_int = 0x4206;
 const PTRACE_INTERRUPT: libc::c_int = 0x4207;
 const NT_PRSTATUS: libc::c_int = 1;
@@ -67,6 +69,11 @@ static SPARED: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 static RECENT: Mutex<Option<Recent>> = Mutex::new(None);
 /// Bytes of all sleeping apps.
 static ASLEEP: AtomicU64 = AtomicU64::new(0);
+/// Of those, what is in storage.
+static STORED: AtomicU64 = AtomicU64::new(0);
+/// Bytes a hidden desktop holds in memory, sleeping apps included; 0 while it
+/// is on screen.
+static USED: AtomicU64 = AtomicU64::new(0);
 /// Bytes of the apps the user is back for, and how many of them are in place.
 static WANTED: AtomicU64 = AtomicU64::new(0);
 static BACK: AtomicU64 = AtomicU64::new(0);
@@ -118,6 +125,34 @@ pub fn asleep() -> u64 {
     ASLEEP.load(Ordering::Relaxed)
 }
 
+/// What there is to tell the user, in bytes.
+pub struct Figures {
+    pub used: u64,
+    pub asleep: u64,
+    pub stored: u64,
+    pub written: u64,
+    pub writable: u64,
+    pub device: u64,
+}
+
+/// As of the last look at a hidden desktop. `None` for one on screen, unless
+/// asked to `look` now.
+pub fn figures(look: bool) -> Option<Figures> {
+    let used = match USED.load(Ordering::Relaxed) {
+        0 if look => Look::new().held() << 10,
+        0 => return None,
+        used => used,
+    };
+    Some(Figures {
+        used,
+        asleep: asleep(),
+        stored: STORED.load(Ordering::Relaxed),
+        written: read_wear().written(unix_time()),
+        writable: Wear::most(storage_room().capacity),
+        device: device().total << 10,
+    })
+}
+
 /// How many bytes of the apps the user is back for are in place again, and of
 /// how many. `None` once they all go on.
 pub fn waking() -> Option<(u64, u64)> {
@@ -159,6 +194,8 @@ fn watch() {
         changed().take();
         if !HIDDEN.load(Ordering::SeqCst) {
             wake(&mut sleeping);
+            USED.store(0, Ordering::Relaxed);
+            STORED.store(0, Ordering::Relaxed);
             signal::wait(&[changed()], &[], None);
             continue;
         }
@@ -166,6 +203,9 @@ fn watch() {
         let mut before = Look::new();
         let ran = before.found.iter().map(|(pid, seen)| (*pid, seen.ran));
         with_recent(|recent| recent.note(before.at.as_secs_f64(), ran));
+        USED.store(before.held() << 10, Ordering::Relaxed);
+        let setting = fs::read_to_string(files().join("hibernation")).unwrap_or_default();
+        let allowed = Allowed::read(&setting);
         let mut pause = FIRST;
         let mut short = false;
         let mut unfit = HashSet::new();
@@ -174,19 +214,26 @@ fn watch() {
             let mut now = Look::new();
             let music = crate::android::backend::pipewire_standalone_aaudio::media_playing();
             let mut more = false;
-            while put_to_sleep(
-                now.processes(&before, music),
-                music,
-                more,
-                &mut sleeping,
-                &mut unfit,
-            ) {
+            while allowed.sleep
+                && put_to_sleep(
+                    now.processes(&before, music),
+                    music,
+                    more,
+                    &mut sleeping,
+                    &mut unfit,
+                )
+            {
                 more = true;
                 now = Look::new();
             }
             let long = awake_and_asleep().saturating_sub(hidden) >= LONG;
-            storage.take(&mut sleeping, now.held(), long);
+            if allowed.storage {
+                storage.take(&mut sleeping, now.held(), long);
+            }
             line_up(&mut sleeping);
+            let in_memory = sleeping.iter().map(Sleeper::in_memory).sum();
+            STORED.store(asleep().saturating_sub(in_memory), Ordering::Relaxed);
+            USED.store((now.held() << 10) + in_memory, Ordering::Relaxed);
             before = now;
         }
     }
@@ -681,9 +728,9 @@ impl Sleeper {
 
     /// Move the rest of what is stored on to `storage`, as far as the desktop
     /// stays hidden and `go_on`, told of the bytes and the time so far, agrees.
-    fn move_to_storage(&mut self, go_on: impl Fn(u64, Duration) -> bool) -> io::Result<u64> {
+    fn move_to_storage(&mut self, go_on: impl Fn(u64, Duration) -> bool) -> io::Result<()> {
         let Some(file) = &self.file else {
-            return Ok(0);
+            return Ok(());
         };
         let pieces = self.pieces();
         let storage = match &mut self.storage {
@@ -707,7 +754,7 @@ impl Sleeper {
             forget(storage, piece);
             done += piece.length;
         }
-        Ok(done)
+        Ok(())
     }
 
     fn take_stored(&mut self) -> Stored {
@@ -742,7 +789,7 @@ fn used(pages: &File, start: u64, end: u64) -> io::Result<Vec<(u64, u64)>> {
 
 /// A new file in storage that goes away with Portal, however it ends.
 fn unnamed_file() -> io::Result<File> {
-    let path = Path::new(crate::core::config::APP_FILES_ROOT).join("sleeping-app");
+    let path = files().join("sleeping-app");
     let file = File::options()
         .read(true)
         .write(true)
@@ -753,14 +800,39 @@ fn unnamed_file() -> io::Result<File> {
     Ok(file)
 }
 
-fn storage_free() -> u64 {
+fn files() -> &'static Path {
+    Path::new(crate::core::config::APP_FILES_ROOT)
+}
+
+fn unix_time() -> u64 {
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    now.unwrap_or_default().as_secs()
+}
+
+/// Kept in a file: Portal may start several times a day.
+fn read_wear() -> Wear {
+    let kept = fs::read_to_string(files().join(WEAR)).ok();
+    kept.and_then(|kept| Wear::read(&kept)).unwrap_or_default()
+}
+
+/// Bytes in the storage Portal's files are in.
+#[derive(Default)]
+struct StorageRoom {
+    free: u64,
+    capacity: u64,
+}
+
+fn storage_room() -> StorageRoom {
     // SAFETY: a valid path and a writable result.
     unsafe {
         let mut found: libc::statvfs64 = std::mem::zeroed();
         let path = std::ffi::CString::new(crate::core::config::APP_FILES_ROOT).unwrap_or_default();
         match libc::statvfs64(path.as_ptr(), &mut found) {
-            0 => found.f_bavail * found.f_frsize,
-            _ => 0,
+            0 => StorageRoom {
+                free: found.f_bavail * found.f_frsize,
+                capacity: found.f_blocks * found.f_frsize,
+            },
+            _ => StorageRoom::default(),
         }
     }
 }
@@ -781,7 +853,6 @@ fn forget(storage: &File, piece: &Piece) {
 /// What storage takes, over all desktops this process shows.
 #[derive(Default)]
 struct Storage {
-    wear: Wear,
     slow: bool,
 }
 
@@ -804,19 +875,29 @@ impl Storage {
             if amount == 0 || !(needed || (long && !self.slow)) {
                 break;
             }
-            if storage_free() < SPARE_STORAGE + amount
-                || !self.wear.allows(awake_and_asleep().as_secs(), amount)
-            {
+            let room = storage_room();
+            let mut wear = read_wear();
+            let left = wear.left(unix_time(), room.capacity, needed);
+            if room.free < SPARE_STORAGE + amount || left < STEP {
                 log::info!("[memory] storage has no room for {} MB", amount >> 20);
                 break;
             }
             let fast = |done: u64, time: Duration| {
                 done < 4 * STEP || done as f64 >= SLOW as f64 * time.as_secs_f64()
             };
-            match sleeper.move_to_storage(|done, time| needed || fast(done, time)) {
-                Ok(done) => {
-                    total += done;
-                    self.slow |= !needed && done < amount && HIDDEN.load(Ordering::SeqCst);
+            let go_on = |done, time| done < left && (needed || fast(done, time));
+            let result = sleeper.move_to_storage(go_on);
+            // Also what was written before an error.
+            let done = amount - sleeper.in_memory();
+            wear.add(unix_time(), done);
+            if let Err(error) = fs::write(files().join(WEAR), wear.to_string()) {
+                log::warn!("Could not note what went to storage: {error}");
+            }
+            total += done;
+            match result {
+                Ok(()) => {
+                    self.slow |=
+                        !needed && done < amount.min(left) && HIDDEN.load(Ordering::SeqCst);
                 }
                 Err(error) => {
                     log::warn!("Could not move process {} to storage: {error}", sleeper.pid);
