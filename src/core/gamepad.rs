@@ -243,18 +243,6 @@ pub struct Rumble {
     pub duration_ms: u16,
 }
 
-impl Rumble {
-    /// Android amplitude 1..=255 for the stronger motor, or 0 to stop.
-    pub fn amplitude(&self) -> i32 {
-        let level = self.strong.max(self.weak);
-        if level == 0 {
-            0
-        } else {
-            (i32::from(level) * 255 / 0xffff).max(1)
-        }
-    }
-}
-
 /// Size of `struct input_event` on aarch64: timeval, type, code, value.
 pub const INPUT_EVENT_SIZE: usize = 24;
 
@@ -463,12 +451,5 @@ mod tests {
         assert_eq!(table.apply(parse_request(&record(EV_FF, 2, 0, 0)).unwrap()), Some(Rumble::default()));
         assert_eq!(parse_request(&record(EV_KEY, BTN_A, 1, 0)), None);
         assert_eq!(parse_request(&record(FF_UPLOAD_RECORD, 99, 1, 0)), None);
-    }
-
-    #[test]
-    fn rumble_amplitude_scales_to_android() {
-        assert_eq!(Rumble::default().amplitude(), 0);
-        assert_eq!(Rumble { strong: 0xffff, weak: 0, duration_ms: 100 }.amplitude(), 255);
-        assert_eq!(Rumble { strong: 0, weak: 1, duration_ms: 100 }.amplitude(), 1);
     }
 }

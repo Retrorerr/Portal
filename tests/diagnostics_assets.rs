@@ -168,8 +168,10 @@ fn plasma_launcher_waits_for_host_presented_marker() {
     assert!(PLASMA_LAUNCHER.contains("stage=backend compositor=kwin_wayland"));
     assert!(PLASMA_LAUNCHER.contains("dpkg-query -W -f '${Package} ${Version}\\n' kwin-wayland plasma-workspace"));
     assert!(PLASMA_LAUNCHER.contains("signal_tree \"$session_pid\" KILL"));
-    assert!(PLASMA_LAUNCHER
-        .contains("LOCALDESKTOP_GDB_BACKTRACE=${LOCALDESKTOP_GDB_BACKTRACE:-@GDB_BACKTRACE@}"));
+    // Never on by default: running KWin under gdb changes its start-up timing.
+    assert!(
+        PLASMA_LAUNCHER.contains("LOCALDESKTOP_GDB_BACKTRACE=${LOCALDESKTOP_GDB_BACKTRACE:-0}")
+    );
 }
 
 #[test]
@@ -264,7 +266,6 @@ fn setup_installs_versioned_classic_startup_assets_and_profile() {
     assert!(SETUP.contains("localdesktop-retry-plasma"));
     assert!(SETUP.contains("setup_with_completion"));
     assert!(SETUP.contains("systemdBoot"));
-    assert!(SETUP.contains("@GDB_BACKTRACE@"));
     assert!(SETUP.contains("CRASH_HANDLER_BINARY"));
     assert!(!SETUP.contains("command -v gcc"));
     assert!(SETUP.contains("localdesktop-crash-handler.c"));

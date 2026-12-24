@@ -384,24 +384,19 @@ pub(super) fn sync_kwin_wrapper(assets: &GuestAssets) {
 /// installs or removes Debian packages and never touches user home
 /// configuration; the only system files it edits are the sudo-access ones
 /// described in `core::guest_sudo`.
-pub(super) fn sync_portal_runtime_assets(assets: &GuestAssets, ui_scale: i32) {
+pub(super) fn sync_portal_runtime_assets(assets: &GuestAssets) {
     assets.script(
         "usr/local/lib/portal/portal-file-transfer.py",
         include_str!("../../../assets/portal-file-transfer.py"),
     );
     // The guest scripts are versioned assets so the classic startup contract,
-    // KWin crash capture and graphical recovery UI cannot drift apart. The
-    // launcher substitutes only the device-specific scale factor.
+    // KWin crash capture and graphical recovery UI cannot drift apart.
     // Debugger capture stays off in all builds: running every KWin instance
     // under gdb changes startup timing and ptrace is commonly denied by
     // Android's sandbox. It remains opt-in via the environment override.
-    let gdb_backtrace = "0";
-    let launcher = PLASMA_LAUNCHER
-        .replace("@UI_SCALE@", &ui_scale.to_string())
-        .replace("@GDB_BACKTRACE@", gdb_backtrace);
-    assets.script("usr/local/bin/startplasma-localdesktop", &launcher);
+    assets.script("usr/local/bin/startplasma-localdesktop", PLASMA_LAUNCHER);
     if crate::core::config::active_distro().uses_pacman() {
-        assets.script("usr/local/bin/portal-session", &launcher);
+        assets.script("usr/local/bin/portal-session", PLASMA_LAUNCHER);
     }
     assets.script(
         "usr/local/bin/portal-logout",
@@ -465,10 +460,9 @@ pub(super) fn sync_portal_runtime_assets(assets: &GuestAssets, ui_scale: i32) {
             contents,
         );
     }
-    let recovery_launcher = RECOVERY_LAUNCHER.replace("@UI_SCALE@", &ui_scale.to_string());
     assets.script(
         "usr/local/bin/start-localdesktop-recovery",
-        &recovery_launcher,
+        RECOVERY_LAUNCHER,
     );
     assets.script("usr/local/bin/localdesktop-retry-plasma", RETRY_PLASMA);
     assets.script(
@@ -1384,7 +1378,7 @@ fn sync_root_fstab_entry(fs_root: &Path) {
     }
 }
 
-fn sync_session_runtime_files(fs_root: &Path, ui_scale: i32) -> anyhow::Result<()> {
+fn sync_session_runtime_files(fs_root: &Path) -> anyhow::Result<()> {
     let installed = crate::core::provisioning::RuntimeArtifact::is_installed(fs_root);
     let directories = sync_guest_session_directories(fs_root);
     // A committed desktop is user-owned. Only the still-uncommitted first-run
@@ -1393,7 +1387,7 @@ fn sync_session_runtime_files(fs_root: &Path, ui_scale: i32) -> anyhow::Result<(
         sync_initial_desktop_defaults(fs_root)?;
     }
     let assets = GuestAssets::install(fs_root, |assets| {
-        sync_portal_runtime_assets(assets, ui_scale);
+        sync_portal_runtime_assets(assets);
     });
     sync_plasma_settings_modules(fs_root);
     repair_owner_only_portal_paths(fs_root);
@@ -1441,9 +1435,9 @@ fn sync_session_runtime_files(fs_root: &Path, ui_scale: i32) -> anyhow::Result<(
 
 /// Run Portal-owned session support behind the same recoverable boundary used
 /// by first setup. User desktop defaults are applied only before commitment.
-pub(super) fn try_sync_session_runtime_files(fs_root: &Path, ui_scale: i32) -> anyhow::Result<()> {
+pub(super) fn try_sync_session_runtime_files(fs_root: &Path) -> anyhow::Result<()> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        sync_session_runtime_files(fs_root, ui_scale)
+        sync_session_runtime_files(fs_root)
     }))
     .unwrap_or_else(|payload| {
         Err(anyhow::anyhow!(

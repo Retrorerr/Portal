@@ -9,9 +9,10 @@ if [ -f /tmp/localdesktop-output ]; then
 fi
 
 output_mode="${LOCALDESKTOP_OUTPUT_MODE:-3392x2400}"
-output_scale="${LOCALDESKTOP_OUTPUT_SCALE:-@UI_SCALE@}"
+# The compositor already scales the whole desktop, so the default is 1.
+output_scale="${LOCALDESKTOP_OUTPUT_SCALE:-1}"
 case "$output_scale" in
-    ''|*@*|*[!0-9.]*) output_scale=2 ;;
+    ''|*[!0-9.]*) output_scale=2 ;;
 esac
 
 export XDG_RUNTIME_DIR=/run/user/1000

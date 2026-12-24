@@ -60,7 +60,7 @@ for socket in pipewire-0 pipewire-0-manager; do
 done
 # Debugger capture is opt-in.  Running every KWin instance under gdb changes
 # startup timing and ptrace is commonly denied by Android's sandbox.
-export LOCALDESKTOP_GDB_BACKTRACE=${LOCALDESKTOP_GDB_BACKTRACE:-@GDB_BACKTRACE@}
+export LOCALDESKTOP_GDB_BACKTRACE=${LOCALDESKTOP_GDB_BACKTRACE:-0}
 # Keep a protocol trace in the bounded guest session log when startup needs
 # diagnosis. Set WAYLAND_DEBUG=1 explicitly when tracing protocols.
 export WAYLAND_DEBUG=${WAYLAND_DEBUG:-0}

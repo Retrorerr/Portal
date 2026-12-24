@@ -15,8 +15,7 @@ not as a process-name heuristic.
 3. Emit `diagnostics::setup_stage(index, name, "start|complete|failed")`
    around each setup stage. Setup errors must publish an explicit error message
    so the Compose installer shows it with its Retry action.
-4. Use `assets/localdesktop-startplasma.sh` (with `@UI_SCALE@` substituted)
-   for the classic `dbus-run-session -- startplasma-wayland` path. It waits
+4. Use `assets/localdesktop-startplasma.sh` for the classic `dbus-run-session -- startplasma-wayland` path. It waits
    only for `/var/lib/localdesktop/plasma-ready`, which the Android host writes
    after a KWin client has connected, a toplevel has committed a buffer, and
    the host successfully swaps/presents a frame. Do not use `pgrep plasmashell`

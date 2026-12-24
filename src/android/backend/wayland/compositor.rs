@@ -1,6 +1,6 @@
 use super::bind::bind_socket;
 use crate::android::clipboard::ClipboardBridge;
-use crate::core::startup::{is_kwin_wayland_title, StartupReadiness};
+use crate::core::startup::{is_kwin_wayland_title, Stage, StartupReadiness};
 use smithay::{
     backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
     delegate_compositor, delegate_data_device, delegate_fractional_scale, delegate_output,
@@ -162,8 +162,8 @@ impl State {
             self.kwin_surface = Some(wl_surface.clone());
             self.kwin_client_id = Some(client_id.clone());
             self.kwin_generation = Some(generation);
-            let _ = self.readiness.mark_kwin_connected_for(generation);
-            let _ = self.readiness.mark_surface_created_for(generation);
+            let _ = self.readiness.advance(generation, Stage::KwinConnected);
+            let _ = self.readiness.advance(generation, Stage::SurfaceCreated);
             log::info!(
                 "wayland.readiness kwin_identity generation={} client={:?} surface={:?} title={:?}",
                 generation,
@@ -198,7 +198,7 @@ impl State {
                 .unwrap_or(false)
         });
         if configured {
-            let _ = self.readiness.mark_configure_acked_for(generation);
+            let _ = self.readiness.advance(generation, Stage::ConfigureAcked);
         }
         true
     }
@@ -233,7 +233,7 @@ impl State {
         let Some(generation) = self.kwin_generation else {
             return false;
         };
-        let advanced = self.readiness.mark_buffer_committed_for(generation);
+        let advanced = self.readiness.advance(generation, Stage::BufferCommitted);
         if advanced {
             log::info!(
                 "wayland.readiness stage=buffer-committed generation={} surface={:?}",
@@ -257,9 +257,7 @@ impl State {
     pub fn kwin_frame_generation(&self) -> Option<u64> {
         let generation = self.kwin_generation?;
         if self.readiness.generation() == generation
-            && self.readiness.configure_acked
-            && self.readiness.buffer_committed
-            && !self.readiness.frame_presented
+            && self.readiness.stage() == Stage::BufferCommitted
             && self
                 .kwin_surface
                 .as_ref()
@@ -280,7 +278,7 @@ impl State {
         presentation_timestamp_ns: Option<i64>,
     ) -> Option<u64> {
         let generation = self.kwin_generation?;
-        if self.readiness.mark_frame_presented_for(generation) {
+        if self.readiness.advance(generation, Stage::FramePresented) {
             log::info!(
                 "wayland.readiness stage=android-frame-presented generation={} surface={:?} evidence={} android_present_ns={:?}",
                 generation,
@@ -383,7 +381,7 @@ impl XdgShellHandler for State {
                 .authoritative_display_state
                 .note_configure_acked(serial);
             if let Some(generation) = self.kwin_generation {
-                if self.readiness.mark_configure_acked_for(generation) {
+                if self.readiness.advance(generation, Stage::ConfigureAcked) {
                     log::info!(
                         "wayland.readiness stage=configure-acked generation={} serial={} acked_resize_gen={:?} acked_size={:?} resize_gen={} surface={:?}",
                         generation,

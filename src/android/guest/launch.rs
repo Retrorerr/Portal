@@ -378,7 +378,7 @@ fn prepare_session_runtime() -> Result<(bool, Vec<BindMount>), &'static str> {
     } else if let Err(error) = {
         let started = Instant::now();
         let synced =
-            crate::android::guest::session_files::try_sync_session_runtime_files(rootfs, 1);
+            crate::android::guest::session_files::try_sync_session_runtime_files(rootfs);
         // Plasma can't start until this is done, so it counts in every switch.
         diagnostics::host_event(
             "launch",

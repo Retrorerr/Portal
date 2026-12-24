@@ -564,13 +564,6 @@ impl InstallPlan {
     pub fn selected_apps(&self) -> &[OptionalApp] {
         &self.selected_app_ids
     }
-
-    pub fn selected_packages(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.selected_app_ids
-            .iter()
-            .copied()
-            .filter_map(OptionalApp::package_name)
-    }
 }
 
 /// Validate the guest-side readback which is allowed to close a first-run
@@ -1117,12 +1110,19 @@ mod tests {
         "selectedAppIds":["gimp","libreoffice","vlc"]
     }"#;
 
+    fn packages(plan: &InstallPlan) -> Vec<&'static str> {
+        plan.selected_apps()
+            .iter()
+            .filter_map(|app| app.package_name())
+            .collect()
+    }
+
     #[test]
     fn valid_plan_is_canonical_and_maps_only_allowlisted_packages() {
         let plan = InstallPlan::from_json(VALID_PLAN).unwrap();
         assert_eq!(plan.device_baseline_scale(), 2.0);
         assert_eq!(
-            plan.selected_packages().collect::<Vec<_>>(),
+            packages(&plan),
             vec!["gimp", "libreoffice", "vlc"]
         );
         assert_eq!(
@@ -1262,7 +1262,7 @@ mod tests {
             plan.selected_apps(),
             &[OptionalApp::Gimp, OptionalApp::Steam]
         );
-        assert_eq!(plan.selected_packages().collect::<Vec<_>>(), vec!["gimp"]);
+        assert_eq!(packages(&plan), vec!["gimp"]);
     }
 
     #[test]
@@ -1277,7 +1277,7 @@ mod tests {
             &[OptionalApp::Chatgpt, OptionalApp::Claude, OptionalApp::Gimp]
         );
         assert_eq!(
-            plan.selected_packages().collect::<Vec<_>>(),
+            packages(&plan),
             vec!["chatgpt", "claude-desktop", "gimp"]
         );
     }
@@ -1292,7 +1292,7 @@ mod tests {
         assert_eq!(plan.selected_apps()[0], OptionalApp::Chatgpt);
         assert_eq!(OptionalApp::Chatgpt.required_packages(), &["chatgpt"]);
         assert_eq!(
-            plan.selected_packages().collect::<Vec<_>>(),
+            packages(&plan),
             vec!["chatgpt", "gimp", "libreoffice", "vlc"]
         );
     }

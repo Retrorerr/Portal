@@ -460,12 +460,6 @@ impl RuntimeArtifact {
         }
     }
 
-    /// Kept as the image-stage compatibility name used by existing callers.
-    /// It intentionally does not imply a bootable Portal installation.
-    pub fn is_ready(&self, root: &Path) -> bool {
-        self.is_image_ready(root)
-    }
-
     pub fn verify(&self, archive: &Path) -> anyhow::Result<()> {
         let metadata = fs::symlink_metadata(archive)?;
         anyhow::ensure!(

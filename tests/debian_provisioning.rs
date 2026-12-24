@@ -294,10 +294,10 @@ fn interrupted_extraction_is_not_ready_and_retries_from_staging() {
     let staging = temp.path().join("runtime-B.staging");
     fs::create_dir(&staging).unwrap();
     fs::write(staging.join("partial"), "interrupted").unwrap();
-    assert!(!artifact.is_ready(&staging));
+    assert!(!artifact.is_image_ready(&staging));
     artifact.extract(&archive, &staging, &|_| {}).unwrap();
     assert!(!staging.join("partial").exists());
-    assert!(artifact.is_ready(&staging));
+    assert!(artifact.is_image_ready(&staging));
     assert!(!staging.join(READY_MARKER).exists());
     assert!(!artifact.is_bootable(&staging));
     assert!(!temp.path().join("runtime-B").exists());
@@ -442,7 +442,7 @@ fn compatible_runtime_survives_artifact_revision_and_preserves_user_files() {
     // reused without a download or rotation.
     let mut newer = fixture(temp.path(), "test-v2").0;
     newer.url = "portal-test://not-used".into();
-    assert!(!newer.is_ready(&root));
+    assert!(!newer.is_image_ready(&root));
     assert!(newer.is_bootable(&root));
     newer
         .provision(temp.path(), |_| {
@@ -554,7 +554,7 @@ fn crashed_rename_promotes_ready_staging_without_redownload() {
     // `rename(staging, root)`: no live root, but a READY-marked staging dir.
     let staging = temp.path().join("runtime-B.staging");
     artifact.extract(&archive, &staging, &|_| {}).unwrap();
-    assert!(artifact.is_ready(&staging));
+    assert!(artifact.is_image_ready(&staging));
     artifact
         .provision(temp.path(), |msg| {
             assert!(
@@ -674,7 +674,7 @@ fn source_routes_only_release_image_and_preserves_session_handoff() {
         assert!(!config.contains(removed), "{removed} remains in defaults");
     }
     assert!(setup.contains("Box::new(setup_debian_runtime)"));
-    assert!(setup.contains("sync_session_runtime_files(fs_root, ui_scale)"));
+    assert!(setup.contains("sync_session_runtime_files(fs_root)"));
     assert!(setup.contains("migrate_multiarch_dpkg_info"));
     assert!(setup.contains("dpkg-info-multiarch-v1"));
     assert!(setup.contains("dpkg-info-unqualified-v1"));

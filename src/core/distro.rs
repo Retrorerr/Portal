@@ -113,12 +113,6 @@ impl GuestDistro {
         matches!(self, Self::ArchArm | Self::Omarchy)
     }
 
-    /// Whether the desktop is KDE Plasma on KWin. Omarchy runs Hyprland as
-    /// its only compositor and has no Plasma.
-    pub const fn runs_plasma(self) -> bool {
-        matches!(self, Self::Debian13 | Self::ArchArm)
-    }
-
     /// Whether this distribution's KWin composites with QPainter, which
     /// Portal's fallback renderer (Smithay, for GPUs without KGSL) needs.
     /// Debian runs Portal's KWin 6.3 overlay; KWin 6.8 in Arch composites
@@ -151,19 +145,6 @@ impl GuestDistro {
             Self::Omarchy => validate_omarchy_layout(root),
         }
     }
-
-    /// Detect which supported distribution occupies `root`, if any.
-    pub fn detect_rootfs(root: &Path) -> Option<Self> {
-        if validate_omarchy_layout(root).is_ok() {
-            Some(Self::Omarchy)
-        } else if validate_arch_layout(root).is_ok() {
-            Some(Self::ArchArm)
-        } else if validate_debian_layout(root).is_ok() {
-            Some(Self::Debian13)
-        } else {
-            None
-        }
-    }
 }
 
 fn validate_debian_layout(root: &Path) -> anyhow::Result<()> {
@@ -189,13 +170,6 @@ fn validate_debian_layout(root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Whether `root`'s os-release names Arch Linux (ARM). This, not which
-/// package managers exist, tells the distributions apart: Arch packages
-/// `dpkg` and Debian packages `pacman`.
-pub fn os_release_is_arch(root: &Path) -> bool {
-    read_os_release(root).is_ok_and(|os| is_arch_os_release(&os))
-}
-
 /// `/etc/os-release` first, as os-release(5) says: Omarchy's
 /// `omarchy-settings` replaces it with its own file and leaves Arch Linux
 /// ARM's `/usr/lib/os-release` in place. Arch and Debian link the two.
@@ -204,6 +178,8 @@ fn read_os_release(root: &Path) -> std::io::Result<String> {
         .or_else(|_| fs::read_to_string(root.join("usr/lib/os-release")))
 }
 
+/// The os-release, not which package managers exist, tells the distributions
+/// apart: Arch packages `dpkg` and Debian packages `pacman`.
 fn is_arch_os_release(os: &str) -> bool {
     os.lines().any(|l| {
         matches!(
@@ -316,6 +292,20 @@ mod tests {
         distro: GuestDistro,
     }
 
+    /// The one distribution whose layout check `root` passes.
+    fn detect(root: &Path) -> Option<GuestDistro> {
+        let mut passing = [
+            GuestDistro::Debian13,
+            GuestDistro::ArchArm,
+            GuestDistro::Omarchy,
+        ]
+        .into_iter()
+        .filter(|distro| distro.validate_layout(root).is_ok());
+        let found = passing.next();
+        assert_eq!(passing.next(), None);
+        found
+    }
+
     #[test]
     fn defaults_to_debian_and_round_trips_ids() {
         assert_eq!(GuestDistro::default(), GuestDistro::Debian13);
@@ -371,7 +361,7 @@ mod tests {
         fs::write(root.join("usr/share/omarchy/version"), "4.6.1\n").unwrap();
         fs::write(root.join("etc/pacman.conf"), "[omarchy]\n").unwrap();
         assert!(GuestDistro::Omarchy.validate_layout(root).is_err());
-        assert_eq!(GuestDistro::detect_rootfs(root), None);
+        assert_eq!(detect(root), None);
 
         fs::write(
             root.join("etc/os-release"),
@@ -380,9 +370,8 @@ mod tests {
         .unwrap();
         assert!(GuestDistro::Omarchy.validate_layout(root).is_ok());
         assert!(GuestDistro::ArchArm.validate_layout(root).is_err());
-        assert_eq!(GuestDistro::detect_rootfs(root), Some(GuestDistro::Omarchy));
+        assert_eq!(detect(root), Some(GuestDistro::Omarchy));
         assert!(os_release_is_omarchy(root));
-        assert!(!os_release_is_arch(root));
         assert!(os_release_is_arch_family(root));
     }
 
@@ -393,7 +382,6 @@ mod tests {
         assert!(omarchy.uses_pacman());
         assert!(!omarchy.supports_pacman_updates());
         assert!(!omarchy.supports_apt_updates());
-        assert!(!omarchy.runs_plasma());
         assert!(!omarchy.uses_host_mesa_layer());
         assert!(!omarchy.uses_apk_binary_overlays());
         assert!(!omarchy.has_qpainter_compositor());
@@ -424,13 +412,13 @@ mod tests {
 
         assert!(GuestDistro::ArchArm.validate_layout(arch).is_ok());
         assert!(GuestDistro::Debian13.validate_layout(arch).is_err());
-        assert_eq!(GuestDistro::detect_rootfs(arch), Some(GuestDistro::ArchArm));
+        assert_eq!(detect(arch), Some(GuestDistro::ArchArm));
 
         // Arch packages dpkg; installing it keeps the workspace bootable
         // and still Arch, because os-release names the distribution.
         fs::write(arch.join("usr/bin/dpkg"), b"").unwrap();
         assert!(GuestDistro::ArchArm.validate_layout(arch).is_ok());
-        assert_eq!(GuestDistro::detect_rootfs(arch), Some(GuestDistro::ArchArm));
+        assert_eq!(detect(arch), Some(GuestDistro::ArchArm));
 
         // Hyprland-only installs must survive reclassification and updates.
         fs::remove_file(arch.join("usr/bin/kwin_wayland")).unwrap();
@@ -439,15 +427,15 @@ mod tests {
         fs::write(arch.join("usr/bin/Hyprland"), b"").unwrap();
         assert!(GuestDistro::ArchArm.validate_layout(arch).is_err());
         fs::write(arch.join("usr/bin/start-hyprland"), b"").unwrap();
-        assert_eq!(GuestDistro::detect_rootfs(arch), Some(GuestDistro::ArchArm));
+        assert_eq!(detect(arch), Some(GuestDistro::ArchArm));
 
         // The base marker alone never makes an incomplete image bootable.
         fs::remove_file(arch.join("usr/bin/Hyprland")).unwrap();
         fs::create_dir_all(arch.join("usr/share/portal")).unwrap();
         fs::write(arch.join("usr/share/portal/arch-base"), b"1").unwrap();
-        assert!(GuestDistro::detect_rootfs(arch).is_none());
+        assert!(detect(arch).is_none());
         fs::write(arch.join("usr/bin/foot"), b"").unwrap();
-        assert_eq!(GuestDistro::detect_rootfs(arch), Some(GuestDistro::ArchArm));
+        assert_eq!(detect(arch), Some(GuestDistro::ArchArm));
 
         // Likewise Debian's pacman-package-manager on a Debian runtime.
         let debian_dir = tempdir().unwrap();
@@ -474,12 +462,9 @@ mod tests {
         fs::write(debian.join("var/lib/dpkg/status"), b"").unwrap();
         assert!(GuestDistro::Debian13.validate_layout(debian).is_ok());
         assert!(GuestDistro::ArchArm.validate_layout(debian).is_err());
-        assert!(!os_release_is_arch(debian));
-        assert!(os_release_is_arch(arch));
-        assert_eq!(
-            GuestDistro::detect_rootfs(debian),
-            Some(GuestDistro::Debian13)
-        );
+        assert!(!os_release_is_arch_family(debian));
+        assert!(os_release_is_arch_family(arch));
+        assert_eq!(detect(debian), Some(GuestDistro::Debian13));
     }
 
     #[test]

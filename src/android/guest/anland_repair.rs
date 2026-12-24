@@ -169,12 +169,12 @@ pub fn cancel_prepared_anland_launch() {
 /// repair routine. It refreshes only root-owned session assets and graphics
 /// integration; Debian package state and all user home/configuration files
 /// remain untouched.
-fn sync_anland_required_session_files(fs_root: &Path, ui_scale: i32) -> anyhow::Result<()> {
+fn sync_anland_required_session_files(fs_root: &Path) -> anyhow::Result<()> {
     sync_guest_session_directories(fs_root)?;
     browser::sync_firefox_config(fs_root);
     distrust_damaged_libraries(fs_root);
     GuestAssets::install(fs_root, |assets| {
-        sync_portal_runtime_assets(assets, ui_scale);
+        sync_portal_runtime_assets(assets);
         sync_crash_handler(assets);
     })?;
     validate_required_session_files(fs_root)
@@ -362,7 +362,7 @@ fn run_anland_repair_inner(registration: &SetupRegistration) -> anyhow::Result<(
     // This scoped helper writes only Portal-owned runtime assets. In
     // particular it does not call the broad normal-launch sync that edits
     // Plasma defaults, package metadata, or files in the user's home.
-    sync_anland_required_session_files(root, 1)?;
+    sync_anland_required_session_files(root)?;
 
     publish_repair_snapshot(
         registration,

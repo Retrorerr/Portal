@@ -404,7 +404,7 @@ fn nested_android_owned_settings_are_truthful() {
     assert!(ANDROID_SETUP_SOURCE.contains("systemsettings/kcm_mouse.so"));
     // A Plasma update brings the hidden pages back, so every start hides them.
     assert!(ANDROID_SETUP_SOURCE.contains(
-        "sync_portal_runtime_assets(assets, ui_scale);\n    });\n    sync_plasma_settings_modules(fs_root);"
+        "sync_portal_runtime_assets(assets);\n    });\n    sync_plasma_settings_modules(fs_root);"
     ));
     assert!(ANDROID_SETUP_SOURCE.contains("kwin-debian-arm64/libkwin.so.6.3.6"));
     assert!(ANDROID_SETUP_SOURCE.contains("systemsettings_qwidgets/kcm_clock.so"));

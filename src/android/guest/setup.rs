@@ -1351,7 +1351,7 @@ fn stages() -> Vec<NamedSetupStage> {
 
 /// Portal's session files for an Omarchy root (see `sync_omarchy_session_files`).
 fn setup_omarchy_session(_: &SetupOptions) -> StageOutput {
-    checked(try_sync_session_runtime_files(&rootfs(), 1))
+    checked(try_sync_session_runtime_files(&rootfs()))
 }
 
 fn setup_arch_keyring(_: &SetupOptions) -> StageOutput {

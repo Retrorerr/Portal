@@ -258,12 +258,6 @@ fn kconfig_with_value(content: &str, group: &str, key: &str, value: &str) -> Str
     output
 }
 
-/// Map Android density to a whole-number UI scale factor (same baseline as the old LXQt setup).
-#[allow(dead_code)]
-fn android_ui_scale(density_dpi: i32) -> i32 {
-    ((density_dpi as f32) / 160.0 * 1.1).max(1.0).round() as i32
-}
-
 pub(super) fn sync_initial_desktop_defaults(fs_root: &Path) -> anyhow::Result<()> {
     let distro = crate::core::config::active_distro();
     let username = get_application_context().local_config.user.username;
@@ -506,10 +500,7 @@ fn prepare_plasma() -> anyhow::Result<()> {
     let fs_root = &rootfs();
     let username = get_application_context().local_config.user.username;
     let home_dir = chroot_home_dir(fs_root, &username);
-    // The host Wayland compositor already establishes a logical viewport scaled by
-    // guest_scale_factor; the guest Plasma session must run at 1:1 (scale 1) to prevent double scaling.
-    let ui_scale = 1;
-    try_sync_session_runtime_files(fs_root, ui_scale)?;
+    try_sync_session_runtime_files(fs_root)?;
     // Package installation remains in later setup stages; no detached apt
     // job may race desktop service or selected-application provisioning.
     // Mesa KGSL layer is provisioned by the dedicated `mesa-kgsl-layer`
