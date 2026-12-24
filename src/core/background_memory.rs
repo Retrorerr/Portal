@@ -30,13 +30,14 @@ fn allowed(total: u64) -> u64 {
 
 /// The processes to put to sleep until the others hold less than is allowed:
 /// idle ones first, and large before small. Empty while there is no need.
-pub fn choose(mut processes: Vec<Process>, total: u64) -> Vec<Process> {
+/// `more`: some fell asleep just now, and kept a part that cannot be moved.
+pub fn choose(mut processes: Vec<Process>, total: u64, more: bool) -> Vec<Process> {
     let mut held: u64 = processes.iter().map(|process| process.held).sum();
-    if total == 0 || held <= allowed(total) {
-        return Vec::new();
-    }
     // Room to grow before the next look.
     let goal = allowed(total) * 7 / 8;
+    if total == 0 || held <= if more { goal } else { allowed(total) } {
+        return Vec::new();
+    }
     processes.sort_by_key(|process| (!process.idle, std::cmp::Reverse(process.held)));
     processes.retain(|process| {
         let wanted = held > goal && process.held >= WORTHWHILE_KIB;
@@ -191,7 +192,7 @@ mod tests {
     }
 
     fn chosen(processes: &[Process], total: u64) -> Vec<i32> {
-        let chosen = choose(processes.to_vec(), total);
+        let chosen = choose(processes.to_vec(), total, false);
         chosen.iter().map(|process| process.pid).collect()
     }
 
@@ -222,6 +223,13 @@ mod tests {
     #[test]
     fn the_limit_stops_growing_with_the_memory() {
         assert_eq!(chosen(&[process(1, 4 * GIB, true)], 24 * GIB), [1]);
+    }
+
+    #[test]
+    fn goes_on_until_there_is_room_to_grow() {
+        let desktop = vec![process(1, GIB * 23 / 10, true)];
+        assert!(choose(desktop.clone(), 12 * GIB, false).is_empty());
+        assert_eq!(choose(desktop, 12 * GIB, true).len(), 1);
     }
 
     #[test]

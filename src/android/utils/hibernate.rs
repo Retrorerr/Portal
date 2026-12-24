@@ -117,10 +117,14 @@ fn watch() {
         let mut pause = FIRST;
         while !wait_while_hidden(pause, &mut sleeping) {
             pause = EVERY;
-            let now = Look::new();
+            let mut now = Look::new();
             // Playing apps are spared, and their sound should not stutter.
             if !crate::android::backend::pipewire_standalone_aaudio::media_playing() {
-                put_to_sleep(&now.processes(&before), &mut sleeping);
+                let mut more = false;
+                while put_to_sleep(&now.processes(&before), more, &mut sleeping) {
+                    more = true;
+                    now = Look::new();
+                }
             }
             before = now;
         }
@@ -221,11 +225,13 @@ impl Look {
     }
 }
 
-fn put_to_sleep(processes: &[Process], sleeping: &mut Vec<Sleeper>) {
+/// True when some did.
+fn put_to_sleep(processes: &[Process], more: bool, sleeping: &mut Vec<Sleeper>) -> bool {
     let device = fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let mut chosen = memory::choose(
         processes.to_vec(),
         memory::field(&device, "MemTotal").unwrap_or(0),
+        more,
     );
     {
         let spared = SPARED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -236,7 +242,7 @@ fn put_to_sleep(processes: &[Process], sleeping: &mut Vec<Sleeper>) {
         });
     }
     if chosen.is_empty() {
-        return;
+        return false;
     }
     let started = Instant::now();
     let (mut count, mut stored) = (0, 0);
@@ -265,6 +271,7 @@ fn put_to_sleep(processes: &[Process], sleeping: &mut Vec<Sleeper>) {
         stored >> 20,
         started.elapsed().as_millis()
     );
+    count > 0
 }
 
 fn wake(sleeping: &mut Vec<Sleeper>) {
