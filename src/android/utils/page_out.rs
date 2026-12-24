@@ -69,7 +69,10 @@ fn watch() {
         }
         let mut pause = FIRST;
         while !wait_while_hidden(pause) {
-            pass();
+            // Playing apps are spared, and their sound should not stutter.
+            if !crate::android::backend::pipewire_standalone_aaudio::media_playing() {
+                pass();
+            }
             pause = EVERY;
         }
     }

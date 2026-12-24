@@ -332,6 +332,10 @@ pub extern "system" fn Java_app_polarbear_DesktopMedia_nativeMediaPlaying(
     });
 }
 
+pub fn media_playing() -> bool {
+    MEDIA_PLAYING.load(Ordering::SeqCst)
+}
+
 /// Android silences the mic and takes the camera from a background app; the
 /// helpers close them now and keep their guest nodes (silence/black).
 fn pause_capture() {
