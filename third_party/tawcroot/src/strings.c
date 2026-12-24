@@ -158,6 +158,8 @@ long tawc_str_copy(char *dst, size_t cap, const char *src)
 long tawc_proc_fd_path(char *out, size_t cap, int fd, const char *suffix)
 {
 	size_t pos = 0;
+	/* Like openat: an absolute path needs no directory. */
+	if (suffix && suffix[0] == '/') return tawc_str_copy(out, cap, suffix);
 	long e = tawc_str_append(out, cap, &pos, "/proc/self/fd/");
 	if (!e) e = tawc_str_append_dec(out, cap, &pos, fd);
 	if (!e && suffix && suffix[0]) {

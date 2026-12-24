@@ -29,6 +29,7 @@
 
 #include <sys/stat.h>
 
+#include "documents.h"
 #include "drives.h"
 #include "errno_neg.h"
 #include "fdtab.h"
@@ -225,7 +226,7 @@ long tawcroot_host_path_to_guest_abs(const char *host, size_t n,
 	if (best_pl > 0)
 		return write_guest_abs_suffix(out, out_cap, host,
 		                              best_pl, n, 0, 0);
-	return TAWC_ENOENT;
+	return tawcroot_documents_guest_abs(host, n, out, out_cap);
 }
 
 int tawcroot_host_path_in_ro_bind(const char *host, size_t n)
@@ -262,6 +263,10 @@ long tawcroot_path_route_to_guest(int base_fd, const char *suffix,
                                 char *out, size_t out_cap)
 {
 	const char *prefix = "";
+	/* A file in a sandbox's documents: a host path (documents.h). */
+	if (suffix[0] == '/')
+		return tawcroot_host_path_to_guest_abs(suffix, tawc_strlen(suffix),
+						       out, out_cap);
 	if (base_fd != tawcroot_rootfs_fd) {
 		const struct tawcroot_bind *bind = 0;
 		for (size_t i = 0; i < tawcroot_n_binds; ++i)
@@ -1397,6 +1402,17 @@ static long prod_readlink(void *ctx, const char *suffix,
 		suffix += best->dst_len;
 		while (*suffix == '/') ++suffix;
 		if (!*suffix) return TAWC_EINVAL;
+		if (tawcroot_documents_bound(best)) {
+			TAWCROOT_PATH_SCRATCH_AUTO(scratch);
+			char *file = scratch->buf[0];
+			int read_only;
+			if (tawc_str_copy(file, TAWCROOT_PATH_SCRATCH_SIZE, suffix) < 0)
+				return TAWC_ENAMETOOLONG;
+			tawcroot_documents_resolve(best, file, TAWCROOT_PATH_SCRATCH_SIZE,
+						   &read_only);
+			return TAWC_RAW(TAWC_SYS_readlinkat, fd, (long)file,
+					(long)out, (long)out_cap, 0, 0);
+		}
 	}
 	long n = TAWC_RAW(TAWC_SYS_readlinkat, fd,
 			  (long)suffix, (long)out, (long)out_cap, 0, 0);

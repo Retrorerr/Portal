@@ -291,6 +291,12 @@ const PORTAL_BUS_POLICY: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//D
 </busconfig>
 "#;
 
+/// Portal's document portal for Flatpak apps, ahead of xdg-document-portal,
+/// which needs FUSE.
+const PORTAL_DOCUMENTS_ACTIVATION: &str = "[D-BUS Service]\n\
+Name=org.freedesktop.portal.Documents\n\
+Exec=/usr/local/lib/portal/portal-bus --session /usr/local/lib/portal/portal-documents.py\n";
+
 /// Has the bus start a stand-in for a service's name. Portal starts them all
 /// with the session; this covers one that ended, and comes before the real
 /// package's file, whose daemon finds no hardware here.
@@ -1108,6 +1114,10 @@ pub(super) fn sync_system_services(assets: &GuestAssets) {
             "portal-udisks.py",
             include_str!("../../../assets/portal-udisks.py"),
         ),
+        (
+            "portal-documents.py",
+            include_str!("../../../assets/portal-documents.py"),
+        ),
     ] {
         assets.script(format!("usr/local/lib/portal/{name}"), contents);
     }
@@ -1155,6 +1165,10 @@ pub(super) fn sync_system_services(assets: &GuestAssets) {
             &stand_in_activation(name, script),
         );
     }
+    assets.text(
+        "usr/local/share/dbus-1/services/org.freedesktop.portal.Documents.service",
+        PORTAL_DOCUMENTS_ACTIVATION,
+    );
 }
 
 /// The Portal cameras for apps that read /dev/videoN or use GStreamer's

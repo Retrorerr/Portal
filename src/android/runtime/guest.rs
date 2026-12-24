@@ -330,6 +330,11 @@ impl GuestRuntime {
             ));
         }
 
+        let shared_storage = context.permission_all_files_access.then_some("/android");
+        if let Some((host, guest)) = crate::android::documents::bind(&self.rootfs, shared_storage) {
+            process.args(bind(&host, Some(guest)));
+        }
+
         if context.permission_all_files_access {
             process
                 .args(bind("/sdcard", Some("/android")))

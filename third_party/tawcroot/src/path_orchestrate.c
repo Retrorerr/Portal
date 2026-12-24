@@ -27,6 +27,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "documents.h"
 #include "drives.h"
 #include "errno_neg.h"
 #include "fakeown.h"
@@ -532,6 +533,9 @@ resolve:
 	matched = route_through_binds(&r, out_suffix, out_cap, ctx->binds, ctx->n_binds);
 done:
 	if (r.err) return r;
+	int document_ro = 0;
+	if (matched && tawcroot_documents_bound(matched))
+		tawcroot_documents_resolve(matched, out_suffix, out_cap, &document_ro);
 	if (matched && matched->leaf[0] && mode == TAWCROOT_PATH_PARENT_REMOVE) {
 		r.err = TAWC_EBUSY;
 		return r;
@@ -544,7 +548,7 @@ done:
 	 * bind nor the rootfs → never RO. The mutating modes force write
 	 * intent regardless of the declaration — see tawcroot_path_intent. */
 	{
-		int ro = matched ? matched->read_only
+		int ro = matched ? matched->read_only || document_ro
 		                 : (r.base_fd == ctx->rootfs_base_fd &&
 		                    ctx->rootfs_ro);
 		int effective_write =

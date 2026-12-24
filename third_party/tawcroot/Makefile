@@ -150,6 +150,7 @@ PROD_C := \
     $(SRC_T)/src/path.c \
     $(SRC_T)/src/path_scratch.c \
     $(SRC_T)/src/drives.c \
+    $(SRC_T)/src/documents.c \
     $(SRC_T)/src/path_fold.c \
     $(SRC_T)/src/path_orchestrate.c \
     $(SRC_T)/src/path_resolve.c \

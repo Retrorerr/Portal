@@ -1,9 +1,11 @@
 #!/usr/bin/python3 -I
-"""Portal's stand-ins for the hardware services on the guest's system bus.
+"""Portal's stand-ins for D-Bus services that can't run on Android.
 
-Runs the `start(bus, Gio, GLib)` of every script named on the command line in
-one process: each on its own would load the same 11 MB of libraries again.
-portal-system-services starts it with the system bus.
+    portal-bus [--session] SCRIPT...
+
+Runs the `start(bus, Gio, GLib)` of every script in one process: each on its
+own would load the same 11 MB of libraries again. portal-system-services
+starts those for the system bus; the session bus starts its own on demand.
 """
 
 import importlib.util
@@ -24,7 +26,10 @@ def load(script):
 def main(scripts):
     from gi.repository import Gio, GLib
 
-    address = Gio.dbus_address_get_for_bus_sync(Gio.BusType.SYSTEM, None)
+    kind = Gio.BusType.SYSTEM
+    if scripts[:1] == ["--session"]:
+        kind, scripts = Gio.BusType.SESSION, scripts[1:]
+    address = Gio.dbus_address_get_for_bus_sync(kind, None)
     flags = (Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
              | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION)
     services = []
