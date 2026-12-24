@@ -319,6 +319,8 @@ Portal preserves explicit browser preferences in `prefs.js` and `user.js`. To di
 
 Install only apps you trust. Linux apps share Portal's Android permissions. Guest user accounts, workspaces and browser or Flatpak sandboxes rely on compatibility features and provide less separation than independent Android apps. The bubblewrap wrapper refuses to run the command if the backend is missing or its session probe failed. A successful probe checks the tested operation only. Diagnostics include the probe result.
 
+Docker and Podman containers don't run: Android doesn't give apps the kernel features they need. Databases, web servers, SSH and other services installed from the distribution do run, and `sudo systemctl start` and `enable` manage them. If a port below 1024 is refused, use a higher one.
+
 ## Display and input
 
 Display size, refresh rate, rotation, and density come from Android. Plasma receives a logical desktop size and scale suitable for the attached screen. You can adjust the result under **System Settings → Display & Monitor**.
