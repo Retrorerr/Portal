@@ -76,12 +76,28 @@ end
 local fits, fit_windows = pcall(dofile, "/usr/local/lib/portal/portal-hyprland-windows.lua")
 if not fits then fit_windows = function() end end
 
+-- Hyprland applies a rule that differs only in its transform without telling
+-- running programs. Xwayland then keeps the old orientation, and full-screen
+-- X11 games end up small or partly off the screen. A mode that also names a
+-- refresh rate some thousandths of a hertz higher, one step per rotation, is
+-- the same mode but gets announced.
+local function announced_mode(mode, t)
+  local size, hz = mode:match("^(%d+x%d+)@([%d.]+)$")
+  if not size then
+    local monitor = current_monitor()
+    if mode ~= "preferred" or not monitor then return mode end
+    size, hz = string.format("%dx%d", monitor.width, monitor.height), monitor.refresh_rate
+  end
+  return string.format("%s@%.3f", size, tonumber(hz) + (t + 1) / 1000)
+end
+
 -- Called over Hyprland's IPC when the desktop moves to a screen of another
 -- size or refresh rate (a monitor, a foldable's other screen) or rotates.
 function _G.portal_set_output(mode, t)
   t = tonumber(t) or 0
   if t < 0 or t > 3 then t = 0 end
-  hl.monitor({ output = OUTPUT, mode = mode, position = "auto", scale = current_scale(), transform = math.floor(t) })
+  t = math.floor(t)
+  hl.monitor({ output = OUTPUT, mode = announced_mode(mode, t), position = "auto", scale = current_scale(), transform = t })
   fit_windows(OUTPUT)
 end
 
