@@ -26,6 +26,8 @@ android:
     - "androidx.appcompat:appcompat:1.7.0"
   manifest:
     package: app.polarbear.portal
+    # Newer than the target, for the activity's assetsPaths entry.
+    compile_sdk_version: 36
     sdk:
       min_sdk_version: 26
       target_sdk_version: 35

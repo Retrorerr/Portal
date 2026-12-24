@@ -202,6 +202,9 @@ fn apply_defaults(manifest: &mut AndroidManifest, name: &str, version: &str) -> 
             "fontWeightAdjustment",
             "mcc",
             "mnc",
+            "grammaticalGender",
+            // Android 16: a wallpaper colour or an icon or font theme changed.
+            "assetsPaths",
         ]
         .join("|")
     });

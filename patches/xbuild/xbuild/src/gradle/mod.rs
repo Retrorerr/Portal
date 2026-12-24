@@ -65,6 +65,10 @@ pub fn build(env: &Build, libraries: Vec<PathBuf>) -> Result<()> {
 
     let package = manifest.package.take().unwrap_or_default();
     let target_sdk = manifest.sdk.target_sdk_version.take().unwrap();
+    let compile_sdk = manifest
+        .compile_sdk_version
+        .take()
+        .unwrap_or(target_sdk);
     let min_sdk = manifest.sdk.min_sdk_version.take().unwrap();
     let version_code = manifest.version_code.take().unwrap();
     let version_name = manifest.version_name.take().unwrap();
@@ -92,7 +96,7 @@ pub fn build(env: &Build, libraries: Vec<PathBuf>) -> Result<()> {
             }}
             android {{
                 namespace = '{package}'
-                compileSdk = {target_sdk}
+                compileSdk = {compile_sdk}
                 defaultConfig {{
                     applicationId = '{package}'
                     minSdk = {min_sdk}
@@ -146,6 +150,7 @@ pub fn build(env: &Build, libraries: Vec<PathBuf>) -> Result<()> {
             }}
         "#,
         package = package,
+        compile_sdk = compile_sdk,
         target_sdk = target_sdk,
         min_sdk = min_sdk,
         version_code = version_code,
