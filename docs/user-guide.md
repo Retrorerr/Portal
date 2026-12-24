@@ -245,7 +245,7 @@ it can by itself:
   256 GB tablet. That is a full rewrite 23 times a year at most, and even simple
   storage is made for hundreds.
 - Portal's notification says how much memory the desktop uses, and when
-  compressed apps move to storage.
+  compressed apps move to storage or how much did.
 - Music and videos keep playing. Pausing them lets the tablet sleep.
 
 **Portal settings → Portal memory management** shows what Portal, Android and
@@ -257,8 +257,8 @@ sooner.
 Three settings help more:
 
 - **Allow Portal in the background.** The Portal screen shows this step until
-  it is done, and **Portal settings → Portal memory
-  management** opens the right page. On OnePlus, Oppo and Realme turn on **Allow background activity** under
+  it is done, and **Portal settings → Portal memory management** opens the right
+  page. On OnePlus, Oppo and Realme turn on **Allow background activity** under
   **Battery usage**. On Xiaomi also turn on **Autostart**, and on Samsung keep
   Portal out of **Sleeping apps**.
 - **Disable child process restrictions**, the other step on the Portal screen,
