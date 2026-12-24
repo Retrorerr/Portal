@@ -77,9 +77,10 @@ class OpenApps:
         bus.register_object(OBJECT, node.interfaces[0], self.reported, None, None)
 
     def installed(self):
-        return [(app.get_id().removesuffix(".desktop"), app.get_name(), app.get_startup_wm_class())
-                for app in self.Gio.AppInfo.get_all()
-                if app.should_show() and isinstance(app, self.desktop_app_info())]
+        kind = self.desktop_app_info()
+        # Called on the class, because some GLib versions bind it as a plain function.
+        return [(app.get_id().removesuffix(".desktop"), app.get_name(), kind.get_startup_wm_class(app))
+                for app in self.Gio.AppInfo.get_all() if app.should_show() and isinstance(app, kind)]
 
     def desktop_app_info(self):
         # GLib 2.80 moved it.
