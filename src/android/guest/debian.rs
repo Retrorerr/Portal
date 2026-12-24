@@ -1,10 +1,12 @@
 //! Keeping a Debian system's packages in order: what Portal adds, what an
 //! interrupted dpkg left behind, and what the packages can't do here.
 
-use super::setup::{panic_text, validate_optional_app_apt_setup, SetupOptions, StageOutput};
+use super::setup::{validate_optional_app_apt_setup, SetupOptions, StageOutput};
 use crate::{
     android::runtime::guest::GuestRuntime,
-    core::{config::rootfs, guest_browser as browser, runtime::ProcessSpec, signal::Signal},
+    core::{
+        config::rootfs, guest_browser as browser, guest_file, runtime::ProcessSpec, signal::Signal,
+    },
 };
 use anyhow::Context;
 use std::{
@@ -489,62 +491,45 @@ fn sync_pam_defaults(fs_root: &Path) -> bool {
 }
 
 /// Ensure guest package-management files are durable across slot switches and clean installs.
-pub(super) fn sync_debian_package_management(fs_root: &Path) {
-    if !repair_base_files_runtime_links(fs_root) {
-        panic!("Debian /var/run and /var/lock integration is unsafe; refusing package operations");
-    }
-    if !migrate_multiarch_dpkg_info(fs_root) {
-        panic!("Debian package metadata migration did not complete; refusing package operations");
-    }
-    if !sync_pam_defaults(fs_root) {
-        panic!("Debian PAM configuration did not complete; refusing package operations");
-    }
-    let apt_conf_d = fs_root.join("etc/apt/apt.conf.d");
-    fs::create_dir_all(&apt_conf_d).expect("Failed to create guest apt configuration directory");
-    let no_sandbox_path = apt_conf_d.join("01no-sandbox");
-    if !no_sandbox_path.exists() {
-        fs::write(&no_sandbox_path, "APT::Sandbox::User \"root\";\n")
-            .expect("Failed to install the apt sandbox policy");
-    }
-    let sbin_dir = fs_root.join("usr/sbin");
-    fs::create_dir_all(&sbin_dir).expect("Failed to create guest sbin directory");
-    let policy_rc_d = sbin_dir.join("policy-rc.d");
-    if !policy_rc_d.exists() {
-        fs::write(&policy_rc_d, "#!/bin/sh\nexit 101\n")
-            .expect("Failed to install the service-start policy");
-        fs::set_permissions(&policy_rc_d, fs::Permissions::from_mode(0o755))
-            .expect("Failed to mark the service-start policy executable");
-    }
-
-    let dpkg_dir = fs_root.join("var/lib/dpkg");
-    fs::create_dir_all(&dpkg_dir).expect("Failed to create guest dpkg directory");
-    let arch_path = dpkg_dir.join("arch");
-    if !arch_path.exists() {
-        fs::write(&arch_path, "arm64\n").expect("Failed to seed the guest dpkg architecture");
-    }
-
-    let dpkg_info_dir = fs_root.join("var/lib/dpkg/info");
-    fs::create_dir_all(&dpkg_info_dir).expect("Failed to create guest dpkg info directory");
-    let format_path = dpkg_info_dir.join("format");
-    if !format_path.exists() {
-        fs::write(&format_path, "1\n").expect("Failed to seed the guest dpkg info format");
-    }
-
-    let sources_list = fs_root.join("etc/apt/sources.list");
-    if !sources_list.exists() {
-        if let Some(parent) = sources_list.parent() {
-            fs::create_dir_all(parent).expect("Failed to create guest apt directory");
-        }
-        fs::write(
-            &sources_list,
+pub(super) fn sync_debian_package_management(fs_root: &Path) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        repair_base_files_runtime_links(fs_root),
+        "Debian /var/run and /var/lock integration is unsafe; refusing package operations"
+    );
+    anyhow::ensure!(
+        migrate_multiarch_dpkg_info(fs_root),
+        "Debian package metadata migration did not complete; refusing package operations"
+    );
+    anyhow::ensure!(
+        sync_pam_defaults(fs_root),
+        "Debian PAM configuration did not complete; refusing package operations"
+    );
+    for (relative, contents, mode) in [
+        (
+            "etc/apt/apt.conf.d/01no-sandbox",
+            "APT::Sandbox::User \"root\";\n",
+            0o644,
+        ),
+        // The service-start policy.
+        ("usr/sbin/policy-rc.d", "#!/bin/sh\nexit 101\n", 0o755),
+        ("var/lib/dpkg/arch", "arm64\n", 0o644),
+        ("var/lib/dpkg/info/format", "1\n", 0o644),
+        (
+            "etc/apt/sources.list",
             "deb http://deb.debian.org/debian trixie main\n\
              deb http://deb.debian.org/debian trixie-updates main\n\
              deb http://security.debian.org/debian-security trixie-security main\n",
-        )
-        .expect("Failed to seed Debian package sources");
+            0o644,
+        ),
+    ] {
+        let path = fs_root.join(relative);
+        if !path.exists() {
+            guest_file::replace_if_changed(&path, contents.as_bytes(), mode)
+                .with_context(|| format!("Could not write {relative}"))?;
+        }
     }
     super::system_updates::sync_apt_policy(fs_root)
-        .expect("Failed to pin Portal's platform packages away from Debian");
+        .context("Could not pin Portal's platform packages away from Debian")
 }
 
 /// Install the freedesktop/KDE session integration once at the privileged
@@ -561,15 +546,9 @@ pub(super) fn ensure_desktop_services(root: &Path, stop: Arc<Signal>) -> anyhow:
         .any(|package| !installed.contains(*package))
     {
         if !root.join(DPKG_INFO_MIGRATION_MARKER).is_file() {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                sync_debian_package_management(root)
-            }))
-            .map_err(|payload| {
-                anyhow::anyhow!(
-                    "existing Debian package state could not be prepared for desktop services: {}",
-                    panic_text(payload.as_ref())
-                )
-            })?;
+            sync_debian_package_management(root).context(
+                "existing Debian package state could not be prepared for desktop services",
+            )?;
         }
         validate_optional_app_apt_setup(root)?;
         let command = "dpkg --configure -a && apt-get update && apt-get install -y --no-remove --no-install-recommends --fix-broken && apt-get install -y --no-remove --no-install-recommends xdg-desktop-portal xdg-desktop-portal-kde xdg-desktop-portal-gtk xdg-utils";

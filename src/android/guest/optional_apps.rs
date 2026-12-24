@@ -7,6 +7,8 @@
 //! reports per-app progress to Compose. Installs run beside a live Plasma
 //! session: they only add packages, so nothing running loses its libraries.
 
+use super::assets::GuestAssets;
+use crate::core::guest_file;
 use crate::{
     android::{
         diagnostics,
@@ -33,7 +35,6 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs,
     io::Read,
-    os::unix::fs::PermissionsExt,
     path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -713,7 +714,7 @@ fn install_steam(progress: Progress) -> anyhow::Result<()> {
     STEAM_INSTALLING.store(true, Ordering::Release);
     let _installing = Installing;
     let fs_root = &root();
-    sync_steam_files(fs_root)?;
+    GuestAssets::install(fs_root, sync_steam_files)?;
     progress(42, "Downloading Steam for ARM64…".to_owned());
     let last_publish = Mutex::new(
         Instant::now()
@@ -754,7 +755,7 @@ fn install_steam(progress: Progress) -> anyhow::Result<()> {
         "The Steam client could not be downloaded: {}",
         log_tail(&output.stderr)
     );
-    write_file(&fs_root.join(STEAM_MARKER_REL), b"1\n", 0o644)?;
+    guest_file::replace_if_changed(&fs_root.join(STEAM_MARKER_REL), b"1\n", 0o644)?;
     Ok(())
 }
 
@@ -817,60 +818,6 @@ fn user_home(fs_root: &Path) -> std::path::PathBuf {
     fs_root.join("home").join(desktop_user())
 }
 
-fn write_file(path: &Path, contents: &[u8], mode: u32) -> anyhow::Result<()> {
-    if fs::read(path).is_ok_and(|current| current == contents)
-        && fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o777 == mode)
-    {
-        return Ok(());
-    }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let temporary = path.with_extension("portal-tmp");
-    fs::write(&temporary, contents)?;
-    fs::set_permissions(&temporary, fs::Permissions::from_mode(mode))?;
-    fs::rename(&temporary, path)?;
-    remove_fake_root_record(path);
-    Ok(())
-}
-
-/// The engine's fake-root sidecar would override the host mode just set.
-fn remove_fake_root_record(path: &Path) {
-    if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
-        let _ = fs::remove_file(
-            parent.join(format!(".proot-meta-file.{}.meta", name.to_string_lossy())),
-        );
-    }
-}
-
-/// `write_file` for a compressed payload. A copy written by an older
-/// release has no stamp yet, so it is hashed once instead of rewritten.
-fn write_payload(path: &Path, payload: &CompressedPayload, mode: u32) -> anyhow::Result<()> {
-    let mode_ok = || fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o777 == mode);
-    if super::assets::payload_is_current(path, payload) && mode_ok() {
-        return Ok(());
-    }
-    if payload.matches_file(path) && mode_ok() {
-        super::assets::mark_payload_current(path, payload);
-        return Ok(());
-    }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let temporary = path.with_extension("portal-tmp");
-    super::payload::write_file(&temporary, payload)?;
-    fs::set_permissions(&temporary, fs::Permissions::from_mode(mode))?;
-    fs::rename(&temporary, path)?;
-    remove_fake_root_record(path);
-    super::assets::mark_payload_current(path, payload);
-    Ok(())
-}
-
-/// Guest text from a Windows checkout may carry CRLF; a shebang must not.
-fn guest_text(text: &str) -> Vec<u8> {
-    text.replace("\r\n", "\n").into_bytes()
-}
-
 /// Arch and Omarchy merge `/usr/sbin` into `/usr/bin` via a symlink.
 /// Never overwrite `/usr/sbin/lsof` there: it would replace pacman's
 /// `/usr/bin/lsof` (which works natively via tawcroot's `/proc/net/tcp`)
@@ -904,18 +851,18 @@ fn remove_if_portal_managed(path: &Path) {
 /// The package manager rebuilds the icon theme's cache during the install,
 /// before Portal adds this icon, and toolkits trust a cache that is newer than
 /// the theme's folder. A newer folder makes them look at the files again.
-fn write_steam_icon(fs_root: &Path) -> anyhow::Result<()> {
-    write_file(&fs_root.join(STEAM_ICON_REL), STEAM_ICON, 0o644)?;
-    let theme = fs_root.join(STEAM_ICON_THEME_REL);
+fn write_steam_icon(assets: &GuestAssets) {
+    assets.file(STEAM_ICON_REL, STEAM_ICON, 0o644);
+    let theme = assets.join(STEAM_ICON_THEME_REL);
     let modified = |path: &Path| fs::metadata(path).and_then(|meta| meta.modified()).ok();
     let cache = modified(&theme.join("icon-theme.cache"));
     if cache.is_some()
-        && modified(&fs_root.join(STEAM_ICON_REL)) >= cache
+        && modified(&assets.join(STEAM_ICON_REL)) >= cache
         && modified(&theme) <= cache
     {
-        fs::File::open(&theme)?.set_modified(std::time::SystemTime::now())?;
+        let _ = fs::File::open(&theme)
+            .and_then(|theme| theme.set_modified(std::time::SystemTime::now()));
     }
-    Ok(())
 }
 
 /// Unpack the x86-64 C++ runtime libraries into Box64's own library folder.
@@ -939,97 +886,51 @@ fn sync_box64_libraries(fs_root: &Path) -> anyhow::Result<()> {
         };
         let mut library = Vec::new();
         entry.read_to_end(&mut library)?;
-        write_file(&folder.join(name), &library, 0o755)?;
+        guest_file::replace_if_changed(&folder.join(name), &library, 0o755)?;
     }
-    write_file(&stamp, fingerprint.as_bytes(), 0o644)
+    guest_file::replace_if_changed(&stamp, fingerprint.as_bytes(), 0o644)?;
+    Ok(())
 }
 
-fn sync_steam_files(fs_root: &Path) -> anyhow::Result<()> {
-    write_file(
-        &fs_root.join(STEAM_LAUNCHER_REL),
-        &guest_text(STEAM_LAUNCHER),
-        0o755,
-    )?;
-    write_file(
-        &fs_root.join(STEAM_BOOTSTRAP_REL),
-        &guest_text(STEAM_BOOTSTRAP),
-        0o755,
-    )?;
-    if fs_root.join(STEAM_DISTRO_DESKTOP_REL).is_file() {
+fn sync_steam_files(assets: &GuestAssets) {
+    assets.script(STEAM_LAUNCHER_REL, STEAM_LAUNCHER);
+    assets.script(STEAM_BOOTSTRAP_REL, STEAM_BOOTSTRAP);
+    if assets.join(STEAM_DISTRO_DESKTOP_REL).is_file() {
         // Distro owns `/usr/share/applications/steam.desktop` (e.g. Omarchy's
         // `steam` package). Shadow it in `/usr/local/share/applications/` per
         // XDG precedence so there is a single Steam entry and `gtk-launch steam`
         // invokes Portal's launcher without touching pacman-owned files.
-        write_file(
-            &fs_root.join(STEAM_LOCAL_DESKTOP_REL),
-            &guest_text(STEAM_DESKTOP),
-            0o644,
-        )?;
-        remove_if_portal_managed(&fs_root.join(STEAM_DESKTOP_REL));
-        if !fs_root.join(STEAM_ICON_REL).exists() {
-            write_steam_icon(fs_root)?;
+        assets.text(STEAM_LOCAL_DESKTOP_REL, STEAM_DESKTOP);
+        remove_if_portal_managed(&assets.join(STEAM_DESKTOP_REL));
+        if !assets.join(STEAM_ICON_REL).exists() {
+            write_steam_icon(assets);
         }
     } else {
-        write_file(
-            &fs_root.join(STEAM_DESKTOP_REL),
-            &guest_text(STEAM_DESKTOP),
-            0o644,
-        )?;
-        remove_if_portal_managed(&fs_root.join(STEAM_LOCAL_DESKTOP_REL));
-        write_steam_icon(fs_root)?;
+        assets.text(STEAM_DESKTOP_REL, STEAM_DESKTOP);
+        remove_if_portal_managed(&assets.join(STEAM_LOCAL_DESKTOP_REL));
+        write_steam_icon(assets);
     }
-    let compat = fs_root.join(STEAM_COMPAT_DIR_REL);
-    write_file(
-        &compat.join("compatibilitytool.vdf"),
-        &guest_text(STEAM_COMPAT_TOOL_VDF),
-        0o644,
-    )?;
-    write_file(
-        &compat.join("toolmanifest.vdf"),
-        &guest_text(STEAM_COMPAT_MANIFEST_VDF),
-        0o644,
-    )?;
-    write_file(
-        &compat.join("portal-proton"),
-        &guest_text(STEAM_COMPAT_SCRIPT),
-        0o755,
-    )?;
-    let box64 = fs_root.join(STEAM_BOX64_DIR_REL);
-    write_file(
-        &box64.join("compatibilitytool.vdf"),
-        &guest_text(STEAM_BOX64_TOOL_VDF),
-        0o644,
-    )?;
-    write_file(
-        &box64.join("toolmanifest.vdf"),
-        &guest_text(STEAM_BOX64_MANIFEST_VDF),
-        0o644,
-    )?;
-    write_file(
-        &box64.join("portal-box64"),
-        &guest_text(STEAM_BOX64_SCRIPT),
-        0o755,
-    )?;
-    write_payload(&box64.join("box64"), &STEAM_BOX64_BIN, 0o755)?;
-    write_file(&box64.join("BOX64-LICENSE"), STEAM_BOX64_LICENSE, 0o644)?;
-    sync_box64_libraries(fs_root)?;
-    write_file(
-        &fs_root.join(STEAM_COMPAT_MAPPER_REL),
-        &guest_text(STEAM_COMPAT_MAPPER),
-        0o755,
-    )?;
-    if usr_sbin_is_separate_dir(fs_root) {
-        write_file(&fs_root.join(PORTAL_LSOF_REL), PORTAL_LSOF, 0o755)?;
+    let compat = assets.join(STEAM_COMPAT_DIR_REL);
+    assets.text(compat.join("compatibilitytool.vdf"), STEAM_COMPAT_TOOL_VDF);
+    assets.text(compat.join("toolmanifest.vdf"), STEAM_COMPAT_MANIFEST_VDF);
+    assets.script(compat.join("portal-proton"), STEAM_COMPAT_SCRIPT);
+    let box64 = assets.join(STEAM_BOX64_DIR_REL);
+    assets.text(box64.join("compatibilitytool.vdf"), STEAM_BOX64_TOOL_VDF);
+    assets.text(box64.join("toolmanifest.vdf"), STEAM_BOX64_MANIFEST_VDF);
+    assets.script(box64.join("portal-box64"), STEAM_BOX64_SCRIPT);
+    assets.payload(box64.join("box64"), &STEAM_BOX64_BIN, 0o755);
+    assets.file(box64.join("BOX64-LICENSE"), STEAM_BOX64_LICENSE, 0o644);
+    if let Err(error) = sync_box64_libraries(assets) {
+        log::warn!("optional-apps: could not unpack Box64's libraries: {error:#}");
     }
-    write_file(&fs_root.join(STEAM_TOUCHDRAG_REL), STEAM_TOUCHDRAG, 0o755)?;
-    write_file(&fs_root.join(STEAM_NATIVE_REL), STEAM_NATIVE, 0o755)?;
-    write_file(&fs_root.join(STEAM_EXECMOD_REL), STEAM_EXECMOD, 0o755)?;
-    write_file(
-        &fs_root.join(STEAM_APPINDICATOR_REL),
-        STEAM_APPINDICATOR,
-        0o755,
-    )?;
-    Ok(())
+    assets.script(STEAM_COMPAT_MAPPER_REL, STEAM_COMPAT_MAPPER);
+    if usr_sbin_is_separate_dir(assets) {
+        assets.binary(PORTAL_LSOF_REL, PORTAL_LSOF);
+    }
+    assets.binary(STEAM_TOUCHDRAG_REL, STEAM_TOUCHDRAG);
+    assets.binary(STEAM_NATIVE_REL, STEAM_NATIVE);
+    assets.binary(STEAM_EXECMOD_REL, STEAM_EXECMOD);
+    assets.binary(STEAM_APPINDICATOR_REL, STEAM_APPINDICATOR);
 }
 
 /// Keep Portal's Steam files current while Steam is installed and gone when
@@ -1037,7 +938,7 @@ fn sync_steam_files(fs_root: &Path) -> anyhow::Result<()> {
 pub fn sync_steam_integration(fs_root: &Path) {
     let _ = fs::remove_file(fs_root.join(STEAM_KGSL_SYNC_RETIRED_REL));
     if steam_present(fs_root) {
-        if let Err(error) = sync_steam_files(fs_root) {
+        if let Err(error) = GuestAssets::install(fs_root, sync_steam_files) {
             log::warn!("optional-apps: could not sync Steam files: {error:#}");
         }
         return;
@@ -1894,7 +1795,10 @@ fn run_arch_shell_switch(target: ArchDesktopShell) {
     let outcome = std::panic::catch_unwind(|| -> anyhow::Result<()> {
         let _apt = crate::android::guest::system_updates::apt_lock();
         let fs_root = root();
-        crate::android::guest::session_files::sync_arch_shell_setup_scripts(&fs_root);
+        GuestAssets::install(
+            &fs_root,
+            super::session_files::sync_arch_shell_setup_scripts,
+        )?;
         let needs_install = !target.is_installed(&fs_root);
         let had_plasma = crate::core::distro::arch_has_plasma(&fs_root);
         if needs_install {
@@ -1905,7 +1809,7 @@ fn run_arch_shell_switch(target: ArchDesktopShell) {
             let installed = install_arch_modules(false, Some(target), 0, progress);
             // Plasma may be in place even when the shell on top of it failed.
             if !had_plasma && crate::core::distro::arch_has_plasma(&fs_root) {
-                crate::android::guest::user_config::sync_initial_plasma_defaults(&fs_root);
+                crate::android::guest::user_config::sync_initial_plasma_defaults(&fs_root)?;
             }
             installed?;
         } else {
@@ -2552,7 +2456,9 @@ pub fn install_arch_modules(
         install_arch_packages(&label, &packages, shell, &report)?;
     }
     if need_plasma {
-        super::session_files::sync_kwin_wrapper(&root());
+        if let Err(error) = GuestAssets::install(&root(), super::session_files::sync_kwin_wrapper) {
+            log::warn!("optional-apps: {error}");
+        }
         anyhow::ensure!(
             crate::core::distro::arch_has_plasma(&root()),
             "KWin or Plasma is missing after the install"

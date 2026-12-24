@@ -2,7 +2,7 @@
 //! launchers chosen in setup before the system counts as installed.
 
 use super::{
-    assets::{atomic_write_guest_file, normalize_guest_text, remove_guest_file},
+    assets::normalize_guest_text,
     setup::{
         deferred_optional_app_ids, fail_initial_preferences_handoff, load_persisted_install_plan,
         prepare_compatibility_renderer_retry, publish_snapshot, resolve_initial_appearance,
@@ -200,7 +200,12 @@ fn prepare_initial_preferences_handoff(
             AppliedAppearance::Light => "light",
         }
     );
-    atomic_write_guest_file(&root.join(INITIAL_APPEARANCE_PLAN), payload.as_bytes())?;
+    crate::core::guest_file::replace_if_changed(
+        &root.join(INITIAL_APPEARANCE_PLAN),
+        payload.as_bytes(),
+        0o644,
+    )
+    .context("Could not write the first-start preferences")?;
     Ok((appearance, attempt_id, launcher_apps))
 }
 
@@ -448,4 +453,21 @@ pub(super) fn can_launch_pending_initial_preferences(root: &Path) -> bool {
                 )
         })
         .unwrap_or(false)
+}
+
+fn remove_guest_file(path: &Path, required: bool) -> anyhow::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            anyhow::ensure!(
+                metadata.is_file() && !metadata.file_type().is_symlink(),
+                "Refusing to remove a non-regular initial-preferences file"
+            );
+            fs::remove_file(path).context("Could not remove initial-preferences file")
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound && !required => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            Err(error).context("Required initial-preferences file is missing")
+        }
+        Err(error) => Err(error).context("Could not inspect initial-preferences file"),
+    }
 }

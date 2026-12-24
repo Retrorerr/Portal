@@ -3,10 +3,7 @@
 //! fixes reach existing systems without a new image.
 
 use super::{
-    assets::{
-        normalize_guest_text, sync_guest_asset, write_default_file, write_executable,
-        write_guest_binary, write_guest_binary_result, write_python, write_systemctl,
-    },
+    assets::{normalize_guest_text, GuestAssets},
     debian::{ensure_apt_lock_wait, ensure_desktop_services, sync_firefox_esr_diversion},
     network_files::{sync_android_timezone, sync_guest_network_config},
     overlays::{sync_kwin_overlay, KWIN_ANLAND_LIBRARY, KWIN_LIBRARY},
@@ -22,12 +19,7 @@ use crate::{
         config::rootfs, guest_browser as browser, guest_sudo, runtime::ProcessSpec, signal::Signal,
     },
 };
-use std::{
-    fs,
-    os::unix::fs::{symlink, PermissionsExt},
-    path::Path,
-    sync::Arc,
-};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, sync::Arc};
 
 const KWIN_WRAPPER: &str = include_str!("../../../assets/localdesktop-kwin-wrapper-v2.sh");
 
@@ -355,17 +347,17 @@ pub(super) fn sync_guest_session_directories(fs_root: &Path) -> anyhow::Result<(
     Ok(())
 }
 
-pub(super) fn sync_kwin_wrapper(fs_root: &Path) {
-    let wrapper = fs_root.join("usr/local/bin/kwin_wayland");
+pub(super) fn sync_kwin_wrapper(assets: &GuestAssets) {
+    let wrapper = assets.join("usr/local/bin/kwin_wayland");
     if crate::core::config::active_distro() == crate::core::distro::GuestDistro::ArchArm
-        && !fs_root.join("usr/bin/kwin_wayland").is_file()
+        && !assets.join("usr/bin/kwin_wayland").is_file()
     {
         // Keep command discovery accurate when Plasma isn't installed.
         if fs::read_to_string(&wrapper).is_ok_and(|s| s == normalize_guest_text(KWIN_WRAPPER)) {
             let _ = fs::remove_file(wrapper);
         }
     } else {
-        write_executable(&wrapper, KWIN_WRAPPER);
+        assets.script(&wrapper, KWIN_WRAPPER);
     }
 }
 
@@ -374,9 +366,9 @@ pub(super) fn sync_kwin_wrapper(fs_root: &Path) {
 /// installs or removes Debian packages and never touches user home
 /// configuration; the only system files it edits are the sudo-access ones
 /// described in `core::guest_sudo`.
-pub(super) fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
-    write_executable(
-        &fs_root.join("usr/local/lib/portal/portal-file-transfer.py"),
+pub(super) fn sync_portal_runtime_assets(assets: &GuestAssets, ui_scale: i32) {
+    assets.script(
+        "usr/local/lib/portal/portal-file-transfer.py",
         include_str!("../../../assets/portal-file-transfer.py"),
     );
     // The guest scripts are versioned assets so the classic startup contract,
@@ -389,40 +381,31 @@ pub(super) fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
     let launcher = PLASMA_LAUNCHER
         .replace("@UI_SCALE@", &ui_scale.to_string())
         .replace("@GDB_BACKTRACE@", gdb_backtrace);
-    write_executable(
-        &fs_root.join("usr/local/bin/startplasma-localdesktop"),
-        &launcher,
-    );
+    assets.script("usr/local/bin/startplasma-localdesktop", &launcher);
     if crate::core::config::active_distro().uses_pacman() {
-        write_executable(&fs_root.join("usr/local/bin/portal-session"), &launcher);
+        assets.script("usr/local/bin/portal-session", &launcher);
     }
-    write_executable(
-        &fs_root.join("usr/local/bin/portal-logout"),
+    assets.script(
+        "usr/local/bin/portal-logout",
         include_str!("../../../assets/portal-logout.sh"),
     );
-    write_systemctl(fs_root, "usr/local/lib/portal/portal-systemctl");
-    write_systemctl(fs_root, "usr/local/lib/portal/kde-bin/systemctl");
-    write_executable(
-        &fs_root.join("usr/local/lib/portal/kde-bin/loginctl"),
+    assets.systemctl("usr/local/lib/portal/portal-systemctl");
+    assets.systemctl("usr/local/lib/portal/kde-bin/systemctl");
+    assets.script(
+        "usr/local/lib/portal/kde-bin/loginctl",
         include_str!("../../../assets/portal-loginctl.sh"),
     );
-    write_executable(
-        &fs_root.join("etc/xdg/plasma-workspace/shutdown/portal-logout.sh"),
+    assets.script(
+        "etc/xdg/plasma-workspace/shutdown/portal-logout.sh",
         include_str!("../../../assets/portal-logout-approved.sh"),
     );
-    write_executable(
-        &fs_root.join("usr/local/bin/localdesktop-plasmashell-supervisor"),
+    assets.script(
+        "usr/local/bin/localdesktop-plasmashell-supervisor",
         PLASMASHELL_SUPERVISOR,
     );
-    write_executable(
-        &fs_root.join("usr/local/bin/systemd-run"),
-        PORTAL_SYSTEMD_RUN,
-    );
-    write_executable(
-        &fs_root.join("usr/local/bin/systemd-cat"),
-        PORTAL_SYSTEMD_CAT,
-    );
-    let shell_autostart = fs_root.join("etc/xdg/autostart/org.kde.plasmashell.desktop");
+    assets.script("usr/local/bin/systemd-run", PORTAL_SYSTEMD_RUN);
+    assets.script("usr/local/bin/systemd-cat", PORTAL_SYSTEMD_CAT);
+    let shell_autostart = assets.join("etc/xdg/autostart/org.kde.plasmashell.desktop");
     // Supervision is a robustness layer, not a requirement: a distro update
     // that reshapes this entry must leave the stock shell starting, not
     // block every launch.
@@ -435,230 +418,173 @@ pub(super) fn sync_portal_runtime_assets(fs_root: &Path, ui_scale: i32) {
             ))
         }) {
         Ok((supervised_entry, desktop_entry)) if supervised_entry != desktop_entry => {
-            fs::write(&shell_autostart, supervised_entry)
-                .expect("Failed to install Plasma shell autostart supervision");
+            assets.text(&shell_autostart, &supervised_entry);
         }
         Ok(_) => {}
         Err(error) => {
             log::warn!("Plasma shell left unsupervised: {error:#}");
         }
     }
-    sync_kwin_wrapper(fs_root);
-    sync_screen_inhibition(fs_root);
+    sync_kwin_wrapper(assets);
+    sync_screen_inhibition(assets);
     if let Err(error) =
-        crate::core::guest_fonts::sync(fs_root, Path::new(crate::core::guest_fonts::ANDROID_FONTS))
+        crate::core::guest_fonts::sync(assets, Path::new(crate::core::guest_fonts::ANDROID_FONTS))
     {
         log::warn!("Android's CJK font not linked: {error}");
     }
-    retire_portal_menu_app(fs_root);
-    sync_bwrap_shim(fs_root);
-    write_executable(
-        &fs_root.join("usr/local/lib/portal/portal-flatpak-bwrap"),
+    retire_portal_menu_app(assets);
+    sync_bwrap_shim(assets);
+    assets.script(
+        "usr/local/lib/portal/portal-flatpak-bwrap",
         PORTAL_FLATPAK_BWRAP,
     );
-    sync_arch_shell_setup_scripts(fs_root);
-    remove_retired_app_installers(fs_root);
-    sync_system_services(fs_root);
-    let kwin_script = fs_root.join("usr/share/kwin/scripts/portal-borderless-fullscreen");
+    sync_arch_shell_setup_scripts(assets);
+    remove_retired_app_installers(assets);
+    sync_system_services(assets);
     for (name, contents) in KWIN_SCRIPT_BORDERLESS_FULLSCREEN {
-        let path = kwin_script.join(name);
-        let current = fs::read_to_string(&path)
-            .map(|old| old == contents)
-            .unwrap_or(false);
-        if !current {
-            if let Some(parent) = path.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            if let Err(error) = fs::write(&path, contents) {
-                log::warn!("KWin script {} not installed: {error}", path.display());
-            }
-        }
+        assets.text(
+            format!("usr/share/kwin/scripts/portal-borderless-fullscreen/{name}"),
+            contents,
+        );
     }
     let recovery_launcher = RECOVERY_LAUNCHER.replace("@UI_SCALE@", &ui_scale.to_string());
-    write_executable(
-        &fs_root.join("usr/local/bin/start-localdesktop-recovery"),
+    assets.script(
+        "usr/local/bin/start-localdesktop-recovery",
         &recovery_launcher,
     );
-    write_executable(
-        &fs_root.join("usr/local/bin/localdesktop-retry-plasma"),
-        RETRY_PLASMA,
-    );
-    write_executable(
-        &fs_root.join("usr/local/bin/localdesktop-prepare-login"),
+    assets.script("usr/local/bin/localdesktop-retry-plasma", RETRY_PLASMA);
+    assets.script(
+        "usr/local/bin/localdesktop-prepare-login",
         PREPARE_DESKTOP_LOGIN,
     );
-    write_executable(
-        &fs_root.join("usr/local/bin/localdesktop-system-caches"),
-        SYSTEM_CACHES,
-    );
-    write_executable(
-        &fs_root.join("usr/local/bin/localdesktop-clipboard-sync"),
-        CLIPBOARD_SYNC,
-    );
-    write_executable(
-        &fs_root.join("usr/local/bin/localdesktop-clipboard-push"),
-        CLIPBOARD_PUSH,
-    );
-    write_python(
-        fs_root,
+    assets.script("usr/local/bin/localdesktop-system-caches", SYSTEM_CACHES);
+    assets.script("usr/local/bin/localdesktop-clipboard-sync", CLIPBOARD_SYNC);
+    assets.script("usr/local/bin/localdesktop-clipboard-push", CLIPBOARD_PUSH);
+    assets.python(
         "usr/local/bin/localdesktop-output-scale",
         "localdesktop_output_scale",
         OUTPUT_SCALE_HELPER,
     );
     // Started by Plasma's session so it inherits the session bus and KWin's
     // Wayland socket, which kscreen-doctor needs.
-    if let Err(error) = sync_guest_asset(
-        &fs_root.join("etc/xdg/autostart/localdesktop-output-scale.desktop"),
-        OUTPUT_SCALE_AUTOSTART.as_bytes(),
-        0o644,
-    ) {
-        log::warn!("Output scale autostart not installed: {error}");
-    }
-    write_executable(
-        &fs_root.join("usr/local/bin/portal-kwallet-unlock"),
-        KWALLET_UNLOCK_HELPER,
+    assets.text(
+        "etc/xdg/autostart/localdesktop-output-scale.desktop",
+        OUTPUT_SCALE_AUTOSTART,
     );
-    if let Err(error) = sync_guest_asset(
-        &fs_root.join("etc/xdg/autostart/portal-kwallet-unlock.desktop"),
-        KWALLET_UNLOCK_AUTOSTART.as_bytes(),
-        0o644,
-    ) {
-        log::warn!("Wallet unlock autostart not installed: {error}");
-    }
-    if let Err(error) = sync_guest_asset(
-        &fs_root.join("etc/xdg/autostart/portal-user-services.desktop"),
-        USER_SERVICES_AUTOSTART.as_bytes(),
-        0o644,
-    ) {
-        log::warn!("User services autostart not installed: {error}");
-    }
+    assets.script("usr/local/bin/portal-kwallet-unlock", KWALLET_UNLOCK_HELPER);
+    assets.text(
+        "etc/xdg/autostart/portal-kwallet-unlock.desktop",
+        KWALLET_UNLOCK_AUTOSTART,
+    );
+    assets.text(
+        "etc/xdg/autostart/portal-user-services.desktop",
+        USER_SERVICES_AUTOSTART,
+    );
     if crate::core::config::active_distro().uses_apk_binary_overlays() {
         // Debian Trixie's locked runtime still carries wl-clipboard 2.2.1,
         // which predates KWin's ext-data-control support. Bundle the matching
         // ARM64 2.3 clients into /usr/local/bin so the helper is authoritative
         // across existing and newly provisioned runtime slots. Arch already
         // ships native wl-clipboard 2.3.0 in /usr/bin.
-        write_guest_binary(&fs_root.join("usr/local/bin/wl-copy"), WL_COPY_BINARY);
-        write_guest_binary(&fs_root.join("usr/local/bin/wl-paste"), WL_PASTE_BINARY);
+        assets.binary("usr/local/bin/wl-copy", WL_COPY_BINARY);
+        assets.binary("usr/local/bin/wl-paste", WL_PASTE_BINARY);
         // ABI-matched optional backend, reproduced by build_canberra_backend.py.
         // libcanberra discovers modules here; no package manager runs at startup.
-        write_guest_binary(
-            &fs_root.join("usr/lib/aarch64-linux-gnu/libcanberra-0.30/libcanberra-pulse.so"),
+        assets.binary(
+            "usr/lib/aarch64-linux-gnu/libcanberra-0.30/libcanberra-pulse.so",
             include_bytes!("../../../assets/guest-arm64/libcanberra-pulse.so"),
         );
-        let canberra_notice = fs_root.join("usr/share/doc/portal-canberra-backend");
-        fs::create_dir_all(&canberra_notice).expect("Failed to create backend license directory");
-        fs::write(
-            canberra_notice.join("copyright"),
+        assets.file(
+            "usr/share/doc/portal-canberra-backend/copyright",
             include_bytes!("../../../assets/guest-arm64/libcanberra-copyright"),
-        )
-        .expect("Failed to install backend license");
+            0o644,
+        );
     }
-    install_camera_bridge(fs_root);
-    sync_qt_anim_rate(fs_root);
-    sync_stackclean(fs_root);
+    install_camera_bridge(assets);
+    sync_qt_anim_rate(assets);
+    sync_stackclean(assets);
     // Migrate older APKs that shadowed the distribution's splash executables.
-    let _ = fs::remove_file(fs_root.join("usr/local/bin/ksplashqml"));
-    let _ = fs::remove_file(fs_root.join("usr/local/bin/plasma_waitforname"));
+    let _ = fs::remove_file(assets.join("usr/local/bin/ksplashqml"));
+    let _ = fs::remove_file(assets.join("usr/local/bin/plasma_waitforname"));
     // iputils ping exits when Android refuses its PR_SET_KEEPCAPS; the
     // wrapper preloads a stand-in for that one call (see the C source).
-    write_guest_binary(
-        &fs_root.join("usr/local/lib/portal/ping-keepcaps.so"),
+    assets.binary(
+        "usr/local/lib/portal/ping-keepcaps.so",
         include_bytes!("../../../assets/guest-arm64/ping-keepcaps.so"),
     );
-    write_executable(&fs_root.join("usr/local/bin/ping"), PORTAL_PING);
+    assets.script("usr/local/bin/ping", PORTAL_PING);
     // Older bridges logged private input, even if the engine is now disabled.
     for name in ["portal_ime.log", "portal_ibus_engine.log"] {
-        let _ = fs::remove_file(fs_root.join("tmp").join(name));
+        let _ = fs::remove_file(assets.join("tmp").join(name));
     }
-    write_python(
-        fs_root,
+    assets.python(
         "usr/local/bin/portal-ime-bridge",
         "portal_ime_bridge",
         PORTAL_IME_BRIDGE,
     );
-    write_executable(
-        &fs_root.join("usr/local/lib/portal/input-method-env.sh"),
+    assets.script(
+        "usr/local/lib/portal/input-method-env.sh",
         include_str!("../../../assets/portal-input-method-env.sh"),
     );
-    write_executable(
-        &fs_root.join("usr/local/lib/portal/input-method-choice.sh"),
+    assets.script(
+        "usr/local/lib/portal/input-method-choice.sh",
         include_str!("../../../assets/portal-input-method-choice.sh"),
     );
     // Project Anland X11/GTK input-method bridge: IBus engine routing X11
     // editable focus and host commits into GTK clients (proven: Firefox URL
     // bar/input/textarea/contenteditable, exact Unicode). Synced idempotently
     // like the ime bridge (size-gated rewrite).
-    write_python(
-        fs_root,
+    assets.python(
         "usr/local/bin/portal-ibus-engine",
         "portal_ibus_engine",
         PORTAL_IBUS_ENGINE,
     );
     // Non-blocking autostart launcher for the IBus daemon/engine (see
     // assets/portal-ibus-lazy.sh). Deployed idempotently like the engine.
-    write_executable(
-        &fs_root.join("usr/local/bin/portal-ibus-lazy"),
-        PORTAL_IBUS_LAZY,
+    assets.script("usr/local/bin/portal-ibus-lazy", PORTAL_IBUS_LAZY);
+    assets.text("usr/share/ibus/component/portal.xml", PORTAL_IBUS_COMPONENT);
+    assets.text(
+        "usr/share/applications/portal-ime.desktop",
+        PORTAL_IME_DESKTOP,
     );
-    let _ = sync_guest_asset(
-        &fs_root.join("usr/share/ibus/component/portal.xml"),
-        PORTAL_IBUS_COMPONENT.as_bytes(),
-        0o644,
-    );
-    let _ = sync_guest_asset(
-        &fs_root.join("usr/share/applications/portal-ime.desktop"),
-        PORTAL_IME_DESKTOP.as_bytes(),
-        0o644,
-    );
-    repair_virtual_keyboard_toggle(fs_root);
-    skip_hidden_splash(fs_root);
+    repair_virtual_keyboard_toggle(assets);
+    skip_hidden_splash(assets);
     // Debian's chromium launcher sources /etc/chromium.d. Under Wayland Chromium
     // reports text fields to the input method only with --enable-wayland-ime,
     // so without it no field ever opens the Android keyboard. X11 ignores it.
-    let _ = sync_guest_asset(
-        &fs_root.join("etc/chromium.d/portal-wayland-ime"),
-        CHROMIUM_WAYLAND_IME.as_bytes(),
-        0o644,
-    );
+    assets.text("etc/chromium.d/portal-wayland-ime", CHROMIUM_WAYLAND_IME);
     // Stop guest PipeWire clients from clamping RLIMIT_RTTIME to 0 through
     // the RTKit-less realtime portal (see the asset for the failure mode).
     for relative in PIPEWIRE_CLIENT_NO_RT_PATHS {
-        sync_guest_asset(
-            &fs_root.join(relative),
-            PIPEWIRE_CLIENT_NO_RT.as_bytes(),
-            0o644,
-        )
-        .expect("Failed to install PipeWire client realtime policy");
+        assets.text(assets.join(relative), PIPEWIRE_CLIENT_NO_RT);
     }
     // Keep the QPainter overlay present and the default loader path free of
     // shadows on every launch (idempotent; see sync_kwin_overlay).
-    sync_kwin_overlay(fs_root);
-    sync_guest_host_path_alias(fs_root);
-    sync_chromium_entries(fs_root);
-    retire_libreoffice_launchers(fs_root);
-    write_python(
-        fs_root,
+    sync_kwin_overlay(assets);
+    sync_guest_host_path_alias(assets);
+    sync_chromium_entries(assets);
+    retire_libreoffice_launchers(assets);
+    assets.python(
         "usr/local/bin/portal-run",
         "portal_run",
         include_str!("../../../assets/portal-run.py"),
     );
     // A newer entry makes the system-services launcher rebuild mimeinfo.cache.
     // Preserve its timestamp once the installed handler is current.
-    let _ = sync_guest_asset(
-        &fs_root.join("usr/share/applications/portal-run.desktop"),
+    assets.file(
+        "usr/share/applications/portal-run.desktop",
         include_bytes!("../../../assets/portal-run.desktop"),
         0o644,
     );
-    super::optional_apps::sync_steam_integration(fs_root);
-    browser::sync_default_applications(fs_root);
-    browser::repair_user_default_browser(fs_root);
-    sync_default_menu(fs_root);
-    browser::sync_firefox_config(fs_root);
-    browser::sync_firefox_prefs_hook(fs_root);
-    crate::core::guest_media::sync_player_defaults(fs_root);
-    sync_thunderbird_defaults(fs_root);
-    sync_sudo_access(fs_root);
+    super::optional_apps::sync_steam_integration(assets);
+    browser::sync_default_applications(assets);
+    browser::repair_user_default_browser(assets);
+    sync_default_menu(assets);
+    browser::sync_firefox_config(assets);
+    browser::sync_firefox_prefs_hook(assets);
+    crate::core::guest_media::sync_player_defaults(assets);
+    sync_thunderbird_defaults(assets);
+    sync_sudo_access(assets);
 }
 
 /// Passwordless `sudo` for the desktop account (see `core::guest_sudo` for
@@ -750,14 +676,14 @@ fn sync_guest_host_path_alias(fs_root: &Path) {
 /// Unchanged derived entries also retire forced Electron backend and stdio
 /// options; native runtime selection now works without them. Options the
 /// vendor's own Exec carries stay.
-fn sync_chromium_entries(fs_root: &Path) {
-    write_executable(
-        &fs_root.join("usr/local/bin/localdesktop-no-sandbox-entries"),
+fn sync_chromium_entries(assets: &GuestAssets) {
+    assets.script(
+        "usr/local/bin/localdesktop-no-sandbox-entries",
         CHROMIUM_ENTRIES_HELPER,
     );
-    let active_user = crate::core::desktop_account::active_desktop_user(fs_root);
+    let active_user = crate::core::desktop_account::active_desktop_user(assets);
     let Ok(entries) =
-        fs::read_dir(chroot_home_dir(fs_root, &active_user).join(".local/share/applications"))
+        fs::read_dir(chroot_home_dir(assets, &active_user).join(".local/share/applications"))
     else {
         return;
     };
@@ -778,7 +704,7 @@ fn sync_chromium_entries(fs_root: &Path) {
         let native = ["usr/share/applications", "usr/local/share/applications"]
             .into_iter()
             .find_map(|directory| {
-                fs::read_to_string(fs_root.join(directory).join(entry.file_name())).ok()
+                fs::read_to_string(assets.join(directory).join(entry.file_name())).ok()
             });
         let Some(source) = native.as_deref() else {
             continue;
@@ -843,7 +769,7 @@ fn sync_chromium_entries(fs_root: &Path) {
             }
         }
         if crate::core::guest_compat::is_helper_derived(&updated, source) {
-            record_chromium_entry(fs_root, &entry.file_name(), &updated, source);
+            record_chromium_entry(assets, &entry.file_name(), &updated, source);
         }
     }
 }
@@ -952,12 +878,12 @@ pref(\"layers.acceleration.force-enabled\", true);\n";
 
 /// Also run at every session start (`sync_portal_runtime_assets`), so
 /// existing installs pick up a changed shim.
-pub(super) fn sync_bwrap_shim(fs_root: &Path) {
-    let wrapper_path = fs_root.join("usr/local/bin/bwrap");
-
+pub(super) fn sync_bwrap_shim(assets: &GuestAssets) {
     // Replace old pass-through shims on upgrade. Never strip requested isolation.
-    let wrapper = include_str!("../../../assets/portal-bwrap.sh");
-    write_executable(&wrapper_path, wrapper);
+    assets.script(
+        "usr/local/bin/bwrap",
+        include_str!("../../../assets/portal-bwrap.sh"),
+    );
 }
 
 /// Flatpak's system helper hands downloads over through revokefs-fuse,
@@ -980,14 +906,14 @@ User=root\n"
 /// Stage Portal's Arch desktop shell setup scripts and direct-Anland Hyprland
 /// runtime files into the guest rootfs so both first-run setup and live veil
 /// shell switches always run the latest version.
-pub(super) fn sync_arch_shell_setup_scripts(fs_root: &Path) {
+pub(super) fn sync_arch_shell_setup_scripts(assets: &GuestAssets) {
     let distro = crate::core::config::active_distro();
     if distro == crate::core::distro::GuestDistro::Omarchy {
-        sync_omarchy_session_files(fs_root);
+        sync_omarchy_session_files(assets);
     } else if distro == crate::core::distro::GuestDistro::ArchArm {
-        sync_arch_hyprland_session_files(fs_root);
+        sync_arch_hyprland_session_files(assets);
     }
-    let base = fs_root.join("usr/local/lib/portal");
+    let base = assets.join("usr/local/lib/portal");
     for (name, script) in [
         (
             "portal-setup-console",
@@ -1021,43 +947,37 @@ pub(super) fn sync_arch_shell_setup_scripts(fs_root: &Path) {
         ("portal-setup-ambxst", PORTAL_SETUP_AMBXST),
         ("portal-setup-noctalia-hypr", PORTAL_SETUP_NOCTALIA_HYPR),
     ] {
-        write_executable(&base.join(name), script);
+        assets.script(base.join(name), script);
     }
 }
 
 /// The private Aquamarine backend is shared by Arch and Omarchy. Its display
 /// ABI must survive a rolling distro upgrade to a different libdisplay-info
 /// SONAME, without replacing anything in the package manager's /usr/lib.
-fn sync_anland_backend(base: &Path) {
-    sync_guest_asset(
-        &base.join("anland/libaquamarine.so.15"),
+fn sync_anland_backend(assets: &GuestAssets, base: &Path) {
+    assets.binary(
+        base.join("anland/libaquamarine.so.15"),
         include_bytes!("../../../assets/guest-arm64/portal-aquamarine.so"),
-        0o755,
-    )
-    .expect("Failed to install the Anland backend");
-    sync_guest_asset(
-        &base.join("anland/LICENSE"),
+    );
+    assets.file(
+        base.join("anland/LICENSE"),
         include_bytes!("../../../patches/aquamarine/LICENSE"),
         0o644,
-    )
-    .expect("Failed to install the Anland backend license");
-    sync_guest_asset(
-        &base.join("anland/libdisplay-info.so.3"),
+    );
+    assets.binary(
+        base.join("anland/libdisplay-info.so.3"),
         include_bytes!("../../../assets/guest-arm64/portal-libdisplay-info.so"),
-        0o755,
-    )
-    .expect("Failed to install the Anland display library");
-    sync_guest_asset(
-        &base.join("anland/libdisplay-info.LICENSE"),
+    );
+    assets.file(
+        base.join("anland/libdisplay-info.LICENSE"),
         include_bytes!("../../../patches/aquamarine/libdisplay-info.LICENSE"),
         0o644,
-    )
-    .expect("Failed to install the Anland display library license");
+    );
 }
 
 /// What every Hyprland session needs, with the systemd stand-ins in `bin`.
-fn sync_hyprland_session_files(fs_root: &Path, base: &Path, bin: &str) {
-    write_systemctl(fs_root, &format!("usr/local/lib/portal/{bin}/systemctl"));
+fn sync_hyprland_session_files(assets: &GuestAssets, base: &Path, bin: &str) {
+    assets.systemctl(&format!("usr/local/lib/portal/{bin}/systemctl"));
     for (name, script) in [
         (
             "portal-environment.sh",
@@ -1068,15 +988,12 @@ fn sync_hyprland_session_files(fs_root: &Path, base: &Path, bin: &str) {
             include_str!("../../../assets/portal-hyprland-kept.sh"),
         ),
     ] {
-        write_executable(&base.join(name), script);
+        assets.script(base.join(name), script);
     }
-    sync_guest_asset(
-        &base.join("portal-hyprland-windows.lua"),
-        normalize_guest_text(include_str!("../../../assets/portal-hyprland-windows.lua"))
-            .as_bytes(),
-        0o644,
-    )
-    .expect("Failed to install the Hyprland window placement");
+    assets.text(
+        base.join("portal-hyprland-windows.lua"),
+        include_str!("../../../assets/portal-hyprland-windows.lua"),
+    );
     for (name, script) in [
         (
             "loginctl",
@@ -1084,74 +1001,66 @@ fn sync_hyprland_session_files(fs_root: &Path, base: &Path, bin: &str) {
         ),
         ("uwsm", include_str!("../../../assets/portal-uwsm.sh")),
     ] {
-        write_executable(&base.join(bin).join(name), script);
+        assets.script(base.join(bin).join(name), script);
     }
-    sync_anland_backend(base);
+    sync_anland_backend(assets, base);
 }
 
 /// Shared direct-Anland Hyprland runtime files for Arch Linux ARM workspaces:
 /// Portal's private Aquamarine Anland backend, `systemctl --user` stand-in,
 /// and the thin Hyprland session launcher + Lua entry config.
-fn sync_arch_hyprland_session_files(fs_root: &Path) {
-    let base = fs_root.join("usr/local/lib/portal");
-    write_executable(
-        &base.join("portal-hyprland-session"),
+fn sync_arch_hyprland_session_files(assets: &GuestAssets) {
+    let base = assets.join("usr/local/lib/portal");
+    assets.script(
+        base.join("portal-hyprland-session"),
         include_str!("../../../assets/portal-hyprland-session.sh"),
     );
-    sync_guest_asset(
-        &base.join("portal-hyprland.lua"),
-        normalize_guest_text(include_str!("../../../assets/portal-hyprland.lua")).as_bytes(),
-        0o644,
-    )
-    .expect("Failed to install the Arch Hyprland session configuration");
-    sync_hyprland_session_files(fs_root, &base, "hypr-bin");
+    assets.text(
+        base.join("portal-hyprland.lua"),
+        include_str!("../../../assets/portal-hyprland.lua"),
+    );
+    sync_hyprland_session_files(assets, &base, "hypr-bin");
 }
 
 /// What an Omarchy workspace needs from Portal on every launch: the Anland
 /// session (Hyprland's private Anland backend, the GPU overlay helper and a
 /// `systemctl --user` stand-in for the user units Omarchy starts), and the
 /// pacman option Android's kernels need. Everything else is Omarchy's own.
-fn sync_omarchy_session_files(fs_root: &Path) {
+fn sync_omarchy_session_files(assets: &GuestAssets) {
     use crate::core::omarchy;
-    let base = fs_root.join("usr/local/lib/portal");
-    write_executable(
-        &base.join("portal-omarchy-session"),
+    let base = assets.join("usr/local/lib/portal");
+    assets.script(
+        base.join("portal-omarchy-session"),
         include_str!("../../../assets/portal-omarchy-session.sh"),
     );
-    write_executable(
-        &base.join("portal-omarchy-gpu"),
+    assets.script(
+        base.join("portal-omarchy-gpu"),
         include_str!("../../../assets/portal-omarchy-gpu.sh"),
     );
-    write_executable(
-        &base.join("portal-pacman-sandbox"),
+    assets.script(
+        base.join("portal-pacman-sandbox"),
         &omarchy::pacman_sandbox_helper(),
     );
-    sync_guest_asset(
-        &base.join("portal-omarchy.lua"),
-        normalize_guest_text(include_str!("../../../assets/portal-omarchy.lua")).as_bytes(),
-        0o644,
-    )
-    .expect("Failed to install the Omarchy session configuration");
-    sync_hyprland_session_files(fs_root, &base, "omarchy-bin");
+    assets.text(
+        base.join("portal-omarchy.lua"),
+        include_str!("../../../assets/portal-omarchy.lua"),
+    );
+    sync_hyprland_session_files(assets, &base, "omarchy-bin");
 
-    let conf = fs_root.join("etc/pacman.conf");
+    let conf = assets.join("etc/pacman.conf");
     if let Some(updated) = fs::read_to_string(&conf)
         .ok()
         .and_then(|text| omarchy::pacman_conf_without_filesystem_sandbox(&text))
     {
-        if let Err(error) = sync_guest_asset(&conf, updated.as_bytes(), 0o644) {
-            log::warn!("pacman's filesystem sandbox left on: {error:#}");
-        }
+        assets.file(&conf, updated.as_bytes(), 0o644);
     }
-    let user = crate::core::desktop_account::active_desktop_user(fs_root);
-    let hooks = chroot_home_dir(fs_root, &user).join(omarchy::PRE_REFRESH_PACMAN_HOOK_DIR);
-    if let Err(error) = sync_guest_asset(
-        &hooks.join(omarchy::PRE_REFRESH_PACMAN_HOOK),
+    let user = crate::core::desktop_account::active_desktop_user(assets);
+    let hooks = chroot_home_dir(assets, &user).join(omarchy::PRE_REFRESH_PACMAN_HOOK_DIR);
+    assets.file(
+        hooks.join(omarchy::PRE_REFRESH_PACMAN_HOOK),
         omarchy::pre_refresh_pacman_hook().as_bytes(),
         0o755,
-    ) {
-        log::warn!("Omarchy pacman hook not installed: {error:#}");
-    }
+    );
 }
 
 /// Apps now install with their developers' own installers: drop Portal's
@@ -1166,9 +1075,9 @@ fn remove_retired_app_installers(fs_root: &Path) {
 }
 
 /// Also run at every session start, like `sync_bwrap_shim`.
-pub(super) fn sync_system_services(fs_root: &Path) {
-    write_executable(
-        &fs_root.join("usr/local/sbin/portal-system-services"),
+pub(super) fn sync_system_services(assets: &GuestAssets) {
+    assets.script(
+        "usr/local/sbin/portal-system-services",
         PORTAL_SYSTEM_SERVICES,
     );
     for (name, contents) in [
@@ -1190,19 +1099,19 @@ pub(super) fn sync_system_services(fs_root: &Path) {
             include_str!("../../../assets/portal-login.py"),
         ),
     ] {
-        write_executable(&fs_root.join("usr/local/lib/portal").join(name), contents);
+        assets.script(format!("usr/local/lib/portal/{name}"), contents);
     }
     // Each was a program of its own until portal-bus.
     for retired in ["portal-upower", "portal-scheduling", "portal-login"] {
-        let _ = fs::remove_file(fs_root.join("usr/local/bin").join(retired));
+        let _ = fs::remove_file(assets.join("usr/local/bin").join(retired));
     }
     for command in ["portal-timedate", "timedatectl"] {
-        write_executable(
-            &fs_root.join("usr/local/bin").join(command),
+        assets.script(
+            format!("usr/local/bin/{command}"),
             include_str!("../../../assets/portal-timedate.py"),
         );
     }
-    let flatpak_service = flatpak_system_helper_service(fs_root);
+    let flatpak_service = flatpak_system_helper_service(assets);
     for (relative, contents) in [
         (
             "etc/polkit-1/rules.d/49-portal-admin.rules",
@@ -1227,17 +1136,7 @@ pub(super) fn sync_system_services(fs_root: &Path) {
             PORTAL_TIMEDATE_ACTIVATION,
         ),
     ] {
-        let path = fs_root.join(relative);
-        if fs::read_to_string(&path).ok().as_deref() != Some(contents) {
-            if let Some(parent) = path.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            if let Err(error) = fs::write(&path, contents) {
-                log::warn!("{relative} could not be written: {error}");
-                continue;
-            }
-        }
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o644));
+        assets.text(relative, contents);
     }
 }
 
@@ -1248,64 +1147,44 @@ pub(super) fn sync_system_services(fs_root: &Path) {
 /// the guest's libpipewire (scripts/build_pipewire_camera_bridge.py), and
 /// step aside when the user installs the packages themselves. The session
 /// preloads portal-v4l2.so, which loads libpw-v4l2 only on a /dev/videoN
-/// open (recipe: assets/guest-arm64/portal-v4l2-recipe.txt). Optional: a
-/// failure here only costs camera access.
-fn install_camera_bridge(fs_root: &Path) {
-    let portal_v4l2 = fs_root.join("usr/local/lib/portal/portal-v4l2.so");
-    let portal_v4l2_bytes = include_bytes!("../../../assets/guest-arm64/portal-v4l2.so");
-    if !fs::read(&portal_v4l2).is_ok_and(|current| current == portal_v4l2_bytes) {
-        if let Err(error) = write_guest_binary_result(&portal_v4l2, portal_v4l2_bytes.as_slice()) {
-            log::warn!("camera bridge piece portal-v4l2.so not installed: {error:#}");
-        }
-    }
+/// open (recipe: assets/guest-arm64/portal-v4l2-recipe.txt).
+fn install_camera_bridge(assets: &GuestAssets) {
+    assets.binary(
+        "usr/local/lib/portal/portal-v4l2.so",
+        include_bytes!("../../../assets/guest-arm64/portal-v4l2.so"),
+    );
     if !crate::core::config::active_distro().uses_apk_binary_overlays() {
         // Arch ships native pipewire-v4l2 and gst-plugin-pipewire under /usr/lib.
         // Point portal-v4l2.so's fallback path directly at Arch's native libpw-v4l2.so.
         let arch_pw_v4l2 = "/usr/lib/pipewire-0.3/v4l2/libpw-v4l2.so";
-        if fs_root.join(arch_pw_v4l2.trim_start_matches('/')).is_file() {
-            let link = fs_root.join("usr/local/lib/portal/libpw-v4l2.so");
-            if fs::read_link(&link).ok().as_deref() != Some(Path::new(arch_pw_v4l2)) {
-                let tmp = link.with_extension("so.portal-tmp");
-                let _ = fs::remove_file(&tmp);
-                if symlink(arch_pw_v4l2, &tmp).is_ok() {
-                    let _ = fs::rename(&tmp, &link);
-                }
-            }
+        if assets.join(arch_pw_v4l2.trim_start_matches('/')).is_file() {
+            assets.link("usr/local/lib/portal/libpw-v4l2.so", arch_pw_v4l2);
         }
         return;
     }
-    let dpkg_info = fs_root.join("var/lib/dpkg/info");
-    let pieces: [(&str, Option<&str>, &[u8]); 2] = [
+    let dpkg_info = assets.join("var/lib/dpkg/info");
+    let pieces: [(&str, &str, &[u8]); 2] = [
         (
             "usr/lib/aarch64-linux-gnu/pipewire-0.3/v4l2/libpw-v4l2.so",
-            Some("pipewire-v4l2:arm64.list"),
+            "pipewire-v4l2:arm64.list",
             include_bytes!("../../../assets/guest-arm64/libpw-v4l2.so"),
         ),
         (
             "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstpipewire.so",
-            Some("gstreamer1.0-pipewire:arm64.list"),
+            "gstreamer1.0-pipewire:arm64.list",
             include_bytes!("../../../assets/guest-arm64/libgstpipewire.so"),
         ),
     ];
     for (guest_path, owner, contents) in pieces {
-        if owner.is_some_and(|list| dpkg_info.join(list).exists()) {
-            continue;
-        }
-        let path = fs_root.join(guest_path);
-        if fs::read(&path).is_ok_and(|current| current == contents) {
-            continue;
-        }
-        if let Err(error) = write_guest_binary_result(&path, contents) {
-            log::warn!("camera bridge piece {guest_path} not installed: {error:#}");
+        if !dpkg_info.join(owner).exists() {
+            assets.binary(guest_path, contents);
         }
     }
-    let notice = fs_root.join("usr/share/doc/portal-pipewire-camera");
-    if fs::create_dir_all(&notice).is_ok() {
-        let _ = fs::write(
-            notice.join("copyright"),
-            include_bytes!("../../../assets/guest-arm64/pipewire-copyright"),
-        );
-    }
+    assets.file(
+        "usr/share/doc/portal-pipewire-camera/copyright",
+        include_bytes!("../../../assets/guest-arm64/pipewire-copyright"),
+        0o644,
+    );
 }
 
 /// Re-open the owner-only modes the old umask left on Portal-written guest
@@ -1369,37 +1248,32 @@ fn repair_owner_only_portal_paths(fs_root: &Path) {
     }
 }
 
-fn sync_screen_inhibition(fs_root: &Path) {
+fn sync_screen_inhibition(assets: &GuestAssets) {
     if crate::core::config::active_distro().uses_apk_binary_overlays() {
-        let path = fs_root.join("usr/local/lib/portal/kwin-idle-inhibit.so");
-        let binary = include_bytes!("../../../assets/guest-arm64/kwin-idle-inhibit.so");
-        if !fs::read(&path).is_ok_and(|current| current == binary.as_slice()) {
-            if let Err(error) = write_guest_binary_result(&path, binary.as_slice()) {
-                log::warn!("KWin display inhibition bridge not installed: {error:#}");
-            }
-        }
+        assets.binary(
+            "usr/local/lib/portal/kwin-idle-inhibit.so",
+            include_bytes!("../../../assets/guest-arm64/kwin-idle-inhibit.so"),
+        );
     }
-    write_python(
-        fs_root,
+    assets.python(
         "usr/local/bin/portal-screen-inhibit",
         "portal_screen_inhibit",
         include_str!("../../../assets/portal-screen-inhibit.py"),
     );
     // Started by portal-logout, inside the session.
-    write_python(
-        fs_root,
+    assets.python(
         "usr/local/bin/portal-desktop-bridge",
         "portal_desktop_bridge",
         include_str!("../../../assets/portal-desktop-bridge.py"),
     );
-    let services = fs_root.join("usr/local/share/dbus-1/services");
+    let services = assets.join("usr/local/share/dbus-1/services");
     for name in [
         "org.freedesktop.ScreenSaver",
         "org.kde.Solid.PowerManagement",
         "org.kde.Solid.PowerManagement.PolicyAgent",
     ] {
-        write_default_file(
-            &services.join(format!("{name}.service")),
+        assets.default_text(
+            services.join(format!("{name}.service")),
             &format!("[D-BUS Service]\nName={name}\nExec=/usr/local/bin/portal-screen-inhibit\n"),
         );
     }
@@ -1407,34 +1281,23 @@ fn sync_screen_inhibition(fs_root: &Path) {
 
 /// Qt animation timer at the display rate for every Qt Widgets app (Qt's
 /// fixed 16 ms tick judders on 120/144 Hz outputs); the session preloads it.
-/// Source: `assets/guest-arm64/qt-anim-rate.c`. Optional: a failure here only
-/// leaves Qt animations at 60 Hz.
-fn sync_qt_anim_rate(fs_root: &Path) {
-    const QT_ANIM_RATE_BINARY: &[u8] =
-        include_bytes!("../../../assets/guest-arm64/qt-anim-rate.so");
-    let path = fs_root.join("usr/local/lib/portal/qt-anim-rate.so");
-    if fs::read(&path).is_ok_and(|current| current == QT_ANIM_RATE_BINARY) {
-        return;
-    }
-    if let Err(error) = write_guest_binary_result(&path, QT_ANIM_RATE_BINARY) {
-        log::warn!("qt-anim-rate preload not installed: {error:#}");
-    }
+/// Source: `assets/guest-arm64/qt-anim-rate.c`.
+fn sync_qt_anim_rate(assets: &GuestAssets) {
+    assets.binary(
+        "usr/local/lib/portal/qt-anim-rate.so",
+        include_bytes!("../../../assets/guest-arm64/qt-anim-rate.so"),
+    );
 }
 
 /// Zeroes the loader's leftovers below `main()` in every process (the session
 /// preloads it first). Steam's `steam-launch-wrapper` reads an uninitialised
 /// path buffer and exits 255 once three libraries are preloaded, so no game
 /// started. Source: `assets/guest-arm64/portal-stackclean.c`.
-fn sync_stackclean(fs_root: &Path) {
-    const STACKCLEAN_BINARY: &[u8] =
-        include_bytes!("../../../assets/guest-arm64/portal-stackclean.so");
-    let path = fs_root.join("usr/local/lib/portal/portal-stackclean.so");
-    if fs::read(&path).is_ok_and(|current| current == STACKCLEAN_BINARY) {
-        return;
-    }
-    if let Err(error) = write_guest_binary_result(&path, STACKCLEAN_BINARY) {
-        log::warn!("stackclean preload not installed: {error:#}");
-    }
+fn sync_stackclean(assets: &GuestAssets) {
+    assets.binary(
+        "usr/local/lib/portal/portal-stackclean.so",
+        include_bytes!("../../../assets/guest-arm64/portal-stackclean.so"),
+    );
 }
 
 /// Give the guest's `/etc/fstab` the root entry an installed system has,
@@ -1465,14 +1328,17 @@ fn sync_root_fstab_entry(fs_root: &Path) {
     }
 }
 
-fn sync_session_runtime_files(fs_root: &Path, ui_scale: i32) {
-    sync_guest_session_directories(fs_root).expect("Failed to create guest session directories");
+fn sync_session_runtime_files(fs_root: &Path, ui_scale: i32) -> anyhow::Result<()> {
+    let installed = crate::core::provisioning::RuntimeArtifact::is_installed(fs_root);
+    let directories = sync_guest_session_directories(fs_root);
     // A committed desktop is user-owned. Only the still-uncommitted first-run
     // image may receive defaults, panel migration, or home/config repairs.
-    if !crate::core::provisioning::RuntimeArtifact::is_installed(fs_root) {
-        sync_initial_desktop_defaults(fs_root);
+    if !installed {
+        sync_initial_desktop_defaults(fs_root)?;
     }
-    sync_portal_runtime_assets(fs_root, ui_scale);
+    let assets = GuestAssets::install(fs_root, |assets| {
+        sync_portal_runtime_assets(assets, ui_scale);
+    });
     sync_plasma_settings_modules(fs_root);
     repair_owner_only_portal_paths(fs_root);
     sync_root_fstab_entry(fs_root);
@@ -1496,30 +1362,38 @@ fn sync_session_runtime_files(fs_root: &Path, ui_scale: i32) {
     if crate::android::anland::active_renderer() == crate::android::anland::RendererKind::Anland {
         browser::sync_chromium_webgpu(fs_root);
     }
+
+    // Setup must leave a complete system. Afterwards the disk may fill up, the
+    // user may remove packages and an update may be cut off: start what is
+    // there, as any Linux does, and let the session say what it can't do
+    // without.
+    for problem in [
+        directories,
+        assets.map_err(anyhow::Error::from),
+        validate_required_session_files(fs_root),
+    ] {
+        match problem {
+            Err(problem) if installed => {
+                log::warn!("launch: {problem:#}");
+                diagnostics::host_event("launch", &format!("session-files {problem:#}"));
+            }
+            checked => checked?,
+        }
+    }
+    Ok(())
 }
 
 /// Run Portal-owned session support behind the same recoverable boundary used
 /// by first setup. User desktop defaults are applied only before commitment.
 pub(super) fn try_sync_session_runtime_files(fs_root: &Path, ui_scale: i32) -> anyhow::Result<()> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        sync_session_runtime_files(fs_root, ui_scale);
+        sync_session_runtime_files(fs_root, ui_scale)
     }))
-    .map_err(|payload| {
-        anyhow::anyhow!(
+    .unwrap_or_else(|payload| {
+        Err(anyhow::anyhow!(
             "guest session integration failed: {}",
             panic_text(payload.as_ref())
-        )
-    })
-    .and_then(|()| match validate_required_session_files(fs_root) {
-        // Setup must leave a complete system. Afterwards the user may remove
-        // packages and an update may be cut off: start what is there, as any
-        // Linux does, and let the session say what it can't do without.
-        Err(missing) if crate::core::provisioning::RuntimeArtifact::is_installed(fs_root) => {
-            log::warn!("launch: {missing:#}");
-            diagnostics::host_event("launch", &format!("session-files {missing:#}"));
-            Ok(())
-        }
-        checked => checked,
+        ))
     })
 }
 

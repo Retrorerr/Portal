@@ -2,11 +2,11 @@
 //! session needs that Plasma or its apps would otherwise lose.
 
 use super::{
-    assets::{normalize_guest_text, write_default_file},
+    assets::{normalize_guest_text, GuestAssets},
     debian::{sync_base_files_defaults, sync_debian_package_management},
-    overlays::{sync_crash_handler, sync_kwin_overlay},
+    overlays::sync_crash_handler,
     session_files::try_sync_session_runtime_files,
-    setup::{SetupOptions, StageOutput},
+    setup::{checked, SetupOptions, StageOutput},
 };
 use crate::{
     android::utils::application_context::get_application_context,
@@ -17,7 +17,6 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    thread,
 };
 
 const KONSOLE_CONFIG: &str = include_str!("../../../assets/konsole/konsolerc");
@@ -54,7 +53,7 @@ pub(super) fn repair_virtual_keyboard_toggle(fs_root: &Path) {
     {
         log::info!("Re-enabling KWin's virtual keyboard for the Android keyboard bridge");
         if let Err(error) =
-            try_upsert_kconfig_value(&kwinrc, "Wayland", "VirtualKeyboardEnabled", "true")
+            upsert_kconfig_value(&kwinrc, "Wayland", "VirtualKeyboardEnabled", "true")
         {
             log::warn!("Could not re-enable KWin's virtual keyboard: {error}");
         }
@@ -73,7 +72,7 @@ pub(super) fn skip_hidden_splash(fs_root: &Path) {
         if kconfig_value(&text, "KSplash", key) == Some(value) {
             continue;
         }
-        if let Err(error) = try_upsert_kconfig_value(&ksplashrc, "KSplash", key, value) {
+        if let Err(error) = upsert_kconfig_value(&ksplashrc, "KSplash", key, value) {
             log::warn!("Could not turn off Plasma's hidden splash: {error}");
             return;
         }
@@ -192,18 +191,7 @@ pub(super) fn chroot_home_dir(fs_root: &Path, username: &str) -> PathBuf {
 /// Update one KConfig key while preserving unrelated groups, comments and
 /// user preferences. Plasma's classic-session switch is an upgrade-sensitive
 /// setting, so unlike an initial default it must be repaired on every setup.
-fn upsert_kconfig_value(path: &Path, group: &str, key: &str, value: &str) {
-    try_upsert_kconfig_value(path, group, key, value).expect("Failed to update KConfig value");
-}
-
-/// [`upsert_kconfig_value`] for launch-time repairs, where a failed write must not stop the
-/// session from starting.
-fn try_upsert_kconfig_value(
-    path: &Path,
-    group: &str,
-    key: &str,
-    value: &str,
-) -> std::io::Result<()> {
+fn upsert_kconfig_value(path: &Path, group: &str, key: &str, value: &str) -> std::io::Result<()> {
     crate::core::user_file::edit(path, |content| {
         Some(kconfig_with_value(content, group, key, value))
     })
@@ -276,7 +264,7 @@ fn android_ui_scale(density_dpi: i32) -> i32 {
     ((density_dpi as f32) / 160.0 * 1.1).max(1.0).round() as i32
 }
 
-pub(super) fn sync_initial_desktop_defaults(fs_root: &Path) {
+pub(super) fn sync_initial_desktop_defaults(fs_root: &Path) -> anyhow::Result<()> {
     let distro = crate::core::config::active_distro();
     let username = get_application_context().local_config.user.username;
     let home_dir = chroot_home_dir(fs_root, &username);
@@ -288,7 +276,7 @@ pub(super) fn sync_initial_desktop_defaults(fs_root: &Path) {
             "../../../assets/daily-use-tools.tar"
         )))
         .unpack(fs_root)
-        .expect("Failed to install desktop cache tools");
+        .context("Could not install the desktop cache tools")?;
     }
     browser::sync_firefox_config(fs_root);
     // Repair Portal's own launcher to use Debian's installed browser/icon name.
@@ -303,17 +291,18 @@ pub(super) fn sync_initial_desktop_defaults(fs_root: &Path) {
         }
     }
     if distro.supports_apt_updates() {
-        if !sync_base_files_defaults(fs_root, &home_dir) {
-            panic!("Debian shell startup defaults could not be repaired; refusing guest launch");
-        }
-        sync_debian_package_management(fs_root);
+        anyhow::ensure!(
+            sync_base_files_defaults(fs_root, &home_dir),
+            "Debian shell startup defaults could not be repaired; refusing guest launch"
+        );
+        sync_debian_package_management(fs_root)?;
     }
-    sync_initial_plasma_defaults(fs_root);
+    sync_initial_plasma_defaults(fs_root)
 }
 
 /// Portal's defaults for a Plasma that hasn't started yet: in a workspace
 /// still being set up, or one where a shell switch has just added Plasma.
-pub(super) fn sync_initial_plasma_defaults(fs_root: &Path) {
+pub(super) fn sync_initial_plasma_defaults(fs_root: &Path) -> anyhow::Result<()> {
     let username = crate::core::desktop_account::active_desktop_user(fs_root);
     let home_dir = chroot_home_dir(fs_root, &username);
 
@@ -372,7 +361,7 @@ pub(super) fn sync_initial_plasma_defaults(fs_root: &Path) {
         "KDE Action Restrictions][$i",
         "action/lock_screen",
         "false",
-    );
+    )?;
 
     // Plasma's stock panel pins Discover even when this deliberately minimal
     // image has no package-management backend. Migrate that one dead launcher
@@ -416,7 +405,7 @@ pub(super) fn sync_initial_plasma_defaults(fs_root: &Path) {
             }
             if changed {
                 fs::write(&appletsrc, format!("{}\n", lines.join("\n")))
-                    .expect("Failed to repair the default panel launchers");
+                    .context("Could not repair the default panel launchers")?;
             }
         }
         if let Some(parent) = panel_marker.parent() {
@@ -425,24 +414,25 @@ pub(super) fn sync_initial_plasma_defaults(fs_root: &Path) {
         let _ = fs::write(panel_marker, "migrated\n");
     }
     let kscreenlockerrc = config_dir.join("kscreenlockerrc");
-    upsert_kconfig_value(&kscreenlockerrc, "Daemon][$i", "Autolock", "false");
-    upsert_kconfig_value(&kscreenlockerrc, "Daemon][$i", "LockOnResume", "false");
-    upsert_kconfig_value(&kscreenlockerrc, "Daemon][$i", "Timeout", "0");
+    upsert_kconfig_value(&kscreenlockerrc, "Daemon][$i", "Autolock", "false")?;
+    upsert_kconfig_value(&kscreenlockerrc, "Daemon][$i", "LockOnResume", "false")?;
+    upsert_kconfig_value(&kscreenlockerrc, "Daemon][$i", "Timeout", "0")?;
+    Ok(())
 }
 
 /// Select Portal's profile once for runtimes that previously defaulted to the
 /// extracted Debian `Profile 1.profile`.  After this migration the user's
 /// selected profile is authoritative; later launches never rewrite `konsolerc`
 /// or any profile launch keys.
-fn migrate_konsole_profile(home_dir: &Path, guest_home: &str) {
+fn migrate_konsole_profile(assets: &GuestAssets, home_dir: &Path, guest_home: &str) {
     let config_dir = home_dir.join(".config");
     let config_path = config_dir.join("konsolerc");
     let profile_dir = home_dir.join(".local/share/konsole");
     let profile_path = profile_dir.join("LocalDesktop.profile");
     let marker = home_dir.join(".local/state/portal/konsole-profile-v2");
 
-    write_default_file(&config_path, KONSOLE_CONFIG);
-    write_default_file(
+    assets.default_text(&config_path, KONSOLE_CONFIG);
+    assets.default_text(
         &profile_path,
         &KONSOLE_PROFILE.replace("@HOME@", guest_home),
     );
@@ -509,16 +499,17 @@ fn seed_plasma_locale(fs_root: &Path) {
 }
 
 pub(super) fn setup_plasma_wayland(_options: &SetupOptions) -> StageOutput {
+    checked(prepare_plasma())
+}
+
+fn prepare_plasma() -> anyhow::Result<()> {
     let fs_root = &rootfs();
     let username = get_application_context().local_config.user.username;
     let home_dir = chroot_home_dir(fs_root, &username);
     // The host Wayland compositor already establishes a logical viewport scaled by
     // guest_scale_factor; the guest Plasma session must run at 1:1 (scale 1) to prevent double scaling.
     let ui_scale = 1;
-    if let Err(error) = try_sync_session_runtime_files(fs_root, ui_scale) {
-        return Some(thread::spawn(move || Err(error)));
-    }
-    sync_kwin_overlay(fs_root);
+    try_sync_session_runtime_files(fs_root, ui_scale)?;
     // Package installation remains in later setup stages; no detached apt
     // job may race desktop service or selected-application provisioning.
     // Mesa KGSL layer is provisioned by the dedicated `mesa-kgsl-layer`
@@ -532,7 +523,8 @@ pub(super) fn setup_plasma_wayland(_options: &SetupOptions) -> StageOutput {
         log::error!("mesa KGSL layer missing at Plasma setup; Anland GPU boot will fail at GBM setup (will retry on next launch)");
     }
 
-    sync_crash_handler(fs_root).expect("Failed to install crash handler support files");
+    let assets = GuestAssets::new(fs_root);
+    sync_crash_handler(&assets);
 
     // Recovery creates its labwc autostart at runtime, after writing the
     // actionable kdialog message. Do not pre-seed an autostart that launches
@@ -546,44 +538,37 @@ pub(super) fn setup_plasma_wayland(_options: &SetupOptions) -> StageOutput {
     } else {
         format!("/home/{username}")
     };
-    migrate_konsole_profile(&home_dir, &guest_home);
+    migrate_konsole_profile(&assets, &home_dir, &guest_home);
 
     let config_dir = home_dir.join(".config");
     let autostart_dir = config_dir.join("autostart");
-    let _ = fs::create_dir_all(&autostart_dir);
     // Plasma 6's launcher reads this KConfig gate; the similarly named
     // environment variables are not sufficient on current Plasma releases.
     // Keep the setting in the user's config so startplasma-wayland takes the
     // classic dbus-run-session path and never asks a missing user systemd to
     // own the session bus.
     let startkde_config = config_dir.join("startkderc");
-    write_default_file(&startkde_config, "[General]\nsystemdBoot=false\n");
-    upsert_kconfig_value(&startkde_config, "General", "systemdBoot", "false");
-    fs::write(
+    assets.default_text(&startkde_config, "[General]\nsystemdBoot=false\n");
+    upsert_kconfig_value(&startkde_config, "General", "systemdBoot", "false")?;
+    assets.text(
         config_dir.join("ksmserverrc"),
         "[General]\nloginMode=emptySession\nconfirmLogout=false\n",
-    )
-    .expect("Failed to write Plasma session defaults");
-    fs::write(
-        autostart_dir.join("portal-ibus-daemon.desktop"),
-        "[Desktop Entry]\nName=Portal IBus Daemon\nType=Application\nExec=/usr/local/bin/portal-ibus-lazy\nX-GNOME-Autostart-enabled=true\nX-KDE-autostart-after=panel\nNoDisplay=true\n",
-    )
-    .expect("Failed to write first-run IBus autostart entry");
-    fs::write(
+    );
+    assets.text(autostart_dir.join("portal-ibus-daemon.desktop"), "[Desktop Entry]\nName=Portal IBus Daemon\nType=Application\nExec=/usr/local/bin/portal-ibus-lazy\nX-GNOME-Autostart-enabled=true\nX-KDE-autostart-after=panel\nNoDisplay=true\n");
+    assets.text(
         autostart_dir.join("powerdevil.desktop"),
         "[Desktop Entry]\nName=Power Management\nType=Application\nHidden=true\nOnlyShowIn=KDE;\n",
-    )
-    .expect("Failed to disable guest power management autostart");
+    );
 
     let kwinrc = config_dir.join("kwinrc");
-    upsert_kconfig_value(&kwinrc, "Input", "TabletMode", "off");
+    upsert_kconfig_value(&kwinrc, "Input", "TabletMode", "off")?;
     upsert_kconfig_value(
         &kwinrc,
         "Wayland",
         "InputMethod",
         "/usr/share/applications/portal-ime.desktop",
-    );
-    upsert_kconfig_value(&kwinrc, "Wayland", "VirtualKeyboardMode", "1");
+    )?;
+    upsert_kconfig_value(&kwinrc, "Wayland", "VirtualKeyboardMode", "1")?;
 
     // First setup only (this stage does not run on an installed runtime), so
     // a file the user deletes stays deleted.
@@ -592,7 +577,7 @@ pub(super) fn setup_plasma_wayland(_options: &SetupOptions) -> StageOutput {
         log::warn!("Desktop link and note not created: {error:#}");
     }
 
-    None
+    Ok(assets.finish()?)
 }
 
 fn seed_desktop_files(desktop_dir: &Path) -> anyhow::Result<()> {

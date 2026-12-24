@@ -1,10 +1,9 @@
 //! Switching an existing system to the GPU renderer, from Portal's settings.
 
 use super::{
-    assets::write_guest_binary_result,
+    assets::GuestAssets,
     overlays::{
-        sync_crash_handler, sync_kwin_anland_overlay_for_repair, DRMSHIM_BINARY,
-        KWIN_ANLAND_LIBRARY,
+        distrust_damaged_libraries, sync_crash_handler, DRMSHIM_BINARY, KWIN_ANLAND_LIBRARY,
     },
     session_files::{
         sync_guest_session_directories, sync_portal_runtime_assets, validate_required_session_files,
@@ -173,20 +172,11 @@ pub fn cancel_prepared_anland_launch() {
 fn sync_anland_required_session_files(fs_root: &Path, ui_scale: i32) -> anyhow::Result<()> {
     sync_guest_session_directories(fs_root)?;
     browser::sync_firefox_config(fs_root);
-    sync_portal_runtime_assets(fs_root, ui_scale);
-    // Normal launch keeps size-gated overlay checks cheap. An explicit repair
-    // is the point where same-size corruption must also be replaced.
-    if crate::core::config::active_distro().uses_apk_binary_overlays() {
-        sync_kwin_anland_overlay_for_repair(fs_root)?;
-    }
-    let drmshim = fs_root.join("usr/local/lib/portal/drmshim.so");
-    if !fs::read(&drmshim)
-        .map(|bytes| bytes == DRMSHIM_BINARY)
-        .unwrap_or(false)
-    {
-        write_guest_binary_result(&drmshim, DRMSHIM_BINARY)?;
-    }
-    sync_crash_handler(fs_root)?;
+    distrust_damaged_libraries(fs_root);
+    GuestAssets::install(fs_root, |assets| {
+        sync_portal_runtime_assets(assets, ui_scale);
+        sync_crash_handler(assets);
+    })?;
     validate_required_session_files(fs_root)
 }
 

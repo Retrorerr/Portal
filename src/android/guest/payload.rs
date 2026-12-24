@@ -5,11 +5,12 @@
 //! is stale, which keeps them out of the APK's deflate and out of the
 //! extracted `liblocaldesktop.so` at full size.
 
+use crate::core::guest_file;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{self, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 /// A guest file Portal installs.
@@ -104,14 +105,47 @@ impl GuestPayload for CompressedPayload {
     }
 }
 
-/// Write `payload` to a new file at `path`, all the way to storage: it is
-/// about to replace a working file, and a reboot must not leave it hollow.
-pub fn write_file(path: &Path, payload: &(impl GuestPayload + ?Sized)) -> io::Result<()> {
-    let mut file = io::BufWriter::with_capacity(1 << 20, fs::File::create(path)?);
-    payload.write_to(&mut file)?;
-    file.into_inner()
-        .map_err(io::IntoInnerError::into_error)?
-        .sync_all()
+/// Whether `target` holds `payload`, as far as its stamp says. Size alone
+/// misses same-size rebuilds (two libkwin builds from pinned source matched to
+/// the byte count), so each copy carries a stamp of the embedded payload's
+/// hash. Hashing the embedded bytes is cheaper than reading the guest's copy
+/// back on every launch.
+pub fn is_current(target: &Path, payload: &(impl GuestPayload + ?Sized)) -> bool {
+    fs::metadata(target).is_ok_and(|metadata| metadata.len() == payload.size())
+        && fs::read_to_string(stamp_path(target)).is_ok_and(|stamp| stamp == payload.fingerprint())
+}
+
+/// Record that `target` now holds `payload` (see [`is_current`]).
+pub fn mark_current(target: &Path, payload: &(impl GuestPayload + ?Sized)) {
+    let _ = fs::write(stamp_path(target), payload.fingerprint());
+}
+
+pub fn stamp_path(target: &Path) -> PathBuf {
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    target.with_file_name(format!(".{name}.portal-stamp"))
+}
+
+/// Install `payload` at `path` unless its stamp says it is there.
+pub fn install(path: &Path, payload: &(impl GuestPayload + ?Sized), mode: u32) -> io::Result<()> {
+    if is_current(path, payload) {
+        return Ok(());
+    }
+    replace(path, payload, mode)
+}
+
+/// Write `payload` to `path` whatever is there, and stamp it.
+pub fn replace(path: &Path, payload: &(impl GuestPayload + ?Sized), mode: u32) -> io::Result<()> {
+    guest_file::replace(path, mode, |file| {
+        let mut file = io::BufWriter::with_capacity(1 << 20, file);
+        payload.write_to(&mut file)?;
+        file.flush()
+    })?;
+    // The stamp must not reach storage before the file it vouches for.
+    if let Some(parent) = path.parent() {
+        crate::core::mesa_layer::sync_dir_best_effort(parent);
+    }
+    mark_current(path, payload);
+    Ok(())
 }
 
 /// The [`CompressedPayload`] build.rs made from `assets/<path>`; the path

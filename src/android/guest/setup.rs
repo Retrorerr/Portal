@@ -3,7 +3,7 @@ use super::{
         anland_repair_coordinator, attach_to_anland_repair, publish_repair_snapshot,
         AnlandRepairResult, AnlandRepairState, ANLAND_REPAIR_ERROR_MESSAGE, PREPARED_ANLAND_LAUNCH,
     },
-    assets::write_executable,
+    assets::GuestAssets,
     debian::{
         ensure_app_compatibility, ensure_battery_widget, ensure_desktop_extras,
         finish_interrupted_package_work, install_mozilla_firefox, installed_dpkg_packages,
@@ -42,7 +42,7 @@ use crate::{
     },
     core::{
         config::{rootfs, APP_FILES_ROOT},
-        guest_browser as browser,
+        guest_browser as browser, guest_file,
         install_plan::{
             AppearanceChoice, AppliedAppearance, InstallPlan, InstallPlanState, OptionalApp,
             PersistedInstallPlan, INSTALL_PLAN_FILE,
@@ -57,8 +57,7 @@ use jni::{objects::JObject, sys::_jobject};
 use smithay::utils::Clock;
 use std::{
     fs,
-    io::ErrorKind,
-    os::unix::fs::{symlink, PermissionsExt},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process,
     sync::{atomic::Ordering, Arc, Mutex, OnceLock},
@@ -98,6 +97,15 @@ type NamedSetupStage = (&'static str, SetupStage);
 /// - Heavy/long work belongs inside the spawned thread of a returned `Some(JoinHandle)`, so it runs once at install and surfaces as setup progress.
 /// - Simple/light tasks or important settings that must be run every launch (e.g. the Firefox config) can be done inline on the `None` path.
 pub(super) type StageOutput = Option<JoinHandle<anyhow::Result<()>>>;
+
+/// The output of a stage that did its work before returning.
+pub(super) fn checked(result: anyhow::Result<()>) -> StageOutput {
+    result.err().map(|error| thread::spawn(move || Err(error)))
+}
+
+fn install_assets(sync: impl FnOnce(&GuestAssets)) -> StageOutput {
+    checked(GuestAssets::install(&rootfs(), sync).map_err(Into::into))
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SetupFailureKind {
@@ -608,7 +616,9 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
             .and_then(|text| text.trim().parse::<u32>().ok())
             .unwrap_or(0);
         if distro == crate::core::distro::GuestDistro::ArchArm {
-            sync_arch_shell_setup_scripts(&rootfs());
+            if let Err(error) = GuestAssets::install(&rootfs(), sync_arch_shell_setup_scripts) {
+                return checked(Err(error.into()));
+            }
             // NextKde's installer runs sudo, and extraction strips its setuid bit.
             sync_sudo_access(&rootfs());
             let (from, to) = stage_span("optional-apps", options);
@@ -913,53 +923,25 @@ fn simulate_linux_sysdata_stage(options: &SetupOptions) -> StageOutput {
 }
 
 fn setup_machine_id(_: &SetupOptions) -> StageOutput {
-    let fs_root = &rootfs();
-    let machine_id = fs_root.join("etc/machine-id");
+    checked(seed_machine_id(&rootfs()))
+}
 
+fn seed_machine_id(fs_root: &Path) -> anyhow::Result<()> {
+    let machine_id = fs_root.join("etc/machine-id");
     let existing = fs::read_to_string(&machine_id).unwrap_or_default();
     if !is_valid_machine_id(&existing) {
-        if let Some(parent) = machine_id.parent() {
-            fs::create_dir_all(parent).expect("Failed to create /etc for machine-id");
-        }
-
-        // The file is left read-only (0444) after a successful seed. chmod
-        // before rewriting so a repair after a crashed first install does not
-        // fail with EACCES and panic every subsequent setup.
-        let _ = fs::set_permissions(&machine_id, fs::Permissions::from_mode(0o644));
-        fs::write(&machine_id, format!("{}\n", generate_machine_id()))
-            .expect("Failed to write machine-id");
-        let _ = fs::set_permissions(&machine_id, fs::Permissions::from_mode(0o444));
+        let seeded = format!("{}\n", generate_machine_id());
+        guest_file::replace_if_changed(&machine_id, seeded.as_bytes(), 0o444)
+            .context("Could not write /etc/machine-id")?;
         log::info!("Seeded guest /etc/machine-id");
     }
-
-    let dbus_dir = fs_root.join("var/lib/dbus");
-    fs::create_dir_all(&dbus_dir).expect("Failed to create /var/lib/dbus");
-    let dbus_machine_id = dbus_dir.join("machine-id");
-    match fs::symlink_metadata(&dbus_machine_id) {
-        // A regular file or dangling symlink from a crashed install would
-        // otherwise pin divergent IDs forever. Replace anything that is not a
-        // symlink to /etc/machine-id.
-        Ok(meta) => {
-            let needs_repair = if meta.file_type().is_symlink() {
-                fs::read_link(&dbus_machine_id).ok().as_deref()
-                    != Some(Path::new("/etc/machine-id"))
-            } else {
-                true
-            };
-            if needs_repair {
-                let _ = fs::remove_file(&dbus_machine_id);
-                symlink("/etc/machine-id", &dbus_machine_id)
-                    .expect("Failed to symlink /var/lib/dbus/machine-id");
-            }
-        }
-        Err(err) if err.kind() == ErrorKind::NotFound => {
-            symlink("/etc/machine-id", &dbus_machine_id)
-                .expect("Failed to symlink /var/lib/dbus/machine-id");
-        }
-        Err(err) => panic!("Failed to inspect /var/lib/dbus/machine-id: {}", err),
-    }
-
-    None
+    // A regular file or dangling link from a crashed install would otherwise
+    // pin divergent IDs forever.
+    guest_file::replace_link(
+        &fs_root.join("var/lib/dbus/machine-id"),
+        Path::new("/etc/machine-id"),
+    )
+    .context("Could not link /var/lib/dbus/machine-id")
 }
 
 fn is_valid_machine_id(value: &str) -> bool {
@@ -1025,21 +1007,17 @@ fn setup_firefox_config(_: &SetupOptions) -> StageOutput {
 }
 
 fn setup_fake_bwrap(_: &SetupOptions) -> StageOutput {
-    sync_bwrap_shim(&rootfs());
-    None
+    install_assets(sync_bwrap_shim)
 }
 
 /// The system bus and what it starts (polkit, PackageKit, Flatpak's
 /// helper), run by the desktop session's engine before the user's session
 /// (see `ProcessSpec::system_services`).
 fn setup_system_services(_: &SetupOptions) -> StageOutput {
-    sync_system_services(&rootfs());
-    None
+    install_assets(sync_system_services)
 }
 
 fn setup_chromium_no_sandbox(_: &SetupOptions) -> StageOutput {
-    let fs_root = &rootfs();
-
     // Chromium's sandbox needs user and PID namespaces, which the kernel lacks;
     // both guest engines emulate them, so it only runs without one where
     // /proc/self/ns/user is missing.  Electron also initializes Node against
@@ -1049,22 +1027,22 @@ fn setup_chromium_no_sandbox(_: &SetupOptions) -> StageOutput {
     // from session startup or apt: those hooks recreated user-removed entries.
     // Only its `--refresh` mode, which cannot create one, runs on its own
     // (see `refresh_chromium_entries`).
-    write_executable(
-        &fs_root.join("usr/local/bin/localdesktop-no-sandbox-entries"),
-        CHROMIUM_ENTRIES_HELPER,
-    );
-
-    // Same check for terminal launches, following the /usr/local/bin PATH-priority pattern.
-    write_executable(
-        &fs_root.join("usr/local/bin/chromium"),
-        r#"#!/bin/sh
+    install_assets(|assets| {
+        assets.script(
+            "usr/local/bin/localdesktop-no-sandbox-entries",
+            CHROMIUM_ENTRIES_HELPER,
+        );
+        // Same check for terminal launches, following the /usr/local/bin
+        // PATH-priority pattern.
+        assets.script(
+            "usr/local/bin/chromium",
+            r#"#!/bin/sh
 [ -x /usr/bin/chromium ] || { echo "chromium is not installed" >&2; exit 127; }
 [ -L /proc/self/ns/user ] || set -- --no-sandbox "$@"
 exec /usr/bin/chromium "$@"
 "#,
-    );
-
-    None
+        );
+    })
 }
 
 /// Downloads the desktop can start without (everyday tools, Mozilla's
@@ -1473,10 +1451,7 @@ fn stages() -> Vec<NamedSetupStage> {
 
 /// Portal's session files for an Omarchy root (see `sync_omarchy_session_files`).
 fn setup_omarchy_session(_: &SetupOptions) -> StageOutput {
-    if let Err(error) = try_sync_session_runtime_files(&rootfs(), 1) {
-        return Some(thread::spawn(move || Err(error)));
-    }
-    None
+    checked(try_sync_session_runtime_files(&rootfs(), 1))
 }
 
 fn setup_arch_keyring(_: &SetupOptions) -> StageOutput {
@@ -2328,7 +2303,7 @@ fn prepare_committed_runtime(registration: &SetupRegistration) -> Result<(), Set
     }
     // The launch worker syncs and validates session assets and prepares
     // login immediately before Plasma. A retry always starts from scratch.
-    sync_crash_handler(root)
+    GuestAssets::install(root, sync_crash_handler)
         .map_err(|error| SetupFailure::from_detail(10, "crash-handler", format!("{error:#}")))?;
 
     Ok(())

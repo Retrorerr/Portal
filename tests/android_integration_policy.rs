@@ -404,7 +404,7 @@ fn nested_android_owned_settings_are_truthful() {
     assert!(ANDROID_SETUP_SOURCE.contains("systemsettings/kcm_mouse.so"));
     // A Plasma update brings the hidden pages back, so every start hides them.
     assert!(ANDROID_SETUP_SOURCE.contains(
-        "sync_portal_runtime_assets(fs_root, ui_scale);\n    sync_plasma_settings_modules(fs_root);"
+        "sync_portal_runtime_assets(assets, ui_scale);\n    });\n    sync_plasma_settings_modules(fs_root);"
     ));
     assert!(ANDROID_SETUP_SOURCE.contains("kwin-debian-arm64/libkwin.so.6.3.6"));
     assert!(ANDROID_SETUP_SOURCE.contains("systemsettings_qwidgets/kcm_clock.so"));
@@ -857,7 +857,7 @@ fn anland_repair_revalidates_mesa_kwin_drmshim_firefox_and_session_contract() {
     assert!(ANDROID_SETUP_SOURCE.contains("validate_launch_contract()"));
     assert!(ANDROID_SETUP_SOURCE.contains("KWIN_ANLAND_LIBRARY"));
     assert!(ANDROID_SETUP_SOURCE.contains("DRMSHIM_BINARY"));
-    assert!(ANDROID_SETUP_SOURCE.contains("sync_kwin_anland_overlay_for_repair"));
+    assert!(ANDROID_SETUP_SOURCE.contains("distrust_damaged_libraries(fs_root)"));
     assert!(ANDROID_SETUP_SOURCE.contains("KWIN_ANLAND_LIBRARY.matches_file(&anland_library)"));
     assert!(ANDROID_SETUP_SOURCE.contains("bytes == DRMSHIM_BINARY"));
     assert!(ANDROID_SETUP_SOURCE.contains("validate_firefox_anland_config"));

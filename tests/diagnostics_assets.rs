@@ -269,8 +269,6 @@ fn setup_installs_versioned_classic_startup_assets_and_profile() {
     assert!(!SETUP.contains("command -v gcc"));
     assert!(SETUP.contains("localdesktop-crash-handler.c"));
     assert!(SETUP.contains("localdesktop-crash-handler.so"));
-    assert!(SETUP.contains("handler.with_extension(\"so.tmp\")"));
-    assert!(SETUP.contains("fs::rename(&temporary, &handler)"));
     assert!(SETUP.contains("join(\"konsolerc\")"));
     assert!(SETUP.contains(".local/share/konsole"));
     assert!(SETUP.contains("migrate_konsole_profile"));

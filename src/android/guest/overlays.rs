@@ -2,19 +2,12 @@
 //! beside the distribution's own and chosen per launch.
 
 use super::{
-    assets::{
-        mark_payload_current, normalize_guest_text, payload_is_current, payload_stamp_path,
-        write_guest_binary_result,
-    },
-    payload::{compressed_payload, CompressedPayload, GuestPayload},
+    assets::GuestAssets,
+    payload::{self, compressed_payload, CompressedPayload},
 };
-use crate::android::diagnostics;
-use std::{
-    fs,
-    io::ErrorKind,
-    os::unix::fs::{symlink, PermissionsExt},
-    path::Path,
-};
+use std::{fs, path::Path};
+
+const KWIN_ANLAND_DIR: &str = "usr/local/lib/portal-anland";
 
 const CRASH_HANDLER_BINARY: &[u8] =
     include_bytes!("../../../assets/guest-arm64/localdesktop-crash-handler.so");
@@ -162,31 +155,19 @@ struct LibraryOverlay {
     abi_guards: &'static [(&'static str, &'static str)],
 }
 
-pub(super) fn sync_crash_handler(fs_root: &Path) -> anyhow::Result<()> {
+pub(super) fn sync_crash_handler(assets: &GuestAssets) {
     // All builds need the socket fstat fix in this existing library. A
     // nested gdb frequently dies before it can attach under Android's PRoot;
     // this preload still records the fault PC/LR/SP, loader maps and a
     // best-effort glibc backtrace from inside KWin.
-    let crash_handler_source = fs_root.join("usr/local/lib/localdesktop-crash-handler.c");
-    if let Some(parent) = crash_handler_source.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(
-        &crash_handler_source,
-        normalize_guest_text(CRASH_HANDLER_SOURCE),
-    )?;
-    fs::set_permissions(&crash_handler_source, fs::Permissions::from_mode(0o644))?;
-
-    let handler = fs_root.join("usr/local/lib/localdesktop-crash-handler.so");
-    let temporary = handler.with_extension("so.tmp");
-    fs::write(&temporary, CRASH_HANDLER_BINARY)?;
-    fs::set_permissions(&temporary, fs::Permissions::from_mode(0o755))?;
-    fs::rename(&temporary, &handler)?;
-    diagnostics::guest_event(
-        "guest-support",
-        "installed bundled ARM64 glibc socket-stat shim",
+    assets.text(
+        "usr/local/lib/localdesktop-crash-handler.c",
+        CRASH_HANDLER_SOURCE,
     );
-    Ok(())
+    assets.binary(
+        "usr/local/lib/localdesktop-crash-handler.so",
+        CRASH_HANDLER_BINARY,
+    );
 }
 
 /// Install Portal's ABI-matched Debian KWin overlay and migrate the
@@ -200,148 +181,73 @@ pub(super) fn sync_crash_handler(fs_root: &Path) -> anyhow::Result<()> {
 /// LD_LIBRARY_PATH only for QPainter sessions; Anland sessions resolve the
 /// unified Anland libkwin from `/usr/local/lib/portal-anland`
 /// (see `sync_kwin_anland_overlay`).
-pub(super) fn sync_kwin_overlay(fs_root: &Path) {
-    let kwin_dir = fs_root.join("usr/local/lib/portal");
-    let _ = fs::create_dir_all(&kwin_dir);
+pub(super) fn sync_kwin_overlay(assets: &GuestAssets) {
+    let kwin_dir = Path::new("usr/local/lib/portal");
     // Project Anland DRM shim for Anland sessions (see DRMSHIM_BINARY).
     // Pure libc preload; required on both Debian and Arch.
-    let shim_path = kwin_dir.join("drmshim.so");
-    if !payload_is_current(&shim_path, DRMSHIM_BINARY) {
-        let shim_tmp = shim_path.with_extension("so.tmp");
-        if super::payload::write_file(&shim_tmp, DRMSHIM_BINARY).is_ok() {
-            let _ = fs::set_permissions(&shim_tmp, fs::Permissions::from_mode(0o755));
-            if fs::rename(&shim_tmp, &shim_path).is_ok() {
-                mark_payload_current(&shim_path, DRMSHIM_BINARY);
-            }
-        }
-    }
+    assets.payload(kwin_dir.join("drmshim.so"), DRMSHIM_BINARY, 0o755);
     if !crate::core::config::active_distro().uses_apk_binary_overlays() {
         // Arch ships native KWin (with Anland backend, idle-inhibit, damage
         // hints and touchpad support), native XWayland and native Mesa in its
         // [portal] pacman repository. Never drop Debian shared objects there.
         return;
     }
-    let kwin_library = kwin_dir.join("libkwin.so.6.3.6");
-    if !payload_is_current(&kwin_library, &KWIN_LIBRARY) {
-        let kwin_temporary = kwin_library.with_extension("6.3.6.tmp");
-        if super::payload::write_file(&kwin_temporary, &KWIN_LIBRARY).is_ok() {
-            let _ = fs::set_permissions(&kwin_temporary, fs::Permissions::from_mode(0o755));
-            if fs::rename(&kwin_temporary, &kwin_library).is_ok() {
-                mark_payload_current(&kwin_library, &KWIN_LIBRARY);
-            }
-        }
-    }
-    // Repair the soname chain even when the binary itself is already the
-    // expected size. A process death after the binary rename must not leave a
-    // same-size library with missing links and a permanently failed retry.
-    for (link, target) in [
-        ("libkwin.so.6", "libkwin.so.6.3.6"),
-        ("libkwin.so", "libkwin.so.6"),
-    ] {
-        let path = kwin_dir.join(link);
-        let tmp = kwin_dir.join(format!("{link}.tmp"));
-        let _ = fs::remove_file(&tmp);
-        if symlink(target, &tmp).is_ok() {
-            let _ = fs::rename(&tmp, &path);
-        }
-    }
+    // The links are repaired even when the library is current: a process
+    // death between the two must not leave a permanently failing retry.
+    assets.payload(kwin_dir.join("libkwin.so.6.3.6"), &KWIN_LIBRARY, 0o755);
+    assets.link(kwin_dir.join("libkwin.so.6"), "libkwin.so.6.3.6");
+    assets.link(kwin_dir.join("libkwin.so"), "libkwin.so.6");
     // Migration: remove pre-Anland overlay links that shadowed libkwin.so.6
     // from the default loader path. Only our overlay ever lived at these
     // paths (the distro libkwin lives under /usr/lib).
     for legacy in ["libkwin.so.6.3.6", "libkwin.so.6", "libkwin.so"] {
-        let path = fs_root.join("usr/local/lib").join(legacy);
+        let path = assets.join("usr/local/lib").join(legacy);
         if path.is_symlink() || path.is_file() {
             let _ = fs::remove_file(&path);
         }
     }
     // Project Anland load-time stub for QPainter sessions (see ANLAND_STUB_BINARY).
-    let stub_path = kwin_dir.join("libanland-stub.so");
-    if !payload_is_current(&stub_path, ANLAND_STUB_BINARY) {
-        let stub_tmp = stub_path.with_extension("so.tmp");
-        if super::payload::write_file(&stub_tmp, ANLAND_STUB_BINARY).is_ok() {
-            let _ = fs::set_permissions(&stub_tmp, fs::Permissions::from_mode(0o755));
-            if fs::rename(&stub_tmp, &stub_path).is_ok() {
-                mark_payload_current(&stub_path, ANLAND_STUB_BINARY);
-            }
-        }
+    assets.payload(
+        kwin_dir.join("libanland-stub.so"),
+        ANLAND_STUB_BINARY,
+        0o755,
+    );
+    // Patched turnip (see TURNIP_BINARY), on Android's side. Optional:
+    // without it the layer's own turnip is bound.
+    let turnip = Path::new(crate::core::config::APP_FILES_ROOT).join(TURNIP_FILE);
+    if let Err(error) = payload::install(&turnip, &TURNIP_BINARY, 0o755) {
+        log::warn!("patched turnip not installed: {error}");
     }
-    // Patched turnip (see TURNIP_BINARY). Optional: without it the layer's
-    // own turnip is bound.
-    let turnip_path = Path::new(crate::core::config::APP_FILES_ROOT).join(TURNIP_FILE);
-    if !payload_is_current(&turnip_path, &TURNIP_BINARY) {
-        match write_guest_binary_result(&turnip_path, &TURNIP_BINARY) {
-            Ok(()) => mark_payload_current(&turnip_path, &TURNIP_BINARY),
-            Err(error) => log::warn!("patched turnip not installed: {error:#}"),
-        }
-    }
-    // Project Anland damage hint (see ANLAND_DAMAGE_BINARY). Content-compared:
-    // it is tiny, and a same-size rebuild must still replace it.
-    let damage_path = kwin_dir.join("anland-damage.so");
-    let damage_fresh = fs::read(&damage_path)
-        .map(|bytes| bytes == ANLAND_DAMAGE_BINARY)
-        .unwrap_or(false);
-    if !damage_fresh {
-        let damage_tmp = damage_path.with_extension("so.tmp");
-        if fs::write(&damage_tmp, ANLAND_DAMAGE_BINARY).is_ok() {
-            let _ = fs::set_permissions(&damage_tmp, fs::Permissions::from_mode(0o755));
-            let _ = fs::rename(&damage_tmp, &damage_path);
-        }
-    }
+    assets.binary(kwin_dir.join("anland-damage.so"), ANLAND_DAMAGE_BINARY);
     // Project Anland unified KWin library (Anland backend + Portal Touchpad).
     // Served from its own dir so the QPainter overlay above is never shadowed.
-    sync_kwin_anland_overlay(fs_root);
+    sync_kwin_anland_overlay(assets);
     // Portal XWayland and the xinput diagnostic (own dirs, stock fallback).
-    sync_xwayland_overlay(fs_root);
-    sync_library_overlays(fs_root);
-    sync_glew_library(fs_root);
+    sync_xwayland_overlay(assets);
+    sync_library_overlays(assets);
+    sync_glew_library(assets);
 }
 
 /// Stage Portal's rebuilt Debian libraries (see `LibraryOverlay`). Inert by
 /// themselves: `library_overlay_binds` decides per launch whether each one
 /// replaces the stock library.
-fn sync_library_overlays(fs_root: &Path) {
+fn sync_library_overlays(assets: &GuestAssets) {
     for overlay in &LIBRARY_OVERLAYS {
-        stage_library(&fs_root.join(overlay.dir), overlay.file, overlay.payload);
+        let library = Path::new(overlay.dir).join(overlay.file);
+        assets.payload(library, overlay.payload, 0o644);
     }
-    let notice = fs_root.join("usr/share/doc/portal-qtwayland");
-    if fs::create_dir_all(&notice).is_ok() {
-        let _ = fs::write(
-            notice.join("README.md"),
-            include_str!("../../../assets/qtwayland-portal/README.md"),
-        );
-    }
-}
-
-/// Write `payload` to `dir/file` unless it is already there.
-fn stage_library(dir: &Path, file: &str, payload: &[u8]) -> bool {
-    let target = dir.join(file);
-    if payload_is_current(&target, payload) {
-        return true;
-    }
-    let _ = fs::create_dir_all(dir);
-    // Never write over the file in place: running apps have it mapped.
-    let tmp = dir.join(format!("{file}.tmp"));
-    if super::payload::write_file(&tmp, payload).is_ok() {
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644));
-        if fs::rename(&tmp, &target).is_ok() {
-            mark_payload_current(&target, payload);
-            return true;
-        }
-    }
-    false
+    assets.text(
+        "usr/share/doc/portal-qtwayland/README.md",
+        include_str!("../../../assets/qtwayland-portal/README.md"),
+    );
 }
 
 /// Stage Portal's GLEW (see `GLEW_LIBRARY`) and put its directory on the
 /// library path. portal-system-services runs ldconfig when the cache is
 /// older than either.
-fn sync_glew_library(fs_root: &Path) {
-    if !stage_library(&fs_root.join(GLEW_DIR), GLEW_FILE, GLEW_LIBRARY) {
-        return;
-    }
-    let conf = fs_root.join(GLEW_LD_CONF);
-    let wanted = format!("/{GLEW_DIR}\n");
-    if fs::read_to_string(&conf).ok().as_deref() != Some(wanted.as_str()) {
-        let _ = fs::write(&conf, wanted);
+fn sync_glew_library(assets: &GuestAssets) {
+    if assets.payload(Path::new(GLEW_DIR).join(GLEW_FILE), GLEW_LIBRARY, 0o644) {
+        assets.text(GLEW_LD_CONF, &format!("/{GLEW_DIR}\n"));
     }
 }
 
@@ -358,7 +264,7 @@ pub(super) fn library_overlay_binds(fs_root: &Path) -> Vec<crate::core::runtime:
     for overlay in &LIBRARY_OVERLAYS {
         let tag = overlay.tag;
         let staged = fs_root.join(overlay.dir).join(overlay.file);
-        if !payload_is_current(&staged, overlay.payload) {
+        if !payload::is_current(&staged, overlay.payload) {
             log::warn!("{tag}: Portal library not staged; using stock");
             continue;
         }
@@ -399,72 +305,32 @@ pub(super) fn library_overlay_binds(fs_root: &Path) -> Vec<crate::core::runtime:
 /// shadowed. The kwin wrapper puts this dir first on LD_LIBRARY_PATH only
 /// for Anland sessions; the AnlandBackend symbol resolves from the unified
 /// lib, so the load-time stub must never be preloaded there.
-fn sync_kwin_anland_overlay(fs_root: &Path) {
-    if let Err(error) = sync_kwin_anland_overlay_inner(fs_root, false) {
-        log::warn!("Could not refresh Anland KWin overlay: {error:#}");
-    }
+fn sync_kwin_anland_overlay(assets: &GuestAssets) {
+    let dir = Path::new(KWIN_ANLAND_DIR);
+    assets.payload(dir.join("libkwin.so.6.3.6"), &KWIN_ANLAND_LIBRARY, 0o755);
+    assets.payload(dir.join("kwin_wayland"), &KWIN_ANLAND_BINARY, 0o755);
+    assets.link(dir.join("libkwin.so.6"), "libkwin.so.6.3.6");
+    assets.link(dir.join("libkwin.so"), "libkwin.so.6");
 }
 
-/// Strict variant used by the explicit migration. Normal launch only needs a
-/// cheap size check, but an intentional repair must replace same-size
-/// corruption instead of merely reporting it during final validation.
-pub(super) fn sync_kwin_anland_overlay_for_repair(fs_root: &Path) -> anyhow::Result<()> {
-    sync_kwin_anland_overlay_inner(fs_root, true)
-}
-
-fn sync_kwin_anland_overlay_inner(fs_root: &Path, verify_bytes: bool) -> anyhow::Result<()> {
-    let kwin_dir = fs_root.join("usr/local/lib/portal-anland");
-    fs::create_dir_all(&kwin_dir)?;
-    let kwin_library = kwin_dir.join("libkwin.so.6.3.6");
-    let fresh = if verify_bytes {
-        KWIN_ANLAND_LIBRARY.matches_file(&kwin_library)
-    } else {
-        payload_is_current(&kwin_library, &KWIN_ANLAND_LIBRARY)
-    };
-    if !fresh {
-        write_guest_binary_result(&kwin_library, &KWIN_ANLAND_LIBRARY)?;
-        mark_payload_current(&kwin_library, &KWIN_ANLAND_LIBRARY);
-    }
-    let kwin_binary = kwin_dir.join("kwin_wayland");
-    let binary_fresh = if verify_bytes {
-        KWIN_ANLAND_BINARY.matches_file(&kwin_binary)
-    } else {
-        payload_is_current(&kwin_binary, &KWIN_ANLAND_BINARY)
-    };
-    if !binary_fresh {
-        let tmp = kwin_dir.join("kwin_wayland.tmp");
-        super::payload::write_file(&tmp, &KWIN_ANLAND_BINARY)?;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
-        fs::rename(&tmp, &kwin_binary)?;
-        if let Some(parent) = kwin_binary.parent() {
-            crate::core::mesa_layer::sync_dir_best_effort(parent);
-        }
-        mark_payload_current(&kwin_binary, &KWIN_ANLAND_BINARY);
-    }
-    // Atomic symlink swap (temp + rename): KWin must never observe a
-    // half-deployed soname chain if a launch races a previous update. This
-    // also repairs links after a process death following the library rename.
-    for (link, target) in [
-        ("libkwin.so.6", "libkwin.so.6.3.6"),
-        ("libkwin.so", "libkwin.so.6"),
+/// Drop the stamps of files that don't hold what they should, so the next
+/// sync writes them again. A launch only looks at the stamps; an explicit
+/// repair is where same-size corruption must be found too.
+pub(super) fn distrust_damaged_libraries(fs_root: &Path) {
+    let dir = fs_root.join(KWIN_ANLAND_DIR);
+    for (name, payload) in [
+        ("libkwin.so.6.3.6", &KWIN_ANLAND_LIBRARY),
+        ("kwin_wayland", &KWIN_ANLAND_BINARY),
     ] {
-        let path = kwin_dir.join(link);
-        let tmp = kwin_dir.join(format!("{link}.tmp"));
-        let link_is_valid = fs::read_link(&path).ok().as_deref() == Some(Path::new(target));
-        if !link_is_valid {
-            match fs::remove_file(&tmp) {
-                Ok(()) => {}
-                Err(error) if error.kind() == ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
-            symlink(target, &tmp)?;
-            fs::rename(&tmp, &path)?;
-            if let Some(parent) = path.parent() {
-                crate::core::mesa_layer::sync_dir_best_effort(parent);
-            }
+        let path = dir.join(name);
+        if !payload.matches_file(&path) {
+            let _ = fs::remove_file(payload::stamp_path(&path));
         }
     }
-    Ok(())
+    let shim = fs_root.join("usr/local/lib/portal/drmshim.so");
+    if !fs::read(&shim).is_ok_and(|bytes| bytes == DRMSHIM_BINARY) {
+        let _ = fs::remove_file(payload::stamp_path(&shim));
+    }
 }
 
 /// Stage Portal's default XWayland into `/usr/local/lib/portal-xwayland-default`
@@ -479,34 +345,18 @@ fn sync_kwin_anland_overlay_inner(fs_root: &Path, verify_bytes: bool) -> anyhow:
 /// (falling back to stock otherwise).
 /// Sync is idempotent (size-freshness, atomic temp+rename, 0755) mirroring
 /// the KWin overlay above.
-fn sync_xwayland_overlay(fs_root: &Path) {
-    let retired = fs_root.join("usr/local/lib/portal-xwayland/Xwayland");
-    let _ = fs::remove_file(payload_stamp_path(&retired));
+fn sync_xwayland_overlay(assets: &GuestAssets) {
+    let retired = assets.join("usr/local/lib/portal-xwayland/Xwayland");
+    let _ = fs::remove_file(payload::stamp_path(&retired));
     let _ = fs::remove_file(retired);
-    let payloads: [(&str, &str, &dyn GuestPayload); 2] = [
-        (
-            "usr/local/lib/portal-xwayland-default",
-            "Xwayland",
-            &XWAYLAND_PORTAL_BINARY,
-        ),
-        (
-            "usr/local/lib/portal-xwayland",
-            "xinput",
-            &XWAYLAND_XINPUT_BINARY,
-        ),
-    ];
-    for (dir, name, payload) in payloads {
-        let staging_dir = fs_root.join(dir);
-        let _ = fs::create_dir_all(&staging_dir);
-        let target = staging_dir.join(name);
-        if !payload_is_current(&target, payload) {
-            let tmp = staging_dir.join(format!("{name}.tmp"));
-            if super::payload::write_file(&tmp, payload).is_ok() {
-                let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755));
-                if fs::rename(&tmp, &target).is_ok() {
-                    mark_payload_current(&target, payload);
-                }
-            }
-        }
-    }
+    assets.payload(
+        "usr/local/lib/portal-xwayland-default/Xwayland",
+        &XWAYLAND_PORTAL_BINARY,
+        0o755,
+    );
+    assets.payload(
+        "usr/local/lib/portal-xwayland/xinput",
+        &XWAYLAND_XINPUT_BINARY,
+        0o755,
+    );
 }

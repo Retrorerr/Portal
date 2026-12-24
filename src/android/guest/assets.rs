@@ -1,15 +1,12 @@
-//! Writing Portal's own files into a Linux system: whole or not at all, and
-//! only when they changed.
+//! Portal's own files inside a Linux system.
 
-use super::payload::GuestPayload;
-use anyhow::Context;
+use super::payload::{self, GuestPayload};
+use crate::core::guest_file;
 use std::{
-    fs,
-    io::{ErrorKind, Write},
-    os::unix::fs::PermissionsExt,
+    cell::RefCell,
+    fmt, io,
+    ops::Deref,
     path::{Path, PathBuf},
-    process,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 /// `systemctl` for guests, which have no systemd: user services in every
@@ -26,195 +23,136 @@ pub(super) fn normalize_guest_text(contents: &str) -> String {
     contents.replace("\r\n", "\n").replace('\r', "\n")
 }
 
-/// Keep current Portal-owned assets in place across restarts. A mode mismatch,
-/// incomplete write or change in the APK still restages the file atomically.
-pub(super) fn sync_guest_asset(path: &Path, contents: &[u8], mode: u32) -> anyhow::Result<bool> {
-    if fs::symlink_metadata(path).is_ok_and(|metadata| {
-        metadata.is_file()
-            && metadata.len() == contents.len() as u64
-            && metadata.permissions().mode() & 0o7777 == mode
-    }) && fs::read(path).is_ok_and(|current| current == contents)
-    {
-        return Ok(false);
-    }
-
-    let parent = path
-        .parent()
-        .context("Guest asset has no parent directory")?;
-    fs::create_dir_all(parent)?;
-    // Concurrent readers must always see a complete file. In particular,
-    // PATH lookup must never skip kwin_wayland while it is being refreshed.
-    let mut temporary = tempfile::Builder::new()
-        .prefix(".portal-asset-")
-        .tempfile_in(parent)?;
-    temporary.write_all(contents)?;
-    temporary
-        .as_file()
-        .set_permissions(fs::Permissions::from_mode(mode))?;
-    temporary.as_file().sync_all()?;
-    // Close the writable descriptor before publishing the executable.
-    temporary.into_temp_path().persist(path)?;
-    Ok(true)
+/// Installs Portal's files in one Linux system, each only when it changed.
+///
+/// A file that can't be written is noted and the rest go on: whether the
+/// system can start without it is for the caller of [`Self::finish`] to say.
+/// Paths are relative to the system, which this stands for as a [`Path`].
+pub(crate) struct GuestAssets<'a> {
+    root: &'a Path,
+    failures: RefCell<Vec<(PathBuf, io::Error)>>,
 }
 
-pub(super) fn write_systemctl(fs_root: &Path, command: &str) {
-    write_python(fs_root, command, "portal_systemctl", PORTAL_SYSTEMCTL);
-}
+impl Deref for GuestAssets<'_> {
+    type Target = Path;
 
-/// Install a Python command: a stub that imports the program, so Python keeps
-/// its bytecode instead of compiling the source at every start. For the
-/// `systemctl` stand-in that is a third of a call's time and 6 MB a process.
-pub(super) fn write_python(fs_root: &Path, command: &str, module: &str, source: &str) {
-    sync_guest_asset(
-        &fs_root.join(format!("{PYTHON_MODULES}/{module}.py")),
-        normalize_guest_text(source).as_bytes(),
-        0o644,
-    )
-    .expect("Failed to install Python program");
-    write_executable(
-        &fs_root.join(command),
-        &format!(
-            "#!/usr/bin/python3 -I\nimport sys\nsys.path.append(\"/{PYTHON_MODULES}\")\n\
-             from {module} import main\nsys.exit(main())\n"
-        ),
-    );
-}
-
-pub(super) fn write_executable(path: &Path, contents: &str) {
-    // A guest kernel interprets the shebang literally: normalize Windows
-    // line endings before comparing or installing the script.
-    let contents = normalize_guest_text(contents);
-    sync_guest_asset(path, contents.as_bytes(), 0o755)
-        .expect("Failed to install executable script");
-    // PRoot's fake-root extension gives a `.proot-meta-file.<name>.meta`
-    // sidecar precedence over the host mode for access()/exec. A stale
-    // non-executable record can send PATH lookup past this wrapper, so remove
-    // the destination sidecar even when the host file is current.
-    if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
-        let sidecar = parent.join(format!(".proot-meta-file.{}.meta", name.to_string_lossy()));
-        let _ = fs::remove_file(sidecar);
+    fn deref(&self) -> &Path {
+        self.root
     }
 }
 
-pub(super) fn write_guest_binary(path: &Path, contents: &[u8]) {
-    if sync_guest_asset(path, contents, 0o755).expect("Failed to install guest binary") {
-        if let Some(parent) = path.parent() {
-            crate::core::mesa_layer::sync_dir_best_effort(parent);
+impl<'a> GuestAssets<'a> {
+    pub(crate) fn new(root: &'a Path) -> Self {
+        Self {
+            root,
+            failures: RefCell::default(),
+        }
+    }
+
+    /// Install what `sync` does and report what it could not write.
+    pub(crate) fn install(root: &'a Path, sync: impl FnOnce(&Self)) -> Result<(), AssetFailures> {
+        let assets = Self::new(root);
+        sync(&assets);
+        assets.finish()
+    }
+
+    pub(crate) fn finish(self) -> Result<(), AssetFailures> {
+        let failures = self.failures.into_inner();
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(AssetFailures(failures))
+        }
+    }
+
+    fn note(&self, path: &Path, result: io::Result<()>) {
+        if let Err(error) = result {
+            self.failures.borrow_mut().push((path.to_owned(), error));
+        }
+    }
+
+    pub(super) fn file(&self, path: impl AsRef<Path>, contents: &[u8], mode: u32) {
+        let path = self.join(path);
+        let written = guest_file::replace_if_changed(&path, contents, mode);
+        self.note(&path, written.map(|_| ()));
+    }
+
+    pub(super) fn text(&self, path: impl AsRef<Path>, contents: &str) {
+        self.file(path, normalize_guest_text(contents).as_bytes(), 0o644);
+    }
+
+    pub(super) fn script(&self, path: impl AsRef<Path>, contents: &str) {
+        self.file(path, normalize_guest_text(contents).as_bytes(), 0o755);
+    }
+
+    pub(super) fn binary(&self, path: impl AsRef<Path>, contents: &[u8]) {
+        self.file(path, contents, 0o755);
+    }
+
+    /// A Python command: a stub that imports the program, so Python keeps its
+    /// bytecode instead of compiling the source at every start. For the
+    /// `systemctl` stand-in that is a third of a call's time and 6 MB a
+    /// process.
+    pub(super) fn python(&self, command: &str, module: &str, source: &str) {
+        self.text(format!("{PYTHON_MODULES}/{module}.py"), source);
+        self.script(
+            command,
+            &format!(
+                "#!/usr/bin/python3 -I\nimport sys\nsys.path.append(\"/{PYTHON_MODULES}\")\n\
+                 from {module} import main\nsys.exit(main())\n"
+            ),
+        );
+    }
+
+    pub(super) fn systemctl(&self, command: &str) {
+        self.python(command, "portal_systemctl", PORTAL_SYSTEMCTL);
+    }
+
+    /// A large file, known to be current by its stamp ([`payload::install`]).
+    /// Returns whether it is.
+    pub(super) fn payload(
+        &self,
+        path: impl AsRef<Path>,
+        contents: &(impl GuestPayload + ?Sized),
+        mode: u32,
+    ) -> bool {
+        let path = self.join(path);
+        let result = payload::install(&path, contents, mode);
+        let installed = result.is_ok();
+        self.note(&path, result);
+        installed
+    }
+
+    pub(super) fn link(&self, path: impl AsRef<Path>, target: &str) {
+        let path = self.join(path);
+        self.note(&path, guest_file::replace_link(&path, Path::new(target)));
+    }
+
+    /// A configuration that belongs to the user once it exists.
+    pub(super) fn default_text(&self, path: impl AsRef<Path>, contents: &str) {
+        if !self.join(&path).exists() {
+            self.text(path, contents);
         }
     }
 }
 
-pub(super) fn write_guest_binary_result(
-    path: &Path,
-    contents: &(impl GuestPayload + ?Sized),
-) -> anyhow::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let temporary = path.with_extension("portal-tmp");
-    super::payload::write_file(&temporary, contents)?;
-    fs::set_permissions(&temporary, fs::Permissions::from_mode(0o755))?;
-    fs::File::open(&temporary)?.sync_all()?;
-    fs::rename(&temporary, path)?;
-    if let Some(parent) = path.parent() {
-        crate::core::mesa_layer::sync_dir_best_effort(parent);
-    }
-    Ok(())
-}
+/// The files that could not be written, and why.
+#[derive(Debug)]
+pub(crate) struct AssetFailures(Vec<(PathBuf, io::Error)>);
 
-/// Install a shipped configuration without clobbering a user's later edits.
-/// Executable launch/recovery scripts are always refreshed above so upgrades
-/// receive fixes, while normal application preferences remain user-owned.
-pub(super) fn write_default_file(path: &Path, contents: &str) {
-    if path.exists() {
-        return;
-    }
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    fs::write(path, normalize_guest_text(contents))
-        .expect("Failed to write default guest configuration");
-}
-
-/// Launch-time freshness of a payload Portal copies into the guest. Size
-/// alone misses same-size rebuilds (two libkwin builds from pinned source
-/// matched to the byte count), so each copy carries a stamp of the embedded
-/// payload's hash. Hashing the embedded bytes is cheaper than reading the
-/// guest copy back on every launch.
-pub(super) fn payload_is_current(target: &Path, payload: &(impl GuestPayload + ?Sized)) -> bool {
-    fs::metadata(target)
-        .map(|m| m.len() == payload.size())
-        .unwrap_or(false)
-        && fs::read_to_string(payload_stamp_path(target))
-            .map(|stamp| stamp == payload.fingerprint())
-            .unwrap_or(false)
-}
-
-/// Record that `target` now holds `payload` (see `payload_is_current`).
-pub(super) fn mark_payload_current(target: &Path, payload: &(impl GuestPayload + ?Sized)) {
-    let _ = fs::write(payload_stamp_path(target), payload.fingerprint());
-}
-
-pub(super) fn payload_stamp_path(target: &Path) -> PathBuf {
-    let name = target.file_name().unwrap_or_default().to_string_lossy();
-    target.with_file_name(format!(".{name}.portal-stamp"))
-}
-
-pub(super) fn atomic_write_guest_file(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    let parent = path
-        .parent()
-        .context("Initial-preferences payload has no parent directory")?;
-    fs::create_dir_all(parent).context("Could not create initial-preferences directory")?;
-    let parent_metadata =
-        fs::symlink_metadata(parent).context("Could not inspect initial-preferences directory")?;
-    anyhow::ensure!(
-        parent_metadata.is_dir() && !parent_metadata.file_type().is_symlink(),
-        "Initial-preferences directory is not a real directory"
-    );
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let temporary = parent.join(format!(
-        ".initial-preferences-{}-{nonce}.tmp",
-        process::id()
-    ));
-    let write_result = (|| -> anyhow::Result<()> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .context("Could not create staged initial-preferences payload")?;
-        file.write_all(bytes)
-            .context("Could not write staged initial-preferences payload")?;
-        file.sync_all()
-            .context("Could not sync staged initial-preferences payload")?;
-        drop(file);
-        fs::rename(&temporary, path).context("Could not commit initial-preferences payload")?;
-        fs::File::open(parent)
-            .and_then(|directory| directory.sync_all())
-            .context("Could not sync initial-preferences directory")?;
-        Ok(())
-    })();
-    if write_result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    write_result
-}
-
-pub(super) fn remove_guest_file(path: &Path, required: bool) -> anyhow::Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) => {
-            anyhow::ensure!(
-                metadata.is_file() && !metadata.file_type().is_symlink(),
-                "Refusing to remove a non-regular initial-preferences file"
-            );
-            fs::remove_file(path).context("Could not remove initial-preferences file")
+impl fmt::Display for AssetFailures {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // One cause usually stops them all, and logs are read by people.
+        const SHOWN: usize = 4;
+        for (index, (path, error)) in self.0.iter().take(SHOWN).enumerate() {
+            let separator = if index == 0 { "" } else { "; " };
+            write!(f, "{separator}could not write {}: {error}", path.display())?;
         }
-        Err(error) if error.kind() == ErrorKind::NotFound && !required => Ok(()),
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            Err(error).context("Required initial-preferences file is missing")
+        match self.0.len().checked_sub(SHOWN) {
+            Some(more @ 1..) => write!(f, "; and {more} more"),
+            _ => Ok(()),
         }
-        Err(error) => Err(error).context("Could not inspect initial-preferences file"),
     }
 }
+
+impl std::error::Error for AssetFailures {}
