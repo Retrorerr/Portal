@@ -81,17 +81,22 @@ internal fun MemoryBar(memory: DesktopMemory?, open: Boolean, palette: PortalPal
             when {
                 it.freed >= DesktopMemory.WORTH_TELLING ->
                     "Portal freed ${DesktopMemory.gigabytes(it.freed)} the last time you left"
-                else -> "Android also shrank ${DesktopMemory.gigabytes(it.swapped)} to about ${DesktopMemory.gigabytes(it.swapped / 3)}"
+                it.swapped >= DesktopMemory.WORTH_TELLING ->
+                    "Android compressed ${DesktopMemory.gigabytes(it.swapped)} to about ${DesktopMemory.gigabytes(it.swapped / 3)}"
+                else -> null
             }
         }
-        Text(
-            news.orEmpty(),
-            Modifier.padding(top = 5.dp),
-            fontSize = 12.sp,
-            lineHeight = 16.sp,
-            color = palette.textSecondary,
-            style = Numbers,
-        )
+        // Until the first reading, the line keeps its place.
+        if (memory == null || news != null) {
+            Text(
+                news.orEmpty(),
+                Modifier.padding(top = 5.dp),
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                color = palette.textSecondary,
+                style = Numbers,
+            )
+        }
     }
 }
 
