@@ -1,5 +1,5 @@
 use localdesktop::core::coordinate_transform::{
-    CoordinateTransform, LogicalPoint, LogicalRect, PhysicalPoint, PhysicalRect, ViewportTransform,
+    CoordinateTransform, LogicalPoint, LogicalRect, PhysicalPoint, PhysicalRect,
 };
 
 fn assert_near(actual: f64, expected: f64) {
@@ -20,103 +20,44 @@ fn transform(scale: f64) -> CoordinateTransform {
             width: 2400.0 / scale,
             height: 1600.0 / scale,
         },
-        ViewportTransform::Normal,
     )
     .unwrap()
+}
+
+/// The pixel size KWin gives an output of `logical` size at `scale`.
+fn kwin_output_pixels(logical: (i32, i32), scale: f64) -> (i32, i32) {
+    let pixels = |length: i32| (f64::from(length) * scale).round() as i32;
+    (pixels(logical.0), pixels(logical.1))
 }
 
 #[test]
 fn required_fractional_scales_map_edges_and_centre() {
     for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
         let tx = transform(scale);
-        for physical in [
-            PhysicalPoint { x: 37.0, y: 23.0 },
-            PhysicalPoint {
-                x: 1237.0,
-                y: 823.0,
-            },
-            PhysicalPoint {
-                x: 2437.0,
-                y: 1623.0,
-            },
+        for (logical, physical) in [
+            ((0.0, 0.0), (37.0, 23.0)),
+            ((1200.0, 800.0), (1237.0, 823.0)),
+            ((2400.0, 1600.0), (2437.0, 1623.0)),
         ] {
-            let round_trip = tx.logical_to_physical(tx.physical_to_logical(physical));
-            assert_near(round_trip.x, physical.x);
-            assert_near(round_trip.y, physical.y);
+            let mapped = tx.logical_to_physical(LogicalPoint {
+                x: 11.0 + logical.0 / scale,
+                y: 7.0 + logical.1 / scale,
+            });
+            assert_near(mapped.x, physical.0);
+            assert_near(mapped.y, physical.1);
         }
-
-        let centre = tx.physical_to_logical(PhysicalPoint {
-            x: 1237.0,
-            y: 823.0,
-        });
-        assert_near(centre.x, 11.0 + 1200.0 / scale);
-        assert_near(centre.y, 7.0 + 800.0 / scale);
     }
 }
 
 #[test]
 fn clamps_points_to_rendered_viewport_edges() {
-    let tx = transform(1.5);
     assert_eq!(
-        tx.physical_to_logical(PhysicalPoint {
+        transform(1.5).logical_to_physical(LogicalPoint {
             x: -500.0,
             y: 9999.0
         }),
-        LogicalPoint {
-            x: 11.0,
-            y: 7.0 + 1600.0 / 1.5
-        }
+        PhysicalPoint { x: 37.0, y: 1623.0 }
     );
-}
-
-#[test]
-fn every_rotation_and_reflection_is_invertible() {
-    for viewport_transform in [
-        ViewportTransform::Normal,
-        ViewportTransform::Rotate90,
-        ViewportTransform::Rotate180,
-        ViewportTransform::Rotate270,
-        ViewportTransform::Flipped,
-        ViewportTransform::Flipped90,
-        ViewportTransform::Flipped180,
-        ViewportTransform::Flipped270,
-    ] {
-        let tx = CoordinateTransform::new(
-            PhysicalRect {
-                x: 101.0,
-                y: 53.0,
-                width: 2000.0,
-                height: 1200.0,
-            },
-            LogicalRect {
-                x: 5.0,
-                y: 9.0,
-                width: 1600.0,
-                height: 960.0,
-            },
-            viewport_transform,
-        )
-        .unwrap();
-        for physical in [
-            PhysicalPoint { x: 101.0, y: 53.0 },
-            PhysicalPoint {
-                x: 1101.0,
-                y: 653.0,
-            },
-            PhysicalPoint {
-                x: 2101.0,
-                y: 1253.0,
-            },
-            PhysicalPoint {
-                x: 477.25,
-                y: 991.75,
-            },
-        ] {
-            let round_trip = tx.logical_to_physical(tx.physical_to_logical(physical));
-            assert_near(round_trip.x, physical.x);
-            assert_near(round_trip.y, physical.y);
-        }
-    }
 }
 
 #[test]
@@ -137,8 +78,7 @@ fn authoritative_display_state_configure_size_invariant_under_observed_size() {
     assert_eq!(state.configure_size(), (1292, 914));
 
     // KWin commits with scale 2.0 (surface size 1696x1200)
-    let changed = state.update_observed_surface_size((1696.0, 1200.0));
-    assert!(changed);
+    assert!(state.note_kwin_commit(Some((1696.0, 1200.0)), None, Some(2)));
     // Crucial invariant: configure_size MUST remain (1292, 914), NEVER polluted by observed surface!
     assert_eq!(state.configure_size(), (1292, 914));
 
@@ -148,24 +88,21 @@ fn authoritative_display_state_configure_size_invariant_under_observed_size() {
     assert_eq!(state.configure_size(), (1696, 1200));
 
     // KWin commits arbitrary other observed size
-    let changed2 = state.update_observed_surface_size((1000.0, 800.0));
-    assert!(changed2);
+    assert!(state.note_kwin_commit(Some((1000.0, 800.0)), None, Some(2)));
     // configure_size remains rock-solid (1696, 1200)
     assert_eq!(state.configure_size(), (1696, 1200));
 }
 
 #[test]
 fn reduced_internal_resolution_upscales_to_the_native_viewport() {
-    use localdesktop::core::coordinate_transform::{
-        kwin_logical_to_physical_pixels, AuthoritativeDisplayState,
-    };
+    use localdesktop::core::coordinate_transform::AuthoritativeDisplayState;
 
     let mut state = AuthoritativeDisplayState::new(3392, 2400, 320, 144000);
     state.update_kwin_scale(2.0);
     assert!(state.update_render_scale(0.8));
     assert_eq!(state.configure_size(), (1357, 960));
     assert_eq!(
-        kwin_logical_to_physical_pixels(state.configure_size(), 2.0),
+        kwin_output_pixels(state.configure_size(), 2.0),
         (2714, 1920)
     );
 
@@ -195,8 +132,7 @@ fn reduced_internal_resolution_upscales_to_the_native_viewport() {
 #[test]
 fn configured_desktop_resolution_is_native_without_changing_kde_scale() {
     use localdesktop::core::{
-        config::DESKTOP_RENDER_LINEAR_SCALE,
-        coordinate_transform::{kwin_logical_to_physical_pixels, AuthoritativeDisplayState},
+        config::DESKTOP_RENDER_LINEAR_SCALE, coordinate_transform::AuthoritativeDisplayState,
     };
     assert_eq!(DESKTOP_RENDER_LINEAR_SCALE, 1.0);
     for (width, height) in [(3392, 2400), (2400, 3392), (1600, 1000)] {
@@ -204,7 +140,7 @@ fn configured_desktop_resolution_is_native_without_changing_kde_scale() {
             let mut state = AuthoritativeDisplayState::new(width, height, 320, 144000);
             state.update_kwin_scale(scale);
             state.update_render_scale(DESKTOP_RENDER_LINEAR_SCALE);
-            let pixels = kwin_logical_to_physical_pixels(state.configure_size(), scale);
+            let pixels = kwin_output_pixels(state.configure_size(), scale);
             assert!((pixels.0 as f64 - width as f64).abs() <= scale);
             assert!((pixels.1 as f64 - height as f64).abs() <= scale);
         }
@@ -213,14 +149,12 @@ fn configured_desktop_resolution_is_native_without_changing_kde_scale() {
 
 #[test]
 fn logical_configure_rounding_policy_invariants() {
-    use localdesktop::core::coordinate_transform::{
-        kwin_logical_to_physical_pixels, physical_to_kwin_logical_configure,
-    };
+    use localdesktop::core::coordinate_transform::physical_to_kwin_logical_configure;
 
     let host = (3392, 2400);
     for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.625] {
         let logical = physical_to_kwin_logical_configure(host, scale);
-        let recon_host = kwin_logical_to_physical_pixels(logical, scale);
+        let recon_host = kwin_output_pixels(logical, scale);
         // Invariant: error bounded by <= 1 pixel across all supported scales
         assert!(
             (recon_host.0 - host.0).abs() <= 1,
@@ -236,7 +170,7 @@ fn logical_configure_rounding_policy_invariants() {
     let odd_host = (3393, 2401);
     for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.625] {
         let logical = physical_to_kwin_logical_configure(odd_host, scale);
-        let recon = kwin_logical_to_physical_pixels(logical, scale);
+        let recon = kwin_output_pixels(logical, scale);
         assert!((recon.0 - odd_host.0).abs() <= 1);
         assert!((recon.1 - odd_host.1).abs() <= 1);
     }
@@ -271,18 +205,19 @@ fn authoritative_display_state_pointer_and_cursor_bijection() {
     state.update_kwin_scale(2.0);
     // KWin commits buffer_scale 2 → logical 1696x1200, converging the desktop.
     assert!(state.note_kwin_commit(None, Some((1696.0, 1200.0)), Some(2)));
-    let tx = state.coordinate_transform();
 
     // Physical touch at (1000, 800)
-    let log_pt = tx.physical_to_logical(PhysicalPoint {
-        x: 1000.0,
-        y: 800.0,
-    });
-    assert_near(log_pt.x, 500.0);
-    assert_near(log_pt.y, 400.0);
+    let (x, y) = state
+        .presentation_snapshot()
+        .physical_to_logical(1000.0, 800.0)
+        .unwrap();
+    assert_near(x, 500.0);
+    assert_near(y, 400.0);
 
     // Round-trip back to physical
-    let phys_pt = tx.logical_to_physical(log_pt);
+    let phys_pt = state
+        .coordinate_transform()
+        .logical_to_physical(LogicalPoint { x, y });
     assert_near(phys_pt.x, 1000.0);
     assert_near(phys_pt.y, 800.0);
 
@@ -340,36 +275,22 @@ fn fractional_225_scale_pointer_alignment_and_decoupling() {
     assert_eq!(tx.logical_source().width, 1508.0);
     assert_eq!(tx.logical_source().height, 1067.0);
 
-    // Top-left corner (viewport origin may be ~1px in from host edge due to
-    // integer rounding; transform clamps, snapshot rejects outside).
-    let top_left = tx.physical_to_logical(PhysicalPoint { x: 0.0, y: 0.0 });
-    assert_near(top_left.x, 0.0);
-    assert_near(top_left.y, 0.0);
-
-    // Center of screen
-    let center = tx.physical_to_logical(PhysicalPoint {
-        x: 1696.0,
-        y: 1200.0,
-    });
-    assert_near(center.x, 754.0);
-    assert_near(center.y, 533.5);
-
-    // Bottom-right corner reaches full logical geometry (1508, 1067)
-    let bottom_right = tx.physical_to_logical(PhysicalPoint {
-        x: 3392.0,
-        y: 2400.0,
-    });
-    assert_near(bottom_right.x, 1508.0);
-    assert_near(bottom_right.y, 1067.0);
-
-    // Round-trip back to physical pixels is exact within integer-rounding
-    // pillar tolerance (≤2.5px): viewport 3390 vs host 3392.
-    let back_br = tx.logical_to_physical(bottom_right);
-    assert!(
-        (back_br.x - 3392.0).abs() <= 2.5 && (back_br.y - 2400.0).abs() <= 2.5,
-        "round-trip {:?} should be within 2.5px of fullscreen",
-        back_br
-    );
+    // The corners of the desktop reach the screen's, within the pillar that
+    // integer rounding leaves (≤2.5px): viewport 3390 vs host 3392.
+    for (logical, physical) in [
+        ((0.0, 0.0), (0.0, 0.0)),
+        ((754.0, 533.5), (1696.0, 1200.0)),
+        ((1508.0, 1067.0), (3392.0, 2400.0)),
+    ] {
+        let mapped = tx.logical_to_physical(LogicalPoint {
+            x: logical.0,
+            y: logical.1,
+        });
+        assert!(
+            (mapped.x - physical.0).abs() <= 2.5 && (mapped.y - physical.1).abs() <= 2.5,
+            "{logical:?} maps to {mapped:?}, expected {physical:?}"
+        );
+    }
     // Snapshot round-trip for an interior point is exact (<1px hotspot budget).
     let (px, py) = snap.logical_to_physical(754.0, 533.5).unwrap();
     let (lx, ly) = snap.physical_to_logical(px, py).unwrap();

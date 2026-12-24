@@ -444,7 +444,7 @@ fn setup_debian_runtime(options: &SetupOptions) -> StageOutput {
             std::io::copy(&mut fs::File::open(offline)?, &mut output)?;
             output.sync_all()?;
         }
-        artifact.provision_with_progress(&base, |snapshot| {
+        artifact.provision(&base, |snapshot| {
             diagnostics::host_event("runtime-provisioning", &snapshot.message);
             report(snapshot);
         })

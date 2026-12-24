@@ -39,7 +39,7 @@ fn read(root: &Path, relative: &str) -> String {
 fn desktop_joins_an_empty_sudo_group_and_nothing_else_changes() {
     let before = "root:x:0:\ndesktop:x:1000:\nsudo:x:27:\nusers:x:100:\n";
     assert_eq!(
-        guest_sudo::ensure_group_member(before).as_deref(),
+        guest_sudo::ensure_group_member(before, "desktop").as_deref(),
         Some("root:x:0:\ndesktop:x:1000:\nsudo:x:27:desktop\nusers:x:100:\n")
     );
 }
@@ -47,20 +47,23 @@ fn desktop_joins_an_empty_sudo_group_and_nothing_else_changes() {
 #[test]
 fn desktop_is_added_after_existing_sudo_members_and_only_once() {
     assert_eq!(
-        guest_sudo::ensure_group_member("sudo:x:27:alice\n").as_deref(),
+        guest_sudo::ensure_group_member("sudo:x:27:alice\n", "desktop").as_deref(),
         Some("sudo:x:27:alice,desktop\n")
     );
     assert_eq!(
-        guest_sudo::ensure_group_member("sudo:x:27:alice,desktop\n"),
+        guest_sudo::ensure_group_member("sudo:x:27:alice,desktop\n", "desktop"),
         None
     );
-    assert_eq!(guest_sudo::ensure_group_member("sudo:x:27:desktop\n"), None);
+    assert_eq!(
+        guest_sudo::ensure_group_member("sudo:x:27:desktop\n", "desktop"),
+        None
+    );
 }
 
 #[test]
 fn a_missing_sudo_group_is_created_with_debians_gid() {
     assert_eq!(
-        guest_sudo::ensure_group_member("root:x:0:\ndesktop:x:1000:").as_deref(),
+        guest_sudo::ensure_group_member("root:x:0:\ndesktop:x:1000:", "desktop").as_deref(),
         Some("root:x:0:\ndesktop:x:1000:\nsudo:x:27:desktop\n"),
         "also handles a file without a trailing newline"
     );
@@ -68,26 +71,35 @@ fn a_missing_sudo_group_is_created_with_debians_gid() {
 
 #[test]
 fn the_sudo_group_avoids_a_gid_someone_else_uses() {
-    let text = guest_sudo::ensure_group_member("root:x:0:\nother:x:27:\n").unwrap();
+    let text = guest_sudo::ensure_group_member("root:x:0:\nother:x:27:\n", "desktop").unwrap();
     assert!(text.contains("\nsudo:x:999:desktop\n"), "{text}");
     assert!(text.contains("\nother:x:27:\n"));
 }
 
 #[test]
 fn a_malformed_sudo_record_is_left_alone() {
-    assert_eq!(guest_sudo::ensure_group_member("sudo:x:27\n"), None);
-    assert_eq!(guest_sudo::ensure_group_member("sudo:x:27:a:b\n"), None);
+    assert_eq!(
+        guest_sudo::ensure_group_member("sudo:x:27\n", "desktop"),
+        None
+    );
+    assert_eq!(
+        guest_sudo::ensure_group_member("sudo:x:27:a:b\n", "desktop"),
+        None
+    );
 }
 
 #[test]
 fn gshadow_is_updated_only_when_it_already_has_a_sudo_entry() {
     assert_eq!(
-        guest_sudo::ensure_gshadow_member("root:*::\nsudo:!*::\n").as_deref(),
+        guest_sudo::ensure_gshadow_member("root:*::\nsudo:!*::\n", "desktop").as_deref(),
         Some("root:*::\nsudo:!*::desktop\n")
     );
-    assert_eq!(guest_sudo::ensure_gshadow_member("root:*::\n"), None);
     assert_eq!(
-        guest_sudo::ensure_gshadow_member("sudo:!*::desktop\n"),
+        guest_sudo::ensure_gshadow_member("root:*::\n", "desktop"),
+        None
+    );
+    assert_eq!(
+        guest_sudo::ensure_gshadow_member("sudo:!*::desktop\n", "desktop"),
         None
     );
 }
@@ -96,13 +108,13 @@ fn gshadow_is_updated_only_when_it_already_has_a_sudo_entry() {
 fn shadow_gets_a_locked_root_and_a_passwordless_desktop_when_missing() {
     let passwd = "root:x:0:0:root:/root:/bin/bash\ndesktop:x:1000:1000::/home/desktop:/bin/bash\n";
     let shadow = "daemon:!*:20725::::::\n";
-    let updated = guest_sudo::ensure_shadow_entries(shadow, passwd, 20_000).unwrap();
+    let updated = guest_sudo::ensure_shadow_entries(shadow, passwd, "desktop", 20_000).unwrap();
     assert_eq!(
         updated,
         "daemon:!*:20725::::::\nroot:*:20000:0:99999:7:::\ndesktop::20000:0:99999:7:::\n"
     );
     assert_eq!(
-        guest_sudo::ensure_shadow_entries(&updated, passwd, 20_001),
+        guest_sudo::ensure_shadow_entries(&updated, passwd, "desktop", 20_001),
         None
     );
 }
@@ -113,7 +125,7 @@ fn a_never_set_desktop_password_becomes_empty_so_lockers_can_unlock() {
     for unset in ["!", "!!", "*", "!*"] {
         let shadow = format!("root:*:19000::::::\ndesktop:{unset}:19000::::::\nother:!:1::::::\n");
         assert_eq!(
-            guest_sudo::ensure_shadow_entries(&shadow, passwd, 20_000).as_deref(),
+            guest_sudo::ensure_shadow_entries(&shadow, passwd, "desktop", 20_000).as_deref(),
             Some("root:*:19000::::::\ndesktop::19000::::::\nother:!:1::::::\n")
         );
     }
@@ -125,7 +137,7 @@ fn chosen_passwords_are_never_modified() {
     for chosen in ["$y$hash", "!$y$hash", ""] {
         let shadow = format!("root:$y$hash:19000:0:99999:7:::\ndesktop:{chosen}:19000::::::");
         assert_eq!(
-            guest_sudo::ensure_shadow_entries(&shadow, passwd, 20_000),
+            guest_sudo::ensure_shadow_entries(&shadow, passwd, "desktop", 20_000),
             None
         );
     }
@@ -135,7 +147,7 @@ fn chosen_passwords_are_never_modified() {
 fn shadow_entries_are_only_added_for_accounts_the_passwd_file_has() {
     let passwd = "root:x:0:0::/root:/bin/bash\n";
     assert_eq!(
-        guest_sudo::ensure_shadow_entries("", passwd, 1).as_deref(),
+        guest_sudo::ensure_shadow_entries("", passwd, "desktop", 1).as_deref(),
         Some("root:*:1:0:99999:7:::\n")
     );
 }

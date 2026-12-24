@@ -13,20 +13,15 @@ use std::mem::size_of;
 
 // ---- control channel -------------------------------------------------------
 
-pub const CTRL_MSG_CONSUMER_HELLO: u32 = 1;
 pub const CTRL_MSG_PRODUCER_HELLO: u32 = 2;
 pub const CTRL_MSG_SCREEN_INFO: u32 = 7;
-pub const CTRL_MSG_REJECT: u32 = 8;
 pub const CTRL_MSG_PICKUP_FDS: u32 = 9;
 pub const CTRL_MSG_FDS_READY: u32 = 10;
 
 // ---- data channel ----------------------------------------------------------
 
-pub const DATA_MSG_BUF_READY: u32 = 100;
-pub const DATA_MSG_REFRESH_DONE: u32 = 101;
 pub const DATA_MSG_INPUT_EVENT: u32 = 102;
 pub const DATA_MSG_OUTPUT_EVENT: u32 = 103;
-pub const DATA_MSG_INPUT_EXTEND_FDS: u32 = 104;
 pub const DATA_MSG_BUFS_READY: u32 = 200;
 
 pub const MAX_BUFS: usize = 8;
@@ -44,7 +39,6 @@ pub const INPUT_TYPE_POINTER_BUTTON: u32 = 4;
 pub const INPUT_TYPE_POINTER_AXIS: u32 = 5;
 pub const INPUT_TYPE_TOUCH_FRAME: u32 = 6;
 pub const INPUT_TYPE_DISPLAY_REFRESH: u32 = 7;
-pub const INPUT_TYPE_CLIPBOARD: u32 = 8;
 pub const INPUT_TYPE_TEXT_INPUT: u32 = 9;
 /// Touchpad finger-source smooth scroll (buffer-px delta). The rebuilt KWin
 /// backend emits these with PointerAxisSource::Finger (kinetic scrolling)
@@ -127,9 +121,6 @@ pub const PINCH_UPDATE: u32 = 1;
 pub const PINCH_END: u32 = 2;
 pub const PINCH_CANCEL: u32 = 3;
 
-/// Render-done byte on the fence channel: KWin rendered into the selected
-/// buffer (fence optional). Older producers always send this.
-pub const REFRESH_DONE_RENDERED: u8 = 0;
 /// Render-done byte: KWin rendered nothing, so the selected buffer is stale
 /// and must not be presented; the last presented buffer is still current.
 pub const REFRESH_DONE_SKIPPED: u8 = 1;

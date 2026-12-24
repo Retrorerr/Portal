@@ -119,16 +119,6 @@ impl SurfaceConvergence {
         self.next_gen = 2;
     }
 
-    /// Currently converged size and surface generation, if any session began.
-    pub fn converged(&self) -> Option<(SurfaceSize, u64)> {
-        self.converged
-    }
-
-    /// Newest agreed-but-unconverged size, if convergence is outstanding.
-    pub fn desired(&self) -> Option<SurfaceSize> {
-        self.pending.map(|p| p.size)
-    }
-
     /// True while geometry still needs a rebind attempt: either a fresh
     /// desire the sources have not agreed on yet (retry on the next
     /// event, the native surface may have caught up silently) or an
@@ -156,30 +146,6 @@ impl SurfaceConvergence {
         }
         self.winit = Some((window, epoch));
         self.native = Some((native, epoch));
-        self.evaluate()
-    }
-
-    /// Observe the winit resize-event size for `epoch`.
-    pub fn note_winit_size(&mut self, w: u32, h: u32, epoch: u64) -> ConvergenceAction {
-        let Some(size) = SurfaceSize::new(w, h) else {
-            return ConvergenceAction::IgnoredInvalid;
-        };
-        if epoch != self.epoch {
-            return ConvergenceAction::IgnoredStaleEpoch;
-        }
-        self.winit = Some((size, epoch));
-        self.evaluate()
-    }
-
-    /// Observe the live `ANativeWindow` size for `epoch`.
-    pub fn note_native_size(&mut self, w: u32, h: u32, epoch: u64) -> ConvergenceAction {
-        let Some(size) = SurfaceSize::new(w, h) else {
-            return ConvergenceAction::IgnoredInvalid;
-        };
-        if epoch != self.epoch {
-            return ConvergenceAction::IgnoredStaleEpoch;
-        }
-        self.native = Some((size, epoch));
         self.evaluate()
     }
 
@@ -319,6 +285,33 @@ pub fn generation_completion_allowed(completed_gen: u64, current_gen: u64) -> bo
 mod tests {
     use super::*;
 
+    /// The two sources reporting one at a time.
+    impl SurfaceConvergence {
+        /// Observe the winit resize-event size for `epoch`.
+        fn note_winit_size(&mut self, w: u32, h: u32, epoch: u64) -> ConvergenceAction {
+            let Some(size) = SurfaceSize::new(w, h) else {
+                return ConvergenceAction::IgnoredInvalid;
+            };
+            if epoch != self.epoch {
+                return ConvergenceAction::IgnoredStaleEpoch;
+            }
+            self.winit = Some((size, epoch));
+            self.evaluate()
+        }
+
+        /// Observe the live `ANativeWindow` size for `epoch`.
+        fn note_native_size(&mut self, w: u32, h: u32, epoch: u64) -> ConvergenceAction {
+            let Some(size) = SurfaceSize::new(w, h) else {
+                return ConvergenceAction::IgnoredInvalid;
+            };
+            if epoch != self.epoch {
+                return ConvergenceAction::IgnoredStaleEpoch;
+            }
+            self.native = Some((size, epoch));
+            self.evaluate()
+        }
+    }
+
     const EPOCH: u64 = 7;
     const LAND: SurfaceSize = SurfaceSize { w: 3392, h: 2400 };
     const PORT: SurfaceSize = SurfaceSize { w: 2400, h: 3392 };
@@ -375,7 +368,7 @@ mod tests {
                 ConvergenceAction::CoalescedIdentical
             );
         }
-        assert_eq!(c.converged(), Some((LAND, 1)));
+        assert_eq!(c.converged, Some((LAND, 1)));
         assert!(!c.has_pending());
     }
 
@@ -397,7 +390,7 @@ mod tests {
             ConvergenceAction::IgnoredStaleEpoch
         );
         assert!(!c.has_pending());
-        assert_eq!(c.converged(), Some((LAND, 1)));
+        assert_eq!(c.converged, Some((LAND, 1)));
     }
 
     #[test]
@@ -408,12 +401,12 @@ mod tests {
             c.note_winit_size(PORT.w, PORT.h, EPOCH),
             ConvergenceAction::Recorded
         );
-        assert_eq!(c.desired(), None); // single source is not agreement
+        assert_eq!(c.pending.map(|pending| pending.size), None); // single source is not agreement
         assert_eq!(
             c.note_native_size(LAND.w, LAND.h, EPOCH),
             ConvergenceAction::Recorded
         );
-        assert_eq!(c.desired(), Some(PORT)); // winit leads
+        assert_eq!(c.pending.map(|pending| pending.size), Some(PORT)); // winit leads
         assert!(c.has_pending()); // un-emitted desire: keep retrying
                                   // Native catches up: exactly one rebind, generation 2.
         assert_eq!(
@@ -423,7 +416,7 @@ mod tests {
         assert!(c.has_pending()); // emitted, awaiting confirmation
         assert!(c.confirm_converged(2));
         assert!(!c.has_pending());
-        assert_eq!(c.converged(), Some((PORT, 2)));
+        assert_eq!(c.converged, Some((PORT, 2)));
     }
 
     #[test]
@@ -443,20 +436,20 @@ mod tests {
             ConvergenceAction::CoalescedIdentical
         );
         assert!(c.confirm_converged(2));
-        assert_eq!(c.converged(), Some((PORT, 2)));
+        assert_eq!(c.converged, Some((PORT, 2)));
         // And back: exactly one more.
         assert_eq!(
             c.note_winit_size(LAND.w, LAND.h, EPOCH),
             ConvergenceAction::Recorded
         );
         // Native still portrait: disagreement recorded, newest desired kept.
-        assert_eq!(c.desired(), Some(LAND));
+        assert_eq!(c.pending.map(|pending| pending.size), Some(LAND));
         assert_eq!(
             c.note_native_size(LAND.w, LAND.h, EPOCH),
             ConvergenceAction::Rebind { gen: 3, size: LAND }
         );
         assert!(c.confirm_converged(3));
-        assert_eq!(c.converged(), Some((LAND, 3)));
+        assert_eq!(c.converged, Some((LAND, 3)));
     }
 
     #[test]
@@ -480,7 +473,7 @@ mod tests {
                 ConvergenceAction::Recorded
             );
         }
-        assert_eq!(c.desired(), Some(PORT));
+        assert_eq!(c.pending.map(|pending| pending.size), Some(PORT));
         // Native lands on the latest: a single rebind for PORT, never for
         // the obsolete intermediates.
         assert_eq!(
@@ -488,7 +481,7 @@ mod tests {
             ConvergenceAction::Rebind { gen: 2, size: PORT }
         );
         assert!(c.confirm_converged(2));
-        assert_eq!(c.converged(), Some((PORT, 2)));
+        assert_eq!(c.converged, Some((PORT, 2)));
     }
 
     #[test]
@@ -507,7 +500,7 @@ mod tests {
             ConvergenceAction::Rebind { gen: 3, size: PORT }
         );
         assert!(c.confirm_converged(3));
-        assert_eq!(c.converged(), Some((PORT, 3)));
+        assert_eq!(c.converged, Some((PORT, 3)));
     }
 
     #[test]
@@ -531,9 +524,9 @@ mod tests {
         );
         assert!(!c.confirm_converged(1)); // previous surface
         assert!(!c.confirm_converged(3)); // never emitted
-        assert_eq!(c.converged(), Some((LAND, 1))); // unchanged
+        assert_eq!(c.converged, Some((LAND, 1))); // unchanged
         assert!(c.confirm_converged(2));
-        assert_eq!(c.converged(), Some((PORT, 2)));
+        assert_eq!(c.converged, Some((PORT, 2)));
     }
 
     #[test]
@@ -570,7 +563,7 @@ mod tests {
         // start size converges as generation 1, rotations mint from 2.
         let next = EPOCH + 1;
         c.begin_epoch(next, PORT);
-        assert_eq!(c.converged(), Some((PORT, 1)));
+        assert_eq!(c.converged, Some((PORT, 1)));
         assert!(!c.has_pending());
         assert_eq!(
             c.note_winit_size(PORT.w, PORT.h, next),
@@ -585,7 +578,7 @@ mod tests {
             ConvergenceAction::Recorded
         );
         // winit still portrait, native landscape: newest desired is winit's.
-        assert_eq!(c.desired(), Some(PORT));
+        assert_eq!(c.pending.map(|pending| pending.size), Some(PORT));
     }
 
     #[test]
@@ -601,7 +594,7 @@ mod tests {
         );
         assert!(!c.confirm_converged(2));
         assert!(c.confirm_converged(3));
-        assert_eq!(c.converged(), Some((LAND, 3)));
+        assert_eq!(c.converged, Some((LAND, 3)));
     }
 
     #[test]
@@ -612,7 +605,7 @@ mod tests {
             c.note_sizes(PORT.w, PORT.h, LAND.w, LAND.h, EPOCH),
             ConvergenceAction::Recorded
         );
-        assert_eq!(c.converged(), Some((LAND, 1)));
+        assert_eq!(c.converged, Some((LAND, 1)));
         assert!(!c.confirm_converged(2));
     }
 }

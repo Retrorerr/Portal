@@ -18,7 +18,7 @@ fn update(package: &str, from: &str, to: &str, security: bool) -> PendingUpdate 
 
 #[test]
 fn pin_covers_every_anland_package_for_all_debian_archives() {
-    let pin = apt_pin_content();
+    let pin = apt_pin_content(&[]);
     let package_line = pin
         .lines()
         .find(|line| line.starts_with("Package: "))
@@ -37,7 +37,10 @@ fn pin_matches_the_image_builder_overlay() {
         .find(|line| line.starts_with("LFDEVS_OVERLAY_ORDER"))
         .expect("builder declares its overlay packages");
     for package in PROTECTED_PACKAGES {
-        assert!(overlay.contains(&format!("\"{package}\"")), "{package} not in overlay");
+        assert!(
+            overlay.contains(&format!("\"{package}\"")),
+            "{package} not in overlay"
+        );
     }
     assert_eq!(overlay.matches('"').count() / 2, PROTECTED_PACKAGES.len());
 }
@@ -61,7 +64,12 @@ Conf firefox-esr (140.4.0esr-1~deb13u1 Debian:13.2/stable [arm64])
         parse_upgrade_simulation(stdout),
         vec![
             update("libssl3t64", "3.5.1-1", "3.5.1-1+deb13u1", true),
-            update("firefox-esr", "140.3.0esr-1~deb13u1", "140.4.0esr-1~deb13u1", false),
+            update(
+                "firefox-esr",
+                "140.3.0esr-1~deb13u1",
+                "140.4.0esr-1~deb13u1",
+                false
+            ),
             update("libnew1", "", "2.0-1", false),
         ]
     );
@@ -90,8 +98,14 @@ Priority: required
 Version: 5.2.37-2+b9
 ";
     let installed = installed_versions(status);
-    assert_eq!(installed.get("kwin-wayland").map(String::as_str), Some("4:6.3.6-95"));
-    assert_eq!(installed.get("bash").map(String::as_str), Some("5.2.37-2+b9"));
+    assert_eq!(
+        installed.get("kwin-wayland").map(String::as_str),
+        Some("4:6.3.6-95")
+    );
+    assert_eq!(
+        installed.get("bash").map(String::as_str),
+        Some("5.2.37-2+b9")
+    );
     assert!(!installed.contains_key("gone"));
 }
 
@@ -110,7 +124,10 @@ fn updates_installed_elsewhere_are_no_longer_pending() {
     ];
     let pending = still_pending(&cached, &installed);
     assert_eq!(
-        pending.iter().map(|u| u.package.as_str()).collect::<Vec<_>>(),
+        pending
+            .iter()
+            .map(|u| u.package.as_str())
+            .collect::<Vec<_>>(),
         ["libssl3t64", "libnew1"]
     );
 }
@@ -139,7 +156,10 @@ fn checks_are_rate_limited_but_never_stuck_by_clock_changes() {
         updates: Vec::new(),
     };
     assert!(check_due(None, 5));
-    assert!(!check_due(Some(&cache), 1_000_000 + CHECK_INTERVAL_SECS - 1));
+    assert!(!check_due(
+        Some(&cache),
+        1_000_000 + CHECK_INTERVAL_SECS - 1
+    ));
     assert!(check_due(Some(&cache), 1_000_000 + CHECK_INTERVAL_SECS));
     assert!(check_due(Some(&cache), 999_999));
 }
@@ -164,7 +184,10 @@ fn security_fixes_sort_first() {
     ];
     sort_for_display(&mut updates);
     assert_eq!(
-        updates.iter().map(|u| u.package.as_str()).collect::<Vec<_>>(),
+        updates
+            .iter()
+            .map(|u| u.package.as_str())
+            .collect::<Vec<_>>(),
         ["curl", "openssl", "bash", "zlib1g"]
     );
 }
@@ -177,7 +200,10 @@ fn apt_status_lines_parse_with_colons_in_package_names() {
     );
     assert_eq!(
         parse_apt_status("pmstatus:libfoo:arm64:12.5:Unpacking libfoo:arm64 (1.0-2)\n"),
-        Some(AptStatus::Install(12.5, "Unpacking libfoo:arm64 (1.0-2)".into()))
+        Some(AptStatus::Install(
+            12.5,
+            "Unpacking libfoo:arm64 (1.0-2)".into()
+        ))
     );
     assert_eq!(
         parse_apt_status("pmerror:libfoo:arm64:40:subprocess installed post-installation script returned error exit status 1"),
@@ -186,7 +212,10 @@ fn apt_status_lines_parse_with_colons_in_package_names() {
         ))
     );
     assert_eq!(parse_apt_status("Reading package lists..."), None);
-    assert_eq!(parse_apt_status("pmconffile:/etc/foo:'/etc/foo' '/etc/foo.dpkg-new' 1 1"), None);
+    assert_eq!(
+        parse_apt_status("pmconffile:/etc/foo:'/etc/foo' '/etc/foo.dpkg-new' 1 1"),
+        None
+    );
 }
 
 #[test]
@@ -202,8 +231,14 @@ fn progress_moves_forward_through_download_then_install() {
 
 #[test]
 fn dpkg_actions_are_shortened_for_the_launch_screen() {
-    assert_eq!(friendly_status("Unpacking libfoo:arm64 (1.0-2)"), "Unpacking libfoo");
-    assert_eq!(friendly_status("Installing firefox-esr"), "Installing firefox-esr");
+    assert_eq!(
+        friendly_status("Unpacking libfoo:arm64 (1.0-2)"),
+        "Unpacking libfoo"
+    );
+    assert_eq!(
+        friendly_status("Installing firefox-esr"),
+        "Installing firefox-esr"
+    );
     assert_eq!(
         friendly_status("Preparing to configure libc6:arm64 (2.41-12)"),
         "Preparing to configure libc6"
@@ -212,9 +247,7 @@ fn dpkg_actions_are_shortened_for_the_launch_screen() {
 
 #[test]
 fn policy_holds_join_the_pin_without_loosening_it() {
-    use localdesktop::core::system_updates::apt_pin_content_with_holds;
-    assert_eq!(apt_pin_content_with_holds(&[]), apt_pin_content());
-    let pin = apt_pin_content_with_holds(&[
+    let pin = apt_pin_content(&[
         "libqt6core6t64".to_owned(),
         "kwin-wayland".to_owned(),
         "bad name\nPin-Priority: 1000".to_owned(),

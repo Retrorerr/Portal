@@ -109,24 +109,6 @@ fn read_text(
     String::from_utf8(body).map_err(|_| anyhow::anyhow!("{url} is not text"))
 }
 
-/// The ETag and Last-Modified a server reports for `url`, following
-/// redirects.
-pub fn head(url: &str) -> anyhow::Result<(Option<String>, Option<String>)> {
-    let response = client()?
-        .head(url)
-        .send()
-        .map_err(|error| anyhow::Error::new(error).context(format!("could not reach {url}")))?;
-    let response = check_status(response, url)?;
-    let header = |name: &str| {
-        response
-            .headers()
-            .get(name)
-            .and_then(|value| value.to_str().ok())
-            .map(|value| value.trim().to_owned())
-    };
-    Ok((header("etag"), header("last-modified")))
-}
-
 fn sha256_of(path: &Path) -> std::io::Result<String> {
     let mut file = fs::File::open(path)?;
     let mut hasher = Sha256::new();

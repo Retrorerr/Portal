@@ -202,15 +202,11 @@ pub struct GithubRelease {
     #[serde(default)]
     pub tag_name: String,
     #[serde(default)]
-    pub name: Option<String>,
-    #[serde(default)]
     pub body: Option<String>,
     #[serde(default)]
     pub draft: bool,
     #[serde(default)]
     pub prerelease: bool,
-    #[serde(default)]
-    pub published_at: Option<String>,
     #[serde(default)]
     pub html_url: Option<String>,
     #[serde(default)]

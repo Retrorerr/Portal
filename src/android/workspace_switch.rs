@@ -438,7 +438,7 @@ fn create(name: &str, distro: crate::core::distro::GuestDistro) -> Option<String
     if let Err(reason) = reserve_for_restart("new") {
         return Some(reason);
     }
-    match workspaces::create_with_distro(app_files(), name, distro, workspaces::now_unix()) {
+    match workspaces::create(app_files(), name, distro, workspaces::now_unix()) {
         Ok(workspace) => {
             if let Ok(mut state) = STATE.lock() {
                 state.target = Some(workspace.id.clone());

@@ -123,8 +123,6 @@ pub enum CodecError {
     EmptyText,
     OversizedText,
     UnexpectedPayload,
-    AuthenticationRequired,
-    AuthenticationFailed,
 }
 
 impl fmt::Display for CodecError {
@@ -141,8 +139,6 @@ impl fmt::Display for CodecError {
             Self::EmptyText => "empty clipboard text must use CLEAR",
             Self::OversizedText => "clipboard text exceeds the broker limit",
             Self::UnexpectedPayload => "broker command has an unexpected payload",
-            Self::AuthenticationRequired => "broker authentication is required",
-            Self::AuthenticationFailed => "broker authentication failed",
         })
     }
 }
@@ -272,27 +268,6 @@ fn parse_decimal(value: &str) -> Result<usize, CodecError> {
     Ok(parsed)
 }
 
-pub fn encode_hello(token: &AuthToken) -> Vec<u8> {
-    format!("{PROTOCOL_PREFIX} HELLO {}\n", token.to_hex()).into_bytes()
-}
-
-pub fn encode_subscribe() -> &'static [u8] {
-    b"LDCL/1 SUBSCRIBE\n"
-}
-
-pub fn encode_push(text: &str) -> Result<Vec<u8>, CodecError> {
-    let text = ensure_text(text.as_bytes())?;
-    let encoded = encode_base64(text.as_bytes())?;
-    let mut frame = format!("{PROTOCOL_PREFIX} PUSH {}\n", text.len()).into_bytes();
-    frame.extend_from_slice(encoded.as_bytes());
-    frame.push(b'\n');
-    Ok(frame)
-}
-
-pub fn encode_clear() -> &'static [u8] {
-    b"LDCL/1 CLEAR\n"
-}
-
 pub fn encode_value_event(text: &str) -> Result<Vec<u8>, CodecError> {
     let text = ensure_text(text.as_bytes())?;
     let encoded = encode_base64(text.as_bytes())?;
@@ -398,42 +373,6 @@ pub fn read_request<R: BufRead>(reader: &mut R) -> Result<ClientRequest, CodecEr
     }
 }
 
-/// Read one server event.  This is used by host tests and by integrations
-/// which choose to implement the guest side in Rust instead of the bundled
-/// shell helper.
-pub fn read_event<R: BufRead>(reader: &mut R) -> Result<BrokerEvent, CodecError> {
-    let line = read_header_line(reader)?;
-    let line = std::str::from_utf8(&line).map_err(|_| CodecError::InvalidUtf8)?;
-    let fields: Vec<&str> = line.split_ascii_whitespace().collect();
-    match fields.as_slice() {
-        ["CLEAR"] => Ok(BrokerEvent::Clear),
-        ["VALUE", value] => {
-            let byte_len = parse_decimal(value)?;
-            let encoded_len = base64_encoded_len(byte_len).ok_or(CodecError::LengthOutOfRange)?;
-            let mut encoded = vec![0u8; encoded_len + 1];
-            reader
-                .read_exact(&mut encoded)
-                .map_err(|_| CodecError::MissingTerminator)?;
-            if encoded.pop() != Some(b'\n') {
-                return Err(CodecError::MissingTerminator);
-            }
-            let bytes = decode_base64(&encoded, byte_len)?;
-            Ok(BrokerEvent::Value(ensure_text(&bytes)?.to_owned()))
-        }
-        ["ACK", kind] => {
-            let kind = match *kind {
-                "HELLO" => RequestKind::Hello,
-                "SUBSCRIBE" => RequestKind::Subscribe,
-                "PUSH" => RequestKind::Push,
-                "CLEAR" => RequestKind::Clear,
-                _ => return Err(CodecError::UnknownCommand),
-            };
-            Ok(BrokerEvent::Ack(kind))
-        }
-        _ => Err(CodecError::InvalidHeader),
-    }
-}
-
 pub fn write_all<W: Write>(writer: &mut W, frame: &[u8]) -> io::Result<()> {
     writer.write_all(frame)
 }
@@ -481,16 +420,11 @@ impl HostEchoSuppressor {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct BrokerState {
     value: Option<String>,
-    generation: u64,
 }
 
 impl BrokerState {
     pub fn value(&self) -> Option<&str> {
         self.value.as_deref()
-    }
-
-    pub fn generation(&self) -> u64 {
-        self.generation
     }
 
     /// Something that is not text replaced the clipboard on both sides.
@@ -507,7 +441,6 @@ impl BrokerState {
             return Ok(false);
         }
         self.value = next;
-        self.generation = self.generation.wrapping_add(1).max(1);
         Ok(true)
     }
 }

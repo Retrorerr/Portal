@@ -34,13 +34,8 @@ pub struct DeviceCapabilities {
     pub page_size: usize,
 }
 
-/// Why `app` cannot run on this device, or `None` when it can.
-pub fn unavailable_reason(app: OptionalApp, caps: DeviceCapabilities) -> Option<&'static str> {
-    unavailable_reason_for(app, caps, GuestDistro::Debian13)
-}
-
 /// Why `app` cannot run on this device for `distro`, or `None` when it can.
-pub fn unavailable_reason_for(
+pub fn unavailable_reason(
     app: OptionalApp,
     caps: DeviceCapabilities,
     distro: GuestDistro,
@@ -290,18 +285,8 @@ pub fn remove_command_for(app: OptionalApp, distro: GuestDistro) -> Option<Strin
     }
 }
 
-/// Whether `app` counts as installed. Debian apps need their own package;
-/// Steam needs Portal's marker.
-pub fn is_installed(
-    app: OptionalApp,
-    dpkg_installed: &HashSet<String>,
-    steam_marker: bool,
-) -> bool {
-    is_installed_for(app, GuestDistro::Debian13, dpkg_installed, steam_marker)
-}
-
 /// Whether `app` counts as installed on `distro`.
-pub fn is_installed_for(
+pub fn is_installed(
     app: OptionalApp,
     distro: GuestDistro,
     installed: &HashSet<String>,
@@ -390,6 +375,17 @@ pub fn parse_bootstrap_progress(line: &str) -> Option<(u64, u64)> {
 mod tests {
     use super::*;
 
+    fn debian_unavailable_reason(
+        app: OptionalApp,
+        caps: DeviceCapabilities,
+    ) -> Option<&'static str> {
+        unavailable_reason(app, caps, GuestDistro::Debian13)
+    }
+
+    fn debian_is_installed(app: OptionalApp, installed: &HashSet<String>, steam: bool) -> bool {
+        is_installed(app, GuestDistro::Debian13, installed, steam)
+    }
+
     const GOOD: DeviceCapabilities = DeviceCapabilities {
         anland: true,
         kgsl: true,
@@ -398,9 +394,9 @@ mod tests {
 
     #[test]
     fn steam_needs_the_gpu_path_and_4k_pages() {
-        assert_eq!(unavailable_reason(OptionalApp::Steam, GOOD), None);
+        assert_eq!(debian_unavailable_reason(OptionalApp::Steam, GOOD), None);
         assert_eq!(
-            unavailable_reason(
+            debian_unavailable_reason(
                 OptionalApp::Steam,
                 DeviceCapabilities {
                     kgsl: false,
@@ -410,7 +406,7 @@ mod tests {
             Some("Needs an Adreno GPU")
         );
         assert_eq!(
-            unavailable_reason(
+            debian_unavailable_reason(
                 OptionalApp::Steam,
                 DeviceCapabilities {
                     page_size: 16384,
@@ -420,7 +416,7 @@ mod tests {
             Some("Needs a 4 KB page kernel")
         );
         assert_eq!(
-            unavailable_reason(
+            debian_unavailable_reason(
                 OptionalApp::Steam,
                 DeviceCapabilities {
                     anland: false,
@@ -436,7 +432,7 @@ mod tests {
         };
         for app in OptionalApp::ALL {
             if app != OptionalApp::Steam {
-                assert_eq!(unavailable_reason(app, nothing), None);
+                assert_eq!(debian_unavailable_reason(app, nothing), None);
             }
         }
     }
@@ -539,10 +535,10 @@ mod tests {
         let status = "Package: vlc\nStatus: install ok installed\n\n\
                       Package: gimp\nStatus: deinstall ok config-files\n";
         let installed = installed_packages(status);
-        assert!(is_installed(OptionalApp::Vlc, &installed, false));
-        assert!(!is_installed(OptionalApp::Gimp, &installed, false));
-        assert!(!is_installed(OptionalApp::Steam, &installed, false));
-        assert!(is_installed(OptionalApp::Steam, &installed, true));
+        assert!(debian_is_installed(OptionalApp::Vlc, &installed, false));
+        assert!(!debian_is_installed(OptionalApp::Gimp, &installed, false));
+        assert!(!debian_is_installed(OptionalApp::Steam, &installed, false));
+        assert!(debian_is_installed(OptionalApp::Steam, &installed, true));
     }
 
     #[test]
@@ -558,7 +554,7 @@ mod tests {
         for app in OptionalApp::ALL {
             let command = install_command_for(app, GuestDistro::ArchArm);
             assert_eq!(
-                unavailable_reason_for(app, GOOD, GuestDistro::ArchArm).is_some(),
+                unavailable_reason(app, GOOD, GuestDistro::ArchArm).is_some(),
                 command.is_none(),
                 "{app:?}"
             );
@@ -583,11 +579,11 @@ mod tests {
         assert!(omarchy_steam
             .contains("pacman -S --noconfirm --needed steam zenity bubblewrap lsb-release"));
         assert_eq!(
-            unavailable_reason_for(OptionalApp::Steam, GOOD, GuestDistro::Omarchy),
+            unavailable_reason(OptionalApp::Steam, GOOD, GuestDistro::Omarchy),
             None
         );
         assert_eq!(
-            unavailable_reason_for(OptionalApp::Vlc, GOOD, GuestDistro::Omarchy),
+            unavailable_reason(OptionalApp::Vlc, GOOD, GuestDistro::Omarchy),
             Some("Install from Omarchy menu")
         );
         assert_eq!(
@@ -598,13 +594,13 @@ mod tests {
             remove_command_for(OptionalApp::Steam, GuestDistro::Omarchy),
             None
         );
-        assert!(!is_installed_for(
+        assert!(!is_installed(
             OptionalApp::Steam,
             GuestDistro::Omarchy,
             &HashSet::new(),
             true
         ));
-        assert!(is_installed_for(
+        assert!(is_installed(
             OptionalApp::Steam,
             GuestDistro::Omarchy,
             &HashSet::from(["steam".to_owned()]),
@@ -651,19 +647,19 @@ mod tests {
         )
         .unwrap();
         let installed = installed_pacman_packages(dir.path());
-        assert!(is_installed_for(
+        assert!(is_installed(
             OptionalApp::Libreoffice,
             GuestDistro::ArchArm,
             &installed,
             true
         ));
-        assert!(is_installed_for(
+        assert!(is_installed(
             OptionalApp::Claude,
             GuestDistro::ArchArm,
             &installed,
             true
         ));
-        assert!(!is_installed_for(
+        assert!(!is_installed(
             OptionalApp::Chatgpt,
             GuestDistro::ArchArm,
             &installed,
@@ -676,13 +672,13 @@ mod tests {
             "%NAME%\nchatgpt-bin\n\n%VERSION%\n26.1209.41427-1\n",
         )
         .unwrap();
-        assert!(is_installed_for(
+        assert!(is_installed(
             OptionalApp::Chatgpt,
             GuestDistro::ArchArm,
             &installed_pacman_packages(dir.path()),
             true
         ));
-        assert!(is_installed_for(
+        assert!(is_installed(
             OptionalApp::Steam,
             GuestDistro::ArchArm,
             &installed,

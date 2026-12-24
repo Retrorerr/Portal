@@ -99,10 +99,6 @@ impl ExternalClipboardSync {
         self.resync_requested
     }
 
-    pub fn last_seen(&self) -> Option<Option<String>> {
-        self.last_seen.clone()
-    }
-
     /// Something that is not text replaced the clipboard, so the next text is
     /// a change even when it is the same as before.
     pub fn forget_last_seen(&mut self) {
@@ -185,7 +181,7 @@ mod tests {
         let mut sync = ExternalClipboardSync::new();
         assert!(!sync.observe_poll(Ok(None)));
         assert!(!sync.has_pending());
-        assert_eq!(sync.last_seen(), Some(None));
+        assert_eq!(sync.last_seen, Some(None));
 
         assert!(sync.observe_poll(Ok(Some("hello".to_owned()))));
         assert_eq!(sync.drain_pending(), vec![Some("hello".to_owned())]);

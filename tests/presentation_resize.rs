@@ -101,7 +101,7 @@ fn assert_snapshot_invariants(
     );
 }
 
-fn assert_pointer_touch_hotspot(state: &AuthoritativeDisplayState, context: &str) {
+fn assert_pointer_mapping(state: &AuthoritativeDisplayState, context: &str) {
     let snap = state.presentation_snapshot();
     // Interior points: center + insets. Must map and round-trip <1px.
     let (vx, vy) = snap.viewport_origin;
@@ -128,19 +128,6 @@ fn assert_pointer_touch_hotspot(state: &AuthoritativeDisplayState, context: &str
             err < 1.0,
             "{context}: round-trip error {err} at ({px},{py})"
         );
-        // Cursor hotspot for several hotspot values, same snapshot.
-        for hotspot in [(0.0, 0.0), (7.0, 5.0), (32.0, 32.0)] {
-            let Some((ox, oy)) = snap.cursor_sprite_origin((lx, ly), hotspot) else {
-                panic!("{context}: hotspot origin failed");
-            };
-            let landed_x = ox + hotspot.0 * snap.uniform_scale;
-            let landed_y = oy + hotspot.1 * snap.uniform_scale;
-            let herr = ((landed_x - rx).powi(2) + (landed_y - ry).powi(2)).sqrt();
-            assert!(
-                herr < 1.0,
-                "{context}: hotspot error {herr} at ({px},{py}) hotspot {hotspot:?}"
-            );
-        }
     }
     // Border (letterbox/pillarbox) input must be rejected, never edge-clamped.
     let (hw, hh) = (snap.host.0 as f64, snap.host.1 as f64);
@@ -235,7 +222,7 @@ fn adversarial_fullscreen_popup_sequence_with_delayed_commits() {
             }
         }
         assert_snapshot_invariants(&state, &format!("transitional {context}"), PLASMA);
-        assert_pointer_touch_hotspot(&state, &format!("transitional {context}"));
+        assert_pointer_mapping(&state, &format!("transitional {context}"));
 
         // Delayed guest commit arrives for the NEW host.
         let commit = simulated_buffer_commit(window);
@@ -257,7 +244,7 @@ fn adversarial_fullscreen_popup_sequence_with_delayed_commits() {
             "{context}: guest must be host/plasma after converge"
         );
         assert_snapshot_invariants(&state, &format!("converged {context}"), PLASMA);
-        assert_pointer_touch_hotspot(&state, &format!("converged {context}"));
+        assert_pointer_mapping(&state, &format!("converged {context}"));
     }
 
     // Final fullscreen equals a clean fullscreen launch (geometry, not generation).
@@ -342,8 +329,8 @@ fn zero_and_repeat_sizes_preserve_last_valid_and_coalesce() {
     assert_eq!(state.resize_generation, gen);
     assert_eq!(state.logical_geometry(), guest);
     // Invalid observed commits are dropped, never stored.
-    assert!(!state.update_observed_surface_size((0.0, 800.0)));
-    assert!(!state.update_observed_surface_size((f64::NAN, 800.0)));
+    assert!(!state.note_kwin_commit(Some((0.0, 800.0)), None, Some(2)));
+    assert!(!state.note_kwin_commit(Some((f64::NAN, 800.0)), None, Some(2)));
     assert_eq!(
         state.observed_surface_size,
         Some(simulated_buffer_commit((3392, 2400)))
@@ -430,7 +417,7 @@ fn randomized_property_resize_storms_preserve_invariants() {
             continue; // coalesced repeat (should be rare with random sizes)
         }
         assert_snapshot_invariants(&state, &format!("transitional {context}"), PLASMA);
-        assert_pointer_touch_hotspot(&state, &format!("transitional {context}"));
+        assert_pointer_mapping(&state, &format!("transitional {context}"));
         // Sometimes deliver the matching commit immediately, sometimes delay
         // it past the next resize (stale), sometimes skip it (storm coalesce).
         let roll = rng.next_u64() % 3;
@@ -445,7 +432,7 @@ fn randomized_property_resize_storms_preserve_invariants() {
                 "{context}: guest must converge"
             );
             assert_snapshot_invariants(&state, &format!("converged {context}"), PLASMA);
-            assert_pointer_touch_hotspot(&state, &format!("converged {context}"));
+            assert_pointer_mapping(&state, &format!("converged {context}"));
         }
         // else: delayed/skipped — next iteration's resize supersedes; the
         // pending commit arriving later must not corrupt the newer host (the
@@ -457,7 +444,7 @@ fn randomized_property_resize_storms_preserve_invariants() {
     let commit = simulated_buffer_commit((fw, fh));
     state.note_kwin_commit(None, Some(commit), Some(BUFFER_SCALE));
     assert_snapshot_invariants(&state, "random-final", PLASMA);
-    assert_pointer_touch_hotspot(&state, "random-final");
+    assert_pointer_mapping(&state, "random-final");
     assert!((state.effective_kwin_scale() - PLASMA).abs() < 1e-9);
 }
 
@@ -570,7 +557,7 @@ fn intermediate_commit_renders_own_frame_while_targeting_newest() {
     assert_eq!(snap.guest_logical, guest_for(c));
     assert_eq!(snap.rendered_generation, gen_c);
     assert_snapshot_invariants(&s, "converged-C", PLASMA);
-    assert_pointer_touch_hotspot(&s, "converged-C");
+    assert_pointer_mapping(&s, "converged-C");
 }
 
 #[test]

@@ -529,22 +529,9 @@ impl Registry {
         id
     }
 
-    /// Registers a new Debian workspace. Its files are the caller's to create.
-    pub fn add(&mut self, name: &str, now_unix: u64) -> Result<Workspace, WorkspaceError> {
-        self.add_with_distro(name, crate::core::distro::GuestDistro::Debian13, now_unix)
-    }
-
-    /// Registers a new workspace for `distro`. Its files are the caller's to create.
-    pub fn add_with_distro(
-        &mut self,
-        name: &str,
-        distro: crate::core::distro::GuestDistro,
-        now_unix: u64,
-    ) -> Result<Workspace, WorkspaceError> {
-        self.add_avoiding_with_distro(name, distro, now_unix, &|_| false)
-    }
-
-    fn add_avoiding_with_distro(
+    /// Registers a new workspace for `distro`. Its files are the caller's to
+    /// create, in a folder `also_taken` does not know.
+    pub fn add(
         &mut self,
         name: &str,
         distro: crate::core::distro::GuestDistro,
@@ -645,33 +632,17 @@ impl Registry {
         Ok(target.clone())
     }
 
-    /// Registers a new, empty Debian workspace, makes its folder and asks the
-    /// next launch to open it. A folder left behind by an earlier workspace is
-    /// never reused, so a new workspace is always a clean system.
-    pub fn create(
-        &mut self,
-        app_files: &Path,
-        name: &str,
-        now_unix: u64,
-    ) -> Result<Workspace, WorkspaceError> {
-        self.create_with_distro(
-            app_files,
-            name,
-            crate::core::distro::GuestDistro::Debian13,
-            now_unix,
-        )
-    }
-
     /// Registers a new, empty workspace for `distro`, makes its folder and
-    /// asks the next launch to open it.
-    pub fn create_with_distro(
+    /// asks the next launch to open it. A folder left behind by an earlier
+    /// workspace is never reused, so a new workspace is always a clean system.
+    pub fn create(
         &mut self,
         app_files: &Path,
         name: &str,
         distro: crate::core::distro::GuestDistro,
         now_unix: u64,
     ) -> Result<Workspace, WorkspaceError> {
-        let workspace = self.add_avoiding_with_distro(name, distro, now_unix, &|id| {
+        let workspace = self.add(name, distro, now_unix, &|id| {
             fs::symlink_metadata(workspace_dir(app_files, id)).is_ok()
         })?;
         if fs::create_dir_all(workspace_dir(app_files, &workspace.id)).is_err() {
@@ -1016,27 +987,16 @@ pub fn activate(app_files: &Path, now_unix: u64) -> Workspace {
     target
 }
 
-/// Registers a new Debian workspace with an empty folder and asks the next
-/// launch to open it, where the first-run installer sets it up.
-pub fn create(app_files: &Path, name: &str, now_unix: u64) -> anyhow::Result<Workspace> {
-    create_with_distro(
-        app_files,
-        name,
-        crate::core::distro::GuestDistro::Debian13,
-        now_unix,
-    )
-}
-
 /// Registers a new workspace for `distro` with an empty folder and asks the
 /// next launch to open it, where the first-run installer sets it up.
-pub fn create_with_distro(
+pub fn create(
     app_files: &Path,
     name: &str,
     distro: crate::core::distro::GuestDistro,
     now_unix: u64,
 ) -> anyhow::Result<Workspace> {
     let (_, workspace) = edit(app_files, |registry| {
-        registry.create_with_distro(app_files, name, distro, now_unix)
+        registry.create(app_files, name, distro, now_unix)
     })?;
     Ok(workspace)
 }

@@ -28,31 +28,14 @@ pub struct LogicalRect {
     pub height: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ViewportTransform {
-    Normal,
-    Rotate90,
-    Rotate180,
-    Rotate270,
-    Flipped,
-    Flipped90,
-    Flipped180,
-    Flipped270,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CoordinateTransform {
     physical_destination: PhysicalRect,
     logical_source: LogicalRect,
-    transform: ViewportTransform,
 }
 
 impl CoordinateTransform {
-    pub fn new(
-        physical_destination: PhysicalRect,
-        logical_source: LogicalRect,
-        transform: ViewportTransform,
-    ) -> Option<Self> {
+    pub fn new(physical_destination: PhysicalRect, logical_source: LogicalRect) -> Option<Self> {
         let values = [
             physical_destination.x,
             physical_destination.y,
@@ -71,7 +54,6 @@ impl CoordinateTransform {
             .then_some(Self {
                 physical_destination,
                 logical_source,
-                transform,
             })
     }
 
@@ -79,22 +61,10 @@ impl CoordinateTransform {
         self.logical_source
     }
 
-    /// Android physical surface pixels to KWin logical coordinates.
-    pub fn physical_to_logical(&self, point: PhysicalPoint) -> LogicalPoint {
-        let u = unit((point.x - self.physical_destination.x) / self.physical_destination.width);
-        let v = unit((point.y - self.physical_destination.y) / self.physical_destination.height);
-        let (u, v) = inverse_unit_transform(self.transform, u, v);
-        LogicalPoint {
-            x: self.logical_source.x + u * self.logical_source.width,
-            y: self.logical_source.y + v * self.logical_source.height,
-        }
-    }
-
     /// KWin logical coordinates to Android physical surface pixels.
     pub fn logical_to_physical(&self, point: LogicalPoint) -> PhysicalPoint {
         let u = unit((point.x - self.logical_source.x) / self.logical_source.width);
         let v = unit((point.y - self.logical_source.y) / self.logical_source.height);
-        let (u, v) = forward_unit_transform(self.transform, u, v);
         PhysicalPoint {
             x: self.physical_destination.x + u * self.physical_destination.width,
             y: self.physical_destination.y + v * self.physical_destination.height,
@@ -107,32 +77,6 @@ fn unit(value: f64) -> f64 {
         value.clamp(0.0, 1.0)
     } else {
         0.0
-    }
-}
-
-fn forward_unit_transform(t: ViewportTransform, u: f64, v: f64) -> (f64, f64) {
-    match t {
-        ViewportTransform::Normal => (u, v),
-        ViewportTransform::Rotate90 => (1.0 - v, u),
-        ViewportTransform::Rotate180 => (1.0 - u, 1.0 - v),
-        ViewportTransform::Rotate270 => (v, 1.0 - u),
-        ViewportTransform::Flipped => (1.0 - u, v),
-        ViewportTransform::Flipped90 => (1.0 - v, 1.0 - u),
-        ViewportTransform::Flipped180 => (u, 1.0 - v),
-        ViewportTransform::Flipped270 => (v, u),
-    }
-}
-
-fn inverse_unit_transform(t: ViewportTransform, u: f64, v: f64) -> (f64, f64) {
-    match t {
-        ViewportTransform::Normal => (u, v),
-        ViewportTransform::Rotate90 => (v, 1.0 - u),
-        ViewportTransform::Rotate180 => (1.0 - u, 1.0 - v),
-        ViewportTransform::Rotate270 => (1.0 - v, u),
-        ViewportTransform::Flipped => (1.0 - u, v),
-        ViewportTransform::Flipped90 => (1.0 - v, 1.0 - u),
-        ViewportTransform::Flipped180 => (u, 1.0 - v),
-        ViewportTransform::Flipped270 => (v, u),
     }
 }
 
@@ -152,19 +96,6 @@ pub fn physical_to_kwin_logical_configure(host: (i32, i32), kwin_scale: f64) -> 
     };
     let w = (host.0.max(1) as f64 / scale).round().max(1.0) as i32;
     let h = (host.1.max(1) as f64 / scale).round().max(1.0) as i32;
-    (w, h)
-}
-
-/// Expected KWin physical pixel output given a logical configure size and scale.
-#[inline]
-pub fn kwin_logical_to_physical_pixels(logical: (i32, i32), kwin_scale: f64) -> (i32, i32) {
-    let scale = if kwin_scale.is_finite() && kwin_scale > 0.0 {
-        kwin_scale.clamp(1.0, 8.0)
-    } else {
-        1.0
-    };
-    let w = (logical.0.max(1) as f64 * scale).round().max(1.0) as i32;
-    let h = (logical.1.max(1) as f64 * scale).round().max(1.0) as i32;
     (w, h)
 }
 
@@ -223,7 +154,6 @@ pub struct AuthoritativeDisplayState {
     /// pacing only: never advertised as the `wl_output` mode.
     pub physical_refresh_millihz: i32,
     /// Transform for orientation / rotation
-    pub transform: ViewportTransform,
     /// Currently observed surface size from KWin in surface-local coordinates (W_surf, H_surf).
     /// Used STRICTLY for render presentation scaling of the committed buffer texture.
     pub observed_surface_size: Option<(f64, f64)>,
@@ -294,7 +224,6 @@ impl AuthoritativeDisplayState {
             density_dpi: density_dpi.max(1),
             refresh_rate_millihz: refresh_rate_millihz.max(1000),
             physical_refresh_millihz: refresh_rate_millihz.max(1000),
-            transform: ViewportTransform::Normal,
             observed_surface_size: None,
             kwin_scale: None,
             render_scale: 1.0,
@@ -676,27 +605,8 @@ impl AuthoritativeDisplayState {
                 width: snap.guest_logical.0,
                 height: snap.guest_logical.1,
             },
-            self.transform,
         )
         .expect("valid display state coordinate transform")
-    }
-
-    /// Update observed surface size from committed KWin surface.
-    /// Returns true if the size changed significantly. Preserves invalid input.
-    /// Prefer [`Self::note_kwin_commit`] (size-aware convergence + guest
-    /// preservation) for resize-robust paths; this only records the texture.
-    pub fn update_observed_surface_size(&mut self, size: (f64, f64)) -> bool {
-        if size.0 <= 0.0 || size.1 <= 0.0 || !size.0.is_finite() || !size.1.is_finite() {
-            return false;
-        }
-        let changed = match self.observed_surface_size {
-            Some(prev) => (prev.0 - size.0).abs() > 0.01 || (prev.1 - size.1).abs() > 0.01,
-            None => true,
-        };
-        if changed {
-            self.observed_surface_size = Some(size);
-        }
-        changed
     }
 
     /// Attribute a commit to a frame produced for `host`, returning the

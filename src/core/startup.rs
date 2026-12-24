@@ -225,10 +225,6 @@ impl StartupReadiness {
     pub const fn stage(&self) -> Stage {
         self.stage
     }
-
-    pub fn is_ready(&self) -> bool {
-        self.stage == Stage::FramePresented
-    }
 }
 
 #[cfg(test)]
@@ -259,7 +255,7 @@ mod tests {
         assert!(!readiness.advance(readiness.generation(), Stage::KwinConnected));
         let generation = readiness.begin_generation();
         for (done, next) in ORDER.into_iter().enumerate() {
-            assert!(!readiness.is_ready());
+            assert_ne!(readiness.stage(), Stage::FramePresented);
             for (index, stage) in ORDER.into_iter().enumerate() {
                 if index != done {
                     assert!(
@@ -271,7 +267,7 @@ mod tests {
             assert!(readiness.advance(generation, next));
             assert_eq!(readiness.stage(), next);
         }
-        assert!(readiness.is_ready());
+        assert_eq!(readiness.stage(), Stage::FramePresented);
     }
 
     #[test]
@@ -280,7 +276,7 @@ mod tests {
         let first = readiness.generation();
         let second = readiness.begin_generation();
         assert_ne!(first, second);
-        assert!(!readiness.is_ready());
+        assert_ne!(readiness.stage(), Stage::FramePresented);
         assert!(!readiness.advance(first, Stage::KwinConnected));
         assert!(readiness.advance(second, Stage::KwinConnected));
         assert!(!readiness.advance(first, Stage::SurfaceCreated));
@@ -291,7 +287,7 @@ mod tests {
         let mut readiness = ready();
         let generation = readiness.generation();
         readiness.invalidate();
-        assert!(!readiness.is_ready());
+        assert_ne!(readiness.stage(), Stage::FramePresented);
         assert_eq!(readiness.generation(), generation);
     }
 

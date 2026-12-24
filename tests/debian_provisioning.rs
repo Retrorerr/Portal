@@ -15,8 +15,8 @@ mod core {
 mod update_net;
 
 use provisioning::{
-    ProvisioningPhase, ProvisioningSnapshot, RuntimeArtifact, RuntimeArtifactPart, IMAGE_MARKER, IMAGE_READY_MARKER,
-    PARTIAL_ARCHIVE, READY_MARKER,
+    ProvisioningPhase, ProvisioningSnapshot, RuntimeArtifact, RuntimeArtifactPart, IMAGE_MARKER,
+    IMAGE_READY_MARKER, PARTIAL_ARCHIVE, READY_MARKER,
 };
 use sha2::{Digest, Sha256};
 use std::{fs, io::Write, path::Path};
@@ -280,7 +280,6 @@ fn fixture(directory: &Path, version: &str) -> (RuntimeArtifact, std::path::Path
             url: "portal-test://not-used".into(),
             sha256: format!("{:x}", Sha256::digest(&bytes)),
             compressed_bytes: bytes.len() as u64,
-            source_commit: None,
             parts: Vec::new(),
         },
         archive,
@@ -556,7 +555,8 @@ fn crashed_rename_promotes_ready_staging_without_redownload() {
     artifact.extract(&archive, &staging, &|_| {}).unwrap();
     assert!(artifact.is_image_ready(&staging));
     artifact
-        .provision(temp.path(), |msg| {
+        .provision(temp.path(), |snapshot| {
+            let msg = snapshot.message;
             assert!(
                 !msg.to_lowercase().contains("download"),
                 "Ready staging must not download: {msg}"
@@ -580,7 +580,8 @@ fn fully_validated_staging_without_image_marker_is_recovered_without_redownload(
     fs::remove_file(staging.join(IMAGE_READY_MARKER)).unwrap();
 
     artifact
-        .provision(temp.path(), |message| {
+        .provision(temp.path(), |snapshot| {
+            let message = snapshot.message;
             assert!(
                 !message.to_ascii_lowercase().contains("download"),
                 "validated staging must not download: {message}"
@@ -690,7 +691,7 @@ fn source_routes_only_release_image_and_preserves_session_handoff() {
         assert!(setup.contains(function));
     }
     assert!(setup.contains("on_complete();"));
-    assert!(setup.contains("provision_with_progress"));
+    assert!(setup.contains("artifact.provision("));
     assert!(setup.contains("mark_installation_complete"));
     assert!(setup.contains("build_committed_wayland_backend"));
     assert!(setup.contains("run_all_stages(stages(), &options, &registration)"));
@@ -801,23 +802,12 @@ fn omarchy_runtime_manifest_is_published_with_consistent_parts() {
 }
 
 #[test]
-fn runtime_manifest_provenance_is_optional_and_forward_compatible() {
-    // Older manifests without `source_commit` must still parse, newer ones
-    // with provenance (and unknown future fields) must be accepted: the
-    // serde model has no `deny_unknown_fields` and `source_commit` defaults.
-    let legacy: RuntimeArtifact =
-        serde_json::from_str(r#"{"version":"v","url":"u","sha256":"s","compressed_bytes":1}"#)
-            .unwrap();
-    assert_eq!(legacy.source_commit, None);
-    let modern: RuntimeArtifact = serde_json::from_str(
-        r#"{"version":"v","url":"u","sha256":"s","compressed_bytes":1,"source_commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","future_field":42}"#,
+fn runtime_manifest_ignores_unknown_fields_and_parts_are_optional() {
+    let whole: RuntimeArtifact = serde_json::from_str(
+        r#"{"version":"v","url":"u","sha256":"s","compressed_bytes":1,"future_field":42}"#,
     )
     .unwrap();
-    assert_eq!(
-        modern.source_commit.as_deref(),
-        Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-    );
-    assert!(modern.parts.is_empty());
+    assert!(whole.parts.is_empty());
     let split: RuntimeArtifact = serde_json::from_str(
         r#"{"version":"v","url":"u0","sha256":"s","compressed_bytes":3,"parts":[{"url":"u0","sha256":"a","compressed_bytes":2},{"url":"u1","sha256":"b","compressed_bytes":1}]}"#,
     )

@@ -140,7 +140,6 @@ pub enum ProvisioningPhase {
     Idle,
     Preparing,
     Downloading,
-    Verifying,
     Extracting,
     Promoting,
     Configuring,
@@ -155,7 +154,6 @@ impl ProvisioningPhase {
             Self::Idle => "Idle",
             Self::Preparing => "Preparing",
             Self::Downloading => "Downloading Debian",
-            Self::Verifying => "Verifying",
             Self::Extracting => "Extracting",
             Self::Promoting => "Promoting",
             Self::Configuring => "Configuring Portal",
@@ -231,11 +229,6 @@ pub struct RuntimeArtifact {
     pub url: String,
     pub sha256: String,
     pub compressed_bytes: u64,
-    /// Exact Portal source commit the runtime was published from (newer
-    /// manifests). Optional with a default so older manifests without
-    /// provenance still parse; unknown future fields are likewise ignored.
-    #[serde(default)]
-    pub source_commit: Option<String>,
     /// Optional ordered archive segments whose concatenation equals the full
     /// archive (`sha256` / `compressed_bytes`). Used when a runtime exceeds a
     /// release host's per-asset size limit.
@@ -487,19 +480,9 @@ impl RuntimeArtifact {
         Ok(())
     }
 
-    pub fn extract(
-        &self,
-        archive: &Path,
-        staging: &Path,
-        report: &impl Fn(String),
-    ) -> anyhow::Result<()> {
-        self.verify(archive)?;
-        self.extract_inner(archive, staging, &|message| report(message))
-    }
-
     /// The caller has just verified `archive` (provisioning only reaches this
     /// after its own check or the download's), so it is not hashed again here.
-    fn extract_inner(
+    pub(crate) fn extract(
         &self,
         archive: &Path,
         staging: &Path,
@@ -592,11 +575,7 @@ impl RuntimeArtifact {
     /// Complete the Debian image transaction. All paths before this method
     /// are safe to repeat after process death; the final marker is deliberately
     /// left for `mark_installation_complete` in the setup coordinator.
-    pub fn provision(&self, base: &Path, report: impl Fn(String)) -> anyhow::Result<()> {
-        self.provision_with_progress(base, |snapshot| report(snapshot.message))
-    }
-
-    pub fn provision_with_progress(
+    pub fn provision(
         &self,
         base: &Path,
         report: impl Fn(ProvisioningSnapshot),
@@ -778,7 +757,7 @@ impl RuntimeArtifact {
                     let extract_report = |message: String| {
                         self.emit(&report, ProvisioningPhase::Extracting, 55, message);
                     };
-                    self.extract_inner(&archive, &staging, &extract_report)?;
+                    self.extract(&archive, &staging, &extract_report)?;
                 }
                 self.emit(
                     &report,
@@ -2008,7 +1987,6 @@ mod tests {
                 url: "http://127.0.0.1:1/not-used".to_string(),
                 sha256: format!("{:x}", Sha256::digest(&bytes)),
                 compressed_bytes: bytes.len() as u64,
-                source_commit: None,
                 parts: Vec::new(),
             },
             archive,

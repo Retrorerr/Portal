@@ -32,7 +32,6 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-pub const DESKTOP_USER: &str = "desktop";
 pub const SUDO_GROUP: &str = "sudo";
 /// Debian's `base-passwd` reserves gid 27 for `sudo`.
 pub const SUDO_GID: u32 = 27;
@@ -66,13 +65,13 @@ pub fn sync_sudo_access(fs_root: &Path) -> SudoAccessReport {
     record(
         "group",
         edit_file(&fs_root.join("etc/group"), |text| {
-            ensure_group_member_for(text, &desktop_user)
+            ensure_group_member(text, &desktop_user)
         }),
     );
     record(
         "gshadow",
         edit_file(&fs_root.join("etc/gshadow"), |text| {
-            ensure_gshadow_member_for(text, &desktop_user)
+            ensure_gshadow_member(text, &desktop_user)
         }),
     );
     // The image ships no /etc/shadow. Installs used to get one from the apt
@@ -82,7 +81,7 @@ pub fn sync_sudo_access(fs_root: &Path) -> SudoAccessReport {
         "shadow",
         create_missing(&fs_root.join("etc/shadow"), 0o640).and_then(|created| {
             let edited = edit_file(&fs_root.join("etc/shadow"), |text| {
-                ensure_shadow_entries_for(text, &passwd, &desktop_user, days_since_epoch())
+                ensure_shadow_entries(text, &passwd, &desktop_user, days_since_epoch())
             })?;
             Ok(created || edited)
         }),
@@ -156,15 +155,9 @@ fn sibling_temporary(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{name}.portal-tmp"))
 }
 
-/// `/etc/group`: make `desktop` a member of `sudo`, creating the group when
-/// it is missing. `None` when nothing needs to change.
-pub fn ensure_group_member(text: &str) -> Option<String> {
-    ensure_group_member_for(text, DESKTOP_USER)
-}
-
 /// `/etc/group`: make `user` a member of `sudo`, creating the group when it is
 /// missing. `None` when nothing needs to change.
-pub fn ensure_group_member_for(text: &str, user: &str) -> Option<String> {
+pub fn ensure_group_member(text: &str, user: &str) -> Option<String> {
     ensure_member(text, user, || {
         let gid = free_gid(text);
         format!("{SUDO_GROUP}:x:{gid}:{user}")
@@ -174,11 +167,7 @@ pub fn ensure_group_member_for(text: &str, user: &str) -> Option<String> {
 /// `/etc/gshadow` mirrors the member list. It is only updated when it
 /// already has a `sudo` entry: a missing gshadow line is harmless to sudo,
 /// and creating one would be guessing at the file's state.
-pub fn ensure_gshadow_member(text: &str) -> Option<String> {
-    ensure_gshadow_member_for(text, DESKTOP_USER)
-}
-
-pub fn ensure_gshadow_member_for(text: &str, user: &str) -> Option<String> {
+pub fn ensure_gshadow_member(text: &str, user: &str) -> Option<String> {
     text.lines()
         .any(|line| line.split(':').next() == Some(SUDO_GROUP))
         .then(|| ensure_member(text, user, String::new))
@@ -240,11 +229,7 @@ fn free_gid(group_text: &str) -> u32 {
 /// the session for good. An empty field is the "no password" that lockers
 /// unlock with Enter. A password, or one disabled with `passwd -l`, is kept.
 /// `None` when nothing needs to change.
-pub fn ensure_shadow_entries(text: &str, passwd: &str, last_change_days: u64) -> Option<String> {
-    ensure_shadow_entries_for(text, passwd, DESKTOP_USER, last_change_days)
-}
-
-pub fn ensure_shadow_entries_for(
+pub fn ensure_shadow_entries(
     text: &str,
     passwd: &str,
     desktop_user: &str,

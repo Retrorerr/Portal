@@ -22,8 +22,8 @@ use crate::{
         config::rootfs,
         install_plan::{optional_app_catalog, OptionalApp},
         optional_apps::{
-            install_command_for, installed_packages, installed_pacman_packages, is_installed_for,
-            prepare_package_manager_command, remove_command_for, unavailable_reason_for,
+            install_command_for, installed_packages, installed_pacman_packages, is_installed,
+            prepare_package_manager_command, remove_command_for, unavailable_reason,
             DeviceCapabilities, OPTIONAL_APPS_LOG, STEAM_MARKER_REL, STEAM_ROOT_HOME_REL,
         },
         pacman_updates::{is_download_failure, DOWNLOAD_ATTEMPTS, DOWNLOAD_RETRY_DELAY},
@@ -143,7 +143,7 @@ pub fn catalog() -> String {
     let caps = device_capabilities();
     let distro = crate::core::config::active_distro();
     optional_app_catalog(distro, |app| {
-        unavailable_reason_for(app, caps, distro).map(str::to_owned)
+        unavailable_reason(app, caps, distro).map(str::to_owned)
     })
 }
 
@@ -159,7 +159,7 @@ fn installed_now(fs_root: &Path) -> HashSet<OptionalApp> {
     let steam = fs_root.join(STEAM_MARKER_REL).is_file();
     OptionalApp::ALL
         .into_iter()
-        .filter(|&app| is_installed_for(app, distro, &installed, steam))
+        .filter(|&app| is_installed(app, distro, &installed, steam))
         .collect()
 }
 
@@ -259,7 +259,7 @@ pub fn request(app_id: &str, install: bool) -> bool {
         return false;
     }
     if install {
-        if let Some(reason) = unavailable_reason_for(
+        if let Some(reason) = unavailable_reason(
             app,
             device_capabilities(),
             crate::core::config::active_distro(),

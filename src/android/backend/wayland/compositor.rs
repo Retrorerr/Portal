@@ -1,4 +1,7 @@
-use super::bind::bind_socket;
+use super::{
+    bind::bind_socket, gl_import::AhbTextureImporter,
+    protocol::android_wlegl::server::android_wlegl::AndroidWlegl, wlegl::WleglGlobalData,
+};
 use crate::android::clipboard::ClipboardBridge;
 use crate::core::startup::{is_kwin_wayland_title, Stage, StartupReadiness};
 use smithay::{
@@ -15,7 +18,7 @@ use smithay::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{protocol::wl_seat, Display},
     },
-    utils::{Logical, Serial, Size, SERIAL_COUNTER},
+    utils::{Clock, Logical, Monotonic, Serial, Size, SERIAL_COUNTER},
     wayland::{
         buffer::BufferHandler,
         compositor::{
@@ -73,13 +76,6 @@ pub struct State {
     pub shm_state: ShmState,
     pub data_device_state: DataDeviceState,
     pub seat_state: SeatState<Self>,
-    // KWin 6.7 treats these protocol globals as mandatory for its nested Wayland backend.
-    // Keep the state values alive for as long as the display is alive.
-    pub pointer_constraints_state: PointerConstraintsState,
-    pub presentation_state: PresentationState,
-    pub single_pixel_buffer_state: SinglePixelBufferState,
-    pub viewporter_state: ViewporterState,
-    pub fractional_scale_state: FractionalScaleManagerState,
     /// Outer text-input-v2 resources used by nested KWin to bridge guest
     /// text-input-v3 clients to Android's system IME.
     pub text_inputs:
@@ -105,7 +101,6 @@ pub struct State {
     /// Android clipboard bridge. It is initialized only after provisioning has produced the
     /// Wayland backend, so setup/status stages never touch Android clipboard state.
     pub clipboard_bridge: Option<ClipboardBridge>,
-    pub ahb_importer: Option<crate::android::backend::wayland::gl_import::AhbTextureImporter>,
     /// Single authoritative display state for physical dimensions, configure size, and presentation.
     pub authoritative_display_state: crate::core::coordinate_transform::AuthoritativeDisplayState,
     /// Dynamic display scaling factor for KWin's nested output surface (scale_x, scale_y).
@@ -744,20 +739,27 @@ impl Compositor {
         let uniform = auth_display_state.uniform_presentation_scale();
         let kwin_surface_scale = (uniform, uniform);
 
+        // KWin 6.7 needs these protocols for its nested Wayland backend. Their
+        // globals belong to the display, so there is no state to keep.
+        PointerConstraintsState::new::<State>(&dh);
+        PresentationState::new::<State>(&dh, Clock::<Monotonic>::new().id() as u32);
+        SinglePixelBufferState::new::<State>(&dh);
+        ViewporterState::new::<State>(&dh);
+        FractionalScaleManagerState::new::<State>(&dh);
+        match AhbTextureImporter::new() {
+            Ok(importer) => {
+                dh.create_global::<State, AndroidWlegl, _>(1, WleglGlobalData { importer });
+                log::info!("Registered android_wlegl global with AHardwareBuffer hardware acceleration support");
+            }
+            Err(error) => log::warn!("Failed to initialize AhbTextureImporter: {error}"),
+        }
+
         let state = State {
             compositor_state: CompositorState::new::<State>(&dh),
             xdg_shell_state: XdgShellState::new::<State>(&dh),
             shm_state: ShmState::new::<State>(&dh, vec![]),
             data_device_state: DataDeviceState::new::<State>(&dh),
             seat_state,
-            pointer_constraints_state: PointerConstraintsState::new::<State>(&dh),
-            presentation_state: PresentationState::new::<State>(
-                &dh,
-                smithay::utils::Clock::<smithay::utils::Monotonic>::new().id() as u32,
-            ),
-            single_pixel_buffer_state: SinglePixelBufferState::new::<State>(&dh),
-            viewporter_state: ViewporterState::new::<State>(&dh),
-            fractional_scale_state: FractionalScaleManagerState::new::<State>(&dh),
             text_inputs: Vec::new(),
             active_text_input: None,
             keyboard_focus_surface: None,
@@ -776,21 +778,6 @@ impl Compositor {
             kwin_surface_scale,
             coordinate_transform,
             dirty: true,
-            ahb_importer: match crate::android::backend::wayland::gl_import::AhbTextureImporter::new(
-            ) {
-                Ok(imp) => {
-                    dh.create_global::<State, crate::android::backend::wayland::protocol::android_wlegl::server::android_wlegl::AndroidWlegl, _>(
-                        1,
-                        crate::android::backend::wayland::wlegl::WleglGlobalData { importer: imp },
-                    );
-                    log::info!("Registered android_wlegl global with AHardwareBuffer hardware acceleration support");
-                    Some(imp)
-                }
-                Err(err) => {
-                    log::warn!("Failed to initialize AhbTextureImporter: {}", err);
-                    None
-                }
-            },
         };
 
         Ok(Compositor {

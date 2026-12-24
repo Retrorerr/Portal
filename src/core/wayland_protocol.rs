@@ -135,10 +135,6 @@ impl FrameTrace {
         false
     }
 
-    pub fn completed(&self) -> bool {
-        self.contains(FrameEvent::Presented) || self.contains(FrameEvent::Discarded)
-    }
-
     fn require(
         &self,
         prerequisite: FrameEvent,

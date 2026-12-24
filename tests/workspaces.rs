@@ -1,6 +1,7 @@
 //! Workspace registry: layout, the implicit main workspace, and the rules
 //! the veil's Workspaces card relies on.
 
+use localdesktop::core::distro::GuestDistro;
 use localdesktop::core::workspaces::{
     abandon_setup, activate, active_dir, delete, delete_files, delete_running, edit,
     finish_deletes, normalise_name, registry_path, workspace_dir, workspace_rootfs, AfterDelete,
@@ -80,8 +81,13 @@ fn names_are_trimmed_bounded_and_unique_ignoring_case() {
     assert!(normalise_name(&"é".repeat(MAX_NAME_CHARS)).is_ok());
 
     let mut registry = Registry::implicit();
-    registry.add("Uni", 1).unwrap();
-    assert_eq!(registry.add("uni", 2), Err(WorkspaceError::NameTaken));
+    registry
+        .add("Uni", GuestDistro::Debian13, 1, &|_| false)
+        .unwrap();
+    assert_eq!(
+        registry.add("uni", GuestDistro::Debian13, 2, &|_| false),
+        Err(WorkspaceError::NameTaken)
+    );
     assert_eq!(
         registry.rename("uni", "MAIN"),
         Err(WorkspaceError::NameTaken)
@@ -94,12 +100,49 @@ fn names_are_trimmed_bounded_and_unique_ignoring_case() {
 fn ids_are_directory_safe_unique_and_never_main() {
     let mut registry = Registry::implicit();
     registry.rename(MAIN_ID, "Home").unwrap();
-    assert_eq!(registry.add("Main", 1).unwrap().id, "main-2");
-    assert_eq!(registry.add("Games & Steam!", 1).unwrap().id, "games-steam");
-    assert_eq!(registry.add("Games/Steam", 1).unwrap().id, "games-steam-2");
-    assert_eq!(registry.add("../..", 1).unwrap().id, "workspace");
-    assert_eq!(registry.add("日本語", 1).unwrap().id, "workspace-2");
-    let long = registry.add(&"a".repeat(MAX_NAME_CHARS), 1).unwrap();
+    assert_eq!(
+        registry
+            .add("Main", GuestDistro::Debian13, 1, &|_| false)
+            .unwrap()
+            .id,
+        "main-2"
+    );
+    assert_eq!(
+        registry
+            .add("Games & Steam!", GuestDistro::Debian13, 1, &|_| false)
+            .unwrap()
+            .id,
+        "games-steam"
+    );
+    assert_eq!(
+        registry
+            .add("Games/Steam", GuestDistro::Debian13, 1, &|_| false)
+            .unwrap()
+            .id,
+        "games-steam-2"
+    );
+    assert_eq!(
+        registry
+            .add("../..", GuestDistro::Debian13, 1, &|_| false)
+            .unwrap()
+            .id,
+        "workspace"
+    );
+    assert_eq!(
+        registry
+            .add("日本語", GuestDistro::Debian13, 1, &|_| false)
+            .unwrap()
+            .id,
+        "workspace-2"
+    );
+    let long = registry
+        .add(
+            &"a".repeat(MAX_NAME_CHARS),
+            GuestDistro::Debian13,
+            1,
+            &|_| false,
+        )
+        .unwrap();
     assert!(long.id.len() <= 28);
     registry.validate().unwrap();
 }
@@ -111,7 +154,9 @@ fn the_running_workspace_and_the_last_one_cannot_be_removed() {
         registry.remove(MAIN_ID),
         Err(WorkspaceError::ActiveCannotBeRemoved)
     );
-    let uni = registry.add("Uni", 1).unwrap();
+    let uni = registry
+        .add("Uni", GuestDistro::Debian13, 1, &|_| false)
+        .unwrap();
     registry.set_open_at_launch(Some(&uni.id)).unwrap();
     assert_eq!(
         registry.remove("nope"),
@@ -121,7 +166,9 @@ fn the_running_workspace_and_the_last_one_cannot_be_removed() {
     // Opening at launch falls back to the last one used.
     assert_eq!(registry.open_at_launch, None);
 
-    let games = registry.add("Games", 2).unwrap();
+    let games = registry
+        .add("Games", GuestDistro::Debian13, 2, &|_| false)
+        .unwrap();
     registry.set_active(&games.id, 3).unwrap();
     registry.remove(MAIN_ID).unwrap();
     assert_eq!(
@@ -134,7 +181,9 @@ fn the_running_workspace_and_the_last_one_cannot_be_removed() {
 #[test]
 fn launch_opens_the_chosen_workspace_or_else_the_last_used() {
     let mut registry = Registry::implicit();
-    let uni = registry.add("Uni", 1).unwrap();
+    let uni = registry
+        .add("Uni", GuestDistro::Debian13, 1, &|_| false)
+        .unwrap();
     registry.set_active(&uni.id, 5).unwrap();
     assert_eq!(registry.launch_target().id, "uni");
     assert_eq!(registry.get("uni").unwrap().last_used_unix, 5);
@@ -156,7 +205,9 @@ fn the_registry_round_trips_and_activation_follows_it() {
     assert_eq!(active_dir(temp.path()), temp.path());
 
     let mut registry = Registry::implicit();
-    let uni = registry.add("Uni", 10).unwrap();
+    let uni = registry
+        .add("Uni", GuestDistro::Debian13, 10, &|_| false)
+        .unwrap();
     registry.set_active(&uni.id, 20).unwrap();
     registry.save(temp.path()).unwrap();
     assert_eq!(Registry::read(temp.path()).unwrap(), registry);
@@ -180,7 +231,7 @@ fn the_registry_round_trips_and_activation_follows_it() {
     // A new workspace opens once, ahead of the one chosen for launch; the
     // launch after that goes back to the chosen one.
     let (_, fresh) = edit(temp.path(), |registry| {
-        registry.create(temp.path(), "Fresh", 45)
+        registry.create(temp.path(), "Fresh", GuestDistro::Debian13, 45)
     })
     .unwrap();
     assert_eq!(activate(temp.path(), 50).id, fresh.id);
@@ -244,7 +295,9 @@ fn saving_refuses_a_registry_that_breaks_the_rules() {
 fn a_switch_needs_another_workspace_whose_system_is_there() {
     let temp = tempfile::tempdir().unwrap();
     let mut registry = Registry::implicit();
-    let uni = registry.add("Uni", 1).unwrap();
+    let uni = registry
+        .add("Uni", GuestDistro::Debian13, 1, &|_| false)
+        .unwrap();
     assert_eq!(
         registry.switch_target(temp.path(), MAIN_ID, &ready),
         Err(WorkspaceError::AlreadyActive)
@@ -292,7 +345,9 @@ fn a_new_workspace_is_an_empty_folder_the_next_launch_opens() {
     registry.set_open_at_launch(Some(MAIN_ID)).unwrap();
     // A folder left by a workspace given up earlier is never reused.
     fs::create_dir_all(workspace_dir(temp.path(), "uni").join("runtime-B")).unwrap();
-    let uni = registry.create(temp.path(), " Uni ", 7).unwrap();
+    let uni = registry
+        .create(temp.path(), " Uni ", GuestDistro::Debian13, 7)
+        .unwrap();
     assert_eq!((uni.id.as_str(), uni.name.as_str()), ("uni-2", "Uni"));
     assert_eq!(uni.created_unix, 7);
     let dir = workspace_dir(temp.path(), &uni.id);
@@ -303,11 +358,11 @@ fn a_new_workspace_is_an_empty_folder_the_next_launch_opens() {
     assert_eq!(registry.open_at_launch.as_deref(), Some(MAIN_ID));
     registry.validate().unwrap();
     assert_eq!(
-        registry.create(temp.path(), "UNI", 8),
+        registry.create(temp.path(), "UNI", GuestDistro::Debian13, 8),
         Err(WorkspaceError::NameTaken)
     );
     assert_eq!(
-        registry.create(temp.path(), "  ", 8),
+        registry.create(temp.path(), "  ", GuestDistro::Debian13, 8),
         Err(WorkspaceError::EmptyName)
     );
     assert_eq!(registry.workspaces.len(), 2);
@@ -325,7 +380,9 @@ fn an_unfinished_workspace_reopens_its_installer() {
     let temp = tempfile::tempdir().unwrap();
     mark_ready(temp.path(), MAIN_ID);
     let mut registry = Registry::implicit();
-    let uni = registry.add("Uni", 1).unwrap();
+    let uni = registry
+        .add("Uni", GuestDistro::Debian13, 1, &|_| false)
+        .unwrap();
     // Its folder went missing: it starts again empty.
     registry
         .request_setup(temp.path(), &uni.id, 2, &ready)
@@ -348,12 +405,16 @@ fn giving_up_goes_back_to_the_workspace_it_was_started_from() {
     let temp = tempfile::tempdir().unwrap();
     mark_ready(temp.path(), MAIN_ID);
     let mut registry = Registry::implicit();
-    let games = registry.add("Games", 1).unwrap();
+    let games = registry
+        .add("Games", GuestDistro::Debian13, 1, &|_| false)
+        .unwrap();
     mark_ready(temp.path(), &games.id);
     registry.set_active(&games.id, 10).unwrap();
     registry.set_active(MAIN_ID, 20).unwrap();
     // Main is left at 30 for the new workspace, after Games was last used.
-    let uni = registry.create(temp.path(), "Uni", 30).unwrap();
+    let uni = registry
+        .create(temp.path(), "Uni", GuestDistro::Debian13, 30)
+        .unwrap();
     assert_eq!(registry.get(MAIN_ID).unwrap().last_used_unix, 30);
     registry.set_active(&uni.id, 31).unwrap();
     assert_eq!(
@@ -376,12 +437,18 @@ fn giving_up_goes_back_to_the_workspace_it_was_started_from() {
 fn giving_up_a_setup_goes_back_to_the_last_workspace_that_works() {
     let temp = tempfile::tempdir().unwrap();
     let mut registry = Registry::implicit();
-    let games = registry.add("Games", 1).unwrap();
+    let games = registry
+        .add("Games", GuestDistro::Debian13, 1, &|_| false)
+        .unwrap();
     mark_ready(temp.path(), &games.id);
-    let broken = registry.add("Broken", 1).unwrap();
+    let broken = registry
+        .add("Broken", GuestDistro::Debian13, 1, &|_| false)
+        .unwrap();
     registry.set_active(&games.id, 50).unwrap();
     registry.set_active(&broken.id, 60).unwrap();
-    let uni = registry.create(temp.path(), "Uni", 70).unwrap();
+    let uni = registry
+        .create(temp.path(), "Uni", GuestDistro::Debian13, 70)
+        .unwrap();
     registry.set_active(&uni.id, 80).unwrap();
     registry.set_open_at_launch(Some(&uni.id)).unwrap();
 
@@ -415,7 +482,7 @@ fn giving_up_saves_the_registry_then_deletes_only_that_workspace() {
     let temp = tempfile::tempdir().unwrap();
     mark_ready(temp.path(), MAIN_ID);
     let (_, uni) = edit(temp.path(), |registry| {
-        let uni = registry.create(temp.path(), "Uni", 1)?;
+        let uni = registry.create(temp.path(), "Uni", GuestDistro::Debian13, 1)?;
         registry.set_active(&uni.id, 2)?;
         Ok(uni)
     })
@@ -447,7 +514,7 @@ fn giving_up_saves_the_registry_then_deletes_only_that_workspace() {
     // A finished workspace that isn't running can be deleted; the running
     // one can't be removed this way (delete_running).
     let (_, games) = edit(temp.path(), |registry| {
-        registry.create(temp.path(), "Games", 3)
+        registry.create(temp.path(), "Games", GuestDistro::Debian13, 3)
     })
     .unwrap();
     mark_ready(temp.path(), &games.id);
@@ -458,7 +525,7 @@ fn giving_up_saves_the_registry_then_deletes_only_that_workspace() {
         .get(&games.id)
         .is_none());
     let (_, uni) = edit(temp.path(), |registry| {
-        let uni = registry.create(temp.path(), "Uni", 4)?;
+        let uni = registry.create(temp.path(), "Uni", GuestDistro::Debian13, 4)?;
         registry.set_active(&uni.id, 5)?;
         Ok(uni)
     })
@@ -479,8 +546,12 @@ fn giving_up_saves_the_registry_then_deletes_only_that_workspace() {
 #[test]
 fn the_card_lists_workspaces_in_the_order_they_were_made() {
     let mut registry = Registry::implicit();
-    let old = registry.add("Old", 1).unwrap();
-    let recent = registry.add("Recent", 2).unwrap();
+    let old = registry
+        .add("Old", GuestDistro::Debian13, 1, &|_| false)
+        .unwrap();
+    let recent = registry
+        .add("Recent", GuestDistro::Debian13, 2, &|_| false)
+        .unwrap();
     registry.set_active(&old.id, 10).unwrap();
     registry.set_active(&recent.id, 20).unwrap();
     registry.set_active(MAIN_ID, 30).unwrap();
@@ -610,7 +681,7 @@ fn main_can_be_deleted_leaving_portals_own_files() {
     main_install(temp.path());
     shared_files(temp.path());
     let (_, games) = edit(temp.path(), |registry| {
-        let games = registry.add("Games", 1)?;
+        let games = registry.add("Games", GuestDistro::Debian13, 1, &|_| false)?;
         registry.set_active(&games.id, 2)?;
         registry.set_open_at_launch(Some(MAIN_ID))?;
         Ok(games)
@@ -630,7 +701,10 @@ fn main_can_be_deleted_leaving_portals_own_files() {
     assert_eq!(saved.open_at_launch, None);
     assert_eq!(saved.launch_target().id, games.id);
     // A new workspace never takes Main's id, which is the app files directory.
-    let (_, again) = edit(temp.path(), |registry| registry.add("Main", 3)).unwrap();
+    let (_, again) = edit(temp.path(), |registry| {
+        registry.add("Main", GuestDistro::Debian13, 3, &|_| false)
+    })
+    .unwrap();
     assert_ne!(again.id, MAIN_ID);
 }
 
@@ -680,8 +754,8 @@ fn deleting_the_open_workspace_switches_to_the_last_one_used() {
     main_install(temp.path());
     shared_files(temp.path());
     let (_, (games, uni)) = edit(temp.path(), |registry| {
-        let games = registry.add("Games", 1)?;
-        let uni = registry.add("Uni", 1)?;
+        let games = registry.add("Games", GuestDistro::Debian13, 1, &|_| false)?;
+        let uni = registry.add("Uni", GuestDistro::Debian13, 1, &|_| false)?;
         registry.set_active(&uni.id, 3)?;
         registry.set_active(MAIN_ID, 5)?;
         registry.set_active(&games.id, 10)?;
@@ -736,7 +810,7 @@ fn deleting_the_open_workspace_with_only_unfinished_ones_left_restarts_into_one(
     main_install(temp.path());
     shared_files(temp.path());
     let (_, uni) = edit(temp.path(), |registry| {
-        let uni = registry.create(temp.path(), "Uni", 1)?;
+        let uni = registry.create(temp.path(), "Uni", GuestDistro::Debian13, 1)?;
         registry.set_active(&uni.id, 2)?;
         registry.set_active(MAIN_ID, 3)?;
         Ok(uni)
@@ -793,7 +867,7 @@ fn deleting_the_only_workspace_starts_over_with_nowhere_to_go_back() {
 
     // A workspace emptied this way keeps its folder for the installer.
     let (_, games) = edit(temp.path(), |registry| {
-        let games = registry.create(temp.path(), "Games", 6)?;
+        let games = registry.create(temp.path(), "Games", GuestDistro::Debian13, 6)?;
         registry.set_active(&games.id, 7)?;
         registry.remove(MAIN_ID)?;
         Ok(games)
@@ -810,9 +884,7 @@ fn deleting_the_only_workspace_starts_over_with_nowhere_to_go_back() {
 fn multi_distro_workspaces_persist_and_keep_legacy_registries_on_debian() {
     let _activation = activation();
     use localdesktop::core::distro::GuestDistro;
-    use localdesktop::core::workspaces::{
-        active_distro, create_with_distro, set_active_distro, switch_to,
-    };
+    use localdesktop::core::workspaces::{active_distro, create, set_active_distro, switch_to};
 
     // A registry saved before multi-distro support has no `distro` key and
     // must deserialize cleanly as Debian 13.
@@ -829,7 +901,7 @@ fn multi_distro_workspaces_persist_and_keep_legacy_registries_on_debian() {
 
     let temp = tempfile::tempdir().unwrap();
     main_install(temp.path());
-    let arch = create_with_distro(temp.path(), "Arch", GuestDistro::ArchArm, 100).unwrap();
+    let arch = create(temp.path(), "Arch", GuestDistro::ArchArm, 100).unwrap();
     assert_eq!(arch.distro, GuestDistro::ArchArm);
 
     let saved = Registry::read(temp.path()).unwrap();
@@ -868,7 +940,7 @@ fn set_distro_updates_before_setup_and_blocks_after_ready() {
 
     let temp = tempfile::tempdir().unwrap();
     main_install(temp.path());
-    let fresh = create(temp.path(), "Lab", 100).unwrap();
+    let fresh = create(temp.path(), "Lab", GuestDistro::Debian13, 100).unwrap();
     assert_eq!(fresh.distro, GuestDistro::Debian13);
 
     let switched = set_distro(temp.path(), &fresh.id, GuestDistro::ArchArm, &ready).unwrap();

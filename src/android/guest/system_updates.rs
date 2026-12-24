@@ -55,7 +55,7 @@ use crate::{
         provisioning::write_atomic,
         runtime::ProcessSpec,
         system_updates::{
-            apt_pin_content_with_holds, changed_protected_packages, check_due, friendly_status,
+            apt_pin_content, changed_protected_packages, check_due, friendly_status,
             installed_versions, missing_libraries, parse_apt_status, parse_upgrade_simulation,
             plan_violations, sort_for_display, still_pending, AptStatus, PendingUpdate,
             UpdateCache, APT_OPTIONS, APT_PIN_REL, CACHE_REL, CRITICAL_BINARIES, INTERRUPTED_REL,
@@ -438,7 +438,7 @@ pub fn sync_apt_policy(fs_root: &Path) -> anyhow::Result<()> {
         return Ok(());
     }
     let path = fs_root.join(APT_PIN_REL);
-    let content = apt_pin_content_with_holds(&current_policy().debian_hold);
+    let content = apt_pin_content(&current_policy().debian_hold);
     if fs::read_to_string(&path).ok().as_deref() == Some(content.as_str()) {
         return Ok(());
     }

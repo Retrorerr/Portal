@@ -7,10 +7,9 @@ mod broker;
 use std::io::Cursor;
 
 use broker::{
-    base64_encoded_len, decode_base64, encode_base64, encode_clear, encode_clear_event,
-    encode_hello, encode_push, encode_subscribe, encode_value_event, read_event, read_request,
-    AuthToken, BrokerEvent, BrokerState, ClientRequest, CodecError, HostEchoSuppressor,
-    RequestKind, MAX_TEXT_BYTES, TOKEN_BYTES,
+    base64_encoded_len, decode_base64, encode_ack, encode_base64, encode_clear_event,
+    encode_value_event, read_request, AuthToken, BrokerState, ClientRequest, CodecError,
+    HostEchoSuppressor, RequestKind, MAX_TEXT_BYTES, TOKEN_BYTES,
 };
 
 #[test]
@@ -60,25 +59,24 @@ fn base64_codec_is_canonical_and_roundtrips_utf8() {
 #[test]
 fn request_codec_preserves_clear_as_distinct_from_text() {
     let token = AuthToken::from_bytes([7; TOKEN_BYTES]);
-    let hello = encode_hello(&token);
+    let hello = format!("LDCL/1 HELLO {}\n", token.to_hex());
     assert_eq!(
         read_request(&mut Cursor::new(hello)),
         Ok(ClientRequest::Hello(token))
     );
     assert_eq!(
-        read_request(&mut Cursor::new(encode_subscribe())),
+        read_request(&mut Cursor::new(b"LDCL/1 SUBSCRIBE\n")),
         Ok(ClientRequest::Subscribe)
     );
-    let push = encode_push("line one\nline two").expect("valid push");
+    let push = "LDCL/1 PUSH 17\nbGluZSBvbmUKbGluZSB0d28=\n";
     assert_eq!(
         read_request(&mut Cursor::new(push)),
         Ok(ClientRequest::Push("line one\nline two".to_owned()))
     );
     assert_eq!(
-        read_request(&mut Cursor::new(encode_clear())),
+        read_request(&mut Cursor::new(b"LDCL/1 CLEAR\n")),
         Ok(ClientRequest::Clear)
     );
-    assert_eq!(encode_push(""), Err(CodecError::EmptyText));
     assert_eq!(
         read_request(&mut Cursor::new(b"LDCL/1 CLEAR extra\n".as_slice())),
         Err(CodecError::UnexpectedPayload)
@@ -121,41 +119,26 @@ fn request_codec_rejects_oversized_or_non_utf8_payloads_before_accepting_them() 
 }
 
 #[test]
-fn event_codec_handles_values_acknowledgements_and_explicit_clear() {
-    let value = encode_value_event("Android → Plasma").expect("valid event");
+fn events_carry_values_acknowledgements_and_an_explicit_clear() {
     assert_eq!(
-        read_event(&mut Cursor::new(value)),
-        Ok(BrokerEvent::Value("Android → Plasma".to_owned()))
+        encode_value_event("Android → Plasma"),
+        Ok(b"VALUE 18\nQW5kcm9pZCDihpIgUGxhc21h\n".to_vec())
     );
-    assert_eq!(
-        read_event(&mut Cursor::new(encode_clear_event())),
-        Ok(BrokerEvent::Clear)
-    );
-    assert_eq!(
-        read_event(&mut Cursor::new(b"ACK PUSH\n".as_slice())),
-        Ok(BrokerEvent::Ack(RequestKind::Push))
-    );
-    assert_eq!(
-        read_event(&mut Cursor::new(b"VALUE 1\n/w==\n".as_slice())),
-        Err(CodecError::InvalidUtf8)
-    );
+    assert_eq!(encode_value_event(""), Err(CodecError::EmptyText));
+    assert_eq!(encode_clear_event(), b"CLEAR\n");
+    assert_eq!(encode_ack(RequestKind::Push), b"ACK PUSH\n");
 }
 
 #[test]
-fn broker_state_uses_generation_for_real_changes_and_rejects_empty_values() {
+fn broker_state_reports_real_changes_and_rejects_empty_values() {
     let mut state = BrokerState::default();
     assert_eq!(state.value(), None);
-    assert_eq!(state.generation(), 0);
     assert_eq!(state.apply(Some("hello")), Ok(true));
     assert_eq!(state.value(), Some("hello"));
-    assert_eq!(state.generation(), 1);
     assert_eq!(state.apply(Some("hello")), Ok(false));
-    assert_eq!(state.generation(), 1);
     assert_eq!(state.apply(None), Ok(true));
     assert_eq!(state.value(), None);
-    assert_eq!(state.generation(), 2);
     assert_eq!(state.apply(Some("")), Err(CodecError::EmptyText));
-    assert_eq!(state.generation(), 2);
 }
 
 #[test]

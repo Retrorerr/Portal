@@ -75,14 +75,11 @@ pub const CRITICAL_BINARIES: &[&str] = &[
 
 /// The pin file. `o=Debian` matches the main, updates and security
 /// archives alike; the installed lfdevs version stays the only candidate.
-pub fn apt_pin_content() -> String {
-    apt_pin_content_with_holds(&[])
-}
-
-/// The pin file plus the update policy's holds, which keep those packages
+///
+/// The update policy's holds, which keep those packages
 /// at their installed version the same way. Names that are not Debian
 /// package names, or are already protected, are left out.
-pub fn apt_pin_content_with_holds(holds: &[String]) -> String {
+pub fn apt_pin_content(holds: &[String]) -> String {
     let mut content = format!(
         "# Managed by Portal and rewritten on every launch.\n\
          # Portal ships these packages from its Anland build. Debian's builds\n\
@@ -174,9 +171,7 @@ impl UpdateCache {
 pub fn check_due(cache: Option<&UpdateCache>, now: u64) -> bool {
     match cache {
         None => true,
-        Some(cache) => {
-            cache.checked_at > now || now - cache.checked_at >= CHECK_INTERVAL_SECS
-        }
+        Some(cache) => cache.checked_at > now || now - cache.checked_at >= CHECK_INTERVAL_SECS,
     }
 }
 

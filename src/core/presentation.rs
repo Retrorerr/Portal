@@ -213,25 +213,6 @@ impl PresentationSnapshot {
             self.viewport_origin.1 + v * self.viewport_size.1,
         ))
     }
-
-    /// Rendered sprite origin for a cursor with the given logical position and
-    /// surface-local hotspot, using the exact same geometry as the desktop.
-    /// `hotspot_origin + hotspot*uniform_scale == pointer_physical` (within
-    /// rounding to integer sprite location, <1px error).
-    pub fn cursor_sprite_origin(
-        &self,
-        pointer_logical: (f64, f64),
-        hotspot: (f64, f64),
-    ) -> Option<(f64, f64)> {
-        let (px, py) = self.logical_to_physical(pointer_logical.0, pointer_logical.1)?;
-        if !hotspot.0.is_finite() || !hotspot.1.is_finite() {
-            return None;
-        }
-        Some((
-            px - hotspot.0 * self.uniform_scale,
-            py - hotspot.1 * self.uniform_scale,
-        ))
-    }
 }
 
 /// Gate ensuring rendered-frame ownership changes only on real guest commits.
@@ -260,8 +241,7 @@ impl<C: Copy + PartialEq> KwinCommitGate<C> {
     /// Returns true exactly when `(surface_generation, commit)` was never
     /// processed, and records it. Same-size recommits still count: their
     /// counter differs. Surface replacement counts too: either the generation
-    /// or the (reset) counter differs, so no explicit reset call is needed on
-    /// the hot path — though [`KwinCommitGate::reset`] exists for teardown.
+    /// or the (reset) counter differs, so teardown needs no reset.
     pub fn check_and_record(&mut self, surface_generation: u64, commit: C) -> bool {
         let id = (surface_generation, commit);
         if self.last == Some(id) {
@@ -269,16 +249,6 @@ impl<C: Copy + PartialEq> KwinCommitGate<C> {
         }
         self.last = Some(id);
         true
-    }
-
-    /// Forget all history (surface teardown). The next frame counts as new.
-    pub fn reset(&mut self) {
-        self.last = None;
-    }
-
-    /// Last processed frame, if any (diagnostics).
-    pub fn last(&self) -> Option<(u64, C)> {
-        self.last
     }
 }
 
@@ -297,7 +267,6 @@ mod tests {
         let mut gate = KwinCommitGate::<u64>::new();
         // First sighting always counts.
         assert!(gate.check_and_record(7, 100));
-        assert_eq!(gate.last(), Some((7, 100)));
         // Same frame on later redraws: suppressed (ACKs/resizes cannot reach
         // this decision, so they can never reattribute the old texture).
         assert!(!gate.check_and_record(7, 100));
@@ -305,9 +274,6 @@ mod tests {
         // Same-size recommit: counter changed, must be processed.
         assert!(gate.check_and_record(7, 101));
         // New surface generation with a reset counter: must be processed.
-        assert!(gate.check_and_record(8, 0));
-        // Explicit teardown reset: next frame counts as new.
-        gate.reset();
         assert!(gate.check_and_record(8, 0));
         assert!(!gate.check_and_record(8, 0));
     }

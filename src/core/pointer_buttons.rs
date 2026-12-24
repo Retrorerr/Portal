@@ -74,33 +74,9 @@ impl PointerButtonTracker {
         self.pressed.remove(&button)
     }
 
-    /// Forget all tracked buttons (suspend/focus-loss). Returns how many were
-    /// still held so callers can log it; callers release them guest-side first
-    /// via [`drain_pressed`].
-    pub fn clear(&mut self) -> usize {
-        let held = self.pressed.len();
-        self.pressed.clear();
-        held
-    }
-
     /// Take all still-held buttons for guest-side release (suspend path).
     pub fn drain_pressed(&mut self) -> Vec<u32> {
         self.pressed.drain().collect()
-    }
-
-    /// Whether the physical pointer is currently inside the guest viewport.
-    pub fn is_inside(&self) -> bool {
-        self.inside
-    }
-
-    /// Whether `button` was forwarded and is still held.
-    pub fn is_pressed(&self, button: u32) -> bool {
-        self.pressed.contains(&button)
-    }
-
-    /// How many guest buttons are currently held.
-    pub fn pressed_count(&self) -> usize {
-        self.pressed.len()
     }
 }
 
