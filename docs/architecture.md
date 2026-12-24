@@ -1,6 +1,6 @@
 # Portal architecture
 
-Portal runs a Debian or Arch Linux ARM desktop under the Android app's identity. Android owns hardware and app lifecycle. The guest distribution supplies Plasma and the Linux applications. Guest identities and permissions are emulated by tawcroot within the app's Android permissions.
+Portal runs a Debian, Arch Linux ARM or Omarchy desktop under the Android app's identity. Android owns hardware and app lifecycle. The guest distribution supplies the desktop (Plasma, or Hyprland with a shell) and the Linux applications. Guest identities and permissions are emulated by tawcroot within the app's Android permissions.
 
 ## Process model
 
@@ -12,8 +12,9 @@ Android
    ├─ Compose setup and recovery screens
    ├─ Android integration bridges
    └─ guest engine (tawcroot)
-      └─ Debian 13 or Arch Linux ARM guest
-         ├─ KDE Plasma 6 / KWin
+      └─ Debian 13, Arch Linux ARM or Omarchy guest
+         ├─ KDE Plasma 6 / KWin, or Hyprland and a shell
+         ├─ Portal's system and session services on D-Bus
          ├─ PipeWire and Pulse compatibility
          └─ user applications
 ```
@@ -28,7 +29,7 @@ The Android process is the long-lived owner. Guest processes are supervised chil
 
 ### 2. Runtime provisioning
 
-The setup backend prepares a versioned Debian runtime in app-private storage. Stages are idempotent: completed work is recorded, and interrupted setup resumes from the next incomplete boundary.
+The setup backend prepares a versioned runtime in app-private storage. Stages are idempotent: completed work is recorded, and interrupted setup resumes from the next incomplete boundary.
 
 Runtime images use A/B slots. A candidate slot can be assembled and validated without destroying the last known runtime. Switching the active-slot marker is the commit point.
 
@@ -37,6 +38,17 @@ Runtime images use A/B slots. A candidate slot can be assembled and validated wi
 The launch worker refreshes Portal-owned assets and prepares the active desktop account immediately before starting Plasma. The guest runs under tawcroot after a kernel capability check. KWin serves the guest's Wayland clients. Xwayland supports older X11 applications.
 
 A launch owns its workspace, its cancellation signal and its maintenance thread. Before switching, Portal checks for package work and requests [Plasma logout](https://github.com/KDE/plasma-workspace/blob/Plasma/6.3/startkde/plasma-shutdown/shutdown.cpp) on the running session bus. Applications can present save prompts. The host waits for the tracked launch to exit successfully before changing the active workspace. Surface loss alone leaves this session running.
+
+A setup error keeps its cause: `core/setup_failure.rs` turns the error itself, and only failing that its text, into the advice the setup screen shows. Being offline is waited out; a full disk is reported with the space needed.
+
+## Code layout
+
+- `src/core/` holds everything that doesn't need Android: provisioning, distributions, setup plans, update sources, input policies, parsers. Host tests cover it.
+- `src/android/guest/` prepares and starts the guest. `setup.rs` orders the stages; `session_files.rs`, `overlays.rs` and `assets.rs` refresh Portal's own files at every start; `launch.rs` runs the desktop. The app installer is `optional_apps.rs`, with one module for each source: `steam.rs`, `arch_aur.rs`, `arch_mirrors.rs`, `arch_modules.rs`, `arch_shell_switch.rs`.
+- `src/android/anland/` presents the desktop. `consumer.rs` is the render loop; `pacer.rs` decides which vsync a frame lands on, `vsync.rs` is the display's clock, `wake.rs` starts an idle loop, `ubwc.rs` chooses compressed buffers and `sys.rs` holds the file-descriptor plumbing.
+- `src/android/kotlin/` is the Android interface. Kotlin and Rust call each other by name; `tests/test_jni_surface.py` compares both sides.
+
+Portal's files in the guest go through `GuestAssets`, which writes a file only when it changed, replaces it in one step and reports every failure together. Threads that wait for a change use `core::signal::Signal` or a directory watch, so an idle desktop has no timers of Portal's running.
 
 ## Rendering boundary
 
@@ -68,6 +80,27 @@ The sink is a separate PipeWire client process and the graph's driver. The AAudi
 Android 8 and 8.1 use the base playback API. Media usage, content hints and effect sessions are enabled when the corresponding AAudio symbols are present.
 
 The guest filesystem remains in app-private storage. Shared Android storage is mounted separately and only when the corresponding Android permission is granted.
+
+## Hardware and desktop services
+
+Linux desktops expect system services that need root, systemd or device access. Portal answers the same D-Bus interfaces with what Android knows, so the desktop's own settings, applets and apps work unchanged.
+
+`portal-bus.py` hosts them, one small module each: those of the system bus together in one process, those of the session bus when something asks for them.
+
+| Interface | Backed by |
+| --- | --- |
+| UPower | Android's battery and charger |
+| NetworkManager | Android's active network (read-only) |
+| UDisks2 | drives Android has mounted, shown under `/run/media` |
+| login1, timedate1 | Portal's session, Android's clock and time zone |
+| Notifications, media controls | Android notifications and media session |
+| Screen inhibition | Android's keep-awake flag |
+| Documents portal | files handed to Flatpak apps |
+| CUPS printer | Android's print dialog |
+
+`systemctl` is a small unit and timer runner of Portal's. `hostname1` and `locale1` are systemd's own daemons, started on demand. The computer name is Portal's (`core/machine_name.rs`), and tawcroot answers `uname` with it.
+
+Android readings reach the guest as small files under `/run/portal`, replaced in one step and watched by the service that needs them. Requests go the other way through a watched folder. Nothing in this path gives a guest process more access than the app already has.
 
 ## Failure and recovery
 
