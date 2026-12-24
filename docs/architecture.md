@@ -122,7 +122,7 @@ When the desktop is back on screen, up to six threads return the pages to their 
 
 All pages of an app are back before its threads go on. Interrupted system calls start over instead of reporting `EINTR`. The apps are bound to the thread that holds them (`PTRACE_O_EXITKILL`): without it their memory would be gone.
 
-`<files>/hibernation` holds the user's choice: `off`, `memory` for no storage, or no file for both. `hibernate::figures` tells the session's notification and the settings what the desktop holds.
+`<files>/hibernation` holds the user's choice: `off`, `memory` for no storage, or no file for both. `hibernate::figures` tells the session's notification and the settings what the desktop takes up, counting compressed memory as a third, and when sleeping apps go to storage. The app calls all this compressing.
 
 `DesktopWake` holds a partial wake lock while there is a reason to work with the screen off: the user's setting, a Linux app that inhibits sleep, or music. `SessionEnds` reads Android's record of how the last process ended, and the Portal screen explains it when Android ended a running desktop.
 

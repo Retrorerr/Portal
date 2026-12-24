@@ -1,13 +1,16 @@
 package app.polarbear
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,13 +28,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -74,19 +82,21 @@ internal fun PortalSettingsContent(
     UtilitySettingsCard(palette, width, maxHeight, onBack, header = {
         Text("Portal settings", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
     }) {
-        Spacer(Modifier.height(14.dp))
+        MemorySettings(palette, settingsOpen)
+        SettingsSectionHeading("Desktop", palette)
         SettingsGroup(palette) {
             SettingsToggle(
                 title = "Hide cursor",
-                subtitle = "Show only the Linux cursor on the desktop",
+                subtitle = if (host.androidCursorHidden) "Only the Linux cursor shows" else "Android's cursor shows as well",
                 checked = host.androidCursorHidden,
                 palette = palette,
                 onChange = host::setHideAndroidCursor,
             )
             SettingsDivider(palette)
             SettingsToggle(
-                title = "Use Android screen timeout",
-                subtitle = "Apps can still keep the screen awake",
+                title = "Android screen timeout",
+                subtitle = if (host.useAndroidScreenTimeout) "Turns off as set in Android" else "Stays on while Portal is open",
+                info = "Video players and other Linux apps can still keep the screen on while they need it.",
                 checked = host.useAndroidScreenTimeout,
                 palette = palette,
                 accessory = { SettingsCoffeeCup(visible = settingsOpen && !host.useAndroidScreenTimeout, palette = palette) },
@@ -95,23 +105,31 @@ internal fun PortalSettingsContent(
             SettingsDivider(palette)
             SettingsToggle(
                 title = "Use Portal keyboard",
-                subtitle = "Replaces Android's keyboard for text fields",
+                subtitle = if (host.usePortalKeyboard) "Text fields open Portal's keyboard" else "Text fields open Android's keyboard",
                 checked = host.usePortalKeyboard,
                 palette = palette,
                 onChange = host::setPortalKeyboardEnabled,
             )
             SettingsDivider(palette)
             val modifier = host.functionKeyModifier
-            SettingsRowText(
-                title = "Physical function keys",
-                subtitle = if (modifier == FunctionKeyModifier.Off) {
-                    "Hold Right Ctrl or an Alt key with 1–0, minus or equals for F1–F12."
-                } else {
-                    "Hold ${modifier.label} with 1–0, minus or equals for F1–F12. A strip shows the F keys while you hold it."
-                },
-                palette = palette,
-                modifier = Modifier.padding(top = 10.dp, bottom = 8.dp),
-            )
+            WithInfo(
+                "Physical function keys",
+                "For keyboards without F keys. While you hold the key you pick here, 1 to 0, minus and equals " +
+                    "act as F1 to F12, and a strip on the screen shows them.",
+                palette,
+            ) { button ->
+                SettingsRowText(
+                    title = "Physical function keys",
+                    subtitle = if (modifier == FunctionKeyModifier.Off) {
+                        "Pick a key to hold for F1–F12"
+                    } else {
+                        "Hold ${modifier.label} and press a number"
+                    },
+                    palette = palette,
+                    modifier = Modifier.padding(top = 10.dp, bottom = 8.dp),
+                    badge = button,
+                )
+            }
             SlidingSegmentedControl(
                 options = FunctionKeyModifier.entries,
                 selected = host.functionKeyModifier,
@@ -125,13 +143,12 @@ internal fun PortalSettingsContent(
             SettingsDivider(palette)
             SettingsToggle(
                 title = "Low-latency audio",
-                subtitle = "Skips audio effects like Dolby and EQ",
+                subtitle = if (host.lowLatencyAudio) "Less delay, no Dolby or EQ effects" else "Dolby and EQ work, with more delay",
                 checked = host.lowLatencyAudio,
                 palette = palette,
                 onChange = host::setLowLatencyAudioEnabled,
             )
         }
-        BackgroundSettings(palette, settingsOpen)
         Workspaces.state.value.activeWorkspace()?.let { workspace ->
             val owner = "${workspace.id}/${workspace.createdUnix}"
             SettingsSectionHeading("Clipboard in ${workspace.name}", palette)
@@ -143,7 +160,15 @@ internal fun PortalSettingsContent(
                     if (outgoing) SettingsDivider(palette)
                     SettingsToggle(
                         title = if (outgoing) "Copy to Android" else "Copy from Android",
-                        subtitle = if (outgoing) "Share text and pictures copied in Linux" else "Text and pictures, but not sensitive clips",
+                        subtitle = when {
+                            outgoing && enabled.value -> "Copy in Linux, paste in Android"
+                            outgoing -> "What you copy in Linux stays there"
+                            enabled.value -> "Copy in Android, paste in Linux"
+                            else -> "What you copy in Android stays there"
+                        },
+                        info = if (outgoing) null else {
+                            "Text and pictures. Clips that apps mark as sensitive, such as passwords, are never shared."
+                        },
                         checked = enabled.value,
                         palette = palette,
                         onChange = {
@@ -227,12 +252,83 @@ internal fun SettingsDivider(palette: PortalPalette) {
 }
 
 @Composable
-internal fun SettingsRowText(title: String, subtitle: String?, palette: PortalPalette, modifier: Modifier) {
+internal fun SettingsRowText(
+    title: String,
+    subtitle: String?,
+    palette: PortalPalette,
+    modifier: Modifier,
+    badge: @Composable () -> Unit = {},
+) {
     Column(modifier) {
-        Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-        AnimatedContent(subtitle, transitionSpec = { fadeIn(tween(200)).togetherWith(fadeOut(tween(100))) }, label = "setting detail") { text ->
-            if (text != null) Text(text, fontSize = 11.5.sp, fontWeight = FontWeight.Normal, color = palette.textMuted, lineHeight = 15.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f, fill = false), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+            badge()
         }
+        AnimatedContent(subtitle, transitionSpec = { fadeIn(tween(200)).togetherWith(fadeOut(tween(100))) }, label = "setting detail") { text ->
+            if (text != null) Text(text, Modifier.padding(top = 1.dp), fontSize = 12.sp, fontWeight = FontWeight.Normal, color = palette.textSecondary, lineHeight = 16.sp)
+        }
+    }
+}
+
+/** A row whose [info], if any, folds out below it. [row] places the button for that after its title. */
+@Composable
+internal fun WithInfo(
+    title: String,
+    info: String?,
+    palette: PortalPalette,
+    row: @Composable (button: @Composable () -> Unit) -> Unit,
+) {
+    if (info == null) return row {}
+    var open by remember { mutableStateOf(false) }
+    Column {
+        row { InfoButton("More about $title", open, palette) { open = !open } }
+        Folding(open) {
+            Text(
+                info,
+                Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 12.dp),
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = palette.textSecondary,
+            )
+        }
+    }
+}
+
+/** Part of a group that folds in and out. */
+@Composable
+internal fun Folding(open: Boolean, content: @Composable () -> Unit) {
+    AnimatedVisibility(
+        open,
+        enter = fadeIn(tween(200, delayMillis = 60)) + expandVertically(spring(dampingRatio = 1f, stiffness = 380f)),
+        exit = fadeOut(tween(120)) + shrinkVertically(spring(dampingRatio = 1f, stiffness = 380f)),
+        label = "part of a settings group",
+    ) { content() }
+}
+
+@Composable
+private fun InfoButton(description: String, open: Boolean, palette: PortalPalette, onClick: () -> Unit) {
+    val color = animateColorAsState(if (open) palette.accentText else palette.textMuted, tween(180), label = "info")
+    Box(
+        Modifier
+            // Room for a finger, without taking it from the row.
+            .layout { measurable, _ ->
+                val target = 40.dp.roundToPx()
+                val placeable = measurable.measure(Constraints.fixed(target, target))
+                val width = 26.dp.roundToPx()
+                val height = 16.dp.roundToPx()
+                layout(width, height) { placeable.place((width - target) / 2, (height - target) / 2) }
+            }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                enabled = LocalUtilityContentActive.current,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        PortalIcon(PortalGlyph.Info, color.value, size = 15.dp)
     }
 }
 
@@ -313,8 +409,9 @@ internal fun SettingsToggle(
     palette: PortalPalette,
     accessory: @Composable () -> Unit = {},
     icon: PortalGlyph? = null,
+    info: String? = null,
     onChange: (Boolean) -> Unit,
-) {
+) = WithInfo(title, info, palette) { button ->
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -330,7 +427,7 @@ internal fun SettingsToggle(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) SettingsGlyph(icon, palette)
-        SettingsRowText(title, subtitle, palette, Modifier.weight(1f).padding(end = 12.dp))
+        SettingsRowText(title, subtitle, palette, Modifier.weight(1f).padding(end = 12.dp), button)
         accessory()
         PortalSwitch(checked, palette)
     }

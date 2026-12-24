@@ -250,6 +250,13 @@ impl std::fmt::Display for Wear {
     }
 }
 
+/// What takes up memory in the end, from what is there as it is and what is
+/// compressed. Android gets the latter down to about a third, and lets no app
+/// ask for more than that.
+pub fn taken(plain: u64, compressed: u64) -> u64 {
+    plain + compressed / 3
+}
+
 /// What the user lets Portal do with idle apps: `<files>/hibernation`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Allowed {

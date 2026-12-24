@@ -160,7 +160,13 @@ internal fun UtilityRoundtable(
     )
     val hasFrost by remember(frost) { derivedStateOf { frost.current != null && !frost.parkedOut } }
     val surfaceBase = animateColorAsState(
-        palette.background.copy(alpha = if (hasFrost) PortalFrostStyle.tint(palette.isDark) else 0.96f),
+        palette.background.copy(
+            alpha = when {
+                !hasFrost -> 0.96f
+                page.isSettings -> PortalFrostStyle.readingTint(palette.isDark)
+                else -> PortalFrostStyle.tint(palette.isDark)
+            },
+        ),
         tween(320, easing = PortalEmphasized),
         label = "utility glass tint",
     )

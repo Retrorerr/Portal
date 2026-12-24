@@ -10,4 +10,7 @@ internal object PortalFrostStyle {
     const val LightBlur = 2.5f
     val vibrancy = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1.35f) })
     fun tint(isDark: Boolean) = if (isDark) 0.64f else 0.70f
+
+    /** Behind small text, which a bright window would wash out. */
+    fun readingTint(isDark: Boolean) = if (isDark) 0.86f else 0.88f
 }

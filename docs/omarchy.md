@@ -50,7 +50,7 @@ uses an aarch64 Arch Linux ARM container. The release workflow targets a
 ## Screen locking
 
 Use Android's device lock by default. To let the tablet time out while
-the desktop is visible, enable **Use Android screen timeout** in Portal
+the desktop is visible, enable **Android screen timeout** in Portal
 settings. For a passwordless account Portal
 leaves wake locking to Android and sets Omarchy's stock idle lock timeout
 to zero. The screensaver and custom timeouts are preserved. **Set a guest

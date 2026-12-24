@@ -100,7 +100,7 @@ internal fun ExternalDisplaySettings(
         Box(Modifier.rowBounds(floatingRow)) {
             SettingsToggle(
                 title = "Floating controls",
-                subtitle = "Over other apps on this $device",
+                subtitle = if (displays.floatingControls) "Shown over other apps on this $device" else "Hidden over other apps",
                 checked = displays.floatingControls,
                 palette = palette,
                 icon = PortalGlyph.Layers,

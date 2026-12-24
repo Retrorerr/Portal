@@ -6,11 +6,21 @@ import kotlin.io.path.createTempDirectory
 fun main() {
     Locale.setDefault(Locale.ROOT)
     val gb = 1L shl 30
-    fun memory(used: Long, asleep: Long, stored: Long) =
-        checkNotNull(DesktopMemory.of(longArrayOf(used, asleep, stored, 0, 8 * gb, 12 * gb)))
-    check(memory(gb * 3 / 2, 0, 0).summary() == "Using 1.5 GB of memory")
-    check(memory(4 * gb, 3 * gb, 0).summary() == "Using 4.0 GB of memory, 3.0 GB of it hibernated")
-    check(memory(gb, 3 * gb, 3 * gb).summary() == "Using 1.0 GB of memory, 3.0 GB more is in storage")
+    fun memory(asleep: Long = 0, stored: Long = 0, movesIn: Long = -1, low: Long = 0) = checkNotNull(
+        DesktopMemory.of(longArrayOf(gb * 3 / 2, asleep, stored, 0, 0, 8 * gb, movesIn, 12 * gb, 4 * gb, 12 * gb, 9 * gb, low)),
+    )
+    check(memory().others == gb * 13 / 2 && memory().swapped == 3 * gb)
+
+    fun text(memory: DesktopMemory) = BackgroundNotice(memory).text
+    check(BackgroundNotice(memory()).title == "Portal is using 1.5 GB of memory")
+    check(text(memory()) == "Tap to return to your desktop")
+    check(text(memory(asleep = 3 * gb, movesIn = 481)) == "Compressed apps move to storage in 9 minutes")
+    check(text(memory(asleep = 3 * gb, movesIn = 20)) == "Compressed apps move to storage in 1 minute")
+    check(text(memory(asleep = 3 * gb, movesIn = 0)) == "Moving compressed apps to storage now")
+    check(text(memory(asleep = 3 * gb, movesIn = 0, low = 1)) == "Memory is low. Moving compressed apps to storage now")
+    check(text(memory(asleep = 3 * gb, stored = 2 * gb)) == "2.0 GB moved to storage")
+    // Storage is turned off or has no room.
+    check(text(memory(asleep = 3 * gb)) == "3.0 GB of idle apps compressed")
     check(DesktopMemory.of(null) == null && DesktopMemory.of(longArrayOf(1)) == null)
 
     val files = createTempDirectory().toFile()

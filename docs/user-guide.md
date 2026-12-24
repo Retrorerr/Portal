@@ -74,7 +74,7 @@ treatment as the veil.
 closes the utility menu. With the desktop keyboard open, Escape reaches Linux
 and Back returns to Portal controls.
 
-Open **Portal settings** from the pill to change **Hide cursor** or **Use Android
+Open **Portal settings** from the pill to change **Hide cursor** or **Android
 screen timeout**. Both are on by default. Android handles the idle timeout, and
 an app that requests to keep the display awake can hold it on. Turn the timeout
 off in Portal settings to keep the display on whenever Portal is visible.
@@ -230,41 +230,41 @@ battery, and that ends the desktop with everything open in it. Portal does what
 it can by itself:
 
 - If your Linux apps together use more memory than the tablet allows one app in
-  the background, Portal hibernates the largest ones about 15 seconds after you
-  leave. They stand still, with everything in them kept, and go on where they
+  the background, Portal compresses the largest idle ones about 15 seconds after
+  you leave. They are paused, with everything in them kept, and go on where they
   were after you return. When there is much to bring back, the Portal screen
   shows the progress for a moment and lifts by itself, and the apps you used
-  last wake first. Idle apps go first, and apps that work or
-  download only when that is not enough. Smaller apps and the desktop itself
-  keep running.
-- When the tablet runs short of memory, Portal hibernates every large idle app,
-  so that your Android apps have room. A hibernated app cannot notify you.
-- After 10 minutes, or sooner when memory is short, hibernated apps move from
+  last come back first. Apps that work or download are only paused when that is
+  not enough. Smaller apps and the desktop itself keep running.
+- When the tablet runs short of memory, Portal compresses every large idle app,
+  so that your Android apps have room. A paused app cannot notify you.
+- After 10 minutes, or sooner when memory is low, compressed apps move from
   memory to the tablet's storage. That needs a few gigabytes of free space, and
   they are gone if the tablet restarts. Storage wears out with what is written
   to it, so Portal writes at most a sixteenth of its size in a day: 16 GB on a
   256 GB tablet. That is a full rewrite 23 times a year at most, and even simple
   storage is made for hundreds.
-- Portal's notification says how much memory the desktop uses, and how much of
-  it is hibernated or in storage.
+- Portal's notification says how much memory the desktop uses, and when
+  compressed apps move to storage.
 - Music and videos keep playing. Pausing them lets the tablet sleep.
 
-**Portal settings → In the background** also has a switch for hibernation and
-one for using storage. With storage off, hibernated apps stay in memory,
-compressed. With hibernation off, all apps keep running, and Android closes a
-large desktop sooner.
+**Portal settings → Portal memory management** shows what Portal, Android and
+its apps take of the tablet's memory. It also has a switch for compressing apps
+and one for using storage. With storage off, compressed apps stay in memory.
+With compressing off, all apps keep running, and Android closes a large desktop
+sooner.
 
 Three settings help more:
 
 - **Allow Portal in the background.** The Portal screen shows this step until
-  it is done, and **Portal settings → In the background** opens the right page.
-  On OnePlus, Oppo and Realme turn on **Allow background activity** under
+  it is done, and **Portal settings → Portal memory
+  management** opens the right page. On OnePlus, Oppo and Realme turn on **Allow background activity** under
   **Battery usage**. On Xiaomi also turn on **Autostart**, and on Samsung keep
   Portal out of **Sleeping apps**.
 - **Disable child process restrictions**, the other step on the Portal screen,
   on Android 14 and later. Android 12 and 13 have the limit but no switch for
   it.
-- **Keep working while locked** in Portal settings. Without it the tablet
+- **Work while locked** in Portal settings. Without it the tablet
   sleeps soon after it is locked, and downloads, builds and timers wait until
   it wakes. It uses more battery. Linux apps that ask the system not to sleep
   get this by themselves while they need it.

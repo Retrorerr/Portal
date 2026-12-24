@@ -18,7 +18,7 @@ import app.polarbear.setup.PortalColors
 
 internal enum class PortalGlyph {
     Veil, Report, Files, Apps, Keyboard, Controller, Options, Settings, Close, Import, Export, Parent, Home,
-    Monitor, Phone, Tablet, Return, Mouse, Portal, Accessibility, Layers, Touchpad, Minimize,
+    Monitor, Phone, Tablet, Return, Mouse, Portal, Accessibility, Layers, Touchpad, Minimize, Info,
 }
 
 private val IconStroke = Stroke(1.5f, cap = StrokeCap.Round)
@@ -124,6 +124,11 @@ internal fun PortalIcon(glyph: PortalGlyph, color: Color, modifier: Modifier = M
                     drawCircle(color, radius = 10f, center = Offset(12f, 12f), style = IconStroke)
                     drawCircle(color, radius = 1.4f, center = Offset(12f, 6.6f))
                     line(7f, 9.6f, 17f, 9.6f); line(12f, 9.6f, 12f, 14f); line(12f, 14f, 9.2f, 18.2f); line(12f, 14f, 14.8f, 18.2f)
+                }
+                PortalGlyph.Info -> {
+                    drawCircle(color, radius = 9.5f, center = Offset(12f, 12f), style = MarkStroke)
+                    drawCircle(color, radius = 1.4f, center = Offset(12f, 7.8f))
+                    drawLine(color, Offset(12f, 11.6f), Offset(12f, 16.4f), 2f, StrokeCap.Round)
                 }
                 // A laptop's touchpad: the pad and its two buttons.
                 PortalGlyph.Touchpad -> { box(3f, 4f, 18f, 16f, 3f); line(3.75f, 15f, 20.25f, 15f); line(12f, 15f, 12f, 19.25f) }

@@ -71,9 +71,14 @@ static RECENT: Mutex<Option<Recent>> = Mutex::new(None);
 static ASLEEP: AtomicU64 = AtomicU64::new(0);
 /// Of those, what is in storage.
 static STORED: AtomicU64 = AtomicU64::new(0);
-/// Bytes a hidden desktop holds in memory, sleeping apps included; 0 while it
-/// is on screen.
+/// Bytes a hidden desktop takes up in memory, sleeping apps included; 0 while
+/// it is on screen.
 static USED: AtomicU64 = AtomicU64::new(0);
+/// Bytes of memory the last time in the background made free.
+static FREED: AtomicU64 = AtomicU64::new(0);
+/// When sleeping memory goes to storage, in seconds of `awake_and_asleep`.
+static MOVES_AT: AtomicU64 = AtomicU64::new(u64::MAX);
+static MOVING: AtomicBool = AtomicBool::new(false);
 /// Bytes of the apps the user is back for, and how many of them are in place.
 static WANTED: AtomicU64 = AtomicU64::new(0);
 static BACK: AtomicU64 = AtomicU64::new(0);
@@ -127,19 +132,23 @@ pub fn asleep() -> u64 {
 
 /// What there is to tell the user, in bytes.
 pub struct Figures {
+    /// What the desktop takes up in memory.
     pub used: u64,
     pub asleep: u64,
     pub stored: u64,
+    pub freed: u64,
     pub written: u64,
     pub writable: u64,
-    pub device: u64,
+    /// Seconds until what sleeps goes to storage.
+    pub moves_in: Option<u64>,
+    pub device: Device,
 }
 
 /// As of the last look at a hidden desktop. `None` for one on screen, unless
 /// asked to `look` now.
 pub fn figures(look: bool) -> Option<Figures> {
     let used = match USED.load(Ordering::Relaxed) {
-        0 if look => Look::new().held() << 10,
+        0 if look => Look::new().taken(),
         0 => return None,
         used => used,
     };
@@ -147,9 +156,15 @@ pub fn figures(look: bool) -> Option<Figures> {
         used,
         asleep: asleep(),
         stored: STORED.load(Ordering::Relaxed),
+        freed: FREED.load(Ordering::Relaxed),
         written: read_wear().written(unix_time()),
         writable: Wear::most(storage_room().capacity),
-        device: device().total << 10,
+        moves_in: match MOVES_AT.load(Ordering::Relaxed) {
+            _ if MOVING.load(Ordering::Relaxed) => Some(0),
+            u64::MAX => None,
+            at => Some(at.saturating_sub(awake_and_asleep().as_secs())),
+        },
+        device: device(),
     })
 }
 
@@ -196,6 +211,7 @@ fn watch() {
             wake(&mut sleeping);
             USED.store(0, Ordering::Relaxed);
             STORED.store(0, Ordering::Relaxed);
+            MOVES_AT.store(u64::MAX, Ordering::Relaxed);
             signal::wait(&[changed()], &[], None);
             continue;
         }
@@ -203,7 +219,8 @@ fn watch() {
         let mut before = Look::new();
         let ran = before.found.iter().map(|(pid, seen)| (*pid, seen.ran));
         with_recent(|recent| recent.note(before.at.as_secs_f64(), ran));
-        USED.store(before.held() << 10, Ordering::Relaxed);
+        USED.store(before.taken(), Ordering::Relaxed);
+        FREED.store(0, Ordering::Relaxed);
         let setting = fs::read_to_string(files().join("hibernation")).unwrap_or_default();
         let allowed = Allowed::read(&setting);
         let mut pause = FIRST;
@@ -226,17 +243,33 @@ fn watch() {
                 more = true;
                 now = Look::new();
             }
-            let long = awake_and_asleep().saturating_sub(hidden) >= LONG;
+            let long = LONG.checked_sub(awake_and_asleep().saturating_sub(hidden));
+            let long = long.filter(|left| !left.is_zero());
+            tell(&now, &mut sleeping);
             if allowed.storage {
-                storage.take(&mut sleeping, now.held(), long);
+                storage.take(&mut sleeping, now.held(), long.is_none());
+                MOVING.store(false, Ordering::Relaxed);
             }
-            line_up(&mut sleeping);
-            let in_memory = sleeping.iter().map(Sleeper::in_memory).sum();
-            STORED.store(asleep().saturating_sub(in_memory), Ordering::Relaxed);
-            USED.store((now.held() << 10) + in_memory, Ordering::Relaxed);
+            tell(&now, &mut sleeping);
+            let moves = long.filter(|_| allowed.storage && storage.takes_more(&sleeping));
+            let at = moves.map_or(u64::MAX, |left| (awake_and_asleep() + left).as_secs());
+            MOVES_AT.store(at, Ordering::Relaxed);
+            // On time for that.
+            pause = pause.min(long.unwrap_or(EVERY) + Duration::from_millis(100));
             before = now;
         }
     }
+}
+
+/// Have the user's figures follow what was done.
+fn tell(look: &Look, sleeping: &mut [Sleeper]) {
+    line_up(sleeping);
+    let in_memory: u64 = sleeping.iter().map(Sleeper::in_memory).sum();
+    let compressed: u64 = sleeping.iter().map(Sleeper::compressed).sum();
+    let kept = memory::taken(in_memory - compressed, compressed);
+    STORED.store(asleep().saturating_sub(in_memory), Ordering::Relaxed);
+    USED.store(look.taken() + kept, Ordering::Relaxed);
+    FREED.fetch_max(asleep().saturating_sub(kept), Ordering::Relaxed);
 }
 
 fn device() -> Device {
@@ -305,8 +338,9 @@ struct Look {
 
 struct Seen {
     parent: i32,
-    /// Memory in KiB.
+    /// Memory in KiB, and how much of it is compressed.
     held: u64,
+    swapped: u64,
     /// Clock ticks it ran for.
     ran: u64,
     /// Bytes it wrote to storage, as a download does with little work.
@@ -319,9 +353,11 @@ impl Look {
             let pid = entry.file_name().to_str()?.parse().ok()?;
             let file = |name| fs::read_to_string(entry.path().join(name));
             let (parent, ran) = memory::parent_and_ran(&file("stat").ok()?)?;
+            let status = file("status").ok()?;
             let seen = Seen {
                 parent,
-                held: memory::held(&file("status").ok()?)?,
+                held: memory::held(&status)?,
+                swapped: memory::field(&status, "VmSwap").unwrap_or(0),
                 ran,
                 wrote: memory::field(&file("io").unwrap_or_default(), "write_bytes").unwrap_or(0),
             };
@@ -338,6 +374,12 @@ impl Look {
     /// KiB all of them hold.
     fn held(&self) -> u64 {
         self.found.values().map(|seen| seen.held).sum()
+    }
+
+    /// Bytes they take up.
+    fn taken(&self) -> u64 {
+        let swapped = self.found.values().map(|seen| seen.swapped).sum();
+        memory::taken(self.held().saturating_sub(swapped), swapped) << 10
     }
 
     fn processes(&self, before: &Look, music: bool) -> Vec<Process> {
@@ -568,6 +610,8 @@ struct Sleeper {
     /// Where the first so many of the `pieces` are instead.
     storage: Option<File>,
     moved: usize,
+    /// Bytes that Android was made to compress.
+    compressed: u64,
 }
 
 /// Successive runs of about a step's quarter together.
@@ -594,6 +638,7 @@ impl Sleeper {
             file: None,
             storage: None,
             moved: 0,
+            compressed: 0,
         };
         let give_up = Instant::now() + STOPPING;
         let mut seen = HashSet::new();
@@ -692,8 +737,8 @@ impl Sleeper {
                 libc::SYS_madvise as u64,
                 [start, end - start, libc::MADV_DONTNEED as u64],
             )?;
-            if device().can_swap(length >> 10) {
-                window.compress();
+            if device().can_swap(length >> 10) && window.compress() {
+                self.compressed += length;
             }
         }
         Ok(())
@@ -724,6 +769,11 @@ impl Sleeper {
             .iter()
             .map(|piece| piece.length)
             .sum()
+    }
+
+    /// Bytes of those that Android compressed.
+    fn compressed(&self) -> u64 {
+        self.compressed.min(self.in_memory())
     }
 
     /// Move the rest of what is stored on to `storage`, as far as the desktop
@@ -857,6 +907,16 @@ struct Storage {
 }
 
 impl Storage {
+    /// Whether something will move once the user is away for long.
+    fn takes_more(&self, sleeping: &[Sleeper]) -> bool {
+        let most = sleeping.iter().map(Sleeper::in_memory).max().unwrap_or(0);
+        let room = storage_room();
+        most > 0
+            && !self.slow
+            && room.free >= SPARE_STORAGE + most
+            && read_wear().left(unix_time(), room.capacity, false) >= STEP
+    }
+
     /// Move sleeping memory to storage where it is in the way: Android 17
     /// counts it as Portal's, the device needs it, or the user is away for
     /// `long`. `held`: KiB the processes still hold.
@@ -885,6 +945,7 @@ impl Storage {
             let fast = |done: u64, time: Duration| {
                 done < 4 * STEP || done as f64 >= SLOW as f64 * time.as_secs_f64()
             };
+            MOVING.store(true, Ordering::Relaxed);
             let go_on = |done, time| done < left && (needed || fast(done, time));
             let result = sleeper.move_to_storage(go_on);
             // Also what was written before an error.
@@ -1002,9 +1063,9 @@ impl Window {
     }
 
     /// Have Android compress it now rather than when memory runs out.
-    fn compress(&self) {
+    fn compress(&self) -> bool {
         // SAFETY: the window's own range. Refused before Linux 5.4.
-        unsafe { libc::madvise(self.start, self.length, libc::MADV_PAGEOUT) };
+        unsafe { libc::madvise(self.start, self.length, libc::MADV_PAGEOUT) == 0 }
     }
 
     /// Read all of it from storage at once rather than page by page.

@@ -212,15 +212,15 @@ internal fun GameSettingsContent(palette: PortalPalette, width: Dp, maxHeight: D
 
         SettingsSectionHeading("Feel", palette)
         SettingsGroup(palette) {
-            SettingsToggle("Button vibration", "A tap you can feel on every press", haptics, palette) {
+            SettingsToggle("Button vibration", if (haptics) "You feel a tap on every press" else "Presses don't vibrate", haptics, palette) {
                 TouchControls.setHaptics(it)
             }
             SettingsDivider(palette)
-            SettingsToggle("Rumble", "The $noun vibrates when a game rumbles", rumble, palette) {
+            SettingsToggle("Rumble", if (rumble) "The $noun vibrates when a game rumbles" else "The $noun stays still", rumble, palette) {
                 TouchControls.setRumble(it)
             }
             SettingsDivider(palette)
-            SettingsToggle("Analog triggers", "Press LT and RT lower down to press harder", analog, palette) {
+            SettingsToggle("Analog triggers", if (analog) "Press LT and RT lower down to press harder" else "LT and RT are fully pressed or not at all", analog, palette) {
                 TouchControls.setAnalogTriggers(it)
             }
         }
@@ -236,7 +236,7 @@ internal fun GameSettingsContent(palette: PortalPalette, width: Dp, maxHeight: D
                 Column {
                     SettingsToggle(
                         title = "Only for this game",
-                        subtitle = if (ownSettings) "${gameName ?: "This game"} keeps its own settings" else "Off: every game shares these settings",
+                        subtitle = if (ownSettings) "${gameName ?: "This game"} keeps its own settings" else "Every game shares these settings",
                         checked = ownSettings,
                         palette = palette,
                     ) { own ->
@@ -266,7 +266,7 @@ internal fun GameSettingsContent(palette: PortalPalette, width: Dp, maxHeight: D
                 palette = palette,
             ) { update(config.copy(fpsLimit = it)) }
             SettingsDivider(palette)
-            SettingsToggle("Frame-rate counter", "DXVK's FPS readout in the corner", config.hud, palette) {
+            SettingsToggle("Frame-rate counter", if (config.hud) "Shown in the corner of DirectX games" else "Hidden", config.hud, palette) {
                 update(config.copy(hud = it))
             }
         }
@@ -300,7 +300,7 @@ internal fun GameSettingsContent(palette: PortalPalette, width: Dp, maxHeight: D
                 palette = palette,
             ) { update(config.copy(wow64 = it)) }
             SettingsDivider(palette)
-            SettingsToggle("FEX code cache", "Keep translated x86 code between runs for faster starts", config.fexCache, palette) {
+            SettingsToggle("FEX code cache", if (config.fexCache) "Translated x86 code is kept for faster starts" else "x86 code is translated again on every start", config.fexCache, palette) {
                 update(config.copy(fexCache = it))
             }
         }
@@ -425,7 +425,7 @@ fun EditBar() {
             ) {
                 SettingsToggle(
                     title = "Layout only for ${gameName ?: "this game"}",
-                    subtitle = if (appLayout) "Other games keep the shared layout" else "Off: every game shares this layout",
+                    subtitle = if (appLayout) "Other games keep the shared layout" else "Every game shares this layout",
                     checked = appLayout,
                     palette = palette,
                 ) { TouchControls.setAppLayout(it) }

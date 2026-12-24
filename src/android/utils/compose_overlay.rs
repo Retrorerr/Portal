@@ -496,17 +496,24 @@ pub extern "system" fn Java_app_polarbear_DesktopSleep_nativeMemory(
 ) -> jni::sys::jlongArray {
     #[cfg(target_arch = "aarch64")]
     let figures = super::hibernate::figures(look != 0).map(|figures| {
+        let device = figures.device;
         [
             figures.used,
             figures.asleep,
             figures.stored,
+            figures.freed,
             figures.written,
             figures.writable,
-            figures.device,
+            figures.moves_in.unwrap_or(u64::MAX),
+            device.total << 10,
+            device.available << 10,
+            device.swap << 10,
+            device.swap_free << 10,
+            device.short().into(),
         ]
     });
     #[cfg(not(target_arch = "aarch64"))]
-    let figures = (look > 1).then_some([0u64; 6]);
+    let figures = (look > 1).then_some([0u64; 12]);
     let array = figures.and_then(|figures| {
         let array = env.new_long_array(figures.len() as jni::sys::jsize).ok()?;
         let figures = figures.map(|figure| figure as jni::sys::jlong);

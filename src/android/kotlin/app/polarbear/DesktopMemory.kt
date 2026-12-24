@@ -2,37 +2,72 @@ package app.polarbear
 
 import java.io.File
 
-/** What the desktop and its apps hold, in bytes. */
+/** What the desktop takes up on the device, in bytes, from `hibernate.rs`. */
 internal data class DesktopMemory(
-    /** In memory, hibernated apps included. */
+    /** Memory, with the little that compressed parts still take. */
     val used: Long,
-    /** Of apps that hibernate, wherever it is. */
+    /** Of apps that Portal paused, at full size. */
     val asleep: Long,
     /** Of that, what is in storage. */
     val stored: Long,
-    /** Written to storage for it within a day, and the most that may be. */
+    /** What pausing apps gave back the last time in the background. */
+    val freed: Long,
+    /** Written to storage within a day, and the most that may be. */
     val written: Long,
     val writable: Long,
-    val device: Long,
+    /** Seconds until paused apps go to storage, 0 for now. */
+    val movesIn: Long?,
+    val total: Long,
+    val available: Long,
+    val swap: Long,
+    val swapFree: Long,
+    /** Little is left for other apps. */
+    val low: Boolean,
 ) {
-    /** For the notification while Portal is in the background. */
-    fun summary(): String {
-        val using = "Using ${gigabytes(used)} of memory"
-        return when {
-            stored >= WORTH_TELLING -> "$using, ${gigabytes(stored)} more is in storage"
-            asleep >= WORTH_TELLING -> "$using, ${gigabytes(asleep)} of it hibernated"
-            else -> using
-        }
-    }
+    /** What Android and its apps take. */
+    val others: Long get() = (total - available - used).coerceAtLeast(0)
+    /** What Android compressed, at full size. */
+    val swapped: Long get() = swap - swapFree
 
     companion object {
-        private const val WORTH_TELLING = 100L shl 20
+        /** Less is not worth a word. */
+        const val WORTH_TELLING = 100L shl 20
 
         fun gigabytes(bytes: Long): String = "%.1f GB".format(bytes / (1L shl 30).toFloat())
 
-        /** From `hibernate.rs`, in the order of the properties. */
-        fun of(values: LongArray?): DesktopMemory? = values?.takeIf { it.size == 6 }?.let {
-            DesktopMemory(it[0], it[1], it[2], it[3], it[4], it[5])
+        /** In the order of the properties. */
+        fun of(values: LongArray?): DesktopMemory? = values?.takeIf { it.size == 12 }?.let {
+            DesktopMemory(
+                it[0], it[1], it[2], it[3], it[4], it[5], it[6].takeIf { time -> time >= 0 },
+                it[7], it[8], it[9], it[10], it[11] != 0L,
+            )
+        }
+    }
+}
+
+/** The two things to know of a desktop in the background: what it takes up, and what happens to it next. */
+internal data class BackgroundNotice(val title: String, val text: String) {
+    constructor(memory: DesktopMemory) : this(
+        title = "Portal is using ${DesktopMemory.gigabytes(memory.used)} of memory",
+        text = next(memory),
+    )
+
+    private companion object {
+        fun next(memory: DesktopMemory): String {
+            val seconds = memory.movesIn
+            return when {
+                seconds == 0L && memory.low -> "Memory is low. Moving compressed apps to storage now"
+                seconds == 0L -> "Moving compressed apps to storage now"
+                seconds != null -> {
+                    val minutes = (seconds + 59) / 60
+                    "Compressed apps move to storage in $minutes ${if (minutes == 1L) "minute" else "minutes"}"
+                }
+                memory.stored >= DesktopMemory.WORTH_TELLING ->
+                    "${DesktopMemory.gigabytes(memory.stored)} moved to storage"
+                memory.asleep >= DesktopMemory.WORTH_TELLING ->
+                    "${DesktopMemory.gigabytes(memory.asleep)} of idle apps compressed"
+                else -> "Tap to return to your desktop"
+            }
         }
     }
 }
