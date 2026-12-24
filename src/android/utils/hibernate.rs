@@ -43,9 +43,6 @@ const STEP: u64 = 32 << 20;
 const HANDS: usize = 4;
 /// Below this many KiB the last of the swap belongs to Android.
 const SPARE_SWAP: u64 = 256 << 10;
-/// A process less busy than this share of the time is idle.
-const IDLE_PERCENT: u64 = 2;
-
 const PTRACE_SEIZE: libc::c_int = 0x4206;
 const PTRACE_INTERRUPT: libc::c_int = 0x4207;
 const NT_PRSTATUS: libc::c_int = 1;
@@ -188,17 +185,29 @@ fn timer(time: Duration) -> Option<OwnedFd> {
 /// processes.
 struct Look {
     at: Duration,
-    /// What each holds, in KiB, and the clock ticks it ran for.
-    found: HashMap<i32, (u64, u64)>,
+    found: HashMap<i32, Seen>,
+}
+
+struct Seen {
+    /// Memory in KiB.
+    held: u64,
+    /// Clock ticks it ran for.
+    ran: u64,
+    /// Bytes it wrote to storage, as a download does with little work.
+    wrote: u64,
 }
 
 impl Look {
     fn new() -> Look {
         let read = |entry: fs::DirEntry| {
             let pid = entry.file_name().to_str()?.parse().ok()?;
-            let status = fs::read_to_string(entry.path().join("status")).ok()?;
-            let stat = fs::read_to_string(entry.path().join("stat")).ok()?;
-            Some((pid, (memory::held(&status)?, memory::ran(&stat)?)))
+            let file = |name| fs::read_to_string(entry.path().join(name));
+            let seen = Seen {
+                held: memory::held(&file("status").ok()?)?,
+                ran: memory::ran(&file("stat").ok()?)?,
+                wrote: memory::field(&file("io").unwrap_or_default(), "write_bytes").unwrap_or(0),
+            };
+            Some((pid, seen))
         };
         Look {
             at: awake_and_asleep(),
@@ -211,15 +220,20 @@ impl Look {
     fn processes(&self, before: &Look) -> Vec<Process> {
         // SAFETY: no pointers are passed.
         let ticks_a_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as u64;
-        let ticks = self.at.saturating_sub(before.at).as_millis() as u64 * ticks_a_second / 1000;
+        let time = self.at.saturating_sub(before.at).as_millis() as u64;
+        let idle = |now: &Seen, before: &Seen| {
+            let ran = now.ran.saturating_sub(before.ran) * 1000 / ticks_a_second;
+            memory::idle(time, ran, now.wrote.saturating_sub(before.wrote))
+        };
         self.found
             .iter()
-            .map(|(pid, &(held, ran))| Process {
+            .map(|(pid, seen)| Process {
                 pid: *pid,
-                held,
-                idle: before.found.get(pid).is_some_and(|&(_, earlier)| {
-                    ran.saturating_sub(earlier) * 100 <= ticks * IDLE_PERCENT
-                }),
+                held: seen.held,
+                idle: before
+                    .found
+                    .get(pid)
+                    .is_some_and(|before| idle(seen, before)),
             })
             .collect()
     }

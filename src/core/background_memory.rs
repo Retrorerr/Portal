@@ -57,6 +57,14 @@ pub fn held(status: &str) -> Option<u64> {
         .sum()
 }
 
+/// Whether a process that ran for `ran` of `time` milliseconds, and wrote so
+/// many bytes to storage, did next to nothing. A download shows in the latter.
+pub fn idle(time: u64, ran: u64, wrote: u64) -> bool {
+    const PERCENT: u64 = 2;
+    const BYTES_A_SECOND: u64 = 64 << 10;
+    ran * 100 <= time * PERCENT && wrote * 1000 <= time * BYTES_A_SECOND
+}
+
 /// Clock ticks a process ran for, from `/proc/<pid>/stat`.
 pub fn ran(stat: &str) -> Option<u64> {
     // The name before the last parenthesis may hold anything.
@@ -257,6 +265,13 @@ mod tests {
         assert_eq!((read.stack, read.next), (0x7fdf3f9640, 0x433a60));
         assert_eq!(blocked("running\n"), None);
         assert_eq!(blocked("-1 0x7fdf3f9640 0x433a60\n"), None);
+    }
+
+    #[test]
+    fn downloads_count_as_work() {
+        assert!(idle(15_000, 100, 200 << 10));
+        assert!(!idle(15_000, 400, 0));
+        assert!(!idle(15_000, 100, 20 << 20));
     }
 
     #[test]

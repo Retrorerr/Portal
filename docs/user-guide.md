@@ -232,8 +232,9 @@ it can by itself:
 - If your Linux apps together use more memory than the tablet allows one app in
   the background, Portal hibernates the largest ones about 15 seconds after you
   leave. They stand still, with everything in them kept, and go on where they
-  were a moment after you return. Apps that are idle go first. Smaller apps and
-  the desktop itself keep running.
+  were a moment after you return. Idle apps go first, and apps that work or
+  download only when that is not enough. Smaller apps and the desktop itself
+  keep running.
 - Music and videos keep playing. Pausing them lets the tablet sleep.
 
 Three settings help more:
@@ -252,8 +253,8 @@ Three settings help more:
 
 If Android closed the desktop anyway, the Portal screen says why the next time
 you open it and offers to reopen the apps you had open. Work you had not saved
-is back only in apps that recover it themselves. An app that keeps using
-several gigabytes while you are away can still get the desktop closed.
+is back only in apps that recover it themselves. A game that uses several
+gigabytes of graphics memory can still get the desktop closed.
 
 ## Installing software
 
