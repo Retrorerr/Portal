@@ -17,20 +17,28 @@ pub struct Process {
 /// A smaller process is not worth stopping.
 const WORTHWHILE_KIB: u64 = 24 * 1024;
 
+const GIB: u64 = 1024 * 1024;
+
 /// What a hidden desktop may keep resident before it is squeezed. The makers'
-/// limits start at 26 % of the memory.
-fn allowed(total: u64) -> u64 {
-    total / 5
+/// limits start at 26 % of the memory and end at 4 GiB, however much there is.
+fn allowed(total: u64, again: bool) -> u64 {
+    if again {
+        // What came back is in use, so moving it out again costs more.
+        (total / 4).min(GIB * 7 / 2)
+    } else {
+        (total / 5).min(3 * GIB)
+    }
 }
 
 /// The processes to squeeze, largest first, until the rest is well inside
-/// what is allowed. Empty while there is no need.
-pub fn choose(mut processes: Vec<Process>, total: u64) -> Vec<Process> {
+/// what is allowed. Empty while there is no need. `again`: it was squeezed
+/// since it was last on screen.
+pub fn choose(mut processes: Vec<Process>, total: u64, again: bool) -> Vec<Process> {
     let mut resident: u64 = processes.iter().map(|process| process.resident).sum();
-    if total == 0 || resident <= allowed(total) {
+    if total == 0 || resident <= allowed(total, again) {
         return Vec::new();
     }
-    let goal = allowed(total) * 3 / 4;
+    let goal = allowed(total, false) * 3 / 4;
     processes.sort_by_key(|process| std::cmp::Reverse(process.resident));
     processes.retain(|process| {
         let wanted = resident > goal && process.resident >= WORTHWHILE_KIB;
@@ -121,8 +129,6 @@ fn span(range: &str) -> Option<(u64, u64)> {
 mod tests {
     use super::*;
 
-    const GIB: u64 = 1024 * 1024;
-
     fn processes(sizes: &[u64]) -> Vec<Process> {
         sizes
             .iter()
@@ -133,17 +139,31 @@ mod tests {
 
     #[test]
     fn only_a_large_desktop_is_squeezed() {
-        assert!(choose(processes(&[GIB, GIB]), 12 * GIB).is_empty());
-        assert!(choose(processes(&[GIB]), 0).is_empty());
+        assert!(choose(processes(&[GIB, GIB]), 12 * GIB, false).is_empty());
+        assert!(choose(processes(&[GIB]), 0, false).is_empty());
         // 3.5 GiB on a 12 GiB phone, down to 1.8 GiB, largest first.
-        let chosen = choose(processes(&[GIB / 2, 2 * GIB, GIB]), 12 * GIB);
+        let chosen = choose(processes(&[GIB / 2, 2 * GIB, GIB]), 12 * GIB, false);
         assert_eq!(chosen, vec![processes(&[0, 2 * GIB])[1]]);
+    }
+
+    #[test]
+    fn the_limit_stops_growing_with_the_memory() {
+        let desktop = || processes(&[4 * GIB]);
+        assert_eq!(choose(desktop(), 24 * GIB, false).len(), 1);
+        assert_eq!(choose(desktop(), 24 * GIB, true).len(), 1);
+    }
+
+    #[test]
+    fn what_came_back_may_stay_a_little_larger() {
+        let desktop = || processes(&[GIB * 11 / 4]);
+        assert_eq!(choose(desktop(), 12 * GIB, false).len(), 1);
+        assert!(choose(desktop(), 12 * GIB, true).is_empty());
     }
 
     #[test]
     fn small_processes_are_left_alone() {
         let sizes = [vec![2 * GIB], vec![8 * 1024; 400]].concat();
-        assert_eq!(choose(processes(&sizes), 8 * GIB).len(), 1);
+        assert_eq!(choose(processes(&sizes), 8 * GIB, false).len(), 1);
     }
 
     #[test]

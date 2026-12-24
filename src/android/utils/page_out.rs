@@ -3,9 +3,9 @@
 //! `core::background_memory`).
 //!
 //! Only a process itself may page its memory out (`MADV_PAGEOUT`), so each one
-//! is made to: Portal's own processes may trace each other. One thread that
-//! sleeps in a system call is stopped, runs the `madvise` calls and goes back
-//! to its sleep; the process's other threads never notice. What it needs again
+//! is made to: Portal's own processes may trace each other. One thread, best
+//! one that sleeps in a system call, is stopped, runs the `madvise` calls and
+//! goes on where it was; the process's other threads never notice. What it needs again
 //! comes back from swap page by page as it touches it.
 
 use std::cell::RefCell;
@@ -26,6 +26,8 @@ use crate::core::signal::{self, Signal};
 const FIRST: Duration = Duration::from_secs(15);
 /// OxygenOS looks every two minutes and ends an app that was over each time.
 const EVERY: Duration = Duration::from_secs(100);
+/// While what was moved out is back and over the limit each time.
+const BUSY: Duration = Duration::from_secs(30);
 /// Coming back to the desktop waits for at most one step of this size.
 const STEP: u64 = 16 << 20;
 
@@ -33,6 +35,8 @@ const PTRACE_SEIZE: libc::c_int = 0x4206;
 const PTRACE_INTERRUPT: libc::c_int = 0x4207;
 const NT_PRSTATUS: libc::c_int = 1;
 const NT_ARM_SYSTEM_CALL: libc::c_int = 0x404;
+const NT_ARM_SVE: libc::c_int = 0x405;
+const NT_ARM_SSVE: libc::c_int = 0x40b;
 const PTRACE_EVENT_STOP: libc::c_int = 128;
 const SVC: u32 = 0xd400_0001;
 
@@ -68,12 +72,17 @@ fn watch() {
             continue;
         }
         let mut pause = FIRST;
+        let mut squeezed = false;
         while !wait_while_hidden(pause) {
             // Playing apps are spared, and their sound should not stutter.
             if !crate::android::backend::pipewire_standalone_aaudio::media_playing() {
-                pass();
+                let busy = squeezed;
+                let now = pass(squeezed);
+                squeezed |= now;
+                pause = if busy && now { BUSY } else { EVERY };
+            } else {
+                pause = EVERY;
             }
-            pause = EVERY;
         }
     }
 }
@@ -125,17 +134,20 @@ fn timer(time: Duration) -> Option<OwnedFd> {
     }
 }
 
-fn pass() {
+/// Whether there was anything to move out. `again`: not for the first time
+/// since the desktop was on screen.
+fn pass(again: bool) -> bool {
     let Ok(device) = fs::read_to_string("/proc/meminfo") else {
-        return;
+        return false;
     };
     let before = processes();
     let chosen = memory::choose(
         before.clone(),
         memory::field(&device, "MemTotal").unwrap_or(0),
+        again,
     );
     if chosen.is_empty() {
-        return;
+        return false;
     }
     let started = Instant::now();
     let mut free = memory::field(&device, "SwapFree").unwrap_or(0);
@@ -160,6 +172,7 @@ fn pass() {
         resident(&processes()) >> 10,
         started.elapsed().as_millis()
     );
+    true
 }
 
 fn resident(processes: &[Process]) -> u64 {
@@ -200,14 +213,17 @@ fn squeeze(pid: i32) -> io::Result<bool> {
     let Some(code) = memory::vdso(&maps) else {
         return Ok(false);
     };
-    for task in fs::read_dir(directory.join("task"))?.flatten() {
-        let Some(tid) = task.file_name().to_str().and_then(|name| name.parse().ok()) else {
-            continue;
-        };
-        let call = fs::read_to_string(task.path().join("syscall")).unwrap_or_default();
-        let Some(call) = memory::blocked(&call) else {
-            continue;
-        };
+    let mut threads: Vec<_> = fs::read_dir(directory.join("task"))?
+        .flatten()
+        .filter_map(|task| {
+            let tid = task.file_name().to_str()?.parse().ok()?;
+            let call = fs::read_to_string(task.path().join("syscall")).ok()?;
+            Some((tid, memory::blocked(&call)))
+        })
+        .collect();
+    // Sleeping ones first: stopping them costs the app nothing.
+    threads.sort_by_key(|(_, call)| call.is_none());
+    for (tid, call) in threads {
         let Some(thread) = Stopped::new(tid, call)? else {
             continue;
         };
@@ -240,24 +256,25 @@ struct Registers {
     pstate: u64,
 }
 
-/// A thread held where it slept. Dropping it sends it back to sleep.
+/// A thread held where it was. Dropping it lets it go on from there.
 struct Stopped {
     tid: i32,
     registers: Registers,
-    /// The registers are those of its sleep, to put back.
-    asleep: bool,
+    /// It may run something else, after which it gets these registers back.
+    usable: bool,
     /// Signals that came meanwhile, for when it is itself again.
     signals: RefCell<Vec<libc::c_int>>,
 }
 
 impl Stopped {
-    /// `None` when the thread woke up meanwhile.
-    fn new(tid: i32, call: Blocked) -> io::Result<Option<Stopped>> {
+    /// `call` is what the thread sleeps in, if it does. `None` when it woke up
+    /// meanwhile, or is in the middle of something that must not be disturbed.
+    fn new(tid: i32, call: Option<Blocked>) -> io::Result<Option<Stopped>> {
         ptrace(PTRACE_SEIZE, tid, 0, libc::PTRACE_O_TRACESYSGOOD as usize)?;
         let mut thread = Stopped {
             tid,
             registers: Registers::default(),
-            asleep: false,
+            usable: false,
             signals: RefCell::default(),
         };
         ptrace(PTRACE_INTERRUPT, tid, 0, 0)?;
@@ -268,7 +285,17 @@ impl Stopped {
             return Ok(None);
         }
         thread.registers = thread.read()?;
-        let registers = &mut thread.registers;
+        thread.usable = match call {
+            Some(call) => thread.back_to_sleep(call),
+            None => thread.keeps_vectors(),
+        };
+        Ok(thread.usable.then_some(thread))
+    }
+
+    /// Point the registers at the start of the call the thread slept in. False
+    /// when it was elsewhere by the time it stopped.
+    fn back_to_sleep(&mut self, call: Blocked) -> bool {
+        let registers = &mut self.registers;
         // The kernel already moved a restartable call back to its start. One
         // that reports the stop as EINTR instead is moved back here, so the
         // app never sees it.
@@ -277,12 +304,26 @@ impl Stopped {
             registers.x[0] = call.first_argument;
             registers.pc -= 4;
         }
-        // Anywhere else the thread was in the middle of something, where a
-        // system call could clobber its vector registers.
-        thread.asleep = registers.sp == call.stack
+        registers.sp == call.stack
             && registers.pc + 4 == call.next
-            && registers.x[8] == call.number as u64;
-        Ok(thread.asleep.then_some(thread))
+            && registers.x[8] == call.number as u64
+    }
+
+    /// Whether a system call leaves the thread's vector registers alone. It
+    /// keeps the ordinary ones but clears what SVE and SME add to them.
+    fn keeps_vectors(&self) -> bool {
+        [NT_ARM_SVE, NT_ARM_SSVE].into_iter().all(|kind| {
+            // The start of `struct user_sve_header`: sizes, lengths, flags.
+            let mut header = [0u16; 8];
+            let mut vector = libc::iovec {
+                iov_base: header.as_mut_ptr().cast(),
+                iov_len: size_of_val(&header),
+            };
+            let vector_at = (&raw mut vector) as usize;
+            let read = ptrace(libc::PTRACE_GETREGSET, self.tid, kind as usize, vector_at);
+            // Refused where the processor has no such registers.
+            read.is_err() || header[6] & 1 == 0
+        })
     }
 
     fn find_svc(&self, (start, end): (u64, u64)) -> Option<u64> {
@@ -366,7 +407,7 @@ impl Stopped {
 impl Drop for Stopped {
     fn drop(&mut self) {
         // These fail only when the thread is gone.
-        if self.asleep {
+        if self.usable {
             let _ = set(self.tid, NT_PRSTATUS, &self.registers);
         }
         let _ = ptrace(libc::PTRACE_DETACH, self.tid, 0, 0);
