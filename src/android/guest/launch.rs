@@ -112,7 +112,7 @@ fn clear_failure_markers() {
 pub fn set_display_paused(paused: bool) {
     DISPLAY_PAUSED.store(paused, Ordering::Release);
     #[cfg(target_arch = "aarch64")]
-    crate::android::utils::page_out::display_paused(paused);
+    crate::android::utils::hibernate::display_paused(paused);
     if !paused {
         environment_changed().raise();
     }

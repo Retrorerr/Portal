@@ -135,6 +135,8 @@ impl Broker {
         while !shutdown.load(std::sync::atomic::Ordering::Acquire) {
             match listener.accept() {
                 Ok((stream, _)) => {
+                    #[cfg(target_arch = "aarch64")]
+                    crate::android::utils::hibernate::spare(&stream);
                     let broker = self.clone();
                     let worker_shutdown = shutdown.clone();
                     std::thread::spawn(move || broker.serve_producer(stream, worker_shutdown));

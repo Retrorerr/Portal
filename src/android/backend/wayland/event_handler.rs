@@ -1094,6 +1094,8 @@ pub fn dispatch_wayland(backend: &mut WaylandBackend) -> Result<bool, String> {
     // 1. Accept any pending client connections.
     match backend.compositor.listener.accept() {
         Ok(Some(stream)) => {
+            #[cfg(target_arch = "aarch64")]
+            crate::android::utils::hibernate::spare(&stream);
             match backend
                 .compositor
                 .display

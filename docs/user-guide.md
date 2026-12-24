@@ -229,9 +229,11 @@ Android and tablet makers close apps in the background to save memory and
 battery, and that ends the desktop with everything open in it. Portal does what
 it can by itself:
 
-- About 15 seconds after you leave, a desktop that uses a lot of memory is
-  moved into Android's compressed memory. Nothing closes. Apps come back as you
-  use them, so the first moments after a long break can be slower.
+- If your Linux apps together use more memory than the tablet allows one app in
+  the background, Portal hibernates the largest ones about 15 seconds after you
+  leave. They stand still, with everything in them kept, and go on where they
+  were a moment after you return. Apps that are idle go first. Smaller apps and
+  the desktop itself keep running.
 - Music and videos keep playing. Pausing them lets the tablet sleep.
 
 Three settings help more:

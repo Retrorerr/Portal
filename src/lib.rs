@@ -134,7 +134,7 @@ pub mod android {
         pub mod frame_rate;
         pub mod ndk;
         #[cfg(target_arch = "aarch64")]
-        pub mod page_out;
+        pub mod hibernate;
         pub mod pointer_capture;
         pub mod recovery_screen;
         pub mod thread;

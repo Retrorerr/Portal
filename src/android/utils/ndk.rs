@@ -7,8 +7,33 @@ use crate::core::android_integration::{
     density_scale_factor, select_preferred_refresh_with_peak_millihz,
 };
 
+/// A file in memory that is gone with its last descriptor.
+pub fn memory_file(name: &std::ffi::CStr, size: usize) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    // Android 11's libc is the first with memfd_create, and earlier app seccomp
+    // filters may kill the process for the system call.
+    if api_level() < 30 {
+        return shared_memory(name, size);
+    }
+    // By number: an import of memfd_create would keep the library from loading
+    // before Android 11.
+    let flags = libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING;
+    // SAFETY: a valid name.
+    let fd = unsafe { libc::syscall(libc::SYS_memfd_create, name.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: a new descriptor nobody else owns.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) };
+    // SAFETY: no pointers are passed.
+    if unsafe { libc::ftruncate64(fd.as_raw_fd(), size as libc::off64_t) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(fd)
+}
+
 /// An anonymous shared memory file, for Androids without `memfd_create`.
-pub fn shared_memory(name: &std::ffi::CStr, size: usize) -> std::io::Result<std::os::fd::OwnedFd> {
+fn shared_memory(name: &std::ffi::CStr, size: usize) -> std::io::Result<std::os::fd::OwnedFd> {
     use std::os::fd::FromRawFd;
     #[link(name = "android")]
     unsafe extern "C" {

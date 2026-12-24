@@ -1,0 +1,838 @@
+//! Puts the large apps of a hidden desktop to sleep, so that phone makers'
+//! limits on background apps do not end all of it (see
+//! `core::background_memory`).
+//!
+//! Compressed swap does not help: what an app has swapped out still counts as
+//! its own. So a sleeping app is stopped with `ptrace`, which Portal's own
+//! processes may use on each other, and its memory moves to a file in memory
+//! that belongs to no process. Android compresses that file like any other
+//! memory. When the desktop is back on screen everything returns to its place
+//! before the app goes on, and the app has no way to tell.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::FileExt;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::android::utils::ndk;
+use crate::core::background_memory::{self as memory, Blocked, Process};
+use crate::core::signal::{self, Signal};
+
+/// Long enough that a glance at another app costs nothing. OxygenOS wants to
+/// see an app over its limit for minutes.
+const FIRST: Duration = Duration::from_secs(15);
+const EVERY: Duration = Duration::from_secs(100);
+/// A thread the kernel does not let go of, such as one that waits for its new
+/// child to start, takes longer. Its app stays awake.
+const STOPPING: Duration = Duration::from_millis(500);
+/// How long to wait for such a thread before it can be let go.
+const LETTING_GO: Duration = Duration::from_secs(5);
+/// Coming back to the desktop waits for at most one step of this size, and
+/// each hand uses memory twice for no more than that.
+const STEP: u64 = 32 << 20;
+/// Threads that put memory back.
+const HANDS: usize = 4;
+/// Below this many KiB the last of the swap belongs to Android.
+const SPARE_SWAP: u64 = 256 << 10;
+/// A process less busy than this share of the time is idle.
+const IDLE_PERCENT: u64 = 2;
+
+const PTRACE_SEIZE: libc::c_int = 0x4206;
+const PTRACE_INTERRUPT: libc::c_int = 0x4207;
+const NT_PRSTATUS: libc::c_int = 1;
+const NT_ARM_SYSTEM_CALL: libc::c_int = 0x404;
+const NT_ARM_SVE: libc::c_int = 0x405;
+const NT_ARM_SSVE: libc::c_int = 0x40b;
+const PTRACE_EVENT_STOP: libc::c_int = 128;
+const SVC: u32 = 0xd400_0001;
+
+static HIDDEN: AtomicBool = AtomicBool::new(false);
+static SPARED: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+
+fn changed() -> &'static Signal {
+    static CHANGED: OnceLock<Signal> = OnceLock::new();
+    CHANGED.get_or_init(Signal::new)
+}
+
+/// The process at the other end draws the desktop, so it must never sleep.
+pub fn spare(stream: &impl AsRawFd) {
+    // SAFETY: a zeroed `ucred` is valid, and its size is the one given.
+    let (result, peer) = unsafe {
+        let mut peer: libc::ucred = std::mem::zeroed();
+        let mut size = size_of::<libc::ucred>() as libc::socklen_t;
+        let result = libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut peer).cast(),
+            &mut size,
+        );
+        (result, peer)
+    };
+    if result != 0 {
+        log::warn!("Unknown display client: {}", io::Error::last_os_error());
+        return;
+    }
+    let mut spared = SPARED.lock().unwrap_or_else(PoisonError::into_inner);
+    spared.retain(|&pid| pid != peer.pid && Path::new(&format!("/proc/{pid}")).exists());
+    spared.push(peer.pid);
+}
+
+/// The desktop left the screen or came back to it.
+pub fn display_paused(paused: bool) {
+    static WORKER: OnceLock<()> = OnceLock::new();
+    if HIDDEN.swap(paused, Ordering::SeqCst) == paused {
+        return;
+    }
+    changed().raise();
+    WORKER.get_or_init(|| {
+        // One thread for good: a traced process answers only the thread that
+        // stopped it, and ends with it.
+        let started = thread::Builder::new().name("hibernate".into()).spawn(watch);
+        if let Err(error) = started {
+            log::warn!("Hidden desktops stay awake: {error}");
+        }
+    });
+}
+
+fn watch() {
+    let mut sleeping: Vec<Sleeper> = Vec::new();
+    loop {
+        changed().take();
+        if !HIDDEN.load(Ordering::SeqCst) {
+            wake(&mut sleeping);
+            signal::wait(&[changed()], &[], None);
+            continue;
+        }
+        let mut before = Look::new();
+        let mut pause = FIRST;
+        while !wait_while_hidden(pause) {
+            pause = EVERY;
+            sleeping.retain_mut(Sleeper::is_alive);
+            let now = Look::new();
+            // Playing apps are spared, and their sound should not stutter.
+            if !crate::android::backend::pipewire_standalone_aaudio::media_playing() {
+                put_to_sleep(&now.processes(&before), &mut sleeping);
+            }
+            before = now;
+        }
+    }
+}
+
+/// True once the desktop is no longer hidden. Time the device sleeps counts,
+/// so a late step runs as soon as something wakes it.
+fn wait_while_hidden(time: Duration) -> bool {
+    let end = awake_and_asleep() + time;
+    let timer = timer(time);
+    loop {
+        if !HIDDEN.load(Ordering::SeqCst) {
+            return true;
+        }
+        let Some(left) = end.checked_sub(awake_and_asleep()) else {
+            return false;
+        };
+        changed().take();
+        if HIDDEN.load(Ordering::SeqCst) {
+            let timer: Vec<_> = timer.iter().map(AsRawFd::as_raw_fd).collect();
+            signal::wait(&[changed()], &timer, Some(left));
+        }
+    }
+}
+
+fn awake_and_asleep() -> Duration {
+    // SAFETY: zeroed is a valid timespec, and it is writable.
+    let now = unsafe {
+        let mut now: libc::timespec = std::mem::zeroed();
+        libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut now);
+        now
+    };
+    Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+}
+
+/// Readable after a time that goes on while the device sleeps. Without it the
+/// wait is only longer.
+fn timer(time: Duration) -> Option<OwnedFd> {
+    // SAFETY: a fresh descriptor this alone owns, armed with a valid time.
+    unsafe {
+        let timer = libc::timerfd_create(libc::CLOCK_BOOTTIME, libc::TFD_CLOEXEC);
+        if timer < 0 {
+            return None;
+        }
+        let timer = OwnedFd::from_raw_fd(timer);
+        let mut spec: libc::itimerspec = std::mem::zeroed();
+        spec.it_value.tv_sec = time.as_secs() as libc::time_t;
+        libc::timerfd_settime(timer.as_raw_fd(), 0, &spec, std::ptr::null_mut());
+        Some(timer)
+    }
+}
+
+/// Everything that counts as Portal at one time: Android hides other apps'
+/// processes.
+struct Look {
+    at: Duration,
+    /// What each holds, in KiB, and the clock ticks it ran for.
+    found: HashMap<i32, (u64, u64)>,
+}
+
+impl Look {
+    fn new() -> Look {
+        let read = |entry: fs::DirEntry| {
+            let pid = entry.file_name().to_str()?.parse().ok()?;
+            let status = fs::read_to_string(entry.path().join("status")).ok()?;
+            let stat = fs::read_to_string(entry.path().join("stat")).ok()?;
+            Some((pid, (memory::held(&status)?, memory::ran(&stat)?)))
+        };
+        Look {
+            at: awake_and_asleep(),
+            found: fs::read_dir("/proc")
+                .map(|entries| entries.flatten().filter_map(read).collect())
+                .unwrap_or_default(),
+        }
+    }
+
+    fn processes(&self, before: &Look) -> Vec<Process> {
+        // SAFETY: no pointers are passed.
+        let ticks_a_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as u64;
+        let ticks = self.at.saturating_sub(before.at).as_millis() as u64 * ticks_a_second / 1000;
+        self.found
+            .iter()
+            .map(|(pid, &(held, ran))| Process {
+                pid: *pid,
+                held,
+                idle: before.found.get(pid).is_some_and(|&(_, earlier)| {
+                    ran.saturating_sub(earlier) * 100 <= ticks * IDLE_PERCENT
+                }),
+            })
+            .collect()
+    }
+}
+
+fn put_to_sleep(processes: &[Process], sleeping: &mut Vec<Sleeper>) {
+    let device = fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let mut chosen = memory::choose(
+        processes.to_vec(),
+        memory::field(&device, "MemTotal").unwrap_or(0),
+    );
+    {
+        let spared = SPARED.lock().unwrap_or_else(PoisonError::into_inner);
+        chosen.retain(|process| {
+            process.pid as u32 != std::process::id()
+                && !spared.contains(&process.pid)
+                && !sleeping.iter().any(|sleeper| sleeper.pid == process.pid)
+        });
+    }
+    if chosen.is_empty() {
+        return;
+    }
+    let started = Instant::now();
+    let (mut count, mut stored) = (0, 0);
+    for process in chosen {
+        if !HIDDEN.load(Ordering::SeqCst) {
+            break;
+        }
+        match Sleeper::new(process.pid) {
+            Ok(Some(mut sleeper)) => {
+                if let Err(error) = sleeper.store() {
+                    log::warn!("Could not store process {}: {error}", process.pid);
+                }
+                count += 1;
+                stored += sleeper.stored();
+                // Also when it kept some: what is stored has to come back.
+                sleeping.push(sleeper);
+            }
+            Ok(None) => {}
+            Err(error) => log::debug!("Could not stop process {}: {error}", process.pid),
+        }
+    }
+    let held: u64 = processes.iter().map(|process| process.held).sum();
+    log::info!(
+        "[memory] hidden desktop: {} MB, of which {} MB sleep with {count} processes after {} ms",
+        held >> 10,
+        stored >> 20,
+        started.elapsed().as_millis()
+    );
+}
+
+fn wake(sleeping: &mut Vec<Sleeper>) {
+    if sleeping.is_empty() {
+        return;
+    }
+    let started = Instant::now();
+    // The most apps soonest.
+    sleeping.sort_by_key(Sleeper::stored);
+    let (count, stored) = (
+        sleeping.len(),
+        sleeping.iter().map(Sleeper::stored).sum::<u64>(),
+    );
+    for mut sleeper in sleeping.drain(..) {
+        if !sleeper.is_alive() {
+            continue;
+        }
+        if let Err(error) = sleeper.restore() {
+            // It would go on with holes in its memory.
+            log::error!("Could not wake process {}: {error}", sleeper.pid);
+            // SAFETY: no pointers are passed.
+            unsafe { libc::kill(sleeper.pid, libc::SIGKILL) };
+        }
+    }
+    log::info!(
+        "[memory] desktop back: {count} processes with {} MB awake after {} ms",
+        stored >> 20,
+        started.elapsed().as_millis()
+    );
+}
+
+/// A process with every thread stopped. Dropping it lets it go on, which is
+/// only right with its memory in place.
+struct Sleeper {
+    pid: i32,
+    threads: Vec<Stopped>,
+    /// What was moved out, in the order it lies in `file`.
+    runs: Vec<(u64, u64)>,
+    file: Option<File>,
+}
+
+impl Sleeper {
+    /// `None` when the process should be left alone.
+    fn new(pid: i32) -> io::Result<Option<Sleeper>> {
+        let directory = format!("/proc/{pid}");
+        let directory = Path::new(&directory);
+        // A debugger or Wine may be tracing it.
+        let status = fs::read_to_string(directory.join("status"))?;
+        if memory::field(&status, "TracerPid") != Some(0) {
+            return Ok(None);
+        }
+        let mut sleeper = Sleeper {
+            pid,
+            threads: Vec::new(),
+            runs: Vec::new(),
+            file: None,
+        };
+        let give_up = Instant::now() + STOPPING;
+        let mut seen = HashSet::new();
+        // Threads that still run can start more.
+        loop {
+            let mut found = Vec::new();
+            for task in fs::read_dir(directory.join("task"))?.flatten() {
+                let Some(tid) = task.file_name().to_str().and_then(|name| name.parse().ok()) else {
+                    continue;
+                };
+                if !seen.insert(tid) {
+                    continue;
+                }
+                let call = fs::read_to_string(task.path().join("syscall")).unwrap_or_default();
+                // One that is gone by now needs no stopping.
+                if let Some(thread) = Stopped::interrupt(tid, memory::blocked(&call))? {
+                    found.push(thread);
+                }
+            }
+            if found.is_empty() {
+                break;
+            }
+            for thread in &mut found {
+                if !thread.arrive(give_up)? {
+                    return Ok(None);
+                }
+            }
+            sleeper.threads.append(&mut found);
+        }
+        Ok((!sleeper.threads.is_empty()).then_some(sleeper))
+    }
+
+    /// False once it was ended, which its parent learns when this has asked.
+    fn is_alive(&mut self) -> bool {
+        self.threads.retain(|thread| {
+            let mut status = 0;
+            // SAFETY: `status` is writable.
+            let answer =
+                unsafe { libc::waitpid(thread.tid, &mut status, libc::__WALL | libc::WNOHANG) };
+            answer == 0 || (answer == thread.tid && libc::WIFSTOPPED(status))
+        });
+        !self.threads.is_empty()
+    }
+
+    fn stored(&self) -> u64 {
+        self.runs.iter().map(|(start, end)| end - start).sum()
+    }
+
+    /// Move the process's memory out of it, as far as the desktop stays hidden.
+    fn store(&mut self) -> io::Result<()> {
+        let directory = format!("/proc/{}", self.pid);
+        let directory = Path::new(&directory);
+        let maps = fs::read_to_string(directory.join("maps"))?;
+        let Some(code) = memory::vdso(&maps) else {
+            return Ok(());
+        };
+        let Some(worker) = self.threads.iter().position(Stopped::can_work) else {
+            return Ok(());
+        };
+        let Some(entry) = self.threads[worker].find_svc(code) else {
+            return Ok(());
+        };
+        let pages = File::open(directory.join("pagemap"))?;
+        let mut steps = Vec::new();
+        for (start, end) in memory::regions(&fs::read_to_string(directory.join("smaps"))?) {
+            for at in (start..end).step_by(STEP as usize) {
+                let end = end.min(at + STEP);
+                let runs = used(&pages, at, end)?;
+                if !runs.is_empty() {
+                    steps.push((at, end, runs));
+                }
+            }
+        }
+        let size: u64 = steps
+            .iter()
+            .flat_map(|(_, _, runs)| runs)
+            .map(|(start, end)| end - start)
+            .sum();
+        let file = ndk::memory_file(c"portal-sleeping-app", size as usize)?;
+        let mut room = swap_free();
+        let mut offset = 0;
+        for (start, end, runs) in steps {
+            if !HIDDEN.load(Ordering::SeqCst) {
+                break;
+            }
+            let length = runs.iter().map(|(start, end)| end - start).sum();
+            let window = Window::new(&file, offset, length)?;
+            window.copy(self.pid, &runs, Direction::Out)?;
+            self.file.get_or_insert(file.try_clone()?.into());
+            // From here on the only copy is the stored one.
+            self.runs.extend(runs);
+            offset += length;
+            self.threads[worker].call(
+                entry,
+                libc::SYS_madvise as u64,
+                [start, end - start, libc::MADV_DONTNEED as u64],
+            )?;
+            if room > SPARE_SWAP + (length >> 10) {
+                room -= length >> 10;
+                window.compress();
+            }
+        }
+        Ok(())
+    }
+
+    fn restore(&mut self) -> io::Result<()> {
+        let Some(file) = self.file.take() else {
+            return Ok(());
+        };
+        let file = OwnedFd::from(file);
+        // Pieces of about a step, so all hands are busy to the end.
+        let mut pieces = Vec::new();
+        let (mut offset, mut length, mut first) = (0, 0, 0);
+        for (index, (start, end)) in self.runs.iter().enumerate() {
+            length += end - start;
+            if length >= STEP / 4 || index + 1 == self.runs.len() {
+                pieces.push((offset, length, first..index + 1));
+                offset += length;
+                (length, first) = (0, index + 1);
+            }
+        }
+        let next = AtomicUsize::new(0);
+        let work = || -> io::Result<()> {
+            while let Some((offset, length, runs)) =
+                pieces.get(next.fetch_add(1, Ordering::Relaxed))
+            {
+                let window = Window::new(&file, *offset, *length)?;
+                window.copy(self.pid, &self.runs[runs.clone()], Direction::In)?;
+                window.free();
+            }
+            Ok(())
+        };
+        thread::scope(|scope| {
+            let hands: Vec<_> = (1..HANDS.min(pieces.len()))
+                .map(|_| scope.spawn(work))
+                .collect();
+            let mut result = work();
+            for hand in hands {
+                let done = hand
+                    .join()
+                    .unwrap_or_else(|_| Err(io::Error::other("a hand failed")));
+                result = result.and(done);
+            }
+            result
+        })
+    }
+}
+
+/// Runs of pages between two addresses that have something in them.
+fn used(pages: &File, start: u64, end: u64) -> io::Result<Vec<(u64, u64)>> {
+    // SAFETY: no pointers are passed.
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
+    let mut bytes = vec![0; ((end - start) / page * 8) as usize];
+    pages.read_exact_at(&mut bytes, start / page * 8)?;
+    let entries: Vec<u64> = bytes
+        .as_chunks()
+        .0
+        .iter()
+        .map(|&entry| u64::from_ne_bytes(entry))
+        .collect();
+    Ok(memory::runs(start, page, &entries))
+}
+
+fn swap_free() -> u64 {
+    let device = fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    memory::field(&device, "SwapFree").unwrap_or(0)
+}
+
+#[derive(Clone, Copy)]
+enum Direction {
+    Out,
+    In,
+}
+
+/// Part of the file with stored memory, mapped while something is copied.
+struct Window {
+    start: *mut libc::c_void,
+    length: usize,
+}
+
+impl Window {
+    fn new(file: &OwnedFd, offset: u64, length: u64) -> io::Result<Window> {
+        let length = length as usize;
+        // SAFETY: a new mapping where the kernel likes.
+        let start = unsafe {
+            libc::mmap64(
+                std::ptr::null_mut(),
+                length,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                offset as libc::off64_t,
+            )
+        };
+        if start == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Window { start, length })
+    }
+
+    /// Copy all of the window from or to the runs of a process's memory.
+    fn copy(&self, pid: i32, runs: &[(u64, u64)], direction: Direction) -> io::Result<()> {
+        const MOST: u64 = 1 << 20;
+        let mut parts = runs.iter().flat_map(|&(start, end)| {
+            (start..end)
+                .step_by(MOST as usize)
+                .map(move |at| libc::iovec {
+                    iov_base: at as *mut libc::c_void,
+                    iov_len: (end - at).min(MOST) as usize,
+                })
+        });
+        let mut done = 0;
+        loop {
+            let batch: Vec<_> = parts.by_ref().take(256).collect();
+            if batch.is_empty() {
+                break;
+            }
+            let length = batch.iter().map(|part| part.iov_len).sum();
+            debug_assert!(done + length <= self.length);
+            let local = libc::iovec {
+                // SAFETY: the runs are as long as the window together.
+                iov_base: unsafe { self.start.byte_add(done) },
+                iov_len: length,
+            };
+            let call = match direction {
+                Direction::Out => libc::SYS_process_vm_readv,
+                Direction::In => libc::SYS_process_vm_writev,
+            };
+            // SAFETY: `local` lies in the window, and the other addresses are
+            // the stopped process's own.
+            let copied = unsafe {
+                libc::syscall(
+                    call,
+                    pid,
+                    &raw const local,
+                    1usize,
+                    batch.as_ptr(),
+                    batch.len(),
+                    0usize,
+                )
+            };
+            if copied < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if copied as usize != length {
+                return Err(io::Error::other(format!(
+                    "{copied} of {length} bytes copied"
+                )));
+            }
+            done += length;
+        }
+        Ok(())
+    }
+
+    /// Have Android compress it now rather than when memory runs out.
+    fn compress(&self) {
+        // SAFETY: the window's own range. Refused before Linux 5.4.
+        unsafe { libc::madvise(self.start, self.length, libc::MADV_PAGEOUT) };
+    }
+
+    /// Give the memory behind it back to Android.
+    fn free(&self) {
+        // SAFETY: the window's own range, which nothing reads again.
+        unsafe { libc::madvise(self.start, self.length, libc::MADV_REMOVE) };
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        // SAFETY: mapped by `new` and not used after this.
+        unsafe { libc::munmap(self.start, self.length) };
+    }
+}
+
+/// arm64's `struct user_pt_regs`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Registers {
+    x: [u64; 31],
+    sp: u64,
+    pc: u64,
+    pstate: u64,
+}
+
+/// A thread held where it was. Dropping it lets it go on from there.
+struct Stopped {
+    tid: i32,
+    held: bool,
+    /// What it slept in when it was asked to stop.
+    call: Option<Blocked>,
+    registers: Registers,
+    /// `registers` are not the ones it has at the moment.
+    moved: std::cell::Cell<bool>,
+    /// Signals that came while it worked, for when it is itself again.
+    signals: RefCell<Vec<libc::c_int>>,
+}
+
+impl Stopped {
+    /// `None` when there is no such thread any more.
+    fn interrupt(tid: i32, call: Option<Blocked>) -> io::Result<Option<Stopped>> {
+        // Without its memory it must not outlive the one who can return it.
+        let options = libc::PTRACE_O_TRACESYSGOOD | libc::PTRACE_O_EXITKILL;
+        match ptrace(PTRACE_SEIZE, tid, 0, options as usize) {
+            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => return Ok(None),
+            result => result?,
+        }
+        let thread = Stopped {
+            tid,
+            held: false,
+            call,
+            registers: Registers::default(),
+            moved: false.into(),
+            signals: RefCell::default(),
+        };
+        ptrace(PTRACE_INTERRUPT, tid, 0, 0)?;
+        Ok(Some(thread))
+    }
+
+    /// Wait for it to stop. False when it does not in time.
+    fn arrive(&mut self, give_up: Instant) -> io::Result<bool> {
+        loop {
+            let mut status = 0;
+            // SAFETY: `status` is writable.
+            let answer =
+                unsafe { libc::waitpid(self.tid, &mut status, libc::__WALL | libc::WNOHANG) };
+            if answer < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if answer == 0 {
+                if Instant::now() >= give_up {
+                    return Ok(false);
+                }
+                thread::sleep(Duration::from_millis(1));
+                continue;
+            }
+            if !libc::WIFSTOPPED(status) {
+                return Err(io::Error::other("the process ended"));
+            }
+            if status >> 16 == PTRACE_EVENT_STOP {
+                self.held = true;
+                break;
+            }
+            // A signal came first, and is the app's to handle.
+            ptrace(
+                libc::PTRACE_CONT,
+                self.tid,
+                0,
+                libc::WSTOPSIG(status) as usize,
+            )?;
+        }
+        self.registers = self.read()?;
+        self.back_to_sleep();
+        Ok(true)
+    }
+
+    /// The kernel moved a restartable call back to its start. Have one that
+    /// reports the stop as EINTR instead start over too, so the app never sees
+    /// it.
+    fn back_to_sleep(&mut self) {
+        let registers = &mut self.registers;
+        let interrupted = registers.x[0] as i64 == -i64::from(libc::EINTR);
+        let Some(call) = self.call else {
+            return;
+        };
+        if interrupted
+            && registers.sp == call.stack
+            && registers.pc == call.next
+            && registers.x[8] == call.number as u64
+        {
+            registers.x[0] = call.first_argument;
+            registers.pc -= 4;
+            self.moved.set(true);
+        }
+    }
+
+    /// Whether it may run a system call for someone else.
+    fn can_work(&self) -> bool {
+        let asleep = self.call.is_some_and(|call| {
+            self.registers.sp == call.stack && self.registers.pc + 4 == call.next
+        });
+        asleep || self.keeps_vectors()
+    }
+
+    /// Whether a system call leaves the thread's vector registers alone. It
+    /// keeps the ordinary ones but clears what SVE and SME add to them.
+    fn keeps_vectors(&self) -> bool {
+        [NT_ARM_SVE, NT_ARM_SSVE].into_iter().all(|kind| {
+            // The start of `struct user_sve_header`: sizes, lengths, flags.
+            let mut header = [0u16; 8];
+            let mut vector = libc::iovec {
+                iov_base: header.as_mut_ptr().cast(),
+                iov_len: size_of_val(&header),
+            };
+            let vector_at = (&raw mut vector) as usize;
+            let read = ptrace(libc::PTRACE_GETREGSET, self.tid, kind as usize, vector_at);
+            // Refused where the processor has no such registers.
+            read.is_err() || header[6] & 1 == 0
+        })
+    }
+
+    fn find_svc(&self, (start, end): (u64, u64)) -> Option<u64> {
+        (start..end).step_by(8).find_map(|at| {
+            // SAFETY: only reads the traced thread's memory. A failed read
+            // looks like all ones, which is no `svc`.
+            let word = unsafe { libc::ptrace(libc::PTRACE_PEEKTEXT, self.tid, at as usize, 0) };
+            let word = word as u64;
+            if word as u32 == SVC {
+                Some(at)
+            } else if (word >> 32) as u32 == SVC {
+                Some(at + 4)
+            } else {
+                None
+            }
+        })
+    }
+
+    fn call(&self, entry: u64, number: u64, arguments: [u64; 3]) -> io::Result<()> {
+        let mut registers = self.registers;
+        registers.x[..3].copy_from_slice(&arguments);
+        registers.x[8] = number;
+        registers.pc = entry;
+        self.moved.set(true);
+        set(self.tid, NT_PRSTATUS, &registers)?;
+        // Not a restart of the call it slept in.
+        set(self.tid, NT_ARM_SYSTEM_CALL, &-1i32)?;
+        // Once into the call and once out of it.
+        let mut stops = 0;
+        while stops < 2 {
+            ptrace(libc::PTRACE_SYSCALL, self.tid, 0, 0)?;
+            let status = self.wait()?;
+            if libc::WSTOPSIG(status) == libc::SIGTRAP | 0x80 {
+                stops += 1;
+            } else if status >> 16 == 0 {
+                self.signals.borrow_mut().push(libc::WSTOPSIG(status));
+            }
+        }
+        Ok(())
+    }
+
+    fn wait(&self) -> io::Result<libc::c_int> {
+        let mut status = 0;
+        loop {
+            // SAFETY: `status` is writable.
+            if unsafe { libc::waitpid(self.tid, &mut status, libc::__WALL) } == self.tid {
+                break;
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+        if libc::WIFSTOPPED(status) {
+            Ok(status)
+        } else {
+            Err(io::Error::other("the process ended"))
+        }
+    }
+
+    fn read(&self) -> io::Result<Registers> {
+        let mut registers = Registers::default();
+        let mut vector = libc::iovec {
+            iov_base: (&raw mut registers).cast(),
+            iov_len: size_of::<Registers>(),
+        };
+        let vector_at = (&raw mut vector) as usize;
+        ptrace(
+            libc::PTRACE_GETREGSET,
+            self.tid,
+            NT_PRSTATUS as usize,
+            vector_at,
+        )?;
+        // A 32-bit process has fewer.
+        if vector.iov_len != size_of::<Registers>() {
+            return Err(io::Error::other("not a 64-bit process"));
+        }
+        Ok(registers)
+    }
+}
+
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        // Only a stopped thread can be let go.
+        if !self.held {
+            match self.arrive(Instant::now() + LETTING_GO) {
+                Ok(true) => {}
+                Ok(false) => {
+                    log::warn!("Thread {} neither stopped nor went on", self.tid);
+                    return;
+                }
+                Err(_) => return,
+            }
+        }
+        // These fail only when the thread is gone.
+        if self.moved.get() {
+            let _ = set(self.tid, NT_PRSTATUS, &self.registers);
+            let _ = set(self.tid, NT_ARM_SYSTEM_CALL, &-1i32);
+        }
+        let _ = ptrace(libc::PTRACE_DETACH, self.tid, 0, 0);
+        for &signal in self.signals.get_mut().iter() {
+            // SAFETY: no pointers are passed.
+            unsafe { libc::syscall(libc::SYS_tkill, self.tid, signal) };
+        }
+    }
+}
+
+fn set<T>(tid: i32, kind: libc::c_int, value: &T) -> io::Result<()> {
+    let mut vector = libc::iovec {
+        iov_base: (value as *const T).cast_mut().cast(),
+        iov_len: size_of::<T>(),
+    };
+    let vector_at = (&raw mut vector) as usize;
+    ptrace(libc::PTRACE_SETREGSET, tid, kind as usize, vector_at)
+}
+
+fn ptrace(request: libc::c_int, tid: i32, address: usize, data: usize) -> io::Result<()> {
+    // SAFETY: requests that take a pointer get one to a live iovec, and act
+    // only on a thread this one traces.
+    match unsafe { libc::ptrace(request, tid, address, data) } {
+        -1 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
