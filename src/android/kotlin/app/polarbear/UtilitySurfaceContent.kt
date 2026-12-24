@@ -73,6 +73,16 @@ internal fun UtilitySurfaceContent(
     val onResizingNow = rememberUpdatedState(onResizing)
     val onTargetSizeNow = rememberUpdatedState(onTargetSize)
     val settledNow = rememberUpdatedState(settled)
+    // Laid out unseen beneath the menu and the pages it opens, the keyboard
+    // opens without dropping frames. That takes two frames' time itself, so it
+    // waits until the menu rests. An idle dock has no hidden keys behind it.
+    var keyboardWarm by remember { mutableStateOf(false) }
+    LaunchedEffect(target.first == UtilityPage.Dock, keyboardCreated) {
+        keyboardWarm = false
+        if (target.first == UtilityPage.Dock || !keyboardCreated) return@LaunchedEffect
+        snapshotFlow { settledNow.value() }.first { it }
+        keyboardWarm = true
+    }
     val opacities = remember { arrayOfNulls<State<Float>>(UtilityStates.size) }
 
     fun syncResizing() {
@@ -147,7 +157,7 @@ internal fun UtilitySurfaceContent(
     ) { children, constraints ->
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
         val targetIndex = UtilityStates.indexOf(target).coerceAtLeast(0)
-        val warmKeyboard = keyboardCreated && target.first == UtilityPage.Menu
+        val warmKeyboard = keyboardWarm && target.first != UtilityPage.Dock
         val placeables = arrayOfNulls<androidx.compose.ui.layout.Placeable>(children.size)
         for (index in children.indices) {
             val alpha = opacities[index]?.value ?: 0f
@@ -166,8 +176,6 @@ internal fun UtilitySurfaceContent(
         layout(selected.width, selected.height) {
             fun place(item: androidx.compose.ui.layout.Placeable) =
                 item.placeRelative((selected.width - item.width) / 2, (selected.height - item.height) / 2)
-            // Keep the full keyboard warm beneath Menu so opening it never drops frames,
-            // while avoiding placing 55+ hidden key nodes behind the idle desktop dock.
             val keyboard = placeables[KeyboardStateIndex]
             if (warmKeyboard && keyboard != null && (opacities[KeyboardStateIndex]?.value ?: 0f) <= 0.001f) {
                 place(keyboard)

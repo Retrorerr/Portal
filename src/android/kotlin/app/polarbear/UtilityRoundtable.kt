@@ -63,6 +63,8 @@ internal fun UtilityRoundtable(
     dockRight: Boolean,
     dragging: () -> Boolean,
     directPosition: () -> Boolean = dragging,
+    // A finger is down on the tab, which may be about to open the menu.
+    pressed: () -> Boolean = { false },
     // The phone's touchpad page opens these pages from its own buttons: no tab
     // shows. While [standingIn], the capsule is the button a page came from,
     // wearing [padFace]: it grows out of that button and closes back into it,
@@ -220,7 +222,8 @@ internal fun UtilityRoundtable(
     val currentAnimating by rememberUpdatedState(onAnimating)
     LaunchedEffect(travel, radialTarget) {
         snapshotFlow {
-            travel.running || arrival.isRunning || opacity.isRunning || radial.value != radialTarget ||
+            // A settings page scrolls and folds, and asking only then would start each scroll at 60 Hz.
+            pageNow.value.isSettings || travel.running || arrival.isRunning || opacity.isRunning || radial.value != radialTarget ||
                 draggingNow() || directNow() || surfaceResizing || keyboardMotion.isMoving
         }.distinctUntilChanged().collect { currentAnimating(it) }
     }
@@ -232,8 +235,13 @@ internal fun UtilityRoundtable(
             travel.current.takeIf { still && !draggingNow() && !directNow() }
         }.distinctUntilChanged().collect { settled -> if (settled != null) currentSettled(settled, presentationId) }
     }
+    // Building them takes several frames' time, so they are ready before the menu
+    // moves: from the press on, and behind a settings page, which goes back to it.
+    val pressedNow by rememberUpdatedState(pressed)
     val showRadialBubbles by remember(page, geometry.compact) {
-        derivedStateOf { !geometry.compact && (page == UtilityPage.Menu || menuRevealState.value > 0.001f) }
+        derivedStateOf {
+            !geometry.compact && (page == UtilityPage.Menu || page.isSettings || pressedNow() || menuRevealState.value > 0.001f)
+        }
     }
 
     Box(
@@ -253,7 +261,7 @@ internal fun UtilityRoundtable(
                 .graphicsLayer { alpha = settingsTravelState.value.coerceIn(0f, 1f) }
                 .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.18f)),
         )
-        // Mount radial bubbles only while Menu is open or transitioning — zero hidden nodes on idle desktop.
+        // None on an idle desktop.
         if (showRadialBubbles) {
             actions.forEach { action ->
                 key(action.id) {

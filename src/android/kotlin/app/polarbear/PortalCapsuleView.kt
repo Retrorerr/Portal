@@ -50,6 +50,7 @@ internal class PortalCapsuleView(
     private var chord = false
     private var dragEligible = false
     private var touchOwned = false
+    private var tabPressed by mutableStateOf(false)
     private var hoverOwned = false
     private var settledPage: UtilityPage? = null
     private val inputOwner = Any()
@@ -90,7 +91,7 @@ internal class PortalCapsuleView(
         setContent { app.polarbear.setup.PortalTheme {
             app.polarbear.setup.components.PortalUiDensity {
             UtilityRoundtable(host, ready, page, presentationId, { if (dragging) dragPoint else anchor.value }, area,
-                dockRight, { dragging }, directPosition = { freeMotion }, dockHidden = dockHidden,
+                dockRight, { dragging }, directPosition = { freeMotion }, pressed = { tabPressed }, dockHidden = dockHidden,
                 padFace = padFace, standingIn = { TouchControls.padStandIn.value != null },
                 onHub = { if (page == UtilityPage.Dock) reveal() else dismiss() },
                 onAction = { action -> when (action) {
@@ -383,8 +384,9 @@ internal class PortalCapsuleView(
             }
         }
         if (!touchOwned) return false
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) tabPressed = page == UtilityPage.Dock
         val result = super.dispatchTouchEvent(event)
-        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) { touchOwned = false; finishHeldSettle() }
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) { touchOwned = false; tabPressed = false; finishHeldSettle() }
         return result || SessionControls.isUtilityVisible()
     }
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
@@ -502,7 +504,7 @@ internal class PortalCapsuleView(
         requestPage(UtilityPage.Dock)
         // Gone before a page closed back into its button: the button shows again.
         TouchControls.padStandIn.value = null
-        ready = false; dragging = false; freeMotion = false; touchOwned = false; hoverOwned = false
+        ready = false; dragging = false; freeMotion = false; touchOwned = false; tabPressed = false; hoverOwned = false
         dragEligible = false; chord = false
         hubBounds.setEmpty(); keyboardBounds.setEmpty(); updateGestureExclusion()
         releaseInput()
