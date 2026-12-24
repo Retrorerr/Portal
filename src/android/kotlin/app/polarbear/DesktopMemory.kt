@@ -58,12 +58,13 @@ internal data class BackgroundNotice(val title: String, val text: String) {
             return when {
                 seconds == 0L && memory.low -> "Memory is low. Moving compressed apps to storage now"
                 seconds == 0L -> "Moving compressed apps to storage now"
+                // A timer for the rest would read as if nothing had been moved.
+                memory.stored >= DesktopMemory.WORTH_TELLING ->
+                    "${DesktopMemory.gigabytes(memory.stored)} moved to storage"
                 seconds != null -> {
                     val minutes = (seconds + 59) / 60
                     "Compressed apps move to storage in $minutes ${if (minutes == 1L) "minute" else "minutes"}"
                 }
-                memory.stored >= DesktopMemory.WORTH_TELLING ->
-                    "${DesktopMemory.gigabytes(memory.stored)} moved to storage"
                 memory.asleep >= DesktopMemory.WORTH_TELLING ->
                     "${DesktopMemory.gigabytes(memory.asleep)} of idle apps compressed"
                 else -> "Tap to return to your desktop"

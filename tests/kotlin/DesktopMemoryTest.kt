@@ -19,6 +19,9 @@ fun main() {
     check(text(memory(asleep = 3 * gb, movesIn = 0)) == "Moving compressed apps to storage now")
     check(text(memory(asleep = 3 * gb, movesIn = 0, low = 1)) == "Memory is low. Moving compressed apps to storage now")
     check(text(memory(asleep = 3 * gb, stored = 2 * gb)) == "2.0 GB moved to storage")
+    // Memory was low for a while, and the rest is still to go.
+    check(text(memory(asleep = 3 * gb, stored = 2 * gb, movesIn = 400)) == "2.0 GB moved to storage")
+    check(text(memory(asleep = 3 * gb, stored = 2 * gb, movesIn = 0)) == "Moving compressed apps to storage now")
     // Storage is turned off or has no room.
     check(text(memory(asleep = 3 * gb)) == "3.0 GB of idle apps compressed")
     check(DesktopMemory.of(null) == null && DesktopMemory.of(longArrayOf(1)) == null)
