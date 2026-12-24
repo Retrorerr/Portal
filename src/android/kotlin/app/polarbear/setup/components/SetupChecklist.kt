@@ -146,11 +146,8 @@ internal fun childRestrictionsDisabled(context: Context): Boolean? {
     }.getOrNull()?.takeIf { it.isNotEmpty() } ?: runCatching {
         systemPropertyGet?.invoke(null, PHANTOM_MONITOR_PROPERTY) as? String
     }.getOrNull()
-    return when (value) {
-        "false" -> true
-        "true" -> false
-        else -> null
-    }
+    // Like Android, take anything but "true" for off: guides set 0 with adb.
+    return value?.takeIf { it.isNotEmpty() }?.let { !it.toBoolean() }
 }
 
 internal fun developerOptionsEnabled(context: Context): Boolean =
