@@ -23,6 +23,8 @@ pub struct Process {
     pub held: u64,
     /// It did next to nothing since the desktop left the screen.
     pub idle: bool,
+    /// It has to stay awake, or sleeps already.
+    pub fixed: bool,
 }
 
 /// A smaller process is not worth stopping.
@@ -121,7 +123,7 @@ pub fn choose(processes: Vec<Process>, room: Room, more: bool) -> Vec<Process> {
         }
         candidates.sort_by_key(|process| std::cmp::Reverse(process.held));
         for process in candidates {
-            if held > goal && process.held >= WORTHWHILE_KIB {
+            if held > goal && process.held >= WORTHWHILE_KIB && !process.fixed {
                 held -= process.held;
                 chosen.push(*process);
             }
@@ -323,7 +325,12 @@ mod tests {
     use super::*;
 
     fn process(pid: i32, held: u64, idle: bool) -> Process {
-        Process { pid, held, idle }
+        Process {
+            pid,
+            held,
+            idle,
+            fixed: false,
+        }
     }
 
     fn chosen(processes: &[Process], total: u64) -> Vec<i32> {
@@ -371,6 +378,13 @@ mod tests {
     #[test]
     fn the_limit_stops_growing_with_the_memory() {
         assert_eq!(chosen(&[process(1, 4 * GIB, true)], 24 * GIB), [1]);
+    }
+
+    #[test]
+    fn others_sleep_for_one_that_cannot() {
+        let mut desktop = [process(1, 2 * GIB, true), process(2, GIB, true)];
+        desktop[0].fixed = true;
+        assert_eq!(chosen(&desktop, 12 * GIB), [2]);
     }
 
     #[test]

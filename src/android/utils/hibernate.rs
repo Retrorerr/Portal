@@ -274,6 +274,7 @@ impl Look {
                 pid: *pid,
                 held: seen.held,
                 idle: !working.contains(pid),
+                fixed: false,
             })
             .collect()
     }
@@ -297,7 +298,7 @@ fn stock() -> bool {
 
 /// True when some did.
 fn put_to_sleep(
-    processes: Vec<Process>,
+    mut processes: Vec<Process>,
     music: bool,
     more: bool,
     sleeping: &mut Vec<Sleeper>,
@@ -308,15 +309,15 @@ fn put_to_sleep(
     if music {
         room = room.with_music();
     }
-    let mut chosen = memory::choose(processes, room, more);
     {
         let spared = SPARED.lock().unwrap_or_else(PoisonError::into_inner);
-        chosen.retain(|process| {
-            !unfit.contains(&process.pid)
-                && !sleeping.iter().any(|sleeper| sleeper.pid == process.pid)
-                && !draws(process.pid, &spared)
-        });
+        for process in &mut processes {
+            process.fixed = unfit.contains(&process.pid)
+                || sleeping.iter().any(|sleeper| sleeper.pid == process.pid)
+                || draws(process.pid, &spared);
+        }
     }
+    let chosen = memory::choose(processes, room, more);
     if chosen.is_empty() {
         return false;
     }
