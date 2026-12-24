@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Retrorerr <116828772+Retrorerr@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 09:44:08 +0000
+Subject: [PATCH] gallium/dri: keep NV12 images in one buffer
+
+dri_create_image allocated the two planes of an NV12 image as separate
+resources, each a dma-buf of its own that starts at offset 0. Importers may
+take a buffer per plane, but Chromium's Vulkan path and others use the
+first plane's buffer for both, with the offsets as reported, so the colour
+plane read the brightness: a green picture.
+
+Ask the driver for the whole image first, as minigbm and other allocators
+do, and fall back to a resource per plane where it cannot.
+---
+ src/gallium/frontends/dri/dri2.c | 26 ++++++++++++++++++++++----
+ 1 file changed, 22 insertions(+), 4 deletions(-)
+
+diff --git a/src/gallium/frontends/dri/dri2.c b/src/gallium/frontends/dri/dri2.c
+index f1316ff..3df00b0 100644
+--- a/src/gallium/frontends/dri/dri2.c
++++ b/src/gallium/frontends/dri/dri2.c
+@@ -35,6 +35,7 @@
+ #include "util/disk_cache.h"
+ #include "util/u_memory.h"
+ #include "util/u_inlines.h"
++#include "util/u_resource.h"
+ #include "util/format/u_format.h"
+ #include "util/u_debug.h"
+ #include "util/libsync.h"
+@@ -986,10 +987,27 @@ dri_create_image(struct dri_screen *screen,
+           (!strcmp(backend, "kgsl") || !strcmp(backend, "KGSL")))
+          plane_width = align(width, 128);
+ 
+-      /* Planar GBM allocations are represented by one resource per plane.
+-       * The resources may use separate dma-bufs; GBM exposes them through
+-       * the per-plane handle accessors. */
+-      for (int plane = map->nplanes - 1; plane >= 0; plane--) {
++      /* Keep both NV12 planes in one dma-buf where the driver can. Importers
++       * such as Chromium's Vulkan path bind only the first plane's fd and
++       * apply the second plane's offset inside it, so chroma from a buffer
++       * of its own is read from luma: green video. */
++      if (map->dri_fourcc == DRM_FORMAT_NV12) {
++         struct pipe_resource nv12 = templ;
++
++         nv12.format = PIPE_FORMAT_R8_G8B8_420_UNORM;
++         nv12.width0 = align(plane_width, 128);
++         nv12.bind |= PIPE_BIND_SHARED;
++         next = modifiers
++                   ? pscreen->resource_create_with_modifiers(pscreen, &nv12,
++                                                             modifiers, count)
++                   : pscreen->resource_create(pscreen, &nv12);
++         if (next && util_resource_num(next) != map->nplanes)
++            pipe_resource_reference(&next, NULL);
++      }
++
++      /* Otherwise use one resource per plane. The resources may use separate
++       * dma-bufs; GBM exposes them through the per-plane handle accessors. */
++      for (int plane = next ? -1 : map->nplanes - 1; plane >= 0; plane--) {
+          struct pipe_resource plane_templ = templ;
+ 
+          if (map->planes[plane].dri_format == __DRI_IMAGE_FORMAT_NONE) {
+-- 
+2.47.3
+

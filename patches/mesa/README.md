@@ -69,6 +69,7 @@ patches that no longer apply, and release as above.
 | 0015 | Path fills could hang Adreno 8xx, which blanked windows of Chromium-based apps. |
 | 0016 | Windows and the screen use compressed buffers (UBWC). Portal offers them to drivers from 20261225 on (`COMPRESSED_BUFFERS_SINCE`). |
 | 0017 | WebGPU in Chromium browsers: Vulkan and OpenGL could not share semaphores or images. |
+| 0018 | Video in Chromium browsers turned green with Vulkan: both planes of a video frame now share one buffer. |
 
 ## Drivers from before this
 
