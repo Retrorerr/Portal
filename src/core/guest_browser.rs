@@ -666,12 +666,52 @@ application/vnd.openxmlformats-officedocument.spreadsheetml.sheet=libreoffice-ca
 application/vnd.openxmlformats-officedocument.wordprocessingml.document=libreoffice-writer.desktop;\n\
 application/vnd.openxmlformats-officedocument.presentationml.presentation=libreoffice-impress.desktop;\n",
     );
-    // Editors and annotators claim image types too and may sort first.
+    // Editors, annotators and terminals claim these types too and may sort
+    // first. A light desktop has the browser where Plasma has an app.
+    for (group, kinds, apps) in [
+        (
+            "image",
+            &[
+                "png", "jpeg", "gif", "webp", "avif", "heif", "jxl", "bmp", "tiff", "svg+xml",
+            ][..],
+            "org.kde.gwenview.desktop;org.gnome.Loupe.desktop;okularApplication_kimgio.desktop;imv.desktop;",
+        ),
+        (
+            "video",
+            &["mp4", "webm", "x-matroska", "quicktime", "mpeg", "ogg", "x-msvideo"],
+            "org.kde.haruna.desktop;org.kde.dragonplayer.desktop;mpv.desktop;vlc.desktop;",
+        ),
+        (
+            "audio",
+            &["mpeg", "flac", "ogg", "mp4", "x-wav", "x-opus+ogg", "aac"],
+            "org.kde.elisa.desktop;vlc.desktop;mpv.desktop;",
+        ),
+        (
+            "application",
+            &["pdf"],
+            "org.kde.okular.desktop;org.gnome.Papers.desktop;org.gnome.Evince.desktop;org.pwmt.zathura.desktop;",
+        ),
+    ] {
+        for kind in kinds {
+            text.push_str(&format!("{group}/{kind}={apps}{browsers}\n"));
+        }
+    }
+    text.push_str(
+        "inode/directory=org.kde.dolphin.desktop;org.gnome.Nautilus.desktop;thunar.desktop;pcmanfm-qt.desktop;pcmanfm.desktop;nemo.desktop;\n\
+text/plain=org.kde.kate.desktop;org.kde.kwrite.desktop;org.gnome.TextEditor.desktop;org.xfce.mousepad.desktop;\n",
+    );
     for kind in [
-        "png", "jpeg", "gif", "webp", "avif", "heif", "jxl", "bmp", "tiff", "svg+xml",
+        "zip",
+        "x-tar",
+        "x-compressed-tar",
+        "x-xz-compressed-tar",
+        "x-bzip2-compressed-tar",
+        "x-zstd-compressed-tar",
+        "x-7z-compressed",
+        "vnd.rar",
     ] {
         text.push_str(&format!(
-            "image/{kind}=org.kde.gwenview.desktop;org.gnome.Loupe.desktop;okularApplication_kimgio.desktop;\n"
+            "application/{kind}=org.kde.ark.desktop;org.gnome.FileRoller.desktop;xarchiver.desktop;\n"
         ));
     }
     text

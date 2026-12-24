@@ -2219,6 +2219,14 @@ const ARCH_APPS: &[(u32, &str)] = &[
     (128, "noto-fonts-cjk"),
 ];
 
+/// What a Hyprland desktop opens folders, text and archives with when the
+/// matching KDE app (its bit in ARCH_APPS) was not chosen. Plasma brings its own.
+const ARCH_LIGHT_APPS: &[(u32, &[&str])] = &[
+    (2, &["thunar", "thunar-archive-plugin", "gvfs", "tumbler"]),
+    (8, &["mousepad"]),
+    (16, &["xarchiver"]),
+];
+
 /// None means only AUR tools were requested from the running workspace.
 pub fn install_arch_modules(
     install_aur: bool,
@@ -2284,6 +2292,11 @@ pub fn install_arch_modules(
             "libnotify",
         ] {
             push_pkg(pkg);
+        }
+        for (_, light) in ARCH_LIGHT_APPS.iter().filter(|(flag, _)| apps & flag == 0) {
+            for &pkg in *light {
+                push_pkg(pkg);
+            }
         }
     }
     match shell {

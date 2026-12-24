@@ -382,6 +382,26 @@ fn the_non_browser_defaults_are_unchanged() {
 }
 
 #[test]
+fn every_everyday_file_opens_on_a_light_desktop() {
+    // What a Hyprland desktop has without the KDE apps (ARCH_LIGHT_APPS).
+    let text = guest_browser::default_applications();
+    for (mime, app) in [
+        ("inode/directory", "thunar.desktop"),
+        ("text/plain", "org.xfce.mousepad.desktop"),
+        ("application/zip", "xarchiver.desktop"),
+        ("application/pdf", "firefox.desktop"),
+        ("image/png", "firefox.desktop"),
+        ("video/mp4", "firefox.desktop"),
+        ("audio/mpeg", "firefox.desktop"),
+    ] {
+        assert!(
+            default_line(&text, mime).split(';').any(|id| id == app),
+            "{mime}"
+        );
+    }
+}
+
+#[test]
 fn a_stale_portal_managed_mimeapps_is_upgraded_and_a_users_own_file_is_not() {
     let stale = "# Managed by Portal: system-wide default applications.\n[Default Applications]\nx-scheme-handler/http=firefox-esr.desktop;\n";
     let dir = tempfile::tempdir().unwrap();
