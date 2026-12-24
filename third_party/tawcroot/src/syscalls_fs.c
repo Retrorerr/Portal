@@ -1914,12 +1914,8 @@ static long handle_unlinkat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	    tawcroot_fakeown_clear_dir(t.fd, t.path) == 1)
 		rv = TAWC_RAW(TAWC_SYS_unlinkat, t.fd, (long)t.path, flag,
 			      0, 0, 0);
-	if (rv == 0 && !(flag & AT_REMOVEDIR)) {
-		/* The record belongs to the name: unlinking the file
-		 * retires the record with it. (Dir records don't exist;
-		 * AT_REMOVEDIR skips regardless.) */
-		(void)tawcroot_fakeown_drop(t.fd, t.path);
-	}
+	/* The record belongs to the name and goes with it. */
+	if (rv == 0) (void)tawcroot_fakeown_drop(t.fd, t.path);
 	return rv;
 }
 
@@ -2006,6 +2002,67 @@ static int unpriv_chown_ok(const struct stat *st, unsigned int uid,
 	return 0;
 }
 
+/* A daemon's or group's id, not root's or a person's (login.defs). */
+static int is_system_account_id(unsigned int id)
+{
+	return (id > 0 && id < 1000) || id > 60000;
+}
+
+/* Remember the owner a permitted chown gave `dirfd:rel`, so later stats
+ * report it. `st` is the kernel's own stat; -1 keeps the id the guest
+ * sees. Android's shared storage gets no record: it has one owner, and
+ * the record would be a stray file among the user's own. */
+static void chown_record(int dirfd, const char *rel, const struct stat *st,
+			 const struct stat *view, unsigned int uid,
+			 unsigned int gid)
+{
+	if (!S_ISREG(st->st_mode) && !S_ISDIR(st->st_mode)) return;
+	if (tawcroot_is_shared_storage_group((unsigned int)st->st_gid)) return;
+	if (uid == (unsigned int)-1) uid = (unsigned int)view->st_uid;
+	if (gid == (unsigned int)-1) gid = (unsigned int)view->st_gid;
+	if (S_ISDIR(st->st_mode) && !is_system_account_id(uid) &&
+	    !is_system_account_id(gid)) {
+		/* The identity view gets these right by itself. */
+		(void)tawcroot_fakeown_drop(dirfd, rel);
+		return;
+	}
+	(void)tawcroot_fakeown_record(dirfd, rel, (unsigned int)st->st_mode,
+				      uid, gid);
+}
+
+/* chown_record for an open file: records live beside the name, so find
+ * the name and make sure it still is this file. A new file that keeps
+ * the ids the guest sees (most of a package's) is left alone. */
+static void chown_record_fd(int fd, unsigned int uid, unsigned int gid)
+{
+	struct stat st, named;
+	if (TAWC_RAW(TAWC_SYS_fstat, fd, (long)&st, 0, 0, 0, 0) != 0 ||
+	    (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)))
+		return;
+	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
+	char *host = scratch->buf[0];
+	long n = tawcroot_proc_fd_to_host_path(fd, host,
+					       TAWCROOT_PATH_SCRATCH_SIZE);
+	if (n <= 1 || host[0] != '/' ||
+	    TAWC_RAW(TAWC_SYS_fstatat, AT_FDCWD, (long)host, (long)&named,
+		     AT_SYMLINK_NOFOLLOW, 0, 0) != 0 ||
+	    named.st_dev != st.st_dev || named.st_ino != st.st_ino)
+		return;
+	const struct fs_path t = { AT_FDCWD, 0, 0, 0, host };
+	struct stat view = st;
+	struct fakeown_rec rec;
+	if (tawcroot_fakeown_lookup(t.fd, t.path, &rec) == 1) {
+		view.st_uid = rec.uid;
+		view.st_gid = rec.gid;
+	} else {
+		fakeown_stat_decorate(&view, NULL, fd, NULL);
+	}
+	if ((uid == (unsigned int)-1 || uid == (unsigned int)view.st_uid) &&
+	    (gid == (unsigned int)-1 || gid == (unsigned int)view.st_gid))
+		return;
+	chown_record(t.fd, t.path, &st, &view, uid, gid);
+}
+
 /* fchownat: translate path, validate it exists, then fake success
  * (Android untrusted_app uid can't chown; the on-disk file stays
  * app-owned and the guest sees what it expected — proot `-0`). The
@@ -2036,7 +2093,10 @@ static long handle_fchownat(const tawcroot_syscall_args *args, ucontext_t *uc)
 			struct stat probe;
 			long rv = TAWC_RAW(TAWC_SYS_fstatat, dirfd, (long)"",
 					   (long)&probe, AT_EMPTY_PATH, 0, 0);
-			return rv < 0 ? rv : 0;
+			if (rv < 0) return rv;
+			chown_record_fd(dirfd, (unsigned int)args->c,
+					(unsigned int)args->d);
+			return 0;
 		}
 	}
 	if (!gpath) return TAWC_EFAULT;
@@ -2076,35 +2136,26 @@ static long handle_fchownat(const tawcroot_syscall_args *args, ucontext_t *uc)
 		if (TAWC_RAW(TAWC_SYS_fstatat, t.fd, (long)p, (long)&cur,
 			     sflags, 0, 0) != 0)
 			return rv;
-		fakeown_stat_decorate(&cur, &t, -1, NULL);
+		struct stat view = cur;
+		fakeown_stat_decorate(&view, &t, -1, NULL);
 		unsigned int u = (unsigned int)args->c;
 		unsigned int g = (unsigned int)args->d;
-		if (!unpriv_chown_ok(&cur, u, g)) return rv;
-		if (S_ISREG(cur.st_mode) && !t.is_root &&
-		    g != (unsigned int)-1 && g != (unsigned int)cur.st_gid)
-			(void)tawcroot_fakeown_record(
-				t.fd, t.path, (unsigned int)cur.st_mode,
-				(unsigned int)cur.st_uid, g);
+		if (!unpriv_chown_ok(&view, u, g)) return rv;
+		if (!t.is_root &&
+		    g != (unsigned int)-1 && g != (unsigned int)view.st_gid)
+			chown_record(t.fd, t.path, &cur, &view, u, g);
 		return 0;
 	}
 	struct stat probe;
 	long rv = TAWC_RAW(TAWC_SYS_fstatat, t.fd, (long)p,
 			   (long)&probe, sflags, 0, 0);
-	if (rv == 0 && S_ISREG(probe.st_mode) && !t.is_root) {
-		/* Persist the would-be owner (and guest-visible mode)
-		 * so future statx/newfstatat calls in this session —
-		 * and proot sessions reading the same rootfs — report
-		 * it. Kernel-wise nothing changed (untrusted_app can't
-		 * chown); the record is the only durable effect. -1
-		 * request fields keep the id the guest sees. */
-		fakeown_stat_decorate(&probe, &t, -1, NULL);
-		unsigned int u = (args->c == (unsigned int)-1)
-			? (unsigned int)probe.st_uid : (unsigned int)args->c;
-		unsigned int g = (args->d == (unsigned int)-1)
-			? (unsigned int)probe.st_gid : (unsigned int)args->d;
-		(void)tawcroot_fakeown_record(t.fd, t.path,
-					      (unsigned int)probe.st_mode,
-					      u, g);
+	if (rv == 0 && !t.is_root) {
+		/* Kernel-wise nothing changed (untrusted_app can't
+		 * chown); the record is the only durable effect. */
+		struct stat view = probe;
+		fakeown_stat_decorate(&view, &t, -1, NULL);
+		chown_record(t.fd, t.path, &probe, &view,
+			     (unsigned int)args->c, (unsigned int)args->d);
 	}
 	return rv < 0 ? rv : 0;  /* exists → fake-root no-op */
 }
@@ -2168,6 +2219,7 @@ static long handle_fchown(const tawcroot_syscall_args *args, ucontext_t *uc)
 	}
 	long r = tawc_fcntl(fd, F_GETFD, 0);
 	if (r < 0) return r;  /* -EBADF for a bad/closed fd */
+	chown_record_fd(fd, (unsigned int)args->b, (unsigned int)args->c);
 	return 0;
 }
 

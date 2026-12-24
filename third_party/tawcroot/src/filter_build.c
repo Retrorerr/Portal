@@ -110,16 +110,18 @@ static void emit_rule(struct builder *b, int nr)
 		return;
 	}
 	/* ioctl: the handler answers only evdev requests (type 'E',
-	 * emulated game pads), SIOCGIFINDEX (0x8933, denied by
-	 * Android's xperms) and the termios2 fallbacks
+	 * emulated game pads), network interface requests
+	 * (SIOCGIFNAME..SIOCGIFINDEX, 0x8910-0x8933, which Android
+	 * refuses on some sockets) and the termios2 fallbacks
 	 * (TCGETS2..TCSETSF2, 'T' 0x2A-0x2D). Every GPU, DRM, sound
 	 * and terminal ioctl runs natively. */
 	if (nr == TAWC_SYS_ioctl) {
 		EMIT(TAWC_BPF_S(BPF_LD | BPF_W | BPF_ABS, 24));
 		EMIT(TAWC_BPF_S(BPF_ALU | BPF_AND | BPF_K, 0xff00));
-		EMIT(TAWC_BPF_J(BPF_JMP | BPF_JEQ | BPF_K, 'E' << 8, 5, 0));
+		EMIT(TAWC_BPF_J(BPF_JMP | BPF_JEQ | BPF_K, 'E' << 8, 6, 0));
 		EMIT(TAWC_BPF_S(BPF_LD | BPF_W | BPF_ABS, 24));
-		EMIT(TAWC_BPF_J(BPF_JMP | BPF_JEQ | BPF_K, 0x8933, 3, 0));
+		EMIT(TAWC_BPF_J(BPF_JMP | BPF_JGE | BPF_K, 0x8910, 0, 1));
+		EMIT(TAWC_BPF_J(BPF_JMP | BPF_JGT | BPF_K, 0x8933, 0, 3));
 		EMIT(TAWC_BPF_S(BPF_ALU | BPF_AND | BPF_K, 0xffff));
 		EMIT(TAWC_BPF_J(BPF_JMP | BPF_JGE | BPF_K, 0x542A, 0, 2));
 		EMIT(TAWC_BPF_J(BPF_JMP | BPF_JGT | BPF_K, 0x542D, 1, 0));

@@ -73,10 +73,14 @@ struct fakeown_rec {
 uint32_t tawcroot_owner_host_uid(void);
 
 /* Persist a fake chown/chmod of `dirfd:rel` as the record sibling.
- * Files only at the call sites (PRoot stores no dir records). */
+ * Call sites go through chown_record (syscalls_fs.c), which decides
+ * which chowns need one. */
 long tawcroot_fakeown_record(int dirfd, const char *rel,
 			     unsigned int mode, unsigned int uid,
 			     unsigned int gid);
+
+/* Is `gid` one Android gives files on storage shared between apps? */
+int tawcroot_is_shared_storage_group(unsigned int gid);
 
 /* Read the record if present. Returns 1 + fills rec, or 0 (absent or
  * unreadable — "nothing recorded" is indistinguishable from absent). */

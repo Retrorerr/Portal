@@ -27,7 +27,8 @@
  * bound to a 10-byte abstract name that reads back as a sockaddr_nl
  * with nl_pid == 0 and nl_groups == 0 and the right length: glibc and
  * iproute2 drop replies whose source nl_pid isn't the kernel's, libmnl
- * checks msg_namelen. Only nl_family reads AF_UNIX.
+ * checks msg_namelen. Only nl_family reads AF_UNIX. Avahi checks
+ * SCM_CREDENTIALS instead: see quiet_passcred.
  *
  * Not emulated: multicast groups (a stub never reports link/address
  * changes, like a network that never changes), SOL_NETLINK setsockopts
@@ -58,6 +59,7 @@
 #define SOCK_RAW_T       3
 #define SOL_SOCKET_L     1
 #define SO_SNDBUF_O      7
+#define SO_PASSCRED_O    16
 #define MSG_DONTWAIT_F   0x40
 
 #define SIOCGIFNAME_IOC  0x8910
@@ -215,6 +217,29 @@ static long open_writer(void)
 	}
 	tawc_close((int)w);
 	return TAWC_ENOBUFS;
+}
+
+/* A datagram sent while neither end passes credentials carries none, and
+ * a receiver that asks for them later reads pid 0: the kernel, whose
+ * replies these stand for. So the stub's SO_PASSCRED is off while they
+ * are queued. Returns whether to turn it back on. */
+static int quiet_passcred(int fd)
+{
+	int32_t on = 0;
+	uint32_t len = sizeof on;
+	if (TAWC_RAW(TAWC_SYS_getsockopt, fd, SOL_SOCKET_L, SO_PASSCRED_O,
+		     (long)&on, (long)&len, 0) < 0 || !on)
+		return 0;
+	int32_t off = 0;
+	return TAWC_RAW(TAWC_SYS_setsockopt, fd, SOL_SOCKET_L, SO_PASSCRED_O,
+			(long)&off, sizeof off, 0) == 0;
+}
+
+static void restore_passcred(int fd)
+{
+	int32_t on = 1;
+	(void)TAWC_RAW(TAWC_SYS_setsockopt, fd, SOL_SOCKET_L, SO_PASSCRED_O,
+		       (long)&on, sizeof on, 0);
 }
 
 static void post(struct ctx *c, const void *buf, size_t len)
@@ -600,6 +625,7 @@ long tawcroot_rtnl_send(int fd, const struct tawc_rtnl_iov *iov,
 	}
 
 	if (ret == 0) {
+		int passcred = quiet_passcred(fd);
 		int left = (int)len;
 		for (struct nlmsghdr *h = (struct nlmsghdr *)c.req;
 		     MSG_OK(h, left) && !c.err; h = NLMSG_NEXT(h, left)) {
@@ -610,6 +636,7 @@ long tawcroot_rtnl_send(int fd, const struct tawc_rtnl_iov *iov,
 			}
 		}
 		flush(&c);
+		if (passcred) restore_passcred(fd);
 		if (ret == 0 && c.err) ret = c.err;
 	}
 
