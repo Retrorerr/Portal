@@ -31,6 +31,9 @@ use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase,
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::window::WindowId;
 
+/// Fresh surfaces a returning desktop may ask for before Portal gives it up.
+const MAX_REATTACH_ATTEMPTS: u32 = 5;
+
 fn configure_output(backend: &mut crate::android::backend::wayland::WaylandBackend) {
     let Some(winit) = backend.graphic_renderer.as_ref() else {
         return;
@@ -1289,7 +1292,23 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
         } else {
             false
         };
-        if resume_failed {
+        if !resume_failed {
+            self.reattach_attempts = 0;
+        } else {
+            // The surface can go away again while the desktop attaches to it,
+            // as when the screen locks right after it woke. The guest is still
+            // running, so give it another surface before giving it up.
+            if anland_resume && is_running() && self.reattach_attempts < MAX_REATTACH_ATTEMPTS {
+                self.reattach_attempts += 1;
+                log::warn!(
+                    "Reattaching the desktop failed; asking for a fresh surface (attempt {})",
+                    self.reattach_attempts
+                );
+                if ndk::recycle_native_surface(&self.frontend.android_app) {
+                    return;
+                }
+            }
+            self.reattach_attempts = 0;
             if anland_resume {
                 self.enter_committed_install_runtime_error(
                     "Portal is installed, but Anland could not reattach to the Android surface. Tap Try again.",

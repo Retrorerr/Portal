@@ -17,6 +17,8 @@ pub struct PolarBearApp {
     /// Retry Plasma waits for the failed guest session to stop before the
     /// Wayland backend is rebuilt.
     pub pending_runtime_retry: bool,
+    /// Fresh surfaces asked for since the desktop last attached to one.
+    pub reattach_attempts: u32,
     /// A committed install may fail while binding/resuming Wayland. The Compose
     /// veil is dismissed before the recovery screen shows, so this state never
     /// looks like unfinished installation.
@@ -76,6 +78,7 @@ impl PolarBearApp {
             backend,
             frontend: PolarBearFrontend { android_app },
             pending_runtime_retry: false,
+            reattach_attempts: 0,
             pending_runtime_error_page: false,
         }
     }
