@@ -249,7 +249,9 @@ Three settings help more:
   get this by themselves while they need it.
 
 If Android closed the desktop anyway, the Portal screen says why the next time
-you open it.
+you open it and offers to reopen the apps you had open. Work you had not saved
+is back only in apps that recover it themselves. An app that keeps using
+several gigabytes while you are away can still get the desktop closed.
 
 ## Installing software
 

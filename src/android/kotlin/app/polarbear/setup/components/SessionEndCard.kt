@@ -38,7 +38,9 @@ internal fun SessionEndCard(end: SessionEnd?, palette: PortalPalette, modifier: 
     // The card keeps its words while it folds away.
     val last = remember { arrayOf(SessionEnd.BackgroundLimit) }
     if (end != null) last[0] = end
-    val offerAccess = remember { !BackgroundAccess.allowed(context) }
+    // The other limits hold for apps that may run in the background too.
+    val mayRun = remember { BackgroundAccess.allowed(context) }
+    val offerAccess = last[0] == SessionEnd.BackgroundLimit && !mayRun
     val shape = RoundedCornerShape(24.dp)
     AnimatedVisibility(
         visible = end != null,
@@ -62,7 +64,7 @@ internal fun SessionEndCard(end: SessionEnd?, palette: PortalPalette, modifier: 
             Spacer(Modifier.height(4.dp))
             Text(
                 text = explanation(last[0], deviceNoun(context)) +
-                    if (offerAccess) " Letting Portal run in the background helps too. ${BackgroundAccess.instruction}" else "",
+                    if (offerAccess) " Letting Portal run in the background helps. ${BackgroundAccess.instruction}" else "",
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
                 color = palette.textSecondary,
