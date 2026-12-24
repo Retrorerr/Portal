@@ -1,9 +1,9 @@
 package app.polarbear.setup.components
 
-// The Android setting Portal cannot change itself, offered while the install
-// runs (the user is waiting anyway). The step opens the right Settings screen
-// and ticks itself off once Android reports the restriction disabled; the card
-// folds away a beat later.
+// The Android settings Portal cannot change itself, offered while the install
+// runs (the user is waiting anyway). Each step opens the right Settings screen
+// and ticks itself off once Android reports the change; the card folds away a
+// beat after the last one.
 
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import app.polarbear.BackgroundAccess
 import app.polarbear.setup.PortalPalette
 import kotlinx.coroutines.delay
 
@@ -85,6 +86,11 @@ private const val PHANTOM_MONITOR_PROPERTY =
 /** Settings' preference key for the toggle; Settings highlights it when passed. */
 private const val PHANTOM_MONITOR_PREFERENCE_KEY = "disable_phantom_process_monitor"
 
+private const val PREF_BACKGROUND_DISMISSED = "background_access_dismissed"
+
+private fun backgroundStepPending(context: Context): Boolean = !BackgroundAccess.allowed(context) &&
+    !context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(PREF_BACKGROUND_DISMISSED, false)
+
 internal enum class StepState { Todo, Done }
 
 /**
@@ -96,7 +102,7 @@ fun setupChecklistApplies(context: Context): Boolean = setupChecklistPending(con
 
 /** Whether a step is still open, for surfaces shown on every launch. */
 fun setupChecklistPending(context: Context): Boolean =
-    childProcessStepApplies() && !prepareSatisfied(context)
+    childProcessStepApplies() && !prepareSatisfied(context) || backgroundStepPending(context)
 
 /**
  * Whether the Android setting the desktop depends on is known to be on. Android
@@ -106,7 +112,7 @@ fun setupChecklistPending(context: Context): Boolean =
  */
 fun prepareSatisfied(context: Context): Boolean {
     if (!childProcessStepApplies()) return true
-    return when (childRestrictionsDisabled()) {
+    return when (childRestrictionsDisabled(context)) {
         true -> true
         false -> false
         null -> context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -133,8 +139,11 @@ private val systemPropertyGet by lazy {
     }.getOrNull()
 }
 
-internal fun childRestrictionsDisabled(): Boolean? {
+internal fun childRestrictionsDisabled(context: Context): Boolean? {
+    // Android reads its own setting first, then the feature flag.
     val value = runCatching {
+        Settings.Global.getString(context.contentResolver, "settings_enable_monitor_phantom_procs")
+    }.getOrNull()?.takeIf { it.isNotEmpty() } ?: runCatching {
         systemPropertyGet?.invoke(null, PHANTOM_MONITOR_PROPERTY) as? String
     }.getOrNull()
     return when (value) {
@@ -196,17 +205,24 @@ fun SetupChecklist(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val restrictionsOff = remember(resumes) { childRestrictionsDisabled() }
+    val restrictionsOff = remember(resumes) { childRestrictionsDisabled(context) }
     val developerOn = remember(resumes) { developerOptionsEnabled(context) }
     // Decided once: the card only appears while the step is still open.
     val childStep = remember { childProcessStepApplies() && !prepareSatisfied(context) }
     val childDone = restrictionsOff == true
-    // Once ticked off, the step shows its tick for a beat, then the card folds.
-    val childGone = rememberSettled(childDone)
+    // Once ticked off, the step shows its tick for a beat, then folds away.
+    val childShown = childStep && !rememberSettled(childDone)
+    val prefs = remember { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+    val backgroundStep = remember { backgroundStepPending(context) }
+    val backgroundDone = remember(resumes) { BackgroundAccess.allowed(context) }
+    var backgroundDismissed by remember { mutableStateOf(false) }
+    val backgroundShown = backgroundStep && !backgroundDismissed && !rememberSettled(backgroundDone)
+    val cardLeaving = !childShown && !backgroundShown
+    val lastStep = rememberLastStep(childShown, backgroundShown)
 
     val shape = RoundedCornerShape(24.dp)
     AnimatedVisibility(
-        visible = childStep && !childGone,
+        visible = !cardLeaving,
         enter = EnterTransition.None,
         exit = ChecklistCardExit,
         label = "checklist card",
@@ -226,28 +242,46 @@ fun SetupChecklist(
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                text = "An Android setting that keeps the desktop running smoothly. Portal can’t change it for you.",
+                text = "Android settings that keep the desktop running. Portal can’t change them for you.",
                 fontSize = 12.sp,
                 lineHeight = 16.sp,
                 color = palette.textMuted,
             )
-            Spacer(Modifier.height(16.dp))
-            ChecklistStep(
-                number = 1,
-                title = "Keep desktop apps running",
-                body = if (developerOn || childDone) {
-                    "Android stops apps that start many processes. In Developer options, turn on " +
-                        "“Disable child process restrictions”."
-                } else {
-                    "Android stops apps that start many processes. Turn on Developer options first " +
-                        "(About device › tap Build number 7 times), then turn on " +
-                        "“Disable child process restrictions”."
-                },
-                state = if (childDone) StepState.Done else StepState.Todo,
-                actionLabel = if (developerOn) "Open Developer options" else "Open About device",
-                onAction = { openChildProcessSetting(context) },
-                palette = palette,
-            )
+            CollapsingStep(visible = childShown || (cardLeaving && lastStep == 0)) {
+                ChecklistStep(
+                    number = 1,
+                    title = "Keep desktop apps running",
+                    body = if (developerOn || childDone) {
+                        "Android stops apps that start many processes. In Developer options, turn on " +
+                            "“Disable child process restrictions”."
+                    } else {
+                        "Android stops apps that start many processes. Turn on Developer options first " +
+                            "(About device › tap Build number 7 times), then turn on " +
+                            "“Disable child process restrictions”."
+                    },
+                    state = if (childDone) StepState.Done else StepState.Todo,
+                    actionLabel = if (developerOn) "Open Developer options" else "Open About device",
+                    onAction = { openChildProcessSetting(context) },
+                    palette = palette,
+                )
+            }
+            CollapsingStep(visible = backgroundShown || (cardLeaving && lastStep == 1)) {
+                ChecklistStep(
+                    number = if (childShown) 2 else 1,
+                    title = "Run in the background",
+                    body = "Android may close the desktop while you use another app or the screen is locked. " +
+                        BackgroundAccess.instruction,
+                    state = if (backgroundDone) StepState.Done else StepState.Todo,
+                    actionLabel = BackgroundAccess.actionLabel,
+                    onAction = { BackgroundAccess.open(context) },
+                    secondaryLabel = "Not now",
+                    onSecondary = {
+                        backgroundDismissed = true
+                        prefs.edit().putBoolean(PREF_BACKGROUND_DISMISSED, true).apply()
+                    },
+                    palette = palette,
+                )
+            }
         }
     }
 }

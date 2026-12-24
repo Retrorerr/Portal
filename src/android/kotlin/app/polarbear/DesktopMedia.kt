@@ -10,6 +10,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.drawable.Icon
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaSession
@@ -33,6 +35,62 @@ internal object DesktopMedia {
     private var session: MediaSession? = null
     private var receiver: BroadcastReceiver? = null
     private var playing = false
+    private var inBackground = false
+    private var focus: AudioFocusRequest? = null
+    private var resumeWithFocus = false
+
+    /** The output outlives the screen only while this says so. */
+    @JvmStatic private external fun nativeMediaPlaying(playing: Boolean)
+
+    /** Called as Portal enters and leaves the screen. */
+    fun visibilityChanged(activity: PortalActivity) {
+        inBackground = !activity.onScreen && activity.presentedDisplay == null
+        playbackChanged(activity)
+    }
+
+    /**
+     * In the background Portal is a media player like any other: calls and
+     * other players take turns with it. On screen its sound mixes with theirs.
+     */
+    private fun playbackChanged(context: Context) {
+        val alone = playing && inBackground
+        DesktopWake.set(context, DesktopWake.Reason.Media, alone)
+        if (alone) resumeWithFocus = false
+        val wanted = alone || (resumeWithFocus && inBackground)
+        // Focus belongs to the manager that asked for it, and every context has its own.
+        val manager = context.applicationContext.getSystemService(AudioManager::class.java) ?: return
+        if (wanted && focus == null) {
+            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build(),
+                )
+                .setOnAudioFocusChangeListener(::focusChanged)
+                .build()
+            focus = request
+            manager.requestAudioFocus(request)
+        } else if (!wanted) {
+            resumeWithFocus = false
+            focus?.let(manager::abandonAudioFocusRequest)
+            focus = null
+        }
+    }
+
+    private fun focusChanged(change: Int) {
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                resumeWithFocus = false
+                if (playing) command("pause")
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> if (playing) {
+                resumeWithFocus = true
+                command("pause")
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> if (resumeWithFocus) command("play")
+        }
+    }
 
     fun update(context: Context, player: JSONObject?, art: Bitmap?) {
         if (player == null) {
@@ -40,7 +98,7 @@ internal object DesktopMedia {
             return
         }
         val session = session ?: open(context)
-        playing = player.optString("status") == "Playing"
+        setPlaying(context, player.optString("status") == "Playing")
         val title = player.optString("title")
         val artist = player.optString("artist")
         session.setMetadata(
@@ -110,8 +168,15 @@ internal object DesktopMedia {
     private fun command(name: String) =
         DesktopBridge.send(JSONObject().put("type", "media").put("command", name))
 
+    private fun setPlaying(context: Context, now: Boolean) {
+        if (playing == now) return
+        playing = now
+        nativeMediaPlaying(now)
+        playbackChanged(context)
+    }
+
     private fun release(context: Context) {
-        playing = false
+        setPlaying(context, false)
         val ended = session ?: return
         session = null
         receiver?.let { runCatching { context.unregisterReceiver(it) } }

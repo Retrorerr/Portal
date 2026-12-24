@@ -153,6 +153,7 @@ open class PortalActivity : GameActivity() {
             ComposeOverlay.markSystemSplashRemoved()
         }
         super.onCreate(savedInstanceState)
+        SessionEnds.read(this)
         val preferences = getPreferences(MODE_PRIVATE)
         androidCursorHidden = preferences.getBoolean(PREF_HIDE_ANDROID_CURSOR, true)
         useAndroidScreenTimeout = preferences.getBoolean(PREF_USE_ANDROID_SCREEN_TIMEOUT, true)
@@ -326,6 +327,7 @@ open class PortalActivity : GameActivity() {
         onScreen = true
         SessionService.sync(this)
         SetupService.setPortalVisible(this, true)
+        DesktopMedia.visibilityChanged(this)
         DesktopBridge.clearNotifications(this)
         DesktopControlActivity.displayChanged()
     }
@@ -334,6 +336,7 @@ open class PortalActivity : GameActivity() {
         SetupService.setPortalVisible(this, false)
         super.onStop()
         onScreen = false
+        DesktopMedia.visibilityChanged(this)
         // A presented desktop stays on the monitor; the floating controls take over here.
         DesktopControlActivity.displayChanged()
     }
@@ -748,7 +751,12 @@ open class PortalActivity : GameActivity() {
         applyDesktopPointerIcon()
     }
 
-    private val screenInhibition = ScreenInhibition { runOnUiThread(::applyScreenTimeout) }
+    private val screenInhibition = ScreenInhibition { runOnUiThread(::applySleepRequests) }
+
+    private fun applySleepRequests() {
+        applyScreenTimeout()
+        DesktopWake.set(this, DesktopWake.Reason.LinuxApp, screenInhibition.working)
+    }
 
     internal var useAndroidScreenTimeout by mutableStateOf(true)
         private set
@@ -897,6 +905,7 @@ open class PortalActivity : GameActivity() {
     fun closeAfterLogout() {
         runOnUiThread {
             Log.i(TAG, "Plasma session ended by the user; closing Portal")
+            SessionEnds.mark(this, false)
             finishAndRemoveTask()
             Handler(Looper.getMainLooper()).postDelayed({ Process.killProcess(Process.myPid()) }, 500)
         }

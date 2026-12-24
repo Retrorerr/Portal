@@ -143,7 +143,7 @@ internal fun rememberPrepareState(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val restrictionsOff = remember(resumes) { if (forced) null else childRestrictionsDisabled() }
+    val restrictionsOff = remember(resumes) { if (forced) null else childRestrictionsDisabled(context) }
     val developerOn = remember(resumes) { developerOptionsEnabled(context) }
     var visitedSettings by rememberSaveable { mutableStateOf(false) }
     var manualDone by rememberSaveable { mutableStateOf(false) }

@@ -118,6 +118,9 @@ android:
       - name: android.permission.FOREGROUND_SERVICE
       - name: android.permission.FOREGROUND_SERVICE_DATA_SYNC
       - name: android.permission.FOREGROUND_SERVICE_SPECIAL_USE
+      # Work that goes on with the screen off, and asking not to be stopped.
+      - name: android.permission.WAKE_LOCK
+      - name: android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
       - name: android.permission.VIBRATE
       - name: android.permission.MANAGE_EXTERNAL_STORAGE
       - name: android.permission.READ_EXTERNAL_STORAGE

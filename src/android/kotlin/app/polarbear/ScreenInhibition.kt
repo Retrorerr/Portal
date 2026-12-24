@@ -14,33 +14,45 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
-/** A guest connection holds the display awake until it closes, including on process exit. */
+/**
+ * A guest connection holds the display awake until it closes, including on
+ * process exit. One to the ".cpu" socket only asks for the work to go on once
+ * the screen is off, which the others imply.
+ */
 internal class ScreenInhibition(private val onChanged: () -> Unit) {
-    private val connections = AtomicInteger()
-    val active: Boolean get() = connections.get() > 0
+    private val display = AtomicInteger()
+    private val cpu = AtomicInteger()
+    val active: Boolean get() = display.get() > 0
+    val working: Boolean get() = active || cpu.get() > 0
 
     fun start(context: Context) {
         // The desktop launcher passes the same per-process name to the guest.
         val name = "portal-screen-inhibit.${Process.myPid()}"
+        if (!listen(name, display)) return
+        listen("$name.cpu", cpu)
+        observeScreen(context, "$name.sleep")
+    }
+
+    private fun listen(name: String, connections: AtomicInteger): Boolean {
         val server = try {
             LocalServerSocket(name)
         } catch (error: IOException) {
-            Log.w("ScreenInhibition", "Could not listen for desktop display requests", error)
-            return
+            Log.w("ScreenInhibition", "Could not listen for desktop sleep requests", error)
+            return false
         }
-        observeScreen(context, "$name.sleep")
         // Portal hosts one Activity per app process. Its exit closes the listener.
         thread(name = "screen-inhibit-listener", isDaemon = true) {
             // Not `use`: LocalServerSocket became a Closeable in Android 9, and
             // the cast ended the app on Android 8.
             try {
-                while (true) accept(server.accept())
+                while (true) accept(server.accept(), connections)
             } catch (error: IOException) {
                 Log.w("ScreenInhibition", "Desktop display request listener stopped", error)
             } finally {
                 runCatching { server.close() }
             }
         }
+        return true
     }
 
     // The system can switch activities without going to sleep. Only the
@@ -77,7 +89,7 @@ internal class ScreenInhibition(private val onChanged: () -> Unit) {
         })
     }
 
-    private fun accept(socket: LocalSocket) {
+    private fun accept(socket: LocalSocket, connections: AtomicInteger) {
         val fromGuest = try {
             socket.peerCredentials.uid == Process.myUid()
         } catch (_: IOException) {

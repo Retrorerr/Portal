@@ -658,9 +658,9 @@ pub extern "system" fn Java_app_polarbear_PortalReport_nativeSummary(
     }
 }
 
-/// The hardware codecs Android lists, from `PortalReport`: which decoders a
-/// chip really has is what the video path needs to know from new devices.
-fn hardware_codecs(env: &mut JNIEnv, android_app: &AndroidApp) -> Result<String, String> {
+/// What only Android's Java side knows, from `PortalReport`: which decoders a
+/// chip really has, and why Android ended Portal the last few times.
+fn java_device_details(env: &mut JNIEnv, android_app: &AndroidApp) -> Result<String, String> {
     let activity = unsafe { JObject::from_raw(android_app.activity_as_ptr() as *mut _jobject) };
     let loader = env
         .call_method(
@@ -686,9 +686,9 @@ fn hardware_codecs(env: &mut JNIEnv, android_app: &AndroidApp) -> Result<String,
     let text = env
         .call_static_method(
             jni::objects::JClass::from(class),
-            "hardwareCodecs",
-            "()Ljava/lang/String;",
-            &[],
+            "deviceDetails",
+            "(Landroid/content/Context;)Ljava/lang/String;",
+            &[JValue::Object(&activity)],
         )
         .and_then(|value| value.l())
         .map_err(|error| error.to_string())?;
@@ -856,7 +856,7 @@ pub fn export_archive(codecs: &str) -> Result<PathBuf, String> {
 /// the user after sharing. Android 10 (API 29) is the minimum API for this
 /// MediaStore publication path; older devices receive an actionable error.
 pub fn export_and_share(android_app: &AndroidApp) -> Result<(), String> {
-    let codecs = run_in_jvm(hardware_codecs, android_app.clone())
+    let codecs = run_in_jvm(java_device_details, android_app.clone())
         .unwrap_or_else(|error| format!("hw_codecs=unavailable ({error})"));
     let archive = export_archive(&codecs)?;
     let shared = run_in_jvm(

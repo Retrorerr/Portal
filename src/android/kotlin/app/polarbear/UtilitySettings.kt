@@ -131,6 +131,7 @@ internal fun PortalSettingsContent(
                 onChange = host::setLowLatencyAudioEnabled,
             )
         }
+        BackgroundSettings(palette, settingsOpen)
         Workspaces.state.value.activeWorkspace()?.let { workspace ->
             val owner = "${workspace.id}/${workspace.createdUnix}"
             SettingsSectionHeading("Clipboard in ${workspace.name}", palette)

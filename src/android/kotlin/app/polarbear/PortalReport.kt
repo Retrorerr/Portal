@@ -54,11 +54,15 @@ object PortalReport {
             Log.w(TAG, "native summary unavailable", error)
             ""
         }
-        return "package=${context.packageName}\n$native${hardwareCodecs()}"
+        return "package=${context.packageName}\n$native${deviceDetails(context)}"
     }
 
-    /** Which video codecs this chip has in hardware. Also called from native for the archive. */
-    @JvmStatic fun hardwareCodecs(): String {
+    /** What only Android's Java side knows. Also called from native for the archive. */
+    @JvmStatic fun deviceDetails(context: Context): String =
+        "${hardwareCodecs()}\n${SessionEnds.records(context)}"
+
+    /** Which video codecs this chip has in hardware. */
+    private fun hardwareCodecs(): String {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "hw_codecs=unknown (before Android 10)"
         return try {
             val decoders = sortedMapOf<String, Pair<Int, Int>>()

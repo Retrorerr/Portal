@@ -114,6 +114,7 @@ import app.polarbear.setup.components.LocalPortalVeil
 import app.polarbear.setup.components.SetupChecklist
 import app.polarbear.setup.components.UsageTips
 import app.polarbear.setup.components.usageTipsPending
+import app.polarbear.setup.components.SessionEndCard
 import app.polarbear.setup.components.setupChecklistPending
 import app.polarbear.setup.components.InstallProgressTrack
 import app.polarbear.setup.components.PortalEmphasized
@@ -563,6 +564,7 @@ internal fun PortalReturnScreen(
     // done) instead of yanking it away mid-read.
     val checklistPending = remember { !sessionControls && setupChecklistPending(context) }
     val tipsPending = remember { !sessionControls && !checklistPending && usageTipsPending(context) }
+    val sessionEnd = if (sessionControls) null else app.polarbear.SessionEnds.notice
     LaunchedEffect(repairBlocked, updateBlocked) {
         currentRepairBlocked(repairBlocked || updateBlocked)
     }
@@ -782,7 +784,12 @@ internal fun PortalReturnScreen(
                     .fillMaxWidth()
                     .veilScrollRegion(cardScroll)
                     .verticalScroll(cardScroll)
-                AnimatedVisibility(checklistPending && !anyCardOpen,
+                SessionEndCard(
+                    end = sessionEnd.takeIf { !anyCardOpen },
+                    palette = palette,
+                    modifier = cardModifier,
+                )
+                AnimatedVisibility(checklistPending && sessionEnd == null && !anyCardOpen,
                     enter = expandIn(PortalPanelSizeSpring, expandFrom = Alignment.Center) + fadeIn(tween(300)),
                     exit = shrinkOut(PortalPanelSizeSpring, shrinkTowards = Alignment.Center) + fadeOut(tween(140))) {
                     SetupChecklist(
@@ -791,7 +798,7 @@ internal fun PortalReturnScreen(
                         modifier = cardModifier,
                     )
                 }
-                AnimatedVisibility(tipsPending && !anyCardOpen,
+                AnimatedVisibility(tipsPending && sessionEnd == null && !anyCardOpen,
                     enter = expandIn(PortalPanelSizeSpring, expandFrom = Alignment.Center) + fadeIn(tween(300)),
                     exit = shrinkOut(PortalPanelSizeSpring, shrinkTowards = Alignment.Center) + fadeOut(tween(140))) {
                     UsageTips(

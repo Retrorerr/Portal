@@ -52,12 +52,18 @@ class SessionService : Service() {
         // A launch can fail or end while Android is still creating its service. It must first
         // acknowledge startForegroundService(), then stop, rather than cancel its pending start.
         finishIfInactive()
-        if (instance === this) startMemoryMonitor()
+        if (instance === this) {
+            startMemoryMonitor()
+            DesktopWake.sessionChanged(this, true)
+        }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
-        if (instance === this) instance = null
+        if (instance === this) {
+            instance = null
+            DesktopWake.sessionChanged(this, false)
+        }
         startPending = false
         memoryMonitor?.quitSafely()
         memoryMonitor = null
@@ -120,7 +126,10 @@ class SessionService : Service() {
         memoryMonitor?.quitSafely()
         memoryMonitor = null
         stopForeground(STOP_FOREGROUND_REMOVE)
-        if (instance === this) instance = null
+        if (instance === this) {
+            instance = null
+            DesktopWake.sessionChanged(this, false)
+        }
         Log.i(TAG, "desktop foreground protection released")
         stopSelf()
     }
@@ -167,6 +176,7 @@ class SessionService : Service() {
         fun sync(context: Context) {
             val app = context.applicationContext
             val reconcile = Runnable {
+                SessionEnds.mark(app, isActive())
                 if (!isActive()) {
                     instance?.finishIfInactive()
                 } else if (instance == null && !startPending) {
@@ -189,6 +199,7 @@ class SessionService : Service() {
         fun endProcess(context: Context) {
             synchronized(ownership) { ownership.update(ownership.owner, false) }
             sync(context)
+            SessionEnds.mark(context, false)
             DesktopBridge.removeAll(context)
             // An intended end, not a crash: see core/launch_guard.rs.
             java.io.File(context.filesDir, "launch-attempts").delete()

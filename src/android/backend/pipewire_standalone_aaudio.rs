@@ -70,6 +70,13 @@ static AAUDIO_CHILDREN: Mutex<Option<PipewireAaudioChildren>> = Mutex::new(None)
 // and that startup can publish children after shutdown has already returned.
 static AAUDIO_OPERATION: Mutex<()> = Mutex::new(());
 static AAUDIO_WANTED: AtomicBool = AtomicBool::new(false);
+/// Portal is on screen, so the output runs whatever plays.
+static IN_FOREGROUND: AtomicBool = AtomicBool::new(false);
+/// A Linux media player is playing, which Android's media controls show.
+static MEDIA_PLAYING: AtomicBool = AtomicBool::new(false);
+/// How long the output outlives playback in the background: the gap between
+/// two tracks, or a pause taken back at once.
+const MEDIA_LINGER: Duration = Duration::from_secs(10);
 /// Counts starts, so an older one still retrying gives way to the newest.
 static START_GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -202,6 +209,7 @@ struct PipewireAaudioEnv {
 
 /// Schedule the single PipeWire/AAudio owner before launching Plasma.
 pub fn spawn_after_ready(android_app: AndroidApp) {
+    IN_FOREGROUND.store(true, Ordering::SeqCst);
     AAUDIO_WANTED.store(true, Ordering::SeqCst);
     crate::android::utils::capture_permissions::attach(&android_app);
     if CAPTURE_PAUSED.swap(false, Ordering::SeqCst) {
@@ -282,6 +290,55 @@ fn pipewire_runtime_dir() -> PathBuf {
         .join("tmp")
 }
 
+/// Portal left the screen. A media player goes on, as Android's own do: the
+/// lock screen and notification shade control it. Everything else falls
+/// silent, because nothing there could stop a game's or a page's sound.
+pub fn enter_background() {
+    IN_FOREGROUND.store(false, Ordering::SeqCst);
+    if MEDIA_PLAYING.load(Ordering::SeqCst) {
+        pause_capture();
+        pw_info!(
+            "server",
+            "media is playing; output goes on in the background"
+        );
+    } else {
+        suspend_output();
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_DesktopMedia_nativeMediaPlaying(
+    _env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+    playing: jni::sys::jboolean,
+) {
+    let playing = playing != 0;
+    if MEDIA_PLAYING.swap(playing, Ordering::SeqCst) == playing
+        || IN_FOREGROUND.load(Ordering::SeqCst)
+    {
+        return;
+    }
+    if playing {
+        // Play on the lock screen or a headset: the monitor starts the sink.
+        AAUDIO_WANTED.store(true, Ordering::SeqCst);
+        monitor_wake().raise();
+        return;
+    }
+    thread::spawn(|| {
+        thread::sleep(MEDIA_LINGER);
+        if !MEDIA_PLAYING.load(Ordering::SeqCst) && !IN_FOREGROUND.load(Ordering::SeqCst) {
+            suspend_output();
+        }
+    });
+}
+
+/// Android silences the mic and takes the camera from a background app; the
+/// helpers close them now and keep their guest nodes (silence/black).
+fn pause_capture() {
+    CAPTURE_PAUSED.store(true, Ordering::SeqCst);
+    send_capture_all("pause");
+}
+
 /// Stop Android audio output without blocking Android's lifecycle thread.
 ///
 /// Only the AAudio sink stops. PipeWire, pipewire-pulse and WirePlumber keep
@@ -290,11 +347,9 @@ fn pipewire_runtime_dir() -> PathBuf {
 /// each return to Portal. Streams idle on PipeWire's dummy driver until the
 /// sink is back and WirePlumber links them to it again.
 pub fn suspend_output() {
+    IN_FOREGROUND.store(false, Ordering::SeqCst);
     AAUDIO_WANTED.store(false, Ordering::SeqCst);
-    // Android silences the mic and takes the camera from a background app;
-    // the helpers close them now and keep their guest nodes (silence/black).
-    CAPTURE_PAUSED.store(true, Ordering::SeqCst);
-    send_capture_all("pause");
+    pause_capture();
     thread::spawn(|| {
         let _operation = AAUDIO_OPERATION.lock().unwrap_or_else(|e| e.into_inner());
         // A newer resume may have superseded this queued suspend.
@@ -602,8 +657,8 @@ fn spawn_child_monitor(runtime_dir: PathBuf, android_app: AndroidApp, generation
         let mut capture_failures = [0u32; 2];
         let mut next_capture_attempt = [Instant::now(); 2];
         loop {
-            // While Portal is in the background nothing plays, and coming back
-            // checks everything itself.
+            // Without output nothing plays, and coming back checks everything
+            // itself.
             let interval = match AAUDIO_WANTED.load(Ordering::SeqCst) {
                 true => Duration::from_secs(1),
                 false => Duration::from_secs(60),

@@ -1722,8 +1722,9 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
             // must be re-issued on the next resume's fresh window.
             backend.frame_rate_requested = false;
             backend.last_refresh_poll_ms = None;
-            // Stop Android audio output; the guest keeps its PipeWire connections.
-            pipewire_standalone_aaudio::suspend_output();
+            // Stop Android audio output unless media plays; the guest keeps
+            // its PipeWire connections.
+            pipewire_standalone_aaudio::enter_background();
         }
     }
 

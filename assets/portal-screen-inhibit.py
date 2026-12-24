@@ -38,21 +38,24 @@ INTROSPECTION = f"""<node>
 
 
 class Inhibitions:
+    """One connection to Portal for each kind of request: True keeps the
+    display on, False only the work going once it is off."""
+
     def __init__(self, address):
-        self.address = address
+        self.addresses = {True: address, False: address + ".cpu"}
         self.cookies = itertools.count(1)
         self.requests = {}
-        self.connection = None
+        self.connections = {}
 
     def add(self, owner, display):
-        if display and self.connection is None:
+        if display not in self.connections:
             connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             try:
-                connection.connect(self.address)
+                connection.connect(self.addresses[display])
             except OSError:
                 connection.close()
                 raise
-            self.connection = connection
+            self.connections[display] = connection
         cookie = next(self.cookies)
         self.requests[cookie] = owner, display
         return cookie
@@ -68,9 +71,9 @@ class Inhibitions:
         self.close_if_idle()
 
     def close_if_idle(self):
-        if self.connection is not None and not any(display for _, display in self.requests.values()):
-            self.connection.close()
-            self.connection = None
+        wanted = {display for _, display in self.requests.values()}
+        for display in self.connections.keys() - wanted:
+            self.connections.pop(display).close()
 
 
 class RemainingTime:
