@@ -166,6 +166,7 @@ open class PortalActivity : GameActivity() {
         FunctionKeyStrip.attach(this)
         lowLatencyAudio = runCatching { audioOutputFile().readText().trim() == "low-latency" }.getOrDefault(false)
         screenInhibition.start(applicationContext)
+        LinuxPrinting.start(this)
         DesktopBridge.start(this) { onScreen || presentedDisplay != null }
         retireMenuShortcut()
         AndroidBattery.start(this)
@@ -354,6 +355,7 @@ open class PortalActivity : GameActivity() {
         // Back from Android's permission pages, or a revoke.
         portalDisplays.refreshPermissions()
         DesktopControlActivity.displayChanged()
+        LinuxPrinting.resumed(this)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -377,6 +379,7 @@ open class PortalActivity : GameActivity() {
         TouchControls.pause()
         GamepadBridge.releaseAll()
         AppUpdateInstaller.onActivityPaused(this)
+        LinuxPrinting.paused(this)
         super.onPause()
     }
 

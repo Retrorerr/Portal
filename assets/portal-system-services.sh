@@ -94,6 +94,8 @@ start() {
 	# /run outlives sessions here; a previous bus left its pid and socket.
 	stop
 	mkdir -p /run/dbus
+	# Where the desktop user's portal-printer listens in place of CUPS.
+	mkdir -p /run/cups && chmod 1777 /run/cups
 	prepare_scheduling
 	dbus-daemon --system --nofork --nopidfile </dev/null >/dev/null 2>&1 &
 	echo $! >"$pidfile"

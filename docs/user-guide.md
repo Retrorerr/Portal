@@ -350,6 +350,10 @@ launching a game, and the controller toggle appears in the menu while a game run
 
 Games and browser pages that lock the mouse pointer get Android pointer capture, so mouse look works with a physical mouse.
 
+## Printing
+
+Linux apps have one printer, **Android**. Printing to it opens Android's own print screen, which knows your printers and asks for copies, colour and paper; it can also save the document as a PDF. If another app covers Portal, a notification brings you back to the document. A CUPS that you install and start in Linux takes over from this printer.
+
 ## Camera and microphone
 
 Linux apps see the tablet's cameras as ordinary video devices and its microphone as the default PipeWire source, so Firefox video calls, `ffmpeg` or `pw-record` work as on a desktop. Android asks for camera or microphone permission the first time an app opens one, and the device is released when the app stops using it.

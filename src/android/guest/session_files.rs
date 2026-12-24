@@ -1266,6 +1266,10 @@ fn sync_screen_inhibition(assets: &GuestAssets) {
         "portal_desktop_bridge",
         include_str!("../../../assets/portal-desktop-bridge.py"),
     );
+    assets.python_module(
+        "portal_printer",
+        include_str!("../../../assets/portal-printer.py"),
+    );
     let services = assets.join("usr/local/share/dbus-1/services");
     for name in [
         "org.freedesktop.ScreenSaver",

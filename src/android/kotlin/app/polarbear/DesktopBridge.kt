@@ -23,7 +23,7 @@ import org.json.JSONException
 import org.json.JSONObject
 
 /**
- * Linux notifications and media players on Android. The guest end is
+ * Linux notifications, media players and printing on Android. The guest end is
  * assets/portal-desktop-bridge.py, which documents the messages.
  *
  * A notification appears on Android only while the desktop is out of sight:
@@ -129,6 +129,10 @@ internal object DesktopBridge {
                 main.post { DesktopMedia.update(context, player, art) }
             }
             "image" -> ClipboardPictures.copiedInLinux(context, picture)
+            "print-data" -> LinuxPrinting.receive(context, message.getLong("job"), picture)
+            "print" -> LinuxPrinting.finish(
+                context, message.getLong("job"), message.optString("title"), message.optBoolean("whole"),
+            )
         }
     }
 

@@ -94,7 +94,7 @@ impl<'a> GuestAssets<'a> {
     /// `systemctl` stand-in that is a third of a call's time and 6 MB a
     /// process.
     pub(super) fn python(&self, command: &str, module: &str, source: &str) {
-        self.text(format!("{PYTHON_MODULES}/{module}.py"), source);
+        self.python_module(module, source);
         self.script(
             command,
             &format!(
@@ -102,6 +102,11 @@ impl<'a> GuestAssets<'a> {
                  from {module} import main\nsys.exit(main())\n"
             ),
         );
+    }
+
+    /// What a Python command imports when it needs it.
+    pub(super) fn python_module(&self, module: &str, source: &str) {
+        self.text(format!("{PYTHON_MODULES}/{module}.py"), source);
     }
 
     pub(super) fn systemctl(&self, command: &str) {

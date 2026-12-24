@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 """What a Linux desktop shares with Android beyond its screen: notifications,
-media players and copied pictures.
+media players, copied pictures and what is printed.
 
 Portal's Android side listens on the abstract socket PORTAL_DESKTOP_BRIDGE_SOCKET.
 Both directions carry frames: two 4-byte big-endian lengths, then a JSON object
@@ -10,6 +10,7 @@ To Android:   notify (id, app, title, body, critical, progress) and its icon
               closed (id)
               player (null, or what plays: title, artist, album, status, ...) and its art
               image, a picture copied in Linux
+              print-data (job) and a piece of a PDF, then print (job, title, whole)
 From Android: media (command, and position_ms for a seek)
               image, a picture copied in Android, always PNG
               open (address), a web page shared with Portal
@@ -534,6 +535,15 @@ def main():
                 threading.Thread(target=open_page, args=(str(message.get("address")), runtime),
                                  daemon=True).start()
 
+    def print_with_android():
+        from portal_printer import serve
+
+        try:
+            serve(link.send)
+        except OSError as error:
+            print(f"portal-desktop-bridge: no printer: {error}", flush=True)
+
+    threading.Thread(target=print_with_android, daemon=True).start()
     for work in (listen, pictures.watch):
         threading.Thread(target=until_closed, args=(work,), daemon=True).start()
     GLib.MainLoop().run()
