@@ -31,6 +31,11 @@ const STEAM_COMPAT_TOOL_VDF: &str =
 const STEAM_COMPAT_MANIFEST_VDF: &str =
     include_str!("../../../assets/steam/compat/toolmanifest.vdf");
 const STEAM_COMPAT_SCRIPT: &str = include_str!("../../../assets/steam/compat/portal-proton.sh");
+const STEAM_WINE_SCREEN: &str = include_str!("../../../assets/steam/compat/portal-wine-screen.py");
+/// Source: `assets/guest-arm64/portal-wine-screen.c`. A Windows program that
+/// has Wine take over a turned screen; the script above runs it.
+const STEAM_WINE_SCREEN_EXE: &[u8] =
+    include_bytes!("../../../assets/guest-arm64/portal-wine-screen.exe");
 const STEAM_BOX64_TOOL_VDF: &str =
     include_str!("../../../assets/steam/compat-box64/compatibilitytool.vdf");
 const STEAM_BOX64_MANIFEST_VDF: &str =
@@ -243,6 +248,8 @@ fn sync_steam_files(assets: &GuestAssets) {
     assets.text(compat.join("compatibilitytool.vdf"), STEAM_COMPAT_TOOL_VDF);
     assets.text(compat.join("toolmanifest.vdf"), STEAM_COMPAT_MANIFEST_VDF);
     assets.script(compat.join("portal-proton"), STEAM_COMPAT_SCRIPT);
+    assets.script(compat.join("portal-wine-screen.py"), STEAM_WINE_SCREEN);
+    assets.binary(compat.join("portal-wine-screen.exe"), STEAM_WINE_SCREEN_EXE);
     let box64 = assets.join(STEAM_BOX64_DIR_REL);
     assets.text(box64.join("compatibilitytool.vdf"), STEAM_BOX64_TOOL_VDF);
     assets.text(box64.join("toolmanifest.vdf"), STEAM_BOX64_MANIFEST_VDF);

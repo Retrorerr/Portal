@@ -473,4 +473,17 @@ if [ "$PORTAL_WOW64" = box64 ]; then
     fi
 fi
 
+# Turning the screen during a game: Wine keeps the size and place the game had
+# before, so tell it about the new one for as long as Proton runs.
+screen_tool="${0%/*}/portal-wine-screen"
+case "$verb" in
+    run|waitforexitandrun)
+        if [ -n "$DISPLAY" ] && [ -f "$screen_tool.py" ] && [ -f "$screen_tool.exe" ] &&
+           command -v python3 >/dev/null 2>&1; then
+            python3 "$screen_tool.py" "$proton" "$screen_tool.exe" </dev/null >/dev/null 2>&1 &
+        fi
+        ;;
+esac
+unset screen_tool
+
 exec "$proton" "$verb" "$@"
