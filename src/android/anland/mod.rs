@@ -27,8 +27,13 @@ pub mod anw;
 pub mod broker;
 pub mod consumer;
 pub mod flight;
+mod pacer;
 pub mod protocol;
 pub mod sys;
+pub mod trace;
+mod ubwc;
+mod vsync;
+mod wake;
 
 pub use consumer::{
     note_gamepad_input, AnlandConfig, AnlandKeySink, AnlandPointerSink, AnlandSession,

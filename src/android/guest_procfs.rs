@@ -760,7 +760,7 @@ pub fn refresh(sample_threads: bool) {
         return;
     };
     let (samples, threads, steam) = {
-        let _trace = crate::android::anland::sys::trace::section(c"portal.sampleProcesses");
+        let _trace = crate::android::anland::trace::section(c"portal.sampleProcesses");
         sample_processes(sample_threads)
     };
     if let Ok(mut slot) = STEAM.lock() {
@@ -776,7 +776,7 @@ pub fn refresh(sample_threads: bool) {
         account.update_threads(&threads);
         account.cpu_secs(clock_ticks())
     });
-    crate::android::anland::sys::trace::counter(c"portal.threadsSampled", threads.len() as i64);
+    crate::android::anland::trace::counter(c"portal.threadsSampled", threads.len() as i64);
     write_cpu(account, per_cpu.as_deref());
     rewrite("loadavg", &procfs::render_loadavg(account, last_pid));
     drop(guard);
@@ -867,7 +867,7 @@ fn write_cpu(account: &CpuAccount, guest_cpu_secs: Option<&[f64]>) {
     };
     let host = host.get_or_insert_with(HostCpuAccount::default);
     let idle = {
-        let _trace = crate::android::anland::sys::trace::section(c"portal.sampleIdle");
+        let _trace = crate::android::anland::trace::section(c"portal.sampleIdle");
         sample_idle()
     };
     host.update(now, &idle);

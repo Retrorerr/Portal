@@ -22,7 +22,7 @@ use std::time::Duration;
 use super::anw::{self, ANativeWindowBuffer, AnwApi};
 use super::broker::{Broker, Deposit};
 use super::protocol::*;
-use super::sys;
+use super::{pacer, sys, trace, ubwc, vsync, wake};
 use crate::core::surface_geometry;
 
 const FENCE_WAIT_MS: i32 = 5000;
@@ -55,8 +55,9 @@ const INPUT_BURST_MS: u64 = 1500;
 /// Once the accelerated producer signals damage, keep three 50 Hz
 /// opportunities for the last input. Later animation runs on its hints.
 const HINTED_INPUT_MS: u64 = 60;
-/// Full-rate tail after client-CPU activity (video/animation without touch).
-const SELF_SUSTAIN_MS: u64 = 2000;
+/// Demand kept up while the compositor sends no repaint hints; renewed by the
+/// event thread's 500 ms poll.
+const UNHINTED_BURST_NS: u64 = 2_000_000_000;
 /// Full-rate window after producer connect and session start (window mapping,
 /// startup animation).
 const CONNECT_BURST_MS: u64 = 3000;
@@ -129,94 +130,11 @@ pub fn gpu_busy_total_ns() -> u64 {
     GPU_BUSY_TOTAL_NS.load(Ordering::Relaxed)
 }
 /// KWin damage hints are arriving from the running KWin. While they are, they
-/// carry every visible change and the CPU sampler stays out of presentation
-/// demand. Surface suspends and rebinds leave it set: the same KWin stays, and
+/// carry every visible change, and nothing else asks for frames. Surface suspends and rebinds leave it set: the same KWin stays, and
 /// its resume repaint sends no hint. Losing the producer ends it (see
 /// `enter_fallback` and `note_desktop_session_ended`). Static because the
 /// guest session can end with no surface and no one holding this session.
 static DAMAGE_LIVE: AtomicBool = AtomicBool::new(false);
-/// Latched when UBWC allocation or producer import fails on this device, so
-/// subsequent surface configures/rebinds stay on the linear fallback.
-static UBWC_FALLBACK_LINEAR: AtomicBool = AtomicBool::new(false);
-
-fn want_ubwc(software_gl: bool) -> bool {
-    if software_gl || UBWC_FALLBACK_LINEAR.load(Ordering::Acquire) {
-        return false;
-    }
-    match tuning_value("ubwc") {
-        Some(choice) => choice != 0,
-        None => session_ubwc_driver().is_some_and(|driver| {
-            std::fs::read_to_string(ubwc_refused_path()).map_or(true, |refused| refused != driver)
-        }),
-    }
-}
-
-/// The driver this workspace's compositor loads, if it can draw into UBWC
-/// buffers. One that cannot refuses them, which costs a start 3 s of skipped
-/// frames, so it is never asked.
-fn session_ubwc_driver() -> Option<String> {
-    use crate::core::mesa_layer::{compressed_buffer_driver, LAYER_LIB_REL};
-    let files = std::path::Path::new(crate::core::config::APP_FILES_ROOT);
-    if crate::core::config::active_distro().uses_host_mesa_layer() {
-        return compressed_buffer_driver(&files.join("mesa-kgsl-layer").join(LAYER_LIB_REL));
-    }
-    let rootfs = crate::core::config::rootfs();
-    // Omarchy keeps Portal's driver beside its own.
-    let beside = rootfs.join("usr/local/lib/portal/gpu/current/usr/lib");
-    let lib = if beside.is_dir() {
-        beside
-    } else {
-        rootfs.join("usr/lib")
-    };
-    compressed_buffer_driver(&lib)
-}
-
-/// Names the driver that refused UBWC buffers here, so only the first start
-/// with it pays for finding out. A new driver is asked again.
-fn ubwc_refused_path() -> std::path::PathBuf {
-    std::path::Path::new(crate::core::config::APP_FILES_ROOT).join("ubwc-refused")
-}
-
-fn remember_ubwc_refusal() {
-    if let Some(driver) = session_ubwc_driver() {
-        if let Err(error) = std::fs::write(ubwc_refused_path(), driver) {
-            log::warn!("anland.ubwc cannot remember the refusal: {error}");
-        }
-    }
-}
-
-/// `GRALLOC_USAGE_SW_READ_OFTEN | SW_WRITE_OFTEN`: the usage the CPU connect
-/// ritual (`ANativeWindow_lock`) leaves on the window, which linear buffers
-/// have always been allocated with.
-const USAGE_CPU_RITUAL: u64 = 0x33;
-
-/// Set once UBWC usage was put on a window in this process, so a linear
-/// window afterwards gets its original usage back.
-static UBWC_EVER_REQUESTED: AtomicBool = AtomicBool::new(false);
-
-/// Request UBWC allocation for the window's buffers. Returns whether the
-/// platform accepted the usage. A linear window keeps the usage it has unless
-/// UBWC was requested before, which is undone.
-fn request_buffer_usage(anw: &AnwApi, window: *mut c_void, use_ubwc: bool, what: &str) -> bool {
-    if !use_ubwc {
-        if UBWC_EVER_REQUESTED.load(Ordering::Acquire) {
-            let usage_res = unsafe { anw.set_usage(window, USAGE_CPU_RITUAL) };
-            log::info!(
-                "anland.usage {what} linear usage=0x{USAGE_CPU_RITUAL:x} result={usage_res:?}"
-            );
-        }
-        return false;
-    }
-    UBWC_EVER_REQUESTED.store(true, Ordering::Release);
-    let usage_res = unsafe { anw.set_usage(window, anw::USAGE_GPU_UBWC) };
-    let requested = matches!(usage_res, Some(0));
-    log::info!(
-        "anland.usage {what} requested_ubwc={requested} usage=0x{:x} result={usage_res:?}",
-        anw::USAGE_GPU_UBWC
-    );
-    requested
-}
-
 /// The guest session is gone, with its KWin, possibly while the surface was
 /// suspended and no connection could notice.
 pub fn note_desktop_session_ended() {
@@ -247,7 +165,7 @@ fn interactive(inner: &Inner, now: u64) -> bool {
 /// overrides it.
 const INPUT_BATCH_WAIT_NS: u64 = 1_500_000;
 /// How close a vsync has to be for a frame to start from it (see
-/// `sys::current_vsync`): the hardware vsync that releases a slot comes about
+/// `vsync::current_vsync`): the hardware vsync that releases a slot comes about
 /// 0.15 ms before the pump's tick on the OnePlus Pad 3.
 const VSYNC_DUE_NS: u64 = 1_000_000;
 /// One input event on the data channel: `DataMsg` header plus `InputEvent`.
@@ -291,7 +209,7 @@ const FREE_RUNNING_SLOTS: usize = 4;
 /// a vsync (~7% at 144 Hz). A fourth slot is always free when a frame starts
 /// (0 of 125 slipped). It also lets SurfaceFlinger hold a frame more than it
 /// shows, which is a frame of latency; the render loop detects and drains
-/// that (see `sys::backlogged`). Costs one more buffer (~32 MB at 3392x2400).
+/// that (see `pacer::backlogged`). Costs one more buffer (~32 MB at 3392x2400).
 fn window_buffer_count(min_undequeued: i32, external_display: bool) -> usize {
     // The monitor is paced independently of handset vsync. Leave room for
     // the current render and the stop-time spare above Android's minimum.
@@ -429,16 +347,6 @@ struct Inner {
     /// True when the current surface generation's buffers were verified and
     /// published as Qualcomm UBWC (`DRM_FORMAT_MOD_QCOM_COMPRESSED`).
     ubwc_active: AtomicBool,
-    /// GUI-client CPU sampler state: (total watched jiffies, sample ns,
-    /// consecutive busy windows). Updated only by the event thread.
-    client_prev: Mutex<(u64, u64, u32)>,
-    /// Watched-PID cache: (pids, last full-scan ns). A full /proc scan runs
-    /// at most every 5s; between scans only cached PIDs are re-statted (with
-    /// cmdline re-verification against PID reuse). Keeps the 500ms sampler
-    /// at ~0.3% instead of 3%.
-    client_cache: Mutex<(Vec<u32>, u64)>,
-    /// Transition latch for busy logging (quiet -> active).
-    client_active: AtomicBool,
     /// Kick channel: input forwarding and busy composites write here so the
     /// render loop wakes for an immediate select (input latency), then falls
     /// back to VSYNC-gated pacing. Only the render thread reads.
@@ -471,7 +379,7 @@ struct Inner {
     input_batch_id: AtomicU64,
     /// When the latest batch of Android input was flushed to KWin (ns).
     input_flush_ns: AtomicU64,
-    input_wake: sys::BatchWake,
+    input_wake: wake::BatchWake,
     /// Compatibility path for a kernel without private timed futex waits.
     input_flush: OwnedFd,
     /// Selects KWin rendered nothing for (slot returned unpresented).
@@ -499,7 +407,7 @@ struct Inner {
     /// so `interactive` does not look here.
     undelivered_releases: Mutex<std::collections::BTreeSet<(u32, i32)>>,
     /// Display-VSYNC tick source (Choreographer, timer fallback).
-    vsync: Mutex<Option<sys::VsyncPump>>,
+    vsync: Mutex<Option<vsync::VsyncPump>>,
     /// Surface generation the once-per-generation first-motion diagnostic
     /// ran for (first pointer event after convergence + expected bounds).
     motion_logged_gen: Mutex<u64>,
@@ -526,7 +434,7 @@ fn note_rendered_frame(inner: &Inner, streak: &mut (u64, u64), now: u64) {
 }
 
 fn kick_input(inner: &Arc<Inner>) {
-    // Startup, reconnection, software rendering and the legacy CPU monitor
+    // Startup, reconnection, software rendering and a session without hints
     // retain their longer deadlines. kick() never shortens another deadline.
     let ms = if !inner.software_gl && DAMAGE_LIVE.load(Ordering::Acquire) {
         inner.hinted_input_ms.load(Ordering::Relaxed)
@@ -550,7 +458,7 @@ fn kick(inner: &Arc<Inner>, burst_ms: u64) {
         Ordering::AcqRel,
     );
     inner.full_rate_until_ns.fetch_max(until, Ordering::AcqRel);
-    if sys::extend_demand_until(&inner.demand_until_ns, until) {
+    if wake::extend_demand_until(&inner.demand_until_ns, until) {
         let _ = sys::eventfd_write(&inner.wake, 1);
     }
 }
@@ -728,7 +636,7 @@ fn configure_window(
             cfg.height
         );
         let transform = set_window_geometry(window, anw, w, h, None)?;
-        let requested_ubwc = request_buffer_usage(anw, window, use_ubwc, "configure");
+        let requested_ubwc = ubwc::request_usage(anw, window, use_ubwc, "configure");
         let min_undequeued = unsafe { anw.query_min_undequeued(window) }?;
         let total = window_buffer_count(min_undequeued, cfg.external_display);
         let r = unsafe { anw.set_buffer_count(window, total) };
@@ -801,7 +709,7 @@ impl AnlandSession {
         }
         let software_gl = super::software_gl_fallback_requested();
         let (w, h, total, transform, requested_ubwc) =
-            configure_window(window, &anw, cfg, want_ubwc(software_gl))?;
+            configure_window(window, &anw, cfg, ubwc::wanted(software_gl))?;
         let screen = ScreenInfo {
             width: w,
             height: h,
@@ -825,7 +733,7 @@ impl AnlandSession {
                 return Err(format!("input eventfd: {error}"));
             }
         };
-        let vsync = match sys::VsyncPump::start(cfg.refresh_mhz, cfg.external_display) {
+        let vsync = match vsync::VsyncPump::start(cfg.refresh_mhz, cfg.external_display) {
             Ok(vsync) => vsync,
             Err(error) => {
                 unsafe { anw::release(window, &anw) };
@@ -869,9 +777,6 @@ impl AnlandSession {
             ready_surface_gen: Mutex::new(None),
             software_gl,
             ubwc_active: AtomicBool::new(false),
-            client_prev: Mutex::new((0, 0, 0)),
-            client_cache: Mutex::new((Vec::new(), 0)),
-            client_active: AtomicBool::new(false),
             wake,
             demand_until_ns: AtomicU64::new(0),
             high_refresh_until_ns: AtomicU64::new(0),
@@ -884,7 +789,7 @@ impl AnlandSession {
             input_unflushed: AtomicBool::new(false),
             input_batch_id: AtomicU64::new(0),
             input_flush_ns: AtomicU64::new(0),
-            input_wake: sys::BatchWake::default(),
+            input_wake: wake::BatchWake::default(),
             input_flush,
             frames_skipped: AtomicU64::new(0),
             last_pointer: Mutex::new(None),
@@ -1001,7 +906,7 @@ impl AnlandSession {
         }
         self.ensure_broker_thread()?;
         let (w, h, total, transform, requested_ubwc) =
-            configure_window(window, &inner.anw, cfg, want_ubwc(inner.software_gl))?;
+            configure_window(window, &inner.anw, cfg, ubwc::wanted(inner.software_gl))?;
         inner.buffer_transform.store(transform, Ordering::Release);
         inner.transform_mismatches.store(0, Ordering::Release);
         if let Err(error) = install_window(&inner, window) {
@@ -1035,7 +940,7 @@ impl AnlandSession {
             refresh: cfg.refresh_mhz,
         });
 
-        let vsync = match sys::VsyncPump::start(cfg.refresh_mhz, cfg.external_display) {
+        let vsync = match vsync::VsyncPump::start(cfg.refresh_mhz, cfg.external_display) {
             Ok(vsync) => vsync,
             Err(error) => {
                 self.suspend_surface();
@@ -1329,7 +1234,7 @@ fn send_input_inner(inner: &Arc<Inner>, ev: &InputEvent) {
 
 fn notify_input_flush(inner: &Inner) {
     let batch = inner.input_batch_id.fetch_add(1, Ordering::AcqRel) + 1;
-    sys::trace::counter(c"anland.flushedBatch", batch as i64);
+    trace::counter(c"anland.flushedBatch", batch as i64);
     inner
         .input_flush_ns
         .fetch_max(sys::now_ns(), Ordering::SeqCst);
@@ -1733,8 +1638,12 @@ impl AnlandSession {
         )?;
         inner.buffer_transform.store(transform, Ordering::Release);
         inner.transform_mismatches.store(0, Ordering::Release);
-        let requested_ubwc =
-            request_buffer_usage(&inner.anw, window, want_ubwc(inner.software_gl), "rebind");
+        let requested_ubwc = ubwc::request_usage(
+            &inner.anw,
+            window,
+            ubwc::wanted(inner.software_gl),
+            "rebind",
+        );
         let min_undequeued = unsafe { inner.anw.query_min_undequeued(window) }
             .map_err(|e| format!("ANativeWindow query min-undequeued after resize: {e}"))?;
         let total = window_buffer_count(
@@ -1992,8 +1901,8 @@ fn collect_buffers(
         if compressed || !requested_ubwc {
             return Ok((slots, compressed));
         }
-        UBWC_FALLBACK_LINEAR.store(true, Ordering::Release);
-        request_buffer_usage(&inner.anw, window, false, "fallback");
+        ubwc::fall_back();
+        ubwc::request_usage(&inner.anw, window, false, "fallback");
         let r = unsafe { inner.anw.set_buffer_count(window, total) };
         if r != 0 {
             return Err(format!(
@@ -2139,7 +2048,7 @@ fn enter_fallback(inner: &Arc<Inner>, expected: u64, reason: &str) {
     let fallback_ubwc = was_connected
         && never_presented
         && inner.ubwc_active.load(Ordering::Acquire)
-        && !UBWC_FALLBACK_LINEAR.swap(true, Ordering::AcqRel);
+        && ubwc::fall_back();
     inner.fallback_count.fetch_add(1, Ordering::Relaxed);
     if producer_expected() {
         log::warn!("anland.fallback reason={reason}");
@@ -2147,10 +2056,9 @@ fn enter_fallback(inner: &Arc<Inner>, expected: u64, reason: &str) {
         log::info!("anland.fallback reason={reason} (no desktop session)");
     }
     teardown_generation(inner);
-    // The producer went away or stalled: a restarted KWin that never sends
-    // hints gets the sampler back, and its first hint stands it down again.
-    // Silence from a running KWin stays live on purpose: a static screen sends
-    // none, and a busy client must not then hold full rate.
+    // The producer went away or stalled: a restarted KWin has yet to show that
+    // it sends hints. Silence from a running KWin stays live on purpose: a
+    // static screen sends none.
     DAMAGE_LIVE.store(false, Ordering::Release);
     if inner.running.load(Ordering::Acquire) && inner.window_live.load(Ordering::Acquire) {
         if fallback_ubwc {
@@ -2372,7 +2280,7 @@ fn follow_transform_hint(inner: &Arc<Inner>, now: u64) {
 /// mode's even-cadence rate comes and goes with input over a playing video,
 /// and KWin rebuilds its output mode on every DISPLAY_REFRESH. Render thread
 /// only.
-fn follow_refresh_target(inner: &Arc<Inner>, vsync: &sys::VsyncGate, external_display: bool) {
+fn follow_refresh_target(inner: &Arc<Inner>, vsync: &vsync::VsyncGate, external_display: bool) {
     let Some(target) = crate::android::utils::display_mode_request::peak_target_millihz() else {
         return;
     };
@@ -2502,7 +2410,7 @@ fn damage_listener(inner: Arc<Inner>, socket: std::os::unix::net::UnixDatagram) 
             log::info!("anland.damage first KWin damage hint received");
         }
         hints += count;
-        sys::trace::counter(c"anland.damageHints", hints as i64);
+        trace::counter(c"anland.damageHints", hints as i64);
         inner.damage_hints.fetch_add(count, Ordering::Relaxed);
         // A pending hint already guarantees a select. Only the first
         // notification needs to arm the gate. A hint racing a select either
@@ -2510,11 +2418,11 @@ fn damage_listener(inner: Arc<Inner>, socket: std::os::unix::net::UnixDatagram) 
         if inner.damage_pending.swap(true, Ordering::AcqRel) {
             continue;
         }
-        sys::trace::counter(c"anland.damageBatches", hints as i64);
+        trace::counter(c"anland.damageBatches", hints as i64);
         let now = sys::now_ns();
         let until = now.wrapping_add(DAMAGE_BURST_NS);
         // A fresh clock: the loop may have seen the burst lapse since `now`.
-        if sys::extend_demand_until(&inner.demand_until_ns, until) {
+        if wake::extend_demand_until(&inner.demand_until_ns, until) {
             wakes += 1;
             let _ = sys::eventfd_write(&inner.wake, 1);
         }
@@ -2567,7 +2475,7 @@ fn render_loop(inner: Arc<Inner>) {
     let mut futex_ok = true;
     let mut use_futex = parse_tuning(&config, "input_futex") != Some(0);
     // `idle_select_us` in anland-tuning overrides the panel-rate grid of
-    // `sys::idle_select_interval_ns`; re-read once a second so an A/B needs no
+    // `vsync::idle_select_interval_ns`; re-read once a second so an A/B needs no
     // restart.
     let idle_select_override = |config: &str| {
         parse_tuning(config, "idle_select_us").map(|us| (us.max(0) as u64).saturating_mul(1000))
@@ -2582,7 +2490,7 @@ fn render_loop(inner: Arc<Inner>) {
     // Both controls leave acquire and completion fence waits intact.
     let mut predict_defer = parse_tuning(&config, "predict_defer") != Some(0);
     let mut use_release_estimate = parse_tuning(&config, "release_estimate") != Some(0);
-    let mut pacer = sys::LatchPacer::default();
+    let mut pacer = pacer::LatchPacer::default();
     let mut select_id = 0_i64;
     let mut frame_seq: u64 = 0;
     // Bounded ring of dup'd GPU render fences so LatchPacer observes exact GPU
@@ -2791,7 +2699,7 @@ fn render_loop(inner: Arc<Inner>) {
         // 144 Hz), on an even 60 Hz grid where the panel rate has one while
         // nobody interacts.
         let idle_select_interval_ns =
-            idle_select_override_ns.unwrap_or_else(|| sys::idle_select_interval_ns(period_ns));
+            idle_select_override_ns.unwrap_or_else(|| vsync::idle_select_interval_ns(period_ns));
         let paced = inner.full_rate_until_ns.load(Ordering::Acquire) > now
             || (inner.damage_pending.load(Ordering::Acquire)
                 && (external_display
@@ -2858,7 +2766,7 @@ fn render_loop(inner: Arc<Inner>) {
         {
             deferred = true;
             defers += 1;
-            sys::trace::counter(c"anland.deferred", defers as i64);
+            trace::counter(c"anland.deferred", defers as i64);
             super::flight::record(super::flight::Kind::Deferred, -1, 0, 0, 0);
             if trace_frames {
                 log::info!(
@@ -2918,7 +2826,7 @@ fn render_loop(inner: Arc<Inner>) {
         }
         let was_cancelled = slot_cancelled.remove(&(anb as usize));
         // SurfaceFlinger holding a frame more than it shows: skip this start
-        // so it catches up (see `sys::backlogged`). Only at a tick, where the
+        // so it catches up (see `pacer::backlogged`). Only at a tick, where the
         // buffer ages are known; only while frames are expected to make
         // their latch, because a load that cannot is a frame behind by
         // design; and not again until every slot has been round once.
@@ -2944,14 +2852,14 @@ fn render_loop(inner: Arc<Inner>) {
             && frames_since_drain >= 2 * FREE_RUNNING_SLOTS as u32
             && inner.buffers.lock().unwrap().len() >= FREE_RUNNING_SLOTS
             && on_time
-            && sys::backlogged(release_age_ns, period_ns)
+            && pacer::backlogged(release_age_ns, period_ns)
         {
             let fence = acquire;
             slot_last_seq.remove(&(anb as usize));
             unsafe { inner.anw.cancel(window, anb, fence) };
             deferred = true;
             drains += 1;
-            sys::trace::counter(c"anland.drained", drains as i64);
+            trace::counter(c"anland.drained", drains as i64);
             frames_since_drain = 0;
             super::flight::record(super::flight::Kind::Drained, -1, 0, 0, 0);
             if trace_frames {
@@ -3044,7 +2952,7 @@ fn render_loop(inner: Arc<Inner>) {
             continue;
         };
         {
-            let _section = sys::trace::section(c"anland.waitInput");
+            let _section = trace::section(c"anland.waitInput");
             wait_for_input_batch(
                 &inner,
                 &input_flush,
@@ -3061,24 +2969,24 @@ fn render_loop(inner: Arc<Inner>) {
         // select_dmabuf: shm write + eventfd signal under io_lock.
         // t_select spans signal -> render fence: KWin's composite latency.
         let t_select_ns = sys::now_ns();
-        sys::trace::counter(
+        trace::counter(
             c"anland.inputAgeUs",
             (t_select_ns.saturating_sub(inner.input_flush_ns.load(Ordering::Acquire)) / 1000)
                 .min(1_000_000) as i64,
         );
-        let composite = sys::trace::section(c"anland.composite");
+        let composite = trace::section(c"anland.composite");
         {
             let _guard = inner.io_lock.lock().unwrap();
             let gen = inner.gen.lock().unwrap();
             match gen.as_ref() {
                 Some(g) if g.id == cur_gen => {
                     select_id += 1;
-                    sys::trace::counter(c"anland.selection", select_id);
-                    sys::trace::counter(c"anland.generation", cur_gen as i64);
-                    sys::trace::counter(c"anland.slot", idx as i64);
+                    trace::counter(c"anland.selection", select_id);
+                    trace::counter(c"anland.generation", cur_gen as i64);
+                    trace::counter(c"anland.slot", idx as i64);
                     // Latest host flush is a lower bound on available input.
                     // It cannot prove which event the guest actually applied.
-                    sys::trace::counter(
+                    trace::counter(
                         c"anland.selectedBatch",
                         inner.input_batch_id.load(Ordering::Acquire) as i64,
                     );
@@ -3124,7 +3032,7 @@ fn render_loop(inner: Arc<Inner>) {
                 }
                 // cancelBuffer owns the fence fd even when it fails.
                 unsafe { inner.anw.cancel(window, anb, skip_fence) };
-                sys::trace::counter(c"anland.skippedSelection", select_id);
+                trace::counter(c"anland.skippedSelection", select_id);
                 inner.frames_skipped.fetch_add(1, Ordering::Relaxed);
                 last_select_ns = t_select_ns;
                 // KWin leaves the connection open with m_bufCount == 0 when
@@ -3140,13 +3048,13 @@ fn render_loop(inner: Arc<Inner>) {
                     if ubwc_pre_ready_skips >= 12
                         && connected_at != 0
                         && since_connect >= 3_000_000_000
-                        && !UBWC_FALLBACK_LINEAR.swap(true, Ordering::AcqRel)
+                        && ubwc::fall_back()
                     {
                         log::warn!(
                             "anland.ubwc producer skipped {ubwc_pre_ready_skips} initial UBWC frames over {} ms; rebinding to linear fallback",
                             since_connect / 1_000_000
                         );
-                        remember_ubwc_refusal();
+                        ubwc::remember_refusal();
                         let (w, h) = *inner.screen.lock().unwrap();
                         let sgen = *inner.surface_gen.lock().unwrap();
                         let mut req = inner.rebind_request.lock().unwrap();
@@ -3242,7 +3150,7 @@ fn render_loop(inner: Arc<Inner>) {
             log::warn!("anland.render queueBuffer failed: {q}");
             drop(gpu_fence_dup);
         } else {
-            sys::trace::counter(c"anland.queuedSelection", select_id);
+            trace::counter(c"anland.queuedSelection", select_id);
             inner.frames_queued.fetch_add(1, Ordering::Relaxed);
             crate::android::utils::desktop_frames::rendered_on(window);
             let queued_ns = sys::now_ns();
@@ -3339,7 +3247,6 @@ fn render_loop(inner: Arc<Inner>) {
             // drive demand: KWin's Anland backend re-renders the full scene
             // on every select (proven: 7.5ms even with plasmashell frozen),
             // so a latency threshold can never distinguish idle from busy.
-            // Video/animation protection comes from the client-CPU sampler.
             let comp_ns = sys::now_ns().wrapping_sub(t_select_ns);
             stats.acquires_ready += u64::from(acquire_ready);
             stats.acquire.add(acq_us);
@@ -3359,7 +3266,7 @@ fn render_loop(inner: Arc<Inner>) {
 #[allow(clippy::too_many_arguments)]
 fn reap_inflight_gpu_fences(
     inflight: &mut std::collections::VecDeque<(u64, u64, OwnedFd)>,
-    pacer: &mut sys::LatchPacer,
+    pacer: &mut pacer::LatchPacer,
     now_ns: u64,
     deadline_ns: u64,
     expected_present_ns: u64,
@@ -3425,11 +3332,11 @@ fn wait_for_input_batch(
     latch_deadline_ns: u64,
     expected_present_ns: u64,
     period_ns: u64,
-    pacer: &sys::LatchPacer,
+    pacer: &pacer::LatchPacer,
     cap_ns: u64,
 ) {
     let now = sys::now_ns();
-    let Some(vsync_ns) = sys::current_vsync(latest_vsync_ns, now, period_ns, VSYNC_DUE_NS) else {
+    let Some(vsync_ns) = vsync::current_vsync(latest_vsync_ns, now, period_ns, VSYNC_DUE_NS) else {
         return;
     };
     let wait_deadline_ns = pacer.input_batch_deadline_ns(
@@ -3445,7 +3352,7 @@ fn wait_for_input_batch(
     }
     loop {
         let flushed_ns = inner.input_flush_ns.load(Ordering::Acquire);
-        if !sys::awaiting_input_batch(flushed_ns, vsync_ns, period_ns) {
+        if !vsync::awaiting_input_batch(flushed_ns, vsync_ns, period_ns) {
             return;
         }
         let now = sys::now_ns();
@@ -3703,8 +3610,7 @@ fn event_loop(inner: Arc<Inner>) {
         match sys::poll_readable(data, 500) {
             Ok(true) => {}
             Ok(false) => {
-                // No producer output event: sample GUI-client CPU for demand.
-                sample_client_activity(&inner);
+                present_without_hints(&inner);
                 continue;
             }
             Err(_) => {
@@ -3769,139 +3675,15 @@ fn event_loop(inner: Arc<Inner>) {
     log::info!("anland.event thread stopped");
 }
 
-/// GUI-client CPU activity sampler (demand input for video/animation).
-///
-/// Runs on the event thread's 500ms poll cadence. Sums user+sys jiffies over
-/// watched guest client processes; any window above threshold kicks
-/// full-rate presentation. Watched: Wayland/X11 clients (software video
-/// decode and raster burn client CPU here). Deliberately NOT watched: KWin (our selects drive its
-/// CPU — feedback loop) and our own process. Fail-quiet (no kick on error),
-/// never fail-busy.
-///
-/// utime+stime jiffies for one PID (0 on any read/parse failure).
-fn proc_jiffies(pid: u32) -> u64 {
-    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-        return 0;
-    };
-    // comm is parenthesized and may contain spaces: split after last ')'.
-    let Some(end) = stat.rfind(')') else {
-        return 0;
-    };
-    let fields: Vec<&str> = stat[end + 1..].split_whitespace().collect();
-    // fields[0] = state (overall field 3): utime=14 -> [11], stime=15 -> [12].
-    if fields.len() < 13 {
-        return 0;
-    }
-    let u: u64 = fields[11].parse().unwrap_or(0);
-    let s: u64 = fields[12].parse().unwrap_or(0);
-    u.wrapping_add(s)
-}
-
-fn sample_client_activity(inner: &Arc<Inner>) {
-    // With live damage hints a busy client that changes nothing on screen (a
-    // hidden tab playing a stream, background decode) must not hold
-    // full-rate, peak-refresh presentation of identical frames. The sampler
-    // stays the fallback for sessions whose damage hints are unavailable.
+/// Without repaint hints nothing says when the picture changed, so keep asking
+/// for frames. KWin draws nothing for one that has no damage.
+fn present_without_hints(inner: &Inner) {
     if DAMAGE_LIVE.load(Ordering::Acquire) {
-        if inner.client_active.swap(false, Ordering::AcqRel) {
-            log::info!("anland.demand damage hints live; sampler stands down");
-        }
-        *inner.client_prev.lock().unwrap() = (0, 0, 0);
         return;
     }
-    // Substrings matched against /proc/PID/cmdline (NULs are fine: the
-    // binary name itself is matched, separators don't matter).
-    // NOTE: plasmashell is deliberately NOT watched. It burns ~2.6% CPU
-    // continuously at idle (tray/clock polling) with no visible motion, and
-    // all of its input-driven animations (hover, window management) coincide
-    // with input kicks. Watching it flaps demand.
-    // Real video lives in watched apps (SWGL raster always shows up).
-    const WATCH: &[&str] = &[
-        // Path prefix covers every Firefox process kind (main, content,
-        // gpu, rdd, forkserver, utility): all exec from /usr/lib/firefox*
-        // (also matches firefox-esr). Binary-name matching would miss kinds
-        // whose cmdline differs; nothing else lives under that path.
-        "/usr/lib/firefox",
-        "chromium",
-        "chrome",
-        "electron",
-        "Xwayland",
-        "dolphin",
-        "konsole",
-        "systemsettings",
-        "discover",
-        "vlc",
-        "mpv",
-        "kded6",
-        "krunner",
-    ];
-    // ~20% of one core within the 500ms window (USER_HZ=100). An idle Firefox
-    // with Xwayland and kded6 already sums 1-4 jiffies per window, which at
-    // the old 1-jiffy bar held full-rate presentation forever (KWin ~23% of a
-    // core compositing identical frames). Animations are carried by KWin
-    // damage hints; this only backs up heavy decode/raster (video ~50).
-    const BUSY_JIFFIES_PER_WINDOW: u64 = 10;
-    // Full /proc re-scan cadence for PID discovery (cached PIDs are cheap).
-    const FULL_SCAN_NS: u64 = 5_000_000_000;
-    let self_pid = std::process::id();
-    let now = sys::now_ns();
-    let (known, scanned_at) = inner.client_cache.lock().unwrap().clone();
-    let full_scan = now.wrapping_sub(scanned_at) >= FULL_SCAN_NS;
-    let candidates: Vec<u32> = if full_scan {
-        let Ok(dir) = std::fs::read_dir("/proc") else {
-            log::warn!("anland.demand sampler: cannot read /proc (fail-quiet)");
-            return;
-        };
-        dir.flatten()
-            .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
-            .collect()
-    } else {
-        known
-    };
-    // Cached PIDs are checked again too: one may belong to another program by now.
-    let watched: Vec<u32> = candidates
-        .into_iter()
-        .filter(|&pid| pid != self_pid)
-        .filter(|pid| {
-            std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|cmd| {
-                cmd.first() == Some(&b'/')
-                    && WATCH
-                        .iter()
-                        .any(|name| cmd.windows(name.len()).any(|part| part == name.as_bytes()))
-            })
-        })
-        .collect();
-    let total = watched
-        .iter()
-        .fold(0u64, |sum, &pid| sum.wrapping_add(proc_jiffies(pid)));
-    if full_scan {
-        *inner.client_cache.lock().unwrap() = (watched, now);
-    }
-    let mut prev = inner.client_prev.lock().unwrap();
-    let (prev_total, prev_ns, streak) = *prev;
-    if prev_ns == 0 {
-        *prev = (total, now, 0);
-        return; // first sample: baseline only
-    }
-    let delta = total.wrapping_sub(prev_total);
-    if delta >= BUSY_JIFFIES_PER_WINDOW {
-        let streak = streak.saturating_add(1);
-        *prev = (total, now, streak);
-        drop(prev);
-        // Single-window blips (clock tick, tray poll) must not hold
-        // full-rate: require sustained activity. Video/animation keeps
-        // every window busy, so the 1s ramp is the only cost.
-        if streak >= 2 {
-            if !inner.client_active.swap(true, Ordering::AcqRel) {
-                log::info!("anland.demand client-activity kick (jiffies_500ms={delta})");
-            }
-            kick(inner, SELF_SUSTAIN_MS);
-        }
-    } else {
-        *prev = (total, now, 0);
-        drop(prev);
-        if inner.client_active.swap(false, Ordering::AcqRel) {
-            log::info!("anland.demand clients quiet; lapsing to heartbeat");
-        }
+    let until = sys::now_ns().wrapping_add(UNHINTED_BURST_NS);
+    if wake::extend_demand_until(&inner.demand_until_ns, until) {
+        log::info!("anland.demand no repaint hints; presenting continuously");
+        let _ = sys::eventfd_write(&inner.wake, 1);
     }
 }

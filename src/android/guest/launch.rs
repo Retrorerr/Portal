@@ -263,7 +263,7 @@ fn spawn_failure_monitor(cancel: Arc<Signal>) -> JoinHandle<()> {
                 last_walk = Instant::now();
                 // A full snapshot already includes fresh CPU counters.
                 last_cpu = last_walk;
-                let _trace = crate::android::anland::sys::trace::section(c"portal.procfs");
+                let _trace = crate::android::anland::trace::section(c"portal.procfs");
                 let threads = read || (!hidden && last_threads.elapsed() >= UNREAD_THREADS);
                 if threads {
                     last_threads = last_walk;
@@ -345,7 +345,7 @@ pub fn is_running() -> bool {
 
 /// Prepare the guest before starting Plasma, off Android's event loop.
 fn prepare_session_runtime() -> Result<(bool, Vec<BindMount>), &'static str> {
-    let _trace = crate::android::anland::sys::trace::section(c"portal.prepareDesktop");
+    let _trace = crate::android::anland::trace::section(c"portal.prepareDesktop");
     clear_failure_markers();
     // A refreshed graphics driver that keeps failing to draw a desktop is
     // swapped back for the previous one before this session starts.
