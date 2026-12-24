@@ -488,6 +488,9 @@ pub fn launch() {
         }
         let username = crate::core::desktop_account::active_desktop_user(runtime.rootfs_path());
         crate::android::guest::network_files::sync_guest_network_config(runtime.rootfs_path());
+        if let Err(error) = crate::core::machine_name::sync(runtime.rootfs_path()) {
+            log::warn!("the computer's name could not be set: {error}");
+        }
         crate::android::battery::sync(runtime.rootfs_path());
         crate::android::network::sync(runtime.rootfs_path());
         crate::android::drives::sync(runtime.rootfs_path());
@@ -527,6 +530,12 @@ pub fn launch() {
         }
         extra_binds.extend(library_overlay_binds);
         extra_binds.extend(crate::android::guest_procfs::session_binds());
+        extra_binds.push(BindMount::new(
+            runtime
+                .rootfs_path()
+                .join(crate::core::machine_name::CURRENT),
+            "/proc/sys/kernel/hostname",
+        ));
         // Abstract AF_UNIX listener owned by ScreenInhibition in PortalActivity.
         extra_env.push((
             "PORTAL_SCREEN_INHIBIT_SOCKET".into(),

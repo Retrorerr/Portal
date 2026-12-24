@@ -20,7 +20,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// Files Portal generates, relative to its fake-proc directory, with the
 /// guest path each is bound over.
-pub const FILES: [(&str, &str); 15] = [
+pub const FILES: [(&str, &str); 14] = [
     ("cmdline", "/proc/cmdline"),
     ("stat", "/proc/stat"),
     ("filesystems", "/proc/filesystems"),
@@ -29,7 +29,6 @@ pub const FILES: [(&str, &str); 15] = [
     ("vmstat", "/proc/vmstat"),
     ("version", "/proc/version"),
     ("osrelease", "/proc/sys/kernel/osrelease"),
-    ("hostname", "/proc/sys/kernel/hostname"),
     ("cap_last_cap", "/proc/sys/kernel/cap_last_cap"),
     ("overflowuid", "/proc/sys/kernel/overflowuid"),
     ("overflowgid", "/proc/sys/kernel/overflowgid"),
@@ -581,7 +580,7 @@ pub fn render_version(release: &str, version: &str) -> String {
     format!("Linux version {release} (android@localhost) (Android clang) {version}\n")
 }
 
-/// `/proc/sys/kernel/osrelease` and `/proc/sys/kernel/hostname` from `uname`.
+/// `/proc/sys/kernel/osrelease` from `uname`.
 pub fn render_sysctl_line(value: &str, fallback: &str) -> String {
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -1170,10 +1169,9 @@ mod tests {
     }
 
     #[test]
-    fn kernel_osrelease_and_hostname_are_rendered_with_newline() {
+    fn kernel_osrelease_is_rendered_with_newline() {
         assert!(FILES.contains(&("cmdline", "/proc/cmdline")));
         assert!(FILES.contains(&("osrelease", "/proc/sys/kernel/osrelease")));
-        assert!(FILES.contains(&("hostname", "/proc/sys/kernel/hostname")));
         assert_eq!(
             render_sysctl_line("6.6.118-android15", "unknown"),
             "6.6.118-android15\n"

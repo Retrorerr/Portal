@@ -19,6 +19,7 @@
 #include "chroot.h"
 #include "dispatch.h"
 #include "errno_neg.h"
+#include "hostname.h"
 #include "fdtab.h"
 #include "id_beacon.h"
 #include "io.h"
@@ -163,6 +164,7 @@ static long apply_root(long new_fd, int new_root_ro, const char *guest)
 		tawcroot_rootfs_host_path[i] = new_host[i];
 	tawcroot_rootfs_host_path[new_host_len] = 0;
 	tawcroot_rootfs_host_path_len = new_host_len;
+	tawcroot_hostname_keep();
 	tawcroot_rootfs_fd = new_root_fd;
 	/* Chroot into an RO bind dst makes the whole view read-only:
 	 * after the swap, routing goes through rootfs_fd rather than the

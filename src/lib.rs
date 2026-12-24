@@ -32,6 +32,8 @@ pub mod core {
     pub mod install_plan;
     pub mod keymap;
     pub mod launch_guard;
+    #[cfg(unix)]
+    pub mod machine_name;
     pub mod mesa_layer;
     pub mod omarchy;
     pub mod optional_apps;

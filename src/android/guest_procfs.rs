@@ -97,17 +97,12 @@ pub fn session_binds() -> Vec<BindMount> {
     for (name, contents) in procfs::SYSCTLS {
         write(&dir, name, contents);
     }
-    let (release, version, nodename) = uname();
+    let (release, version) = uname();
     write(&dir, "version", &procfs::render_version(&release, &version));
     write(
         &dir,
         "osrelease",
         &procfs::render_sysctl_line(&release, "unknown"),
-    );
-    write(
-        &dir,
-        "hostname",
-        &procfs::render_sysctl_line(&nodename, "localhost"),
     );
     let mut binds: Vec<BindMount> = procfs::FILES
         .iter()
@@ -639,6 +634,10 @@ fn prepare_dmi_bind(hw: &DeviceHardwareInfo) -> Option<BindMount> {
         ("sys_vendor", hw.manufacturer.trim()),
         ("product_name", hw.model.trim()),
         ("bios_version", hw.display_id.trim()),
+        // A convertible: a screen that keyboards come and go from.
+        ("chassis_type", "31"),
+        // systemd and udev take a directory for a device by this file.
+        ("uevent", "MODALIAS=dmi:portal"),
     ] {
         if !value.is_empty() && !value.eq_ignore_ascii_case("unknown") {
             write(&dmi_dir, file, &format!("{value}\n"));
@@ -1059,10 +1058,10 @@ fn clock_ticks() -> u64 {
     }
 }
 
-fn uname() -> (String, String, String) {
+fn uname() -> (String, String) {
     let mut name: libc::utsname = unsafe { std::mem::zeroed() };
     if unsafe { libc::uname(&mut name) } != 0 {
-        return ("unknown".into(), "#1 SMP".into(), "localhost".into());
+        return ("unknown".into(), "#1 SMP".into());
     }
     let field = |raw: &[libc::c_char]| {
         let bytes: Vec<u8> = raw
@@ -1072,9 +1071,5 @@ fn uname() -> (String, String, String) {
             .collect();
         String::from_utf8_lossy(&bytes).into_owned()
     };
-    (
-        field(&name.release),
-        field(&name.version),
-        field(&name.nodename),
-    )
+    (field(&name.release), field(&name.version))
 }

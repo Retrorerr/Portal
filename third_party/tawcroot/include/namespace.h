@@ -17,6 +17,9 @@ struct tawc_namespace {
     /* Unshared a mount namespace (root's bubblewrap needs no user ns):
      * mountinfo is the path view, as inside a user ns. */
     uint32_t mnt;
+    uint32_t uts;          /* unshared the computer's name */
+    /* That name here, once it is not the one Portal's file has. */
+    char hostname[68];
 };
 extern struct tawc_namespace tawcroot_namespace;
 void tawcroot_namespace_register(void);

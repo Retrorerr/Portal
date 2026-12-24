@@ -12,6 +12,7 @@
 #include "dispatch.h"
 #include "errno_neg.h"
 #include "fdtab.h"
+#include "hostname.h"
 #include "identity.h"
 #include "namespace.h"
 #include "io.h"
@@ -76,6 +77,7 @@ void tawcroot_dispatch_init(void)
 	tawcroot_fs_register();
 	tawcroot_fd_register();
 	tawcroot_control_register();
+	tawcroot_hostname_register();
 	tawcroot_exec_register();
 	tawcroot_socket_register();
 	tawcroot_chroot_register();

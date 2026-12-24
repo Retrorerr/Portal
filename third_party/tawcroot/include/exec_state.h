@@ -110,7 +110,7 @@ extern "C" {
  * of re-opening every bind source on every guest exec (an openat, a
  * dup into the reserved zone and a close per bind: ~150 syscalls per
  * exec in a desktop session's ~50 binds). 0 = re-open by path. */
-#define TAWCROOT_EXEC_STATE_VERSION 15
+#define TAWCROOT_EXEC_STATE_VERSION 16
 
 /* bind_ro[] byte layout (exec state and supervisor args). */
 #define TAWCROOT_BIND_FLAG_RO        0x1

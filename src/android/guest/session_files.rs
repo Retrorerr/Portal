@@ -309,6 +309,12 @@ fn stand_in_activation(name: &str, script: &str) -> String {
 const PORTAL_TIMEDATE_ACTIVATION: &str =
     "[D-BUS Service]\nName=org.freedesktop.timedate1\nExec=/usr/local/bin/portal-timedate\nUser=root\n";
 
+/// systemd's own daemons for the computer's name and the system language: they
+/// need nothing but a bus that starts them, where their own files name systemd.
+fn systemd_activation(name: &str, daemon: &str) -> String {
+    format!("[D-BUS Service]\nName={name}\nExec=/usr/lib/systemd/{daemon}\nUser=root\n")
+}
+
 /// Guest paths Portal writes. Until the host process set umask 022
 /// (`android_main`), they were created owner-only under Android's 077, so the
 /// guest saw `/` and these as 0700/0600 where a Linux install has 0755/0644.
@@ -1133,6 +1139,21 @@ pub(super) fn sync_system_services(assets: &GuestAssets) {
         assets.script(
             format!("usr/local/bin/{command}"),
             include_str!("../../../assets/portal-timedate.py"),
+        );
+    }
+    for command in ["hostnamectl", "localectl"] {
+        assets.script(
+            format!("usr/local/bin/{command}"),
+            include_str!("../../../assets/portal-systemd-client.py"),
+        );
+    }
+    for (name, daemon) in [
+        ("org.freedesktop.hostname1", "systemd-hostnamed"),
+        ("org.freedesktop.locale1", "systemd-localed"),
+    ] {
+        assets.text(
+            format!("usr/local/share/dbus-1/system-services/{name}.service"),
+            &systemd_activation(name, daemon),
         );
     }
     let flatpak_service = flatpak_system_helper_service(assets);
