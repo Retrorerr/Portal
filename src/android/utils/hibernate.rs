@@ -29,6 +29,8 @@ use crate::core::signal::{self, Signal};
 /// see an app over its limit for minutes.
 const FIRST: Duration = Duration::from_secs(15);
 const EVERY: Duration = Duration::from_secs(100);
+/// How soon a sleeping app that was ended is let go, for whoever waits for it.
+const PARTING: Duration = Duration::from_secs(5);
 /// A thread the kernel does not let go of, such as one that waits for its new
 /// child to start, takes longer. Its app stays awake.
 const STOPPING: Duration = Duration::from_millis(500);
@@ -113,9 +115,8 @@ fn watch() {
         }
         let mut before = Look::new();
         let mut pause = FIRST;
-        while !wait_while_hidden(pause) {
+        while !wait_while_hidden(pause, &mut sleeping) {
             pause = EVERY;
-            sleeping.retain_mut(Sleeper::is_alive);
             let now = Look::new();
             // Playing apps are spared, and their sound should not stutter.
             if !crate::android::backend::pipewire_standalone_aaudio::media_playing() {
@@ -128,20 +129,26 @@ fn watch() {
 
 /// True once the desktop is no longer hidden. Time the device sleeps counts,
 /// so a late step runs as soon as something wakes it.
-fn wait_while_hidden(time: Duration) -> bool {
+fn wait_while_hidden(time: Duration, sleeping: &mut Vec<Sleeper>) -> bool {
     let end = awake_and_asleep() + time;
     let timer = timer(time);
     loop {
         if !HIDDEN.load(Ordering::SeqCst) {
             return true;
         }
+        sleeping.retain_mut(Sleeper::is_alive);
         let Some(left) = end.checked_sub(awake_and_asleep()) else {
             return false;
         };
         changed().take();
         if HIDDEN.load(Ordering::SeqCst) {
             let timer: Vec<_> = timer.iter().map(AsRawFd::as_raw_fd).collect();
-            signal::wait(&[changed()], &timer, Some(left));
+            let time = if sleeping.is_empty() {
+                left
+            } else {
+                left.min(PARTING)
+            };
+            signal::wait(&[changed()], &timer, Some(time));
         }
     }
 }
