@@ -486,6 +486,15 @@ pub extern "system" fn Java_app_polarbear_DesktopSleep_nativeAsleep(
     (asleep >> 20) as jni::sys::jlong
 }
 
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_DesktopSleep_nativeProtectDesktop(
+    _env: JNIEnv,
+    _class: JObject,
+) {
+    #[cfg(target_arch = "aarch64")]
+    super::hibernate::protect_desktop();
+}
+
 /// `DesktopMemory`, or null while the desktop is on screen, unless asked to
 /// `look` now.
 #[no_mangle]

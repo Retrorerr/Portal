@@ -88,6 +88,7 @@ class SessionService : Service() {
 
             override fun run() {
                 sampleMemory()
+                DesktopSleep.protectDesktop()
                 sampleDesktop()
                 // Nobody sees the warning with the screen off; one already
                 // shown is still taken back in time.

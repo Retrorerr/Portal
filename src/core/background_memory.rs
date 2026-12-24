@@ -23,8 +23,25 @@ pub struct Process {
     pub held: u64,
     /// It did next to nothing since the desktop left the screen.
     pub idle: bool,
-    /// It has to stay awake, or sleeps already.
+    /// It has to stay awake.
     pub fixed: bool,
+    pub asleep: bool,
+    /// The first process of the app it is part of.
+    pub app: i32,
+    /// The app sleeps as a whole. Were only some of it to sleep, the rest
+    /// could take that for hung and end it, as Steam does within a minute.
+    pub whole: bool,
+}
+
+/// The kernel's rating of whom to end first, from -1000 to 1000, for an app.
+/// Everything on the desktop starts with the same, so a compositor could go
+/// before a small app. Browsers rate their tabs higher still, at 300.
+const APP_ENDS_FIRST: i32 = 200;
+
+/// The rating to give a process that holds so many KiB, unless its own will do.
+pub fn end_first(held: u64, rating: &str) -> Option<i32> {
+    let rating: i32 = rating.trim().parse().ok()?;
+    (held >= WORTHWHILE_KIB && rating < APP_ENDS_FIRST).then_some(APP_ENDS_FIRST)
 }
 
 /// A smaller process is not worth stopping.
@@ -108,28 +125,95 @@ impl Room {
 /// for: idle ones first, and large before small. Empty while there is no need.
 /// `more`: some fell asleep just now, and kept a part that cannot be moved.
 pub fn choose(processes: Vec<Process>, room: Room, more: bool) -> Vec<Process> {
+    let mut fit: Vec<_> = processes
+        .iter()
+        .filter(|process| !process.fixed && !process.asleep)
+        .collect();
+    // Of an app, first those that watch what they started, which has higher numbers.
+    fit.sort_by_key(|process| process.pid);
+    // What was left awake of an app because it had work, which is done now.
+    let half: HashSet<i32> = processes
+        .iter()
+        .filter(|process| process.asleep)
+        .map(|process| process.app)
+        .collect();
+    let mut chosen: Vec<Process> = Vec::new();
     let mut held: u64 = processes.iter().map(|process| process.held).sum();
-    let (mut idle, mut working): (Vec<_>, Vec<_>) =
-        processes.into_iter().partition(|process| process.idle);
-    let mut chosen = Vec::new();
-    for (candidates, room, more) in [
-        (&mut idle, room.idle, more),
-        (&mut working, room.working, false),
-    ] {
+    let mut take = |held: &mut u64, wanted: &dyn Fn(&Process) -> bool| {
+        for process in &fit {
+            if wanted(process) && !chosen.contains(process) {
+                *held -= process.held;
+                chosen.push(**process);
+            }
+        }
+    };
+    take(&mut held, &|one| one.whole && half.contains(&one.app));
+    for (idle, room, more) in [(true, room.idle, more), (false, room.working, false)] {
         // Room to grow before the next look.
         let goal = room / 8 * 7;
         if held <= if more { goal } else { room } {
             continue;
         }
+        let mut candidates: Vec<_> = fit
+            .iter()
+            .filter(|one| one.idle == idle && one.held >= WORTHWHILE_KIB)
+            .collect();
         candidates.sort_by_key(|process| std::cmp::Reverse(process.held));
-        for process in candidates {
-            if held > goal && process.held >= WORTHWHILE_KIB && !process.fixed {
-                held -= process.held;
-                chosen.push(*process);
+        for next in candidates {
+            if held > goal {
+                take(&mut held, &|one| {
+                    one.pid == next.pid || (next.whole && one.app == next.app)
+                });
             }
         }
     }
     chosen
+}
+
+/// The first process of the app that `pid` is part of. `command` gives what is
+/// in `/proc/<pid>/cmdline`.
+pub fn app(pid: i32, parents: &HashMap<i32, i32>, command: impl Fn(i32) -> String) -> i32 {
+    let (mut first, mut program) = (pid, command(pid));
+    for parent in line(pid, parents).skip(1) {
+        let above = command(parent);
+        if !same_app(&program, &above) {
+            break;
+        }
+        (first, program) = (parent, above);
+    }
+    first
+}
+
+/// A process and all above it. Numbers are used again while they are read, so
+/// that could go in circles.
+pub fn line(pid: i32, parents: &HashMap<i32, i32>) -> impl Iterator<Item = i32> + '_ {
+    std::iter::successors(Some(pid), |pid| parents.get(pid).copied()).take(64)
+}
+
+/// Whether a program belongs to the app of the one that started it: both come
+/// from the app's own folder, or are the same.
+fn same_app(command: &str, parent: &str) -> bool {
+    let program = |command: &str| {
+        let end = command.find(['\0', ' ']).unwrap_or(command.len());
+        command[..end].to_owned()
+    };
+    let (command, parent) = (program(command), program(parent));
+    let folder = |path: &str| path.rsplit_once('/').map(|(folder, _)| folder.to_owned());
+    let shared = [
+        "/bin",
+        "/usr/bin",
+        "/usr/local/bin",
+        "/usr/lib",
+        "/sbin",
+        "/usr/sbin",
+    ];
+    let own = |folder: &String| folder.starts_with('/') && !shared.contains(&folder.as_str());
+    !parent.is_empty()
+        && (command == parent
+            || command == "/proc/self/exe"
+            || folder(&command)
+                .filter(own)
+                .is_some_and(|own| folder(&parent) == Some(own)))
 }
 
 /// What the user worked with of late, told from the time each process ran while
@@ -291,6 +375,31 @@ pub fn idle(time: u64, ran: u64, wrote: u64, music: bool) -> bool {
     ran * 1000 <= time * in_thousand && wrote * 1000 <= time * BYTES_A_SECOND
 }
 
+/// Whether an app whose processes together ran for `ran` of `time`
+/// milliseconds, and wrote so many bytes, may stop as a whole although it is
+/// not idle: much of what apps do unseen is animation. Not a download, nor a
+/// player with `music`.
+pub fn stoppable(time: u64, ran: u64, wrote: u64, music: bool) -> bool {
+    const CORES: u64 = 2;
+    const BYTES_A_SECOND: u64 = 256 << 10;
+    !music && ran <= time * CORES && wrote * 1000 <= time * BYTES_A_SECOND
+}
+
+/// The apps that other programs work for, such as a build in a terminal.
+/// `apps`: the one each process is part of.
+pub fn employers(
+    working: &[i32],
+    apps: &HashMap<i32, i32>,
+    parents: &HashMap<i32, i32>,
+) -> HashSet<i32> {
+    let app = |pid: i32| apps.get(&pid).copied();
+    let mut found = HashSet::new();
+    for own in working.iter().filter_map(|&pid| app(pid)) {
+        found.extend(line(own, parents).filter_map(app).filter(|&app| app != own));
+    }
+    found
+}
+
 /// The parent of a process and the clock ticks it ran for, from
 /// `/proc/<pid>/stat`.
 pub fn parent_and_ran(stat: &str) -> Option<(i32, u64)> {
@@ -404,12 +513,14 @@ pub fn regions(smaps: &str) -> Vec<(u64, u64)> {
 }
 
 /// Runs of pages with something in them, from `/proc/<pid>/pagemap` entries
-/// for memory that starts at `start`.
+/// for memory that starts at `start`. Without guard pages, such as those below
+/// the stacks of threads: they read as in use, but nobody may touch them.
 pub fn runs(start: u64, page: u64, entries: &[u64]) -> Vec<(u64, u64)> {
     const PRESENT_OR_SWAPPED: u64 = 3 << 62;
+    const GUARD: u64 = 1 << 58;
     let mut found: Vec<(u64, u64)> = Vec::new();
     for (at, entry) in (start..).step_by(page as usize).zip(entries) {
-        if entry & PRESENT_OR_SWAPPED == 0 {
+        if entry & PRESENT_OR_SWAPPED == 0 || entry & GUARD != 0 {
             continue;
         }
         match found.last_mut() {
@@ -443,6 +554,9 @@ mod tests {
             held,
             idle,
             fixed: false,
+            asleep: false,
+            app: pid,
+            whole: true,
         }
     }
 
@@ -491,6 +605,81 @@ mod tests {
     #[test]
     fn the_limit_stops_growing_with_the_memory() {
         assert_eq!(chosen(&[process(1, 4 * GIB, true)], 24 * GIB), [1]);
+    }
+
+    #[test]
+    fn an_app_sleeps_as_a_whole_unless_it_works() {
+        let mut desktop = [
+            process(9, 3 * GIB, true),
+            process(5, GIB / 4, false),
+            process(7, GIB / 4, false),
+            process(6, GIB / 4, false),
+        ];
+        // However small the one that watches is.
+        desktop[1].held = 1024;
+        (desktop[0].app, desktop[2].app) = (5, 5);
+        assert_eq!(chosen(&desktop, 12 * GIB), [5, 7, 9]);
+        // While it downloads only the idle part sleeps, and then the rest.
+        for one in &mut desktop[..3] {
+            one.whole = false;
+        }
+        assert_eq!(chosen(&desktop, 12 * GIB), [9]);
+        (desktop[0].asleep, desktop[0].held) = (true, 0);
+        assert!(chosen(&desktop, 12 * GIB).is_empty());
+        for one in &mut desktop[..3] {
+            one.whole = true;
+        }
+        assert_eq!(chosen(&desktop, 12 * GIB), [5, 7]);
+    }
+
+    #[test]
+    fn tells_apps_apart_by_what_started_them() {
+        let commands = HashMap::from([
+            (1, "/usr/bin/Hyprland\0-c\0x"),
+            (2, "/bin/sh\0/usr/local/bin/steam"),
+            (3, "/home/a/Steam/arm64/steam"),
+            (4, "/home/a/Steam/arm64/steamwebhelper\0-lang"),
+            (5, "/home/a/Steam/arm64/steamwebhelper --type=zygote"),
+            (6, "/proc/self/exe\0--type=utility"),
+            (7, "/home/a/Steam/common/game/game.x86"),
+            (8, "/usr/bin/konsole"),
+            (9, "/usr/bin/konsole"),
+            (10, "srv"),
+        ]);
+        let parents = HashMap::from([
+            (2, 1),
+            (3, 2),
+            (4, 3),
+            (5, 4),
+            (6, 5),
+            (7, 3),
+            (8, 1),
+            (9, 8),
+            (10, 0),
+        ]);
+        let app = |pid| {
+            app(pid, &parents, |pid| {
+                commands.get(&pid).copied().unwrap_or("").into()
+            })
+        };
+        assert_eq!(
+            [3, 4, 5, 6, 7, 8, 9, 10].map(app),
+            [3, 3, 3, 3, 7, 8, 8, 10]
+        );
+    }
+
+    #[test]
+    fn builds_and_downloads_keep_their_app_awake() {
+        // Steam's shop with its animations.
+        assert!(stoppable(15_000, 14_000, 700 << 10, false));
+        assert!(!stoppable(15_000, 40_000, 0, false));
+        assert!(!stoppable(15_000, 100, 20 << 20, false));
+        assert!(!stoppable(15_000, 100, 0, true));
+        // A terminal with a shell and a compiler, and a browser with a tab.
+        let parents = HashMap::from([(2, 1), (3, 2), (4, 3), (6, 5), (5, 1)]);
+        let apps = HashMap::from([(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 5)]);
+        assert_eq!(employers(&[4], &apps, &parents), HashSet::from([1, 2, 3]));
+        assert_eq!(employers(&[6], &apps, &parents), HashSet::from([1]));
     }
 
     #[test]
@@ -697,9 +886,18 @@ mod tests {
     }
 
     #[test]
+    fn large_apps_are_ended_before_the_desktop() {
+        assert_eq!(end_first(WORTHWHILE_KIB, "50\n"), Some(APP_ENDS_FIRST));
+        assert_eq!(end_first(WORTHWHILE_KIB - 1, "50\n"), None);
+        assert_eq!(end_first(WORTHWHILE_KIB, "300\n"), None);
+        assert_eq!(end_first(WORTHWHILE_KIB, ""), None);
+    }
+
+    #[test]
     fn joins_pages_in_use() {
         let (present, swapped) = (1 << 63, 1 << 62);
-        let entries = [0, present, swapped | 5, 0, 7, present];
+        let guard = swapped | 1 << 58;
+        let entries = [guard, present, swapped | 5, 0, 7, present];
         assert_eq!(
             runs(0x10000, 0x1000, &entries),
             [(0x11000, 0x13000), (0x15000, 0x16000)]

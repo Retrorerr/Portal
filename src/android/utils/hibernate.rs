@@ -112,6 +112,28 @@ pub fn spare(stream: &impl AsRawFd) {
     spared.push(peer.pid);
 }
 
+/// Have the kernel end apps before the desktop, should it run out of memory:
+/// a browser tab can be loaded again. Done only while little is left.
+pub fn protect_desktop() {
+    if !device().short() {
+        return;
+    }
+    let spared = SPARED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    for (pid, seen) in Look::new().found {
+        let path = format!("/proc/{pid}/oom_score_adj");
+        let rating = fs::read_to_string(&path).unwrap_or_default();
+        if let Some(rating) = memory::end_first(seen.held, &rating) {
+            if !draws(pid, &spared) {
+                // It may have ended by now.
+                let _ = fs::write(path, rating.to_string());
+            }
+        }
+    }
+}
+
 /// Tell what each process ran for, in clock ticks. What works while the
 /// desktop is on screen is what the user is in.
 pub fn note_use(processes: impl Iterator<Item = (i32, u64)>) {
@@ -386,30 +408,48 @@ impl Look {
         // SAFETY: no pointers are passed.
         let ticks_a_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as u64;
         let time = self.at.saturating_sub(before.at).as_millis() as u64;
-        let idle = |now: &Seen, before: &Seen| {
-            let ran = now.ran.saturating_sub(before.ran) * 1000 / ticks_a_second;
-            memory::idle(time, ran, now.wrote.saturating_sub(before.wrote), music)
-        };
-        let work: Vec<i32> = self
+        let parents: HashMap<i32, i32> = self
             .found
             .iter()
-            .filter(|(pid, seen)| {
-                !before
-                    .found
-                    .get(pid)
-                    .is_some_and(|before| idle(seen, before))
-            })
-            .map(|(pid, _)| *pid)
+            .map(|(pid, seen)| (*pid, seen.parent))
             .collect();
-        let parents = self.found.iter().map(|(pid, seen)| (*pid, seen.parent));
-        let working = memory::working(&work, &parents.collect());
+        let command = |pid| {
+            let found = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+            String::from_utf8_lossy(&found).into_owned()
+        };
+        let app = |&pid: &i32| (pid, memory::app(pid, &parents, command));
+        let apps: HashMap<i32, i32> = self.found.keys().map(app).collect();
+        let mut work = Vec::new();
+        // Milliseconds and bytes, by app.
+        let mut done: HashMap<i32, (u64, u64)> = HashMap::new();
+        for (pid, seen) in &self.found {
+            let before = before.found.get(pid);
+            let (had_run, had_written) = before.map_or((0, 0), |seen| (seen.ran, seen.wrote));
+            let ran = seen.ran.saturating_sub(had_run) * 1000 / ticks_a_second;
+            let wrote = seen.wrote.saturating_sub(had_written);
+            if before.is_none() || !memory::idle(time, ran, wrote, music) {
+                work.push(*pid);
+            }
+            let done = done.entry(apps[pid]).or_default();
+            *done = (done.0 + ran, done.1 + wrote);
+        }
+        let working = memory::working(&work, &parents);
+        let employers = memory::employers(&work, &apps, &parents);
         self.found
             .iter()
-            .map(|(pid, seen)| Process {
-                pid: *pid,
-                held: seen.held,
-                idle: !working.contains(pid),
-                fixed: false,
+            .map(|(pid, seen)| {
+                let app = apps[pid];
+                let (ran, wrote) = done.get(&app).copied().unwrap_or_default();
+                let whole = memory::stoppable(time, ran, wrote, music);
+                Process {
+                    pid: *pid,
+                    held: seen.held,
+                    idle: !working.contains(pid),
+                    fixed: false,
+                    asleep: false,
+                    app,
+                    whole: whole && !employers.contains(&app),
+                }
             })
             .collect()
     }
@@ -447,9 +487,8 @@ fn put_to_sleep(
     {
         let spared = SPARED.lock().unwrap_or_else(PoisonError::into_inner);
         for process in &mut processes {
-            process.fixed = unfit.contains(&process.pid)
-                || sleeping.iter().any(|sleeper| sleeper.pid == process.pid)
-                || draws(process.pid, &spared);
+            process.fixed = unfit.contains(&process.pid) || draws(process.pid, &spared);
+            process.asleep = sleeping.iter().any(|sleeper| sleeper.pid == process.pid);
         }
     }
     let chosen = memory::choose(processes, room, more);
@@ -467,8 +506,8 @@ fn put_to_sleep(
                 if let Err(error) = sleeper.store() {
                     log::warn!("Could not store process {}: {error}", process.pid);
                 }
-                // Nothing gained: it may as well go on.
-                if sleeper.runs.is_empty() {
+                // Nothing gained: it may as well go on, unless its app sleeps.
+                if sleeper.runs.is_empty() && !process.whole {
                     unfit.insert(process.pid);
                     continue;
                 }
@@ -725,7 +764,11 @@ impl Sleeper {
             }
             let length = runs.iter().map(|(start, end)| end - start).sum();
             let window = Window::new(&file, offset, length)?;
-            window.copy(self.pid, &runs, Direction::Out)?;
+            match window.copy(self.pid, &runs, Direction::Out) {
+                // There is a page that cannot be read, so all of it stays.
+                Err(error) if error.raw_os_error() == Some(libc::EFAULT) => continue,
+                copied => copied?,
+            }
             if self.file.is_none() {
                 self.file = Some(file.try_clone()?);
             }
@@ -1052,10 +1095,9 @@ impl Window {
             if copied < 0 {
                 return Err(io::Error::last_os_error());
             }
+            // It ends early where a page cannot be used.
             if copied as usize != length {
-                return Err(io::Error::other(format!(
-                    "{copied} of {length} bytes copied"
-                )));
+                return Err(io::Error::from_raw_os_error(libc::EFAULT));
             }
             done += length;
         }

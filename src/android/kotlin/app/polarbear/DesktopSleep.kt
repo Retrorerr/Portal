@@ -16,6 +16,7 @@ internal object DesktopSleep {
     @JvmStatic private external fun nativeWaking(): Long
     @JvmStatic private external fun nativeShowVeil(): Boolean
     @JvmStatic private external fun nativeMemory(look: Boolean): LongArray?
+    @JvmStatic private external fun nativeProtectDesktop()
 
     /** Less is back before the veil could tell of it. */
     private const val WORTH_A_VEIL_MB = 512L
@@ -39,6 +40,9 @@ internal object DesktopSleep {
      */
     fun memory(look: Boolean): DesktopMemory? =
         try { DesktopMemory.of(nativeMemory(look)) } catch (_: UnsatisfiedLinkError) { null }
+
+    /** While memory is low, has Linux end a large app before the desktop. Takes a few milliseconds then. */
+    fun protectDesktop() = try { nativeProtectDesktop() } catch (_: UnsatisfiedLinkError) {}
 
     /** Null once there is nothing left to wait for. */
     fun progress(): Progress? {
