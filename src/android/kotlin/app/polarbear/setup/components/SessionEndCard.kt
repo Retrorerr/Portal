@@ -72,15 +72,25 @@ internal fun SessionEndCard(end: SessionEnd?, palette: PortalPalette, modifier: 
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val lost = SessionEnds.lost
+                if (lost.isNotEmpty()) {
+                    ChecklistButton(reopenLabel(lost), emphasized = true, palette = palette, onClick = SessionEnds::reopen)
+                }
                 if (offerAccess) {
-                    ChecklistButton(BackgroundAccess.actionLabel, emphasized = true, palette = palette, onClick = {
+                    ChecklistButton(BackgroundAccess.actionLabel, emphasized = lost.isEmpty(), palette = palette, onClick = {
                         BackgroundAccess.open(context)
                     })
                 }
-                ChecklistButton("OK", emphasized = !offerAccess, palette = palette, onClick = SessionEnds::dismiss)
+                ChecklistButton("OK", emphasized = !offerAccess && lost.isEmpty(), palette = palette, onClick = SessionEnds::dismiss)
             }
         }
     }
+}
+
+private fun reopenLabel(apps: List<SessionEnds.OpenApp>): String = when (apps.size) {
+    1 -> "Reopen ${apps[0].name}"
+    2 -> "Reopen ${apps[0].name} and ${apps[1].name}"
+    else -> "Reopen ${apps.size} apps"
 }
 
 private fun explanation(end: SessionEnd, device: String): String = when (end) {

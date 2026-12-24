@@ -10,10 +10,13 @@ To Android:   notify (id, app, title, body, critical, progress) and its icon
               closed (id)
               player (null, or what plays: title, artist, album, status, ...) and its art
               image, a picture copied in Linux
+              apps (apps), those with a window open: see portal-open-apps
               print-data (job) and a piece of a PDF, then print (job, title, whole)
 From Android: media (command, and position_ms for a seek)
               image, a picture copied in Android, always PNG
               open (address), a web page shared with Portal
+              windows, asks for apps
+              start (apps), the ids of apps to open
 
 Copied text travels separately: see localdesktop-clipboard-sync.
 
@@ -401,16 +404,19 @@ def desktop_environment(runtime):
     return environment
 
 
-def open_page(address, runtime):
-    """In the desktop's own browser, once there is a desktop to show it."""
-    if not re.match(r"https?://", address):
-        return
+def when_desktop_is_up(runtime, work):
     for _ in range(120):
         environment = desktop_environment(runtime)
         if environment is not None:
-            subprocess.run(["xdg-open", address], env=environment, stdin=subprocess.DEVNULL, check=False)
+            work(environment)
             return
         time.sleep(1)
+
+
+def open_page(address, environment):
+    """In the desktop's own browser."""
+    if re.match(r"https?://", address):
+        subprocess.run(["xdg-open", address], env=environment, stdin=subprocess.DEVNULL, check=False)
 
 
 class Pictures:
@@ -517,6 +523,11 @@ def main():
 
     runtime = os.environ["XDG_RUNTIME_DIR"]
     pictures = Pictures(link, runtime)
+    from portal_open_apps import OpenApps
+    open_apps = OpenApps(bus, link, runtime, Gio, GLib)
+
+    def in_background(work, *arguments):
+        threading.Thread(target=work, args=arguments, daemon=True).start()
 
     def until_closed(work):
         try:
@@ -532,8 +543,13 @@ def main():
             elif message.get("type") == "image":
                 pictures.offer(picture)
             elif message.get("type") == "open":
-                threading.Thread(target=open_page, args=(str(message.get("address")), runtime),
-                                 daemon=True).start()
+                address = str(message.get("address"))
+                in_background(when_desktop_is_up, runtime, lambda desktop, address=address: open_page(address, desktop))
+            elif message.get("type") == "windows":
+                in_background(open_apps.report)
+            elif message.get("type") == "start":
+                apps = [str(app) for app in message.get("apps", ())]
+                in_background(when_desktop_is_up, runtime, lambda desktop, apps=apps: open_apps.open(apps, desktop))
 
     def print_with_android():
         from portal_printer import serve
@@ -543,9 +559,9 @@ def main():
         except OSError as error:
             print(f"portal-desktop-bridge: no printer: {error}", flush=True)
 
-    threading.Thread(target=print_with_android, daemon=True).start()
+    in_background(print_with_android)
     for work in (listen, pictures.watch):
-        threading.Thread(target=until_closed, args=(work,), daemon=True).start()
+        in_background(until_closed, work)
     GLib.MainLoop().run()
 
 

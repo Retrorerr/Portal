@@ -19,6 +19,7 @@ import java.io.DataOutputStream
 import java.io.IOException
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -88,7 +89,7 @@ internal object DesktopBridge {
             if (socket.peerCredentials.uid != Process.myUid()) return
             connection = socket
             ClipboardPictures.desktopStarted(context)
-            sendLink()
+            sendWaiting()
             val input = DataInputStream(socket.inputStream.buffered())
             while (true) {
                 val length = input.readInt()
@@ -128,6 +129,7 @@ internal object DesktopBridge {
                 val art = decode(picture, DesktopMedia.ART_PIXELS)
                 main.post { DesktopMedia.update(context, player, art) }
             }
+            "apps" -> SessionEnds.appsOpen(context, message.optJSONArray("apps"))
             "image" -> ClipboardPictures.copiedInLinux(context, picture)
             "print-data" -> LinuxPrinting.receive(context, message.getLong("job"), picture)
             "print" -> LinuxPrinting.finish(
@@ -145,18 +147,26 @@ internal object DesktopBridge {
         return BitmapFactory.decodeByteArray(data, 0, data.size, BitmapFactory.Options().apply { inSampleSize = sample })
     }
 
-    // Shared before the desktop was up to open it.
-    @Volatile private var waitingLink: String? = null
+    // What to open in a desktop that is not up yet, the newest of each kind.
+    private val waiting = LinkedHashMap<String, JSONObject>()
 
-    fun openLink(address: String) {
-        waitingLink = address
-        if (connected) sendLink()
+    fun openLink(address: String) = whenConnected(JSONObject().put("type", "open").put("address", address))
+
+    fun openApps(ids: List<String>) = whenConnected(JSONObject().put("type", "start").put("apps", JSONArray(ids)))
+
+    private fun whenConnected(message: JSONObject) {
+        synchronized(waiting) { waiting[message.getString("type")] = message }
+        if (connected) sendWaiting()
     }
 
-    private fun sendLink() {
-        val address = waitingLink ?: return
-        waitingLink = null
-        send(JSONObject().put("type", "open").put("address", address))
+    private fun sendWaiting() {
+        val messages = synchronized(waiting) { waiting.values.toList().also { waiting.clear() } }
+        messages.forEach { send(it) }
+    }
+
+    /** Portal left the screen, where Android may end it: note which apps are open. */
+    fun left() {
+        if (connected) send(JSONObject().put("type", "windows"))
     }
 
     val connected: Boolean get() = connection != null
