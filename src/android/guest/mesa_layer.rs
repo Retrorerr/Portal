@@ -53,10 +53,10 @@ use std::{
 
 /// Built-in release (`patches/mesa/README.md`). Every
 /// byte is hard-pinned; any mismatch fails closed and retries later.
-pub const LAYER_VERSION: &str = "27.0.0-20261226";
-pub const LAYER_URL: &str = "https://github.com/Retrorerr/Portal/releases/download/mesa-27.0.0-devel-portal-20261226/mesa-for-android-container_27.0.0-20261226_debian_trixie_arm64.tar.gz";
-pub const LAYER_COMPRESSED_BYTES: u64 = 14854901;
-pub const LAYER_SHA256: &str = "6ddf66c4ed6f0ed6beb48a62aaa168ff7ec90633d08ecd94f43439378d9cc966";
+pub const LAYER_VERSION: &str = "27.0.0-20261227";
+pub const LAYER_URL: &str = "https://github.com/Retrorerr/Portal/releases/download/mesa-27.0.0-devel-portal-20261227/mesa-for-android-container_27.0.0-20261227_debian_trixie_arm64.tar.gz";
+pub const LAYER_COMPRESSED_BYTES: u64 = 14854886;
+pub const LAYER_SHA256: &str = "5f4f2f1fdb23982aa3c3bd24e54aefd3de807fea5bdd0ce00fb49700d4c4639a";
 /// A refreshed pin (JSON [`LayerPin`]); absent means the built-in one.
 const PIN_FILE: &str = "mesa-kgsl-layer.pin";
 /// The layer a refresh replaced, kept until the new one has drawn a desktop.
