@@ -328,6 +328,7 @@ open class PortalActivity : GameActivity() {
         SessionService.sync(this)
         SetupService.setPortalVisible(this, true)
         DesktopMedia.visibilityChanged(this)
+        DesktopWake.visibilityChanged(this)
         DesktopBridge.clearNotifications(this)
         DesktopControlActivity.displayChanged()
     }
@@ -337,6 +338,7 @@ open class PortalActivity : GameActivity() {
         super.onStop()
         onScreen = false
         DesktopMedia.visibilityChanged(this)
+        DesktopWake.visibilityChanged(this)
         // A presented desktop stays on the monitor; the floating controls take over here.
         DesktopControlActivity.displayChanged()
     }

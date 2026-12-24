@@ -1,6 +1,8 @@
 package app.polarbear
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import java.util.EnumSet
@@ -24,7 +26,14 @@ internal object DesktopWake {
 
         /** Music goes on in the background. */
         Media,
+
+        /** Portal just left the screen and tidies up: see page_out.rs. */
+        Leaving,
     }
+
+    private const val LEAVING_MS = 30_000L
+    private val main = Handler(Looper.getMainLooper())
+    private var left: Runnable? = null
 
     private val reasons = EnumSet.noneOf(Reason::class.java)
     private var running = false
@@ -41,6 +50,15 @@ internal object DesktopWake {
     @Synchronized
     fun set(context: Context, reason: Reason, on: Boolean) {
         if (if (on) reasons.add(reason) else reasons.remove(reason)) apply(context)
+    }
+
+    fun visibilityChanged(activity: PortalActivity) {
+        val context = activity.applicationContext
+        left?.let(main::removeCallbacks)
+        left = null
+        set(context, Reason.Leaving, !activity.onScreen)
+        if (activity.onScreen) return
+        left = Runnable { set(context, Reason.Leaving, false) }.also { main.postDelayed(it, LEAVING_MS) }
     }
 
     /** The session's foreground service started or stopped. Android ignores the lock without it. */

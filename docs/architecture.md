@@ -102,6 +102,14 @@ Linux desktops expect system services that need root, systemd or device access. 
 
 Android readings reach the guest as small files under `/run/portal`, replaced in one step and watched by the service that needs them. Requests go the other way through a watched folder. Nothing in this path gives a guest process more access than the app already has.
 
+## In the background
+
+A foreground service (`SessionService`) keeps the session's process alive, but phone makers end apps by rules of their own. OxygenOS looks at every background app about every two minutes and ends one whose processes together stay above 28 % of a 12 GB device's memory, foreground service or not. Only resident memory counts.
+
+`android/utils/page_out.rs` therefore moves a large hidden desktop into Android's compressed swap, 15 seconds after it left the screen and every 100 seconds after that. Only a process itself may page its memory out, so Portal stops one thread of it with `ptrace` where it sleeps in a system call, has it run `madvise(MADV_PAGEOUT)` from the vDSO's `svc` instruction, and puts it back. `core/background_memory.rs` decides which processes and reads `/proc`. Processes that something else traces, such as a debugger or Wine, are left alone.
+
+`DesktopWake` holds a partial wake lock while there is a reason to work with the screen off: the user's setting, a Linux app that inhibits sleep, or music. `SessionEnds` reads Android's record of how the last process ended, and the Portal screen explains it when Android ended a running desktop.
+
 ## Failure and recovery
 
 Every recovery path should preserve evidence and user data.

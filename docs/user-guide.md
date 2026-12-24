@@ -223,6 +223,34 @@ source, choose that file again.
 Files and batches are supported; put a folder in a ZIP archive before copying
 it. No All files access permission or permanent shared folder is needed.
 
+### Keeping the desktop open
+
+Android and tablet makers close apps in the background to save memory and
+battery, and that ends the desktop with everything open in it. Portal does what
+it can by itself:
+
+- About 15 seconds after you leave, a desktop that uses a lot of memory is
+  moved into Android's compressed memory. Nothing closes. Apps come back as you
+  use them, so the first moments after a long break can be slower.
+- Music and videos keep playing. Pausing them lets the tablet sleep.
+
+Three settings help more:
+
+- **Allow Portal in the background.** The Portal screen shows this step until
+  it is done, and **Portal settings → In the background** opens the right page.
+  On OnePlus, Oppo and Realme turn on **Allow background activity** under
+  **Battery usage**. On Xiaomi also turn on **Autostart**, and on Samsung keep
+  Portal out of **Sleeping apps**.
+- **Disable child process restrictions**, the other step on the Portal screen,
+  on Android 12 and later.
+- **Keep working while locked** in Portal settings. Without it the tablet
+  sleeps soon after it is locked, and downloads, builds and timers wait until
+  it wakes. It uses more battery. Linux apps that ask the system not to sleep
+  get this by themselves while they need it.
+
+If Android closed the desktop anyway, the Portal screen says why the next time
+you open it.
+
 ## Installing software
 
 **Discover**, KDE's app store, is the easiest way: it installs Debian packages and Flatpak apps from Flathub, and shows updates for both. Portal installs a Flatpak GPU driver during setup on supported devices. Flatpak compatibility depends on the runtime and kernel. See the isolation limits below before installing unfamiliar apps.

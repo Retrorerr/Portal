@@ -11,6 +11,7 @@
 use std::cell::RefCell;
 use std::fs;
 use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
@@ -74,20 +75,50 @@ fn watch() {
     }
 }
 
-/// True once the desktop is no longer hidden.
+/// True once the desktop is no longer hidden. Time the device sleeps counts,
+/// so a late step runs as soon as something wakes it.
 fn wait_while_hidden(time: Duration) -> bool {
-    let end = Instant::now() + time;
+    let end = awake_and_asleep() + time;
+    let timer = timer(time);
     loop {
         if !HIDDEN.load(Ordering::SeqCst) {
             return true;
         }
-        let Some(left) = end.checked_duration_since(Instant::now()) else {
+        let Some(left) = end.checked_sub(awake_and_asleep()) else {
             return false;
         };
         changed().take();
         if HIDDEN.load(Ordering::SeqCst) {
-            signal::wait(&[changed()], &[], Some(left));
+            let timer: Vec<_> = timer.iter().map(AsRawFd::as_raw_fd).collect();
+            signal::wait(&[changed()], &timer, Some(left));
         }
+    }
+}
+
+fn awake_and_asleep() -> Duration {
+    // SAFETY: zeroed is a valid timespec, and it is writable.
+    let now = unsafe {
+        let mut now: libc::timespec = std::mem::zeroed();
+        libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut now);
+        now
+    };
+    Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+}
+
+/// Readable after a time that goes on while the device sleeps. Without it the
+/// wait is only longer.
+fn timer(time: Duration) -> Option<OwnedFd> {
+    // SAFETY: a fresh descriptor this alone owns, armed with a valid time.
+    unsafe {
+        let timer = libc::timerfd_create(libc::CLOCK_BOOTTIME, libc::TFD_CLOEXEC);
+        if timer < 0 {
+            return None;
+        }
+        let timer = OwnedFd::from_raw_fd(timer);
+        let mut spec: libc::itimerspec = std::mem::zeroed();
+        spec.it_value.tv_sec = time.as_secs() as libc::time_t;
+        libc::timerfd_settime(timer.as_raw_fd(), 0, &spec, std::ptr::null_mut());
+        Some(timer)
     }
 }
 
