@@ -3,6 +3,8 @@ pub mod core {
     pub mod android_integration;
     pub mod arch_shell;
     pub mod audio_link;
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub mod background_memory;
     pub mod battery;
     pub mod clipboard_broker;
     pub mod clipboard_policy;
@@ -131,6 +133,8 @@ pub mod android {
         pub mod frame_pacing;
         pub mod frame_rate;
         pub mod ndk;
+        #[cfg(target_arch = "aarch64")]
+        pub mod page_out;
         pub mod pointer_capture;
         pub mod recovery_screen;
         pub mod thread;
