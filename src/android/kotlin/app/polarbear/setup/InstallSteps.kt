@@ -33,7 +33,10 @@ private val ARCH_EXTRAS_DL = Regex("""Setting up $ARCH_TARGET: downloading (\d+)
 private val ARCH_EXTRAS_DL_OPEN = Regex("""Setting up $ARCH_TARGET: downloading \((\d+) MB\)""")
 private val ARCH_EXTRAS_INSTALL = Regex("""Setting up $ARCH_TARGET: installing (\d+) of (\d+)""")
 private val ARCH_EXTRAS_PHASE = Regex("""Setting up $ARCH_TARGET(?: \(([^)]+)\))?$""")
-private val NEXTKDE_BUILD_STEP = Regex("""Building NextKde Shell: (\d+) of (\d+)""")
+// What core/arch_shell.rs reports as `shell_setup_step`.
+private val SHELL_STEP = Regex(
+    """^(Downloading|Building|Installing|Installing fonts for|Setting up colors for|Configuring) (.+?)(?:: (\d+) of (\d+))?$""",
+)
 
 fun installStep(progress: Int, message: String, distroLabel: String = "Debian"): InstallStep {
     val index = when {
@@ -81,24 +84,12 @@ fun installStep(progress: Int, message: String, distroLabel: String = "Debian"):
         val (target, done, total) = match.destructured
         return InstallStep(index, "Installing $target", "$done of $total")
     }
-    if (message.startsWith("Configuring Caelestia Shell")) {
-        return InstallStep(index, "Configuring Caelestia Shell")
-    }
-    if (message.startsWith("Configuring Noctalia Shell")) {
-        return InstallStep(index, "Configuring Noctalia Shell")
-    }
-    if (message.startsWith("Downloading NextKde Shell")) {
-        return InstallStep(index, "Downloading NextKde Shell")
-    }
-    NEXTKDE_BUILD_STEP.find(message)?.let { match ->
-        val (done, total) = match.destructured
-        return InstallStep(index, "Building NextKde Shell", "$done of $total")
-    }
-    if (message.startsWith("Building NextKde Shell")) {
-        return InstallStep(index, "Building NextKde Shell")
-    }
-    if (message.startsWith("Configuring NextKde Shell")) {
-        return InstallStep(index, "Configuring NextKde Shell")
+    // The chosen desktop's own setup: "Building NextKde Shell · 12 of 140".
+    SHELL_STEP.find(message)?.let { match ->
+        val (action, target, done, total) = match.destructured
+        if (ArchDesktopShell.entries.any { it.displayTitle == target }) {
+            return InstallStep(index, "$action $target", if (total.isEmpty()) null else "$done of $total")
+        }
     }
     ARCH_EXTRAS_PHASE.find(message)?.let { match ->
         val target = match.groupValues[1]

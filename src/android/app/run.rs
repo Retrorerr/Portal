@@ -946,7 +946,7 @@ impl PolarBearApp {
         crate::android::workspace_switch::publish();
         crate::android::guest::system_updates::publish_current(&self.frontend.android_app);
         crate::android::guest::optional_apps::publish_current(&self.frontend.android_app);
-        crate::android::guest::optional_apps::publish_arch_shell_state();
+        crate::android::guest::arch_shell_switch::publish_arch_shell_state();
         true
     }
 

@@ -514,7 +514,7 @@ fn show_compose_overlay_with(android_app: &AndroidApp, method: &str) {
     if matches!(method, "showReturn" | "showSession") {
         crate::android::guest::system_updates::publish_current(android_app);
         crate::android::guest::optional_apps::publish_current(android_app);
-        crate::android::guest::optional_apps::publish_arch_shell_state();
+        crate::android::guest::arch_shell_switch::publish_arch_shell_state();
     }
 }
 

@@ -24,6 +24,9 @@ fun main() {
             check(projectedInstallBytes(ids + app.id) - requested == app.installedMb * 1_000_000L)
         }
     }
+    check(installStep(80, "Installing fonts for Illogical Impulse", "Arch").detail == "Installing fonts for Illogical Impulse…")
+    check(installStep(80, "Building NextKde Shell: 12 of 140", "Arch").detail == "Building NextKde Shell · 12 of 140")
+    check(installStep(80, "Configuring something else", "Arch").label == "Setting up your desktop")
     check(OPTIONAL_APP_IDS == setOf("claude", "chatgpt", "libreoffice", "vlc", "gimp", "krita", "inkscape", "thunderbird", "steam"))
     check(OPTIONAL_APPS.all { it.available && it.categoryLabel.isNotEmpty() })
     check(groupedOptionalApps().map { it.first } == listOf("AI", "Productivity", "Internet", "Creative", "Media", "Gaming"))

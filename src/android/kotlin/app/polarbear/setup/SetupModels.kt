@@ -319,7 +319,7 @@ internal enum class ArchDesktopShell(
     NextKde(
         id = "nextkde",
         label = "NextKde",
-        displayTitle = "NextKde (KOS)",
+        displayTitle = "NextKde Shell",
         summaryLabel = "NextKde Shell",
         compositor = ArchCompositor.KWin,
         description = "Glass panels, a centered dock and macOS-style controls.",
@@ -349,7 +349,7 @@ internal enum class ArchDesktopShell(
     CaelestiaHypr(
         id = "caelestia-hypr",
         label = "Caelestia",
-        displayTitle = "Caelestia for Hyprland",
+        displayTitle = "Caelestia (Hyprland)",
         summaryLabel = "Caelestia (Hyprland)",
         compositor = ArchCompositor.Hyprland,
         description = "Native Caelestia with a side panel and app drawer.",
@@ -379,7 +379,7 @@ internal enum class ArchDesktopShell(
     Ambxst(
         id = "ambxst",
         label = "Ambxst",
-        displayTitle = "Ambxst Shell",
+        displayTitle = "Ambxst",
         summaryLabel = "Ambxst",
         compositor = ArchCompositor.Hyprland,
         description = "Tap the top bar to open apps and controls.",

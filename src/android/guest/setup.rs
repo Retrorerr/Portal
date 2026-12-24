@@ -595,7 +595,7 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
     if !distro.supports_apt_updates() {
         let workspace = crate::core::config::workspace_dir();
         let aur_marker = workspace.join(crate::core::workspaces::ARCH_AUR_SETUP_FILE);
-        use super::optional_apps::ArchDesktopShell;
+        use crate::core::arch_shell::ArchDesktopShell;
         let want_aur = aur_marker.is_file();
         let shell = ArchDesktopShell::ALL
             .into_iter()
@@ -638,7 +638,7 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
                 });
             return Some(thread::spawn(move || -> anyhow::Result<()> {
                 let install = |aur, shell, apps| {
-                    super::optional_apps::install_arch_modules(
+                    super::arch_modules::install_arch_modules(
                         aur,
                         Some(shell),
                         apps,
@@ -659,7 +659,7 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
                 // them, then that shell alone. Without a network this fails
                 // too, and the request stays for the next try.
                 let extras = want_aur || apps != 0;
-                let fallback = super::optional_apps::fallback_arch_shell(shell);
+                let fallback = crate::core::arch_shell::fallback_arch_shell(shell);
                 let attempts = [
                     extras.then_some((false, shell, 0)),
                     fallback.map(|used| (want_aur, used, apps)),
@@ -689,7 +689,7 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
                         &format!("wanted={} used={} {error:#}", shell.id(), used.id()),
                     );
                     if used != shell {
-                        super::optional_apps::note_arch_shell_fallback(shell, used);
+                        super::arch_shell_switch::note_arch_shell_fallback(shell, used);
                         // An interrupted setup must resume with what is installed.
                         if let Some(marker) = used.setup_marker() {
                             fs::write(workspace.join(marker), "1\n")?;
@@ -1338,7 +1338,7 @@ fn stage_weight(name: &str, options: &SetupOptions) -> usize {
     // payload or build. Their packages aren't in the optional app catalog.
     if name == "optional-apps" && crate::core::config::active_distro().supports_pacman_updates() {
         let workspace = crate::core::config::workspace_dir();
-        if super::optional_apps::ArchDesktopShell::ALL
+        if crate::core::arch_shell::ArchDesktopShell::ALL
             .iter()
             .filter_map(|shell| shell.setup_marker())
             .any(|marker| workspace.join(marker).is_file())
@@ -1598,7 +1598,7 @@ fn finalise_installation(registration: &SetupRegistration) -> Result<(), SetupFa
     if crate::core::config::active_distro() == crate::core::distro::GuestDistro::ArchArm {
         use crate::core::workspaces::{ARCH_APPS_SETUP_FILE, ARCH_AUR_SETUP_FILE};
         let workspace = crate::core::config::workspace_dir();
-        for marker in super::optional_apps::ArchDesktopShell::ALL
+        for marker in crate::core::arch_shell::ArchDesktopShell::ALL
             .into_iter()
             .filter_map(|s| s.setup_marker())
             .chain([ARCH_APPS_SETUP_FILE, ARCH_AUR_SETUP_FILE])

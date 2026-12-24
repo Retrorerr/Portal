@@ -85,7 +85,7 @@ fn update_progress(progress: u16, message: impl Into<String>) {
         st.progress = st.progress.max(progress.min(100));
         st.message = message.into();
     }
-    crate::android::guest::optional_apps::publish_workspace_settings_state();
+    super::arch_aur::publish_workspace_settings_state();
 }
 
 /// Rename a login that KDE's Users page renamed back to the Portal-configured
@@ -167,7 +167,7 @@ pub fn request_rename_user(raw_name: &str) -> bool {
         if let Ok(mut st) = rename_state().lock() {
             st.error = None;
         }
-        crate::android::guest::optional_apps::publish_workspace_settings_state();
+        super::arch_aur::publish_workspace_settings_state();
         return false;
     }
     let blocker: Option<&str> = if crate::android::guest::system_updates::update_in_progress() {
@@ -176,9 +176,9 @@ pub fn request_rename_user(raw_name: &str) -> bool {
         Some("Wait for the workspace switch to finish first.")
     } else if crate::android::guest::anland_repair::anland_repair_running() {
         Some("Wait for the graphics repair to finish first.")
-    } else if crate::android::guest::optional_apps::shell_switch_busy() {
+    } else if super::arch_shell_switch::shell_switch_busy() {
         Some("Wait for the desktop shell switch to finish first.")
-    } else if crate::android::guest::optional_apps::aur_setup_busy() {
+    } else if super::arch_aur::aur_setup_busy() {
         Some("Wait for AUR setup to finish first.")
     } else if crate::android::guest::optional_apps::is_busy() {
         Some("Wait for optional app installs to finish first.")
@@ -195,7 +195,7 @@ pub fn request_rename_user(raw_name: &str) -> bool {
         if let Some(reason) = blocker {
             st.error = Some(reason.to_owned());
             drop(st);
-            crate::android::guest::optional_apps::publish_workspace_settings_state();
+            super::arch_aur::publish_workspace_settings_state();
             return false;
         }
         st.busy = true;
@@ -204,7 +204,7 @@ pub fn request_rename_user(raw_name: &str) -> bool {
         st.message = "Stopping desktop session…".to_owned();
         st.error = None;
     }
-    crate::android::guest::optional_apps::publish_workspace_settings_state();
+    super::arch_aur::publish_workspace_settings_state();
     diagnostics::host_event(
         "desktop-account",
         &format!("rename-start from={} to={}", current.login, validated.login),
@@ -222,7 +222,7 @@ pub fn request_rename_user(raw_name: &str) -> bool {
             st.message.clear();
             st.error = Some("Portal couldn't start renaming the user.".into());
         }
-        crate::android::guest::optional_apps::publish_workspace_settings_state();
+        super::arch_aur::publish_workspace_settings_state();
         return false;
     }
     true
@@ -232,7 +232,7 @@ fn set_refusal(reason: &str) {
     if let Ok(mut st) = rename_state().lock() {
         st.error = Some(reason.to_owned());
     }
-    crate::android::guest::optional_apps::publish_workspace_settings_state();
+    super::arch_aur::publish_workspace_settings_state();
 }
 
 /// Rename UID 1000 from `$PORTAL_OLD_LOGIN` to `$PORTAL_NEW_LOGIN`: home
@@ -415,7 +415,7 @@ fn run_rename_worker(current: DesktopAccount, old_group: String, validated: Vali
             }
         }
     }
-    crate::android::guest::optional_apps::publish_workspace_settings_state();
+    super::arch_aur::publish_workspace_settings_state();
 }
 
 /// Run [`GUEST_RENAME_SCRIPT`] for `intent` and check the result.
@@ -559,4 +559,20 @@ fn read_database(path: &Path) -> Option<String> {
     let mut contents = String::new();
     file.take(LIMIT + 1).read_to_string(&mut contents).ok()?;
     (contents.len() as u64 <= LIMIT).then_some(contents)
+}
+
+/// JNI: rename the active workspace's Linux user (login, display name, home)
+/// and restart the desktop session cleanly behind the veil.
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeRenameDesktopUser(
+    mut env: jni::JNIEnv,
+    _class: jni::objects::JObject,
+    username: jni::objects::JString,
+) -> jni::sys::jboolean {
+    let Ok(name) = env.get_string(&username) else {
+        let _ = env.exception_clear();
+        return 0;
+    };
+    let name = name.to_string_lossy().into_owned();
+    u8::from(request_rename_user(&name))
 }

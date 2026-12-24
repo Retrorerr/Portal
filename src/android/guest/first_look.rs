@@ -239,8 +239,8 @@ fn is_alternate_desktop_shell(root: &Path) -> bool {
     let choice = fs::read_to_string(root.join("var/lib/localdesktop/desktop-shell"))
         .map(|s| s.trim().to_owned())
         .unwrap_or_default();
-    super::optional_apps::ArchDesktopShell::from_id(&choice).is_some_and(|shell| {
-        shell != super::optional_apps::ArchDesktopShell::Plasma && shell.is_installed(root)
+    crate::core::arch_shell::ArchDesktopShell::from_id(&choice).is_some_and(|shell| {
+        shell != crate::core::arch_shell::ArchDesktopShell::Plasma && shell.is_installed(root)
     })
 }
 

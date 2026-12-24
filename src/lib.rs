@@ -1,6 +1,7 @@
 pub mod core {
     pub mod android_input;
     pub mod android_integration;
+    pub mod arch_shell;
     pub mod audio_link;
     pub mod battery;
     pub mod clipboard_broker;
@@ -95,6 +96,10 @@ pub mod android {
     }
     pub mod guest {
         pub mod anland_repair;
+        pub mod arch_aur;
+        pub mod arch_mirrors;
+        pub mod arch_modules;
+        pub mod arch_shell_switch;
         pub mod assets;
         pub mod debian;
         pub mod desktop_account;
@@ -107,6 +112,7 @@ pub mod android {
         pub mod payload;
         pub mod session_files;
         pub mod setup;
+        pub mod steam;
         pub mod system_updates;
         pub mod user_config;
     }

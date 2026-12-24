@@ -594,7 +594,7 @@ pub(super) fn sync_portal_runtime_assets(assets: &GuestAssets, ui_scale: i32) {
         include_bytes!("../../../assets/portal-run.desktop"),
         0o644,
     );
-    super::optional_apps::sync_steam_integration(assets);
+    super::steam::sync_steam_integration(assets);
     browser::sync_default_applications(assets);
     browser::repair_user_default_browser(assets);
     sync_default_menu(assets);
@@ -1509,7 +1509,7 @@ pub(super) fn validate_required_session_files(fs_root: &Path) -> anyhow::Result<
         return Ok(());
     }
     if distro == crate::core::distro::GuestDistro::ArchArm
-        && super::optional_apps::arch_hyprland_selected(fs_root)
+        && crate::core::arch_shell::arch_hyprland_selected(fs_root)
     {
         for relative in [
             "tmp/.X11-unix",

@@ -59,9 +59,9 @@ fn blocker() -> Option<&'static str> {
         Some("Waiting for package installation. Try again after it finishes.")
     } else if crate::android::guest::desktop_account::rename_busy() {
         Some("Wait for the username change to finish first.")
-    } else if crate::android::guest::optional_apps::shell_switch_busy() {
+    } else if crate::android::guest::arch_shell_switch::shell_switch_busy() {
         Some("Wait for the desktop shell switch to finish first.")
-    } else if crate::android::guest::optional_apps::aur_setup_busy() {
+    } else if crate::android::guest::arch_aur::aur_setup_busy() {
         Some("Wait for AUR setup to finish first.")
     } else if crate::android::guest::optional_apps::is_busy() {
         Some("Wait for the apps to finish installing first.")
@@ -855,7 +855,7 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetArchShellSetup
     id: JString,
     apps: jni::sys::jint,
 ) {
-    use crate::android::guest::optional_apps::ArchDesktopShell;
+    use crate::core::arch_shell::ArchDesktopShell;
     let Some(selected) = read_string(&mut env, &id).and_then(|id| ArchDesktopShell::from_id(&id))
     else {
         return;

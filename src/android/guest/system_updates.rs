@@ -1719,7 +1719,7 @@ fn run_arch(step: &Arc<Step>, fs_root: &Path) -> anyhow::Result<()> {
             crate::core::distro::arch_has_console(fs_root),
             "Terminal is missing after the update"
         );
-    } else if super::optional_apps::arch_hyprland_selected(fs_root) {
+    } else if crate::core::arch_shell::arch_hyprland_selected(fs_root) {
         anyhow::ensure!(
             crate::core::distro::arch_has_hyprland(fs_root),
             "Hyprland is missing after the update"
