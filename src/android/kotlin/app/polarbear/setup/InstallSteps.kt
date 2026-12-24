@@ -35,7 +35,7 @@ private val ARCH_EXTRAS_INSTALL = Regex("""Setting up $ARCH_TARGET: installing (
 private val ARCH_EXTRAS_PHASE = Regex("""Setting up $ARCH_TARGET(?: \(([^)]+)\))?$""")
 // What core/arch_shell.rs reports as `shell_setup_step`.
 private val SHELL_STEP = Regex(
-    """^(Downloading|Building|Installing|Installing fonts for|Setting up colors for|Configuring) (.+?)(?:: (\d+) of (\d+))?$""",
+    """^(Downloading|Building|Installing fonts for|Installing|Setting up colors for|Configuring) (.+?)(?:: (\d+) of (\d+))?$""",
 )
 
 fun installStep(progress: Int, message: String, distroLabel: String = "Debian"): InstallStep {

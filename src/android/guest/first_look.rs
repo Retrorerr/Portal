@@ -6,11 +6,12 @@ use super::{
     setup::{
         deferred_optional_app_ids, fail_initial_preferences_handoff, load_persisted_install_plan,
         prepare_compatibility_renderer_retry, publish_snapshot, resolve_initial_appearance,
-        restore_accelerated_renderer, setup_coordinator, InitialPreferencesHandoff, SetupFailure,
+        restore_accelerated_renderer, setup_coordinator, setup_failure, InitialPreferencesHandoff,
         SetupRegistration,
     },
     user_config::chroot_home_dir,
 };
+use crate::core::setup_failure::SetupFailure;
 use crate::{
     android::{diagnostics, utils::application_context::get_application_context},
     core::{
@@ -325,9 +326,7 @@ pub(super) fn apply_initial_preferences_before_commit(
     android_app: &AndroidApp,
     plan: &InstallPlan,
 ) -> Result<(), SetupFailure> {
-    let failure = |error: anyhow::Error| {
-        SetupFailure::from_detail(12, "initial-preferences", format!("{error:#}"))
-    };
+    let failure = |error: anyhow::Error| setup_failure(12, "initial-preferences", &error);
     let root = &rootfs();
     stage_initial_appearance_helper(root).map_err(failure)?;
     if let Err(error) = run_provisional_handoff(

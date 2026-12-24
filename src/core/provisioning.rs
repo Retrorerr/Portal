@@ -63,6 +63,28 @@ impl std::fmt::Display for WaitingForNetwork {
 
 impl std::error::Error for WaitingForNetwork {}
 
+/// The device can't hold what is about to be installed.
+#[derive(Debug, Clone, Copy)]
+pub struct NotEnoughStorage {
+    pub free_mib: u64,
+    pub needed_mib: u64,
+}
+
+impl std::fmt::Display for NotEnoughStorage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            free_mib,
+            needed_mib,
+        } = self;
+        write!(
+            f,
+            "Not enough storage: {free_mib} MiB free, {needed_mib} MiB needed"
+        )
+    }
+}
+
+impl std::error::Error for NotEnoughStorage {}
+
 /// Whether a download error is a lost or missing connection that clears up
 /// by itself, as opposed to a bad server response or local failure.
 pub fn is_transient_network_error(error: &anyhow::Error) -> bool {
@@ -696,12 +718,12 @@ impl RuntimeArtifact {
                 .saturating_mul(5)
                 .saturating_add(512 * 1024 * 1024)
                 .saturating_sub(reusable);
-            anyhow::ensure!(
-                available >= needed,
-                "Not enough storage: free {} MiB; Portal needs {} MiB available. Free space and retry setup.",
-                available / 1048576,
-                needed / 1048576
-            );
+            if available < needed {
+                anyhow::bail!(NotEnoughStorage {
+                    free_mib: available / 1_048_576,
+                    needed_mib: needed / 1_048_576,
+                });
+            }
         }
 
         if self.verify(&archive).is_err() {

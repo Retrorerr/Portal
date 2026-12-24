@@ -46,6 +46,7 @@ pub mod core {
     pub mod renderer_policy;
     pub mod report_privacy;
     pub mod runtime;
+    pub mod setup_failure;
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub mod signal;
     pub mod startup;

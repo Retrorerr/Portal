@@ -49,6 +49,7 @@ use crate::{
         },
         provisioning::{InstallOperationState, ProvisioningPhase, ProvisioningSnapshot},
         runtime::ProcessSpec,
+        setup_failure::{SetupFailure, SetupFailureKind},
         signal::{self, Signal},
     },
 };
@@ -107,118 +108,17 @@ fn install_assets(sync: impl FnOnce(&GuestAssets)) -> StageOutput {
     checked(GuestAssets::install(&rootfs(), sync).map_err(Into::into))
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum SetupFailureKind {
-    Network,
-    Storage,
-    Verification,
-    Extraction,
-    Graphics,
-    Filesystem,
-    Stage,
+pub(super) fn setup_failure(index: usize, name: &str, error: &anyhow::Error) -> SetupFailure {
+    SetupFailure::new(
+        index,
+        name,
+        error,
+        crate::core::config::active_distro().short_name(),
+    )
 }
 
-#[derive(Clone, Debug)]
-pub(super) struct SetupFailure {
-    pub stage: String,
-    pub kind: SetupFailureKind,
-    /// Detailed diagnostics stay in native logs/diagnostics and never cross
-    /// the installer UI boundary.
-    pub diagnostic: String,
-    pub user_message: String,
-}
-
-impl SetupFailure {
-    pub(super) fn from_detail(index: usize, name: &str, detail: impl Into<String>) -> Self {
-        let diagnostic = detail.into();
-        let lower = diagnostic.to_ascii_lowercase();
-        // The overlay installer's own verdict, below pacman's download log.
-        let kind = if lower.contains("graphics don't match this omarchy yet") {
-            SetupFailureKind::Graphics
-        // Network first: download errors quote the URL, whose ".tar.xz"
-        // would otherwise read as an extraction failure.
-        } else if lower.contains("waiting for a network connection")
-            || lower.contains("error sending request")
-            || lower.contains("dns error")
-            || lower.contains("connection")
-        {
-            SetupFailureKind::Network
-        } else if lower.contains("no space")
-            || lower.contains("enospc")
-            || lower.contains("storage")
-            || lower.contains("free space")
-        {
-            SetupFailureKind::Storage
-        } else if lower.contains("plasma") {
-            // Handoff failures; "start" must not read as "tar" below.
-            SetupFailureKind::Stage
-        } else if lower.contains("sha-256")
-            || lower.contains("sha256")
-            || lower.contains("size mismatch")
-            || lower.contains("content-range")
-            || lower.contains("verify")
-        {
-            SetupFailureKind::Verification
-        } else if lower.contains("extract")
-            || lower.contains("archive")
-            || lower.contains(".tar")
-            || lower.contains("tar:")
-            || lower.contains("unsafe runtime")
-        {
-            SetupFailureKind::Extraction
-        } else if lower.contains("http")
-            || lower.contains("download")
-            || lower.contains("timeout")
-            || lower.contains("connection")
-            || lower.contains("dns")
-        {
-            SetupFailureKind::Network
-        } else if lower.contains("mesa") || lower.contains("kgsl") || lower.contains("gbm") {
-            SetupFailureKind::Graphics
-        } else if lower.contains("permission")
-            || lower.contains("filesystem")
-            || lower.contains("file system")
-            || lower.contains("failed to")
-        {
-            SetupFailureKind::Filesystem
-        } else {
-            SetupFailureKind::Stage
-        };
-        let action = match kind {
-            SetupFailureKind::Network => {
-                "Portal lost its internet connection. Check it and tap Try again.".to_string()
-            }
-            SetupFailureKind::Storage => {
-                "Your device is out of space. Free some up and tap Try again.".to_string()
-            }
-            SetupFailureKind::Verification => {
-                "The download was damaged on the way. Tap Try again.".to_string()
-            }
-            SetupFailureKind::Extraction => format!(
-                "{} couldn’t be unpacked. Tap Try again.",
-                crate::core::config::active_distro().short_name()
-            ),
-            SetupFailureKind::Graphics => {
-                "Portal’s graphics drivers couldn’t be set up. Tap Try again.".to_string()
-            }
-            SetupFailureKind::Filesystem => {
-                "Portal couldn’t write its setup files. Tap Try again.".to_string()
-            }
-            SetupFailureKind::Stage => {
-                "Portal couldn’t finish setting up. Tap Try again.".to_string()
-            }
-        };
-        Self {
-            stage: format!("{index} ({name})"),
-            kind,
-            diagnostic,
-            user_message: action,
-        }
-    }
-
-    fn from_panic(index: usize, name: &str, payload: &(dyn std::any::Any + Send)) -> Self {
-        Self::from_detail(index, name, panic_text(payload))
-    }
+fn setup_panic(index: usize, name: &str, payload: &(dyn std::any::Any + Send)) -> SetupFailure {
+    setup_failure(index, name, &anyhow::Error::msg(panic_text(payload)))
 }
 
 struct SetupSink {
@@ -1315,7 +1215,7 @@ fn invoke_stage(
         Ok(output) => Ok(output),
         Err(payload) => {
             diagnostics::setup_stage(index, name, "failed");
-            Err(SetupFailure::from_panic(index, name, payload.as_ref()))
+            Err(setup_panic(index, name, payload.as_ref()))
         }
     }
 }
@@ -1385,8 +1285,8 @@ fn join_stage(
 ) -> Result<(), SetupFailure> {
     match handle.join() {
         Ok(Ok(())) => Ok(()),
-        Ok(Err(error)) => Err(SetupFailure::from_detail(index, name, format!("{error:#}"))),
-        Err(payload) => Err(SetupFailure::from_panic(index, name, payload.as_ref())),
+        Ok(Err(error)) => Err(setup_failure(index, name, &error)),
+        Err(payload) => Err(setup_panic(index, name, payload.as_ref())),
     }
 }
 
@@ -1571,28 +1471,26 @@ fn finalise_installation(registration: &SetupRegistration) -> Result<(), SetupFa
         ),
     );
     let renderer = crate::android::anland::ensure_renderer_mode()
-        .map_err(|error| SetupFailure::from_detail(2, "renderer-mode", format!("{error:#}")))?;
+        .map_err(|error| setup_failure(2, "renderer-mode", &error))?;
     if matches!(renderer, crate::android::anland::RendererKind::Anland)
         && crate::core::config::active_distro().uses_host_mesa_layer()
         && !super::mesa_layer::is_provisioned()
     {
-        return Err(SetupFailure::from_detail(
+        return Err(setup_failure(
             8,
             "mesa-kgsl-layer",
-            "Mesa KGSL layer is not provisioned after the setup stage",
+            &anyhow::anyhow!("Mesa KGSL layer is not provisioned after the setup stage"),
         ));
     }
     let artifact = crate::core::provisioning::RuntimeArtifact::for_active_workspace();
     artifact
         .mark_installation_complete(&rootfs())
-        .map_err(|error| {
-            SetupFailure::from_detail(11, "installation-marker", format!("{error:#}"))
-        })?;
+        .map_err(|error| setup_failure(11, "installation-marker", &error))?;
     if !artifact.is_bootable(&rootfs()) {
-        return Err(SetupFailure::from_detail(
+        return Err(setup_failure(
             11,
             "installation-marker",
-            "final installation marker did not validate after being written",
+            &anyhow::anyhow!("final installation marker did not validate after being written"),
         ));
     }
     if crate::core::config::active_distro() == crate::core::distro::GuestDistro::ArchArm {
@@ -1726,11 +1624,7 @@ fn run_installation(registration: SetupRegistration) {
             .progress()
             .and_then(|progress| progress.lock().ok().map(|progress| *progress))
             .unwrap_or(0);
-        let offline = failure
-            .diagnostic
-            .to_ascii_lowercase()
-            .contains("waiting for a network connection");
-        let delay = if offline {
+        let delay = if failure.offline {
             offline_waits += 1;
             log::warn!(
                 "Portal setup is offline at stage {}; waiting",
@@ -1781,10 +1675,10 @@ fn run_installation_attempt(
             publish_snapshot(&progress_registration, snapshot);
         });
         let Some(android_app) = registration.android_app() else {
-            return Err(SetupFailure::from_detail(
+            return Err(setup_failure(
                 0,
                 "setup-coordinator",
-                "setup UI binding is unavailable",
+                &anyhow::anyhow!("setup UI binding is unavailable"),
             ));
         };
         let install_plan = setup_coordinator()
@@ -1792,9 +1686,7 @@ fn run_installation_attempt(
             .ok()
             .and_then(|coordinator| coordinator.install_plan.clone())
             .context("Accepted install plan is unavailable to the worker")
-            .map_err(|error| {
-                SetupFailure::from_detail(0, "setup-coordinator", format!("{error:#}"))
-            })?;
+            .map_err(|error| setup_failure(0, "setup-coordinator", &error))?;
         let options = SetupOptions {
             progress,
             install_plan: Some(install_plan.clone()),
@@ -1851,7 +1743,7 @@ fn finish_installation(
         }
         Ok(Err(failure)) => publish_failure(&registration, &failure),
         Err(payload) => {
-            let failure = SetupFailure::from_panic(0, "setup-coordinator", payload.as_ref());
+            let failure = setup_panic(0, "setup-coordinator", payload.as_ref());
             publish_failure(&registration, &failure);
         }
     }
@@ -1930,7 +1822,7 @@ fn start_installation_worker(registration: SetupRegistration, plan: InstallPlan)
     })) {
         Ok(_) => true,
         Err(payload) => {
-            let failure = SetupFailure::from_panic(0, "setup-coordinator", payload.as_ref());
+            let failure = setup_panic(0, "setup-coordinator", payload.as_ref());
             publish_failure(&registration, &failure);
             false
         }
@@ -2283,7 +2175,7 @@ fn is_truly_fresh_runtime(root: &Path) -> bool {
 fn prepare_committed_runtime(registration: &SetupRegistration) -> Result<(), SetupFailure> {
     let root = &rootfs();
     let renderer = crate::android::anland::ensure_renderer_mode()
-        .map_err(|error| SetupFailure::from_detail(2, "renderer-mode", format!("{error:#}")))?;
+        .map_err(|error| setup_failure(2, "renderer-mode", &error))?;
     if matches!(renderer, crate::android::anland::RendererKind::Anland)
         && crate::core::config::active_distro().uses_host_mesa_layer()
         && !super::mesa_layer::is_provisioned()
@@ -2299,12 +2191,12 @@ fn prepare_committed_runtime(registration: &SetupRegistration) -> Result<(), Set
                 ),
             );
         })
-        .map_err(|error| SetupFailure::from_detail(9, "mesa-kgsl-layer", format!("{error:#}")))?;
+        .map_err(|error| setup_failure(9, "mesa-kgsl-layer", &error))?;
     }
     // The launch worker syncs and validates session assets and prepares
     // login immediately before Plasma. A retry always starts from scratch.
     GuestAssets::install(root, sync_crash_handler)
-        .map_err(|error| SetupFailure::from_detail(10, "crash-handler", format!("{error:#}")))?;
+        .map_err(|error| setup_failure(10, "crash-handler", &error.into()))?;
 
     Ok(())
 }
@@ -2457,11 +2349,7 @@ pub fn setup_with_completion(
         }));
         let result = match result {
             Ok(result) => result,
-            Err(payload) => Err(SetupFailure::from_panic(
-                0,
-                "setup-coordinator",
-                payload.as_ref(),
-            )),
+            Err(payload) => Err(setup_panic(0, "setup-coordinator", payload.as_ref())),
         };
         match result {
             Ok(()) => {
@@ -2469,8 +2357,7 @@ pub fn setup_with_completion(
                 match build_wayland_backend(android_app) {
                     Ok(backend) => return backend,
                     Err(error) => {
-                        let failure =
-                            SetupFailure::from_detail(12, "wayland-backend", format!("{error:#}"));
+                        let failure = setup_failure(12, "wayland-backend", &error);
                         publish_failure(&registration, &failure);
                         let mut backend = StatusBackend::build();
                         backend.error = ErrorVariant::Setup(failure.user_message);
