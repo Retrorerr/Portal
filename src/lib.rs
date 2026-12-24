@@ -88,13 +88,21 @@ pub mod android {
         pub mod wayland;
     }
     pub mod guest {
+        pub mod anland_repair;
+        pub mod assets;
+        pub mod debian;
         pub mod desktop_account;
+        pub mod first_look;
         pub mod launch;
         pub mod mesa_layer;
+        pub mod network_files;
         pub mod optional_apps;
+        pub mod overlays;
         pub mod payload;
+        pub mod session_files;
         pub mod setup;
         pub mod system_updates;
+        pub mod user_config;
     }
     pub mod runtime {
         pub mod guest;

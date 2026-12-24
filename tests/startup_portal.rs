@@ -1,5 +1,5 @@
 const PLASMA_LAUNCHER: &str = include_str!("../assets/localdesktop-startplasma.sh");
-const SETUP: &str = include_str!("../src/android/guest/setup.rs");
+const SETUP: &str = include!("support/guest_setup.rs");
 const ROOTFS: &str = include_str!("../scripts/build_debian_rootfs.py");
 
 #[test]

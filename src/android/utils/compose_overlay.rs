@@ -177,7 +177,7 @@ pub fn is_hidden() -> bool {
 /// Anland repair failure. This only sets an event-loop-owned intent; the
 /// actual backend swap remains on the winit thread.
 pub fn request_anland_repair_recovery() -> bool {
-    if !crate::android::guest::setup::anland_repair_failed() {
+    if !crate::android::guest::anland_repair::anland_repair_failed() {
         return false;
     }
     ANLAND_REPAIR_RECOVERY_REQUESTED.store(true, Ordering::Release);
@@ -346,7 +346,7 @@ pub fn publish_install_state(
 /// without ever treating it as a second install or guessing from UI state.
 pub fn publish_anland_repair_state(
     android_app: &AndroidApp,
-    status: crate::android::guest::setup::AnlandRepairAvailability,
+    status: crate::android::guest::anland_repair::AnlandRepairAvailability,
     snapshot: &crate::core::provisioning::ProvisioningSnapshot,
 ) {
     let status = status.code();
@@ -404,7 +404,7 @@ pub fn publish_anland_repair_state(
 /// created or an Activity is recreated. The native coordinator remains the
 /// sole source of availability and progress.
 pub fn publish_current_anland_repair_state(android_app: &AndroidApp) {
-    let (status, snapshot) = crate::android::guest::setup::anland_repair_ui_snapshot();
+    let (status, snapshot) = crate::android::guest::anland_repair::anland_repair_ui_snapshot();
     publish_anland_repair_state(android_app, status, &snapshot);
 }
 
@@ -1099,7 +1099,7 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeRepairEnableAnlan
     _env: JNIEnv,
     _class: JObject,
 ) -> jni::sys::jboolean {
-    if crate::android::guest::setup::repair_enable_anland() {
+    if crate::android::guest::anland_repair::repair_enable_anland() {
         1
     } else {
         0

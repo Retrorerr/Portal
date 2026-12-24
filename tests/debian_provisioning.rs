@@ -656,7 +656,7 @@ fn successful_provision_quarantines_unmarked_current_and_invalid_previous() {
 
 #[test]
 fn source_routes_only_release_image_and_preserves_session_handoff() {
-    let setup = include_str!("../src/android/guest/setup.rs");
+    let setup = include!("support/guest_setup.rs");
     let provisioning = include_str!("../src/core/provisioning.rs");
     let run = include_str!("../src/android/app/run.rs");
     let compose = include_str!("../src/android/kotlin/app/polarbear/ComposeOverlay.kt");

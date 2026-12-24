@@ -1071,8 +1071,8 @@ pub fn begin_update(include_app: bool) -> bool {
         log::warn!("Ignoring update: the runtime is not a completed Portal install");
         return false;
     }
-    let (repair, _) = crate::android::guest::setup::anland_repair_ui_snapshot();
-    if repair == crate::android::guest::setup::AnlandRepairAvailability::Running {
+    let (repair, _) = crate::android::guest::anland_repair::anland_repair_ui_snapshot();
+    if repair == crate::android::guest::anland_repair::AnlandRepairAvailability::Running {
         log::warn!("Ignoring update while the Anland graphics repair runs");
         return false;
     }

@@ -841,11 +841,11 @@ impl PolarBearApp {
     }
 
     fn handle_anland_repair_result(&mut self, event_loop: &ActiveEventLoop) -> bool {
-        let Some(result) = crate::android::guest::setup::take_anland_repair_result() else {
+        let Some(result) = crate::android::guest::anland_repair::take_anland_repair_result() else {
             return false;
         };
         match result {
-            crate::android::guest::setup::AnlandRepairResult::Failed(reason) => {
+            crate::android::guest::anland_repair::AnlandRepairResult::Failed(reason) => {
                 log::error!("Anland repair did not complete: {reason}");
                 if compose_overlay::is_hidden() {
                     self.enter_committed_install_runtime_error(
@@ -854,7 +854,7 @@ impl PolarBearApp {
                 }
                 true
             }
-            crate::android::guest::setup::AnlandRepairResult::Succeeded => {
+            crate::android::guest::anland_repair::AnlandRepairResult::Succeeded => {
                 // The old QPainter compositor still owns the guest Wayland
                 // listener while the Return veil is up; the relaunch drops
                 // that backend before constructing Anland.
@@ -864,7 +864,7 @@ impl PolarBearApp {
                     "Portal is installed, but Anland graphics could not start. Tap Try again.",
                 );
                 if !relaunched {
-                    crate::android::guest::setup::cancel_prepared_anland_launch();
+                    crate::android::guest::anland_repair::cancel_prepared_anland_launch();
                 }
                 true
             }
@@ -1013,7 +1013,7 @@ impl PolarBearApp {
             return false;
         }
         let runtime = crate::android::runtime::guest::GuestRuntime::active();
-        crate::android::guest::setup::sync_guest_network_config(runtime.rootfs_path());
+        crate::android::guest::network_files::sync_guest_network_config(runtime.rootfs_path());
         let resumed = if let PolarBearBackend::Wayland(backend) = &mut self.backend {
             resume_wayland(backend, event_loop, &self.frontend.android_app)
         } else {
@@ -1277,7 +1277,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
         let resume_failed = if let PolarBearBackend::Wayland(backend) = &mut self.backend {
             ime::reset();
             let runtime = crate::android::runtime::guest::GuestRuntime::active();
-            crate::android::guest::setup::sync_guest_network_config(runtime.rootfs_path());
+            crate::android::guest::network_files::sync_guest_network_config(runtime.rootfs_path());
             let failed = !resume_wayland(backend, event_loop, &self.frontend.android_app);
             if !failed {
                 ime::refresh_visibility();

@@ -174,7 +174,7 @@ pub fn request_rename_user(raw_name: &str) -> bool {
         Some("Wait for the system update to finish first.")
     } else if crate::android::workspace_switch::in_progress() {
         Some("Wait for the workspace switch to finish first.")
-    } else if crate::android::guest::setup::anland_repair_running() {
+    } else if crate::android::guest::anland_repair::anland_repair_running() {
         Some("Wait for the graphics repair to finish first.")
     } else if crate::android::guest::optional_apps::shell_switch_busy() {
         Some("Wait for the desktop shell switch to finish first.")

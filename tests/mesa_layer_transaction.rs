@@ -489,7 +489,7 @@ fn validation_covers_session_binds_runtime_chain() {
 
 #[test]
 fn setup_defers_mesa_to_spawned_stage_and_plasma_never_downloads_inline() {
-    let setup = include_str!("../src/android/guest/setup.rs");
+    let setup = include!("support/guest_setup.rs");
     // Dedicated stage exists and is ordered before plasma-wayland.
     assert!(setup.contains("fn setup_mesa_layer"));
     assert!(setup.contains("\"mesa-kgsl-layer\""));

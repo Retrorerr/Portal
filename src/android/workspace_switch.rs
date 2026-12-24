@@ -65,7 +65,7 @@ fn blocker() -> Option<&'static str> {
         Some("Wait for AUR setup to finish first.")
     } else if crate::android::guest::optional_apps::is_busy() {
         Some("Wait for the apps to finish installing first.")
-    } else if crate::android::guest::setup::anland_repair_running() {
+    } else if crate::android::guest::anland_repair::anland_repair_running() {
         Some("Wait for the graphics repair to finish first.")
     } else {
         None

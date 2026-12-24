@@ -239,8 +239,8 @@ fn spawn_failure_monitor(cancel: Arc<Signal>) -> JoinHandle<()> {
             // and a change it missed.
             if changed || last_net_sync.elapsed() >= NETWORK_SYNC {
                 last_net_sync = Instant::now();
-                crate::android::guest::setup::sync_guest_network_config(runtime.rootfs_path());
-                crate::android::guest::setup::sync_android_timezone(runtime.rootfs_path());
+                crate::android::guest::network_files::sync_guest_network_config(runtime.rootfs_path());
+                crate::android::guest::network_files::sync_android_timezone(runtime.rootfs_path());
             }
             // A presentation keeps the desktop surface attached. Only reduce
             // sampling when that surface has actually been suspended, or
@@ -357,7 +357,7 @@ fn prepare_session_runtime() -> Result<(bool, Vec<BindMount>), &'static str> {
     let rootfs = runtime.rootfs_path();
     let committed = crate::core::provisioning::RuntimeArtifact::is_installed(rootfs);
     let pending_initial_preferences =
-        !committed && crate::android::guest::setup::can_launch_pending_initial_preferences(rootfs);
+        !committed && crate::android::guest::first_look::can_launch_pending_initial_preferences(rootfs);
     if !committed && !pending_initial_preferences {
         log::error!("Refusing to launch an incomplete or incompatible Debian runtime");
         return Err(
@@ -368,14 +368,14 @@ fn prepare_session_runtime() -> Result<(bool, Vec<BindMount>), &'static str> {
         log::info!("Launching provisional Plasma session to apply initial preferences");
     }
     log::info!("launch: active runtime rootfs is {}", rootfs.display());
-    if crate::android::guest::setup::take_prepared_anland_launch() {
+    if crate::android::guest::anland_repair::take_prepared_anland_launch() {
         // The explicit Anland repair worker already refreshed Portal-owned
         // session support. A normal launch below now preserves the committed
         // user's home and Plasma configuration too.
         log::info!("launch: using validated Anland repair handoff assets");
     } else if let Err(error) = {
         let started = Instant::now();
-        let synced = crate::android::guest::setup::try_sync_session_runtime_files(rootfs, 1);
+        let synced = crate::android::guest::session_files::try_sync_session_runtime_files(rootfs, 1);
         // Plasma can't start until this is done, so it counts in every switch.
         diagnostics::host_event(
             "launch",
@@ -391,7 +391,7 @@ fn prepare_session_runtime() -> Result<(bool, Vec<BindMount>), &'static str> {
     crate::android::ime::start_ime_fifo_listener(rootfs);
     Ok((
         committed,
-        crate::android::guest::setup::library_overlay_binds(rootfs),
+        crate::android::guest::overlays::library_overlay_binds(rootfs),
     ))
 }
 
@@ -461,7 +461,7 @@ pub fn launch() {
 
         let login_start = Instant::now();
         if let Err(error) =
-            crate::android::guest::setup::prepare_desktop_login(committed, thread_cancel.clone())
+            crate::android::guest::session_files::prepare_desktop_login(committed, thread_cancel.clone())
         {
             log::error!("Refusing graphical launch: {error:#}");
             report_failure(format!(
@@ -483,7 +483,7 @@ pub fn launch() {
             let _ = std::fs::remove_file(runtime.rootfs_path().join(stale));
         }
         let username = crate::core::desktop_account::active_desktop_user(runtime.rootfs_path());
-        crate::android::guest::setup::sync_guest_network_config(runtime.rootfs_path());
+        crate::android::guest::network_files::sync_guest_network_config(runtime.rootfs_path());
         crate::android::battery::sync(runtime.rootfs_path());
         crate::android::network::sync(runtime.rootfs_path());
 

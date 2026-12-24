@@ -790,10 +790,11 @@ class RunShellTests(unittest.TestCase):
 
 
 class PythonCommandTests(unittest.TestCase):
-    """setup.rs runs these through a stub that imports them and calls main()."""
+    """assets.rs runs these through a stub that imports them and calls main()."""
 
     def test_every_installed_program_has_a_main_and_no_import_effects(self):
-        setup = (ASSETS.parent / "src/android/guest/setup.rs").read_text(encoding="utf-8")
+        guest = ASSETS.parent / "src/android/guest"
+        setup = "".join((guest / f"{name}.rs").read_text(encoding="utf-8") for name in ("assets", "session_files"))
         self.assertIn("from {module} import main", setup)
         for name in ("portal-systemctl", "portal-ime-bridge", "portal-ibus-engine", "portal-run",
                      "portal-screen-inhibit", "portal-desktop-bridge", "localdesktop-output-scale"):

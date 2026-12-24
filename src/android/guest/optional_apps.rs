@@ -847,11 +847,11 @@ fn remove_fake_root_record(path: &Path) {
 /// release has no stamp yet, so it is hashed once instead of rewritten.
 fn write_payload(path: &Path, payload: &CompressedPayload, mode: u32) -> anyhow::Result<()> {
     let mode_ok = || fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o777 == mode);
-    if super::setup::payload_is_current(path, payload) && mode_ok() {
+    if super::assets::payload_is_current(path, payload) && mode_ok() {
         return Ok(());
     }
     if payload.matches_file(path) && mode_ok() {
-        super::setup::mark_payload_current(path, payload);
+        super::assets::mark_payload_current(path, payload);
         return Ok(());
     }
     if let Some(parent) = path.parent() {
@@ -862,7 +862,7 @@ fn write_payload(path: &Path, payload: &CompressedPayload, mode: u32) -> anyhow:
     fs::set_permissions(&temporary, fs::Permissions::from_mode(mode))?;
     fs::rename(&temporary, path)?;
     remove_fake_root_record(path);
-    super::setup::mark_payload_current(path, payload);
+    super::assets::mark_payload_current(path, payload);
     Ok(())
 }
 
@@ -1819,7 +1819,7 @@ pub fn request_arch_shell_switch(shell_id: &str) -> bool {
         Some("Wait for the system update to finish first.")
     } else if crate::android::workspace_switch::in_progress() {
         Some("Wait for the workspace switch to finish first.")
-    } else if crate::android::guest::setup::anland_repair_running() {
+    } else if crate::android::guest::anland_repair::anland_repair_running() {
         Some("Wait for the graphics repair to finish first.")
     } else if crate::android::guest::desktop_account::rename_busy() {
         Some("Wait for the username change to finish first.")
@@ -1894,7 +1894,7 @@ fn run_arch_shell_switch(target: ArchDesktopShell) {
     let outcome = std::panic::catch_unwind(|| -> anyhow::Result<()> {
         let _apt = crate::android::guest::system_updates::apt_lock();
         let fs_root = root();
-        crate::android::guest::setup::sync_arch_shell_setup_scripts(&fs_root);
+        crate::android::guest::session_files::sync_arch_shell_setup_scripts(&fs_root);
         let needs_install = !target.is_installed(&fs_root);
         let had_plasma = crate::core::distro::arch_has_plasma(&fs_root);
         if needs_install {
@@ -1905,7 +1905,7 @@ fn run_arch_shell_switch(target: ArchDesktopShell) {
             let installed = install_arch_modules(false, Some(target), 0, progress);
             // Plasma may be in place even when the shell on top of it failed.
             if !had_plasma && crate::core::distro::arch_has_plasma(&fs_root) {
-                crate::android::guest::setup::sync_initial_plasma_defaults(&fs_root);
+                crate::android::guest::user_config::sync_initial_plasma_defaults(&fs_root);
             }
             installed?;
         } else {
@@ -2062,7 +2062,7 @@ pub fn request_arch_aur_setup() -> bool {
         Some("Wait for the system update to finish first.")
     } else if crate::android::workspace_switch::in_progress() {
         Some("Wait for the workspace switch to finish first.")
-    } else if crate::android::guest::setup::anland_repair_running() {
+    } else if crate::android::guest::anland_repair::anland_repair_running() {
         Some("Wait for the graphics repair to finish first.")
     } else if crate::android::guest::desktop_account::rename_busy() {
         Some("Wait for the username change to finish first.")
@@ -2552,7 +2552,7 @@ pub fn install_arch_modules(
         install_arch_packages(&label, &packages, shell, &report)?;
     }
     if need_plasma {
-        super::setup::sync_kwin_wrapper(&root());
+        super::session_files::sync_kwin_wrapper(&root());
         anyhow::ensure!(
             crate::core::distro::arch_has_plasma(&root()),
             "KWin or Plasma is missing after the install"

@@ -7,7 +7,7 @@ const GUEST_RUNTIME: &str = include_str!("../src/android/runtime/guest.rs");
 const CRASH_HANDLER: &str = include_str!("../assets/localdesktop-crash-handler.c");
 const PLASMASHELL_SUPERVISOR: &str =
     include_str!("../assets/localdesktop-plasmashell-supervisor.sh");
-const SETUP: &str = include_str!("../src/android/guest/setup.rs");
+const SETUP: &str = include!("support/guest_setup.rs");
 const DIAGNOSTICS: &str = include_str!("../src/android/diagnostics.rs");
 const DIAGNOSTICS_DOC: &str = include_str!("../docs/diagnostics-integration.md");
 const GIT_ATTRIBUTES: &str = include_str!("../.gitattributes");

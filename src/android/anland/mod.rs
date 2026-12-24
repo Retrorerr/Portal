@@ -567,7 +567,7 @@ pub fn session_binds() -> Vec<crate::core::runtime::BindMount> {
             (share.join("drirc.d"), "/usr/share/drirc.d"),
         ];
         // Only for layers from before the driver had one source.
-        let turnip = files.join(crate::android::guest::setup::TURNIP_FILE);
+        let turnip = files.join(crate::android::guest::overlays::TURNIP_FILE);
         let own_turnip = !crate::core::mesa_layer::is_complete_driver(&mesa) && turnip.exists();
         for (host, guest) in pairs {
             if guest == "/usr/lib/aarch64-linux-gnu/libvulkan_freedreno.so"

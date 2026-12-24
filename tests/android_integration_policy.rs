@@ -21,7 +21,7 @@ const ANDROID_TEXT_INPUT_V2_SOURCE: &str =
     include_str!("../src/android/backend/wayland/text_input_v2.rs");
 const ANDROID_KEYBOARD_BRIDGE_SOURCE: &str =
     include_str!("../src/android/java/app/polarbear/SoftKeyboardBridge.java");
-const ANDROID_SETUP_SOURCE: &str = include_str!("../src/android/guest/setup.rs");
+const ANDROID_SETUP_SOURCE: &str = include!("support/guest_setup.rs");
 const GUEST_BROWSER_SOURCE: &str = include_str!("../src/core/guest_browser.rs");
 const INITIAL_SETUP_HELPER_SOURCE: &str =
     include_str!("../assets/localdesktop-apply-initial-appearance.py");
@@ -218,7 +218,7 @@ fn nominal_output_refresh_is_independent_of_physical_vrr() {
     const BACKEND_MOD: &str = include_str!("../src/android/backend/wayland/mod.rs");
     const NDK: &str = include_str!("../src/android/utils/ndk.rs");
     const FRAME_RATE: &str = include_str!("../src/android/utils/frame_rate.rs");
-    const SETUP: &str = include_str!("../src/android/guest/setup.rs");
+    const SETUP: &str = include!("support/guest_setup.rs");
     // Physical rate is tracked on its own field.
     assert!(BACKEND_MOD.contains("physical_refresh_millihz"));
     assert!(EVENT_HANDLER.contains("physical_refresh_millihz"));
@@ -818,7 +818,7 @@ fn anland_repair_only_refreshes_portal_owned_session_assets() {
     let helper = ANDROID_SETUP_SOURCE
         .split("fn sync_anland_required_session_files")
         .nth(1)
-        .and_then(|source| source.split("fn setup_firefox_config").next())
+        .and_then(|source| source.split("\n}\n").next())
         .expect("narrow Anland session sync helper must exist");
     for required in [
         "sync_guest_session_directories",
