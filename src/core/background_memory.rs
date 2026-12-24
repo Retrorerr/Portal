@@ -1,10 +1,19 @@
-//! Deciding which of a hidden desktop's apps to put to sleep, and reading what
-//! `/proc` says about them (`android::utils::hibernate` acts).
+//! Deciding which of a hidden desktop's apps to put to sleep and where their
+//! memory goes, and reading what `/proc` says (`android::utils::hibernate`
+//! acts).
 //!
-//! Phone makers end an app in the background once its processes together hold
-//! more memory than the maker allows one app: OxygenOS after a few minutes
-//! above 28 % of a 12 GB phone's memory, even with a foreground service
-//! running. Memory in Android's compressed swap counts in full.
+//! Three things end an app in the background, foreground service or not:
+//!
+//! - Phone makers have a limit on what its processes together hold: OxygenOS
+//!   ends one after a few minutes above 28 % of a 12 GB phone's memory. Memory
+//!   in Android's compressed swap counts in full.
+//! - Android 17 can limit everything the app ever asked for, so also memory
+//!   that belongs to no process. Its limits, with swap, start at half of the
+//!   device's memory. Only what is in storage does not count.
+//! - When the device runs out of memory, Android ends apps, the user's others
+//!   first.
+
+use std::collections::{HashMap, HashSet};
 
 /// One process of the desktop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,57 +30,175 @@ const WORTHWHILE_KIB: u64 = 64 * 1024;
 
 const GIB: u64 = 1024 * 1024;
 
-/// What a hidden desktop may hold. The makers' limits start at 26 % of the
-/// memory and end at 4 GiB, however much there is, and count graphics memory,
-/// which no process may look up, on top.
-fn allowed(total: u64) -> u64 {
-    (total / 5).min(3 * GIB)
+/// The device's memory, in KiB.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Device {
+    pub total: u64,
+    pub available: u64,
+    pub swap: u64,
+    pub swap_free: u64,
 }
 
-/// The processes to put to sleep until the others hold less than is allowed:
-/// idle ones first, and large before small. Empty while there is no need.
-/// `more`: some fell asleep just now, and kept a part that cannot be moved.
-pub fn choose(mut processes: Vec<Process>, total: u64, more: bool) -> Vec<Process> {
-    let mut held: u64 = processes.iter().map(|process| process.held).sum();
-    // Room to grow before the next look.
-    let goal = allowed(total) * 7 / 8;
-    if total == 0 || held <= if more { goal } else { allowed(total) } {
-        return Vec::new();
-    }
-    processes.sort_by_key(|process| (!process.idle, std::cmp::Reverse(process.held)));
-    processes.retain(|process| {
-        let wanted = held > goal && process.held >= WORTHWHILE_KIB;
-        if wanted {
-            held -= process.held;
+impl Device {
+    /// From `/proc/meminfo`.
+    pub fn read(meminfo: &str) -> Device {
+        let amount = |name| field(meminfo, name).unwrap_or(0);
+        Device {
+            total: amount("MemTotal"),
+            available: amount("MemAvailable"),
+            swap: amount("SwapTotal"),
+            swap_free: amount("SwapFree"),
         }
-        wanted
-    });
-    processes
+    }
+
+    /// Little is left for the app the user is in. Swap stays in use long after
+    /// a shortage, so it counts only along with memory.
+    pub fn short(&self) -> bool {
+        self.available < self.total / 8
+            || (self.available < self.total / 5 && self.swap > 0 && !self.can_swap(0))
+    }
+
+    /// Whether so much more may go to swap. Android takes a fifth left for a
+    /// shortage and starts to end apps.
+    pub fn can_swap(&self, amount: u64) -> bool {
+        const LEAST: u64 = 256 * 1024;
+        self.swap_free > (self.swap / 4).max(LEAST) + amount
+    }
+
+    /// What a desktop may keep in memory and swap, asleep or not, before the
+    /// sleeping part has to go to storage.
+    pub fn keeps(&self) -> u64 {
+        self.total / 8 * 3
+    }
 }
 
-/// KiB of `/proc/<pid>/status` that count as the process's own.
+/// What a hidden desktop may hold before some of it has to sleep, in KiB.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Room {
+    /// While apps that do nothing are among it.
+    idle: u64,
+    /// Before apps that work are stopped as well.
+    working: u64,
+}
+
+impl Room {
+    /// The makers' limits start at 26 % of the memory and end at 4 GiB,
+    /// however much there is, and count graphics memory, which no process may
+    /// look up, on top. `stock`: the maker is known to have none.
+    pub fn new(device: &Device, stock: bool) -> Room {
+        let limited = (device.total / 5).min(3 * GIB);
+        Room {
+            idle: if device.short() { 0 } else { limited },
+            working: if stock { device.keeps() } else { limited },
+        }
+    }
+
+    /// Music plays, and whatever has to do with it must go on.
+    pub fn with_music(self) -> Room {
+        Room {
+            working: u64::MAX,
+            ..self
+        }
+    }
+}
+
+/// The processes to put to sleep until the others hold less than there is room
+/// for: idle ones first, and large before small. Empty while there is no need.
+/// `more`: some fell asleep just now, and kept a part that cannot be moved.
+pub fn choose(processes: Vec<Process>, room: Room, more: bool) -> Vec<Process> {
+    let mut held: u64 = processes.iter().map(|process| process.held).sum();
+    let (mut idle, mut working): (Vec<_>, Vec<_>) =
+        processes.into_iter().partition(|process| process.idle);
+    let mut chosen = Vec::new();
+    for (candidates, room, more) in [
+        (&mut idle, room.idle, more),
+        (&mut working, room.working, false),
+    ] {
+        // Room to grow before the next look.
+        let goal = room / 8 * 7;
+        if held <= if more { goal } else { room } {
+            continue;
+        }
+        candidates.sort_by_key(|process| std::cmp::Reverse(process.held));
+        for process in candidates {
+            if held > goal && process.held >= WORTHWHILE_KIB {
+                held -= process.held;
+                chosen.push(*process);
+            }
+        }
+    }
+    chosen
+}
+
+/// How much may still go to storage, which wears out: Android allows itself as
+/// much a day for its own swap.
+#[derive(Debug, Default)]
+pub struct Wear {
+    /// Seconds on any clock.
+    since: u64,
+    written: u64,
+}
+
+impl Wear {
+    const A_DAY: u64 = 24 << 30;
+
+    /// Whether so many bytes may be written now. They count from here on.
+    pub fn allows(&mut self, now: u64, bytes: u64) -> bool {
+        if now.saturating_sub(self.since) >= 24 * 60 * 60 {
+            *self = Wear {
+                since: now,
+                written: 0,
+            };
+        }
+        let allowed = self.written + bytes <= Self::A_DAY;
+        if allowed {
+            self.written += bytes;
+        }
+        allowed
+    }
+}
+
+/// KiB of `/proc/<pid>/status` that count as the process's own. Before Linux
+/// 4.5 it does not tell them from mapped files.
 pub fn held(status: &str) -> Option<u64> {
-    ["RssAnon", "RssShmem", "VmSwap"]
-        .into_iter()
-        .map(|name| field(status, name))
-        .sum()
+    let own = field(status, "RssAnon")
+        .map(|own| own + field(status, "RssShmem").unwrap_or(0))
+        .or_else(|| field(status, "VmRSS"))?;
+    Some(own + field(status, "VmSwap").unwrap_or(0))
 }
 
 /// Whether a process that ran for `ran` of `time` milliseconds, and wrote so
 /// many bytes to storage, did next to nothing. A download shows in the latter.
-pub fn idle(time: u64, ran: u64, wrote: u64) -> bool {
-    const PERCENT: u64 = 2;
+/// With `music`, a player's little work counts as well.
+pub fn idle(time: u64, ran: u64, wrote: u64, music: bool) -> bool {
     const BYTES_A_SECOND: u64 = 64 << 10;
-    ran * 100 <= time * PERCENT && wrote * 1000 <= time * BYTES_A_SECOND
+    let in_thousand = if music { 2 } else { 20 };
+    ran * 1000 <= time * in_thousand && wrote * 1000 <= time * BYTES_A_SECOND
 }
 
-/// Clock ticks a process ran for, from `/proc/<pid>/stat`.
-pub fn ran(stat: &str) -> Option<u64> {
+/// The parent of a process and the clock ticks it ran for, from
+/// `/proc/<pid>/stat`.
+pub fn parent_and_ran(stat: &str) -> Option<(i32, u64)> {
     // The name before the last parenthesis may hold anything.
-    let mut fields = stat.rsplit_once(')')?.1.split_whitespace().skip(11);
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace().skip(1);
+    let parent = fields.next()?.parse().ok()?;
+    let mut fields = fields.skip(9);
     let user: u64 = fields.next()?.parse().ok()?;
     let system: u64 = fields.next()?.parse().ok()?;
-    Some(user + system)
+    Some((parent, user + system))
+}
+
+/// Those that work, and all they are part of: an app is not idle while one of
+/// its processes works.
+pub fn working(working: &[i32], parents: &HashMap<i32, i32>) -> HashSet<i32> {
+    let mut found = HashSet::new();
+    for &pid in working {
+        let mut next = Some(pid);
+        while let Some(pid) = next.filter(|&pid| found.insert(pid)) {
+            next = parents.get(&pid).copied();
+        }
+    }
+    found
 }
 
 /// A line of `/proc/<pid>/status` or `/proc/meminfo`, such as `VmSwap:`.
@@ -200,8 +327,22 @@ mod tests {
     }
 
     fn chosen(processes: &[Process], total: u64) -> Vec<i32> {
-        let chosen = choose(processes.to_vec(), total, false);
+        chosen_in(processes, Room::new(&device(total), false))
+    }
+
+    fn chosen_in(processes: &[Process], room: Room) -> Vec<i32> {
+        let chosen = choose(processes.to_vec(), room, false);
         chosen.iter().map(|process| process.pid).collect()
+    }
+
+    /// With half of its memory and all of its swap free.
+    fn device(total: u64) -> Device {
+        Device {
+            total,
+            available: total / 2,
+            swap: total,
+            swap_free: total,
+        }
     }
 
     #[test]
@@ -212,7 +353,6 @@ mod tests {
             process(3, GIB, true),
         ];
         assert!(chosen(&desktop[1..2], 12 * GIB).is_empty());
-        assert!(chosen(&desktop, 0).is_empty());
         // 3.5 GiB on a 12 GiB phone, down to 1.5 GiB, largest first.
         assert_eq!(chosen(&desktop, 12 * GIB), [2]);
     }
@@ -236,8 +376,62 @@ mod tests {
     #[test]
     fn goes_on_until_there_is_room_to_grow() {
         let desktop = vec![process(1, GIB * 23 / 10, true)];
-        assert!(choose(desktop.clone(), 12 * GIB, false).is_empty());
-        assert_eq!(choose(desktop, 12 * GIB, true).len(), 1);
+        let room = Room::new(&device(12 * GIB), false);
+        assert!(choose(desktop.clone(), room, false).is_empty());
+        assert_eq!(choose(desktop, room, true).len(), 1);
+    }
+
+    #[test]
+    fn makes_room_when_the_device_is_short_of_memory() {
+        let desktop = [process(1, GIB, true), process(2, GIB, false)];
+        let mut phone = device(12 * GIB);
+        assert!(!phone.short());
+        assert!(chosen_in(&desktop, Room::new(&phone, false)).is_empty());
+        phone.available = GIB;
+        assert!(phone.short());
+        assert_eq!(chosen_in(&desktop, Room::new(&phone, false)), [1]);
+        // Used swap alone is no shortage.
+        (phone.available, phone.swap_free) = (4 * GIB, GIB);
+        assert!(!phone.short() && !phone.can_swap(0));
+        phone.available = 2 * GIB;
+        assert!(phone.short());
+        // Nor is having none.
+        (phone.swap, phone.swap_free) = (0, 0);
+        assert!(!phone.short());
+    }
+
+    #[test]
+    fn working_apps_have_more_room_where_the_maker_has_no_limit() {
+        let desktop = [process(1, 4 * GIB, false), process(2, GIB, true)];
+        assert_eq!(chosen(&desktop, 12 * GIB), [2, 1]);
+        let room = Room::new(&device(12 * GIB), true);
+        assert_eq!(chosen_in(&desktop, room), [2]);
+        let room = Room::new(&device(8 * GIB), true);
+        assert_eq!(chosen_in(&desktop, room), [2, 1]);
+    }
+
+    #[test]
+    fn music_goes_on() {
+        let desktop = [process(1, 4 * GIB, false), process(2, GIB, true)];
+        let room = Room::new(&device(12 * GIB), false).with_music();
+        assert_eq!(chosen_in(&desktop, room), [2]);
+        assert!(idle(15_000, 100, 0, false) && !idle(15_000, 100, 0, true));
+    }
+
+    #[test]
+    fn storage_is_worn_only_so_much_a_day() {
+        let mut wear = Wear::default();
+        assert!(wear.allows(100, 20 << 30));
+        assert!(!wear.allows(200, 5 << 30));
+        assert!(wear.allows(300, 4 << 30));
+        assert!(wear.allows(100 + 24 * 60 * 60, 5 << 30));
+    }
+
+    #[test]
+    fn a_working_process_keeps_its_app_awake() {
+        let parents = [(2, 1), (3, 2), (4, 2), (5, 1)].into();
+        assert_eq!(working(&[3], &parents), [1, 2, 3].into());
+        assert!(working(&[], &parents).is_empty());
     }
 
     #[test]
@@ -253,6 +447,7 @@ mod tests {
                       RssShmem:\t 30 kB\nVmSwap:\t 12 kB\nTracerPid:\t0\n";
         assert_eq!(held(status), Some(442));
         assert_eq!(held("Name:\tkthreadd\n"), None);
+        assert_eq!(held("VmRSS:\t 562 kB\nVmSwap:\t 12 kB\n"), Some(574));
         assert_eq!(field(status, "TracerPid"), Some(0));
         assert_eq!(field(status, "Vm"), None);
     }
@@ -269,16 +464,16 @@ mod tests {
 
     #[test]
     fn downloads_count_as_work() {
-        assert!(idle(15_000, 100, 200 << 10));
-        assert!(!idle(15_000, 400, 0));
-        assert!(!idle(15_000, 100, 20 << 20));
+        assert!(idle(15_000, 100, 200 << 10, false));
+        assert!(!idle(15_000, 400, 0, false));
+        assert!(!idle(15_000, 100, 20 << 20, false));
     }
 
     #[test]
     fn reads_the_time_a_process_ran_for() {
         let stat = "7 (a) b (c) S 1 7 7 0 -1 4 10 0 0 0 120 34 5 6 20 0 9 0 1";
-        assert_eq!(ran(stat), Some(154));
-        assert_eq!(ran("7"), None);
+        assert_eq!(parent_and_ran(stat), Some((1, 154)));
+        assert_eq!(parent_and_ran("7"), None);
     }
 
     #[test]

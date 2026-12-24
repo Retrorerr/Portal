@@ -54,16 +54,19 @@ fn shared_memory(name: &std::ffi::CStr, size: usize) -> std::io::Result<std::os:
 pub fn api_level() -> i32 {
     static LEVEL: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
     *LEVEL.get_or_init(|| {
-        let mut value = [0u8; libc::PROP_VALUE_MAX as usize];
-        // SAFETY: the buffer holds PROP_VALUE_MAX bytes, the property's limit.
-        let length = unsafe {
-            libc::__system_property_get(c"ro.build.version.sdk".as_ptr(), value.as_mut_ptr().cast())
-        };
-        std::str::from_utf8(&value[..usize::try_from(length).unwrap_or(0)])
-            .ok()
+        property(c"ro.build.version.sdk")
             .and_then(|level| level.trim().parse().ok())
             .unwrap_or(26)
     })
+}
+
+/// One of the device's properties, such as `ro.product.manufacturer`.
+pub fn property(name: &std::ffi::CStr) -> Option<String> {
+    let mut value = [0u8; libc::PROP_VALUE_MAX as usize];
+    // SAFETY: the buffer holds PROP_VALUE_MAX bytes, the property's limit.
+    let length = unsafe { libc::__system_property_get(name.as_ptr(), value.as_mut_ptr().cast()) };
+    let value = &value[..usize::try_from(length).ok()?];
+    String::from_utf8(value.to_vec()).ok()
 }
 
 /// A higher-order function to run a provided JNI function within the JVM context.

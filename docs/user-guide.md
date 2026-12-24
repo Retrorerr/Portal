@@ -235,6 +235,11 @@ it can by itself:
   were a moment after you return. Idle apps go first, and apps that work or
   download only when that is not enough. Smaller apps and the desktop itself
   keep running.
+- When the tablet runs short of memory, Portal hibernates every large idle app,
+  so that your Android apps have room. A hibernated app cannot notify you.
+- After 10 minutes, or sooner when memory is short, hibernated apps move from
+  memory to the tablet's storage. That needs a few gigabytes of free space, and
+  they are gone if the tablet restarts.
 - Music and videos keep playing. Pausing them lets the tablet sleep.
 
 Three settings help more:
@@ -245,7 +250,8 @@ Three settings help more:
   **Battery usage**. On Xiaomi also turn on **Autostart**, and on Samsung keep
   Portal out of **Sleeping apps**.
 - **Disable child process restrictions**, the other step on the Portal screen,
-  on Android 12 and later.
+  on Android 14 and later. Android 12 and 13 have the limit but no switch for
+  it.
 - **Keep working while locked** in Portal settings. Without it the tablet
   sleeps soon after it is locked, and downloads, builds and timers wait until
   it wakes. It uses more battery. Linux apps that ask the system not to sleep

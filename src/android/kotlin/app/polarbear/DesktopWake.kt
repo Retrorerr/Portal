@@ -27,11 +27,11 @@ internal object DesktopWake {
         /** Music goes on in the background. */
         Media,
 
-        /** Portal just left the screen and tidies up: see page_out.rs. */
+        /** Portal just left the screen and puts large apps to sleep: see hibernate.rs. */
         Leaving,
     }
 
-    private const val LEAVING_MS = 30_000L
+    private const val LEAVING_MS = 60_000L
     private val main = Handler(Looper.getMainLooper())
     private var left: Runnable? = null
 

@@ -104,9 +104,21 @@ Android readings reach the guest as small files under `/run/portal`, replaced in
 
 ## In the background
 
-A foreground service (`SessionService`) keeps the session's process alive, but phone makers end apps by rules of their own. OxygenOS samples every background app and ends one whose processes together stay above about 29 % of a 12 GB device's memory (4 GiB at most), foreground service or not. It adds up anonymous, shared and graphics memory, and swapped-out memory counts in full, so moving a desktop into swap does not help.
+A foreground service (`SessionService`) keeps the session's process alive, but three things end it anyway:
 
-`android/utils/hibernate.rs` therefore puts the largest apps of a hidden desktop to sleep once the desktop holds more than a fifth of the device's memory, first after 15 seconds and then every 100. Idle apps go before working ones, and what draws the desktop (`hibernate::spare`) never does. Every thread of the app is stopped with `ptrace`; its private memory is copied into a memfd that no process keeps mapped, and dropped from the app by a `madvise(MADV_DONTNEED)` that one of its own threads runs from the vDSO's `svc` instruction. Android compresses the memfd like other memory. When the desktop is back on screen, the pages return to their addresses before the threads go on. Interrupted system calls start over instead of reporting `EINTR`. The apps are bound to the thread that holds them (`PTRACE_O_EXITKILL`): without it their memory would be gone. `core/background_memory.rs` decides which processes and which ranges, and reads `/proc`. Processes that something else traces, such as a debugger or Wine, and memory shared after a fork are left alone, and nothing sleeps while music plays.
+- **Makers' limits.** OxygenOS samples every background app and ends one whose processes together stay above about 29 % of a 12 GB device's memory (4 GiB at most). It adds up anonymous, shared and graphics memory, and swapped-out memory counts in full, so moving a desktop into swap does not help.
+- **Android 17's memory limiter**, where the maker turns it on. It counts everything the app ever allocated, including shared memory that no process maps, plus swap. Its limits for an app out of sight start at half of the device's memory.
+- **A shortage of memory.** Android ends cached apps first, so a large hidden desktop costs the user their other apps before it is closed itself.
+
+`android/utils/hibernate.rs` therefore puts the largest apps of a hidden desktop to sleep; `core/background_memory.rs` holds the rules and reads `/proc`:
+
+- It looks after 15 seconds and then every 100, and at once when the device gets short of memory.
+- Idle apps sleep once the desktop holds more than a fifth of the device's memory, and all of them when the device is short. An app counts as working while any process below it does. Working apps are stopped only for a maker's limit; on Google's devices, which have none, they get three eighths of the memory. While music plays only idle apps sleep.
+- What draws the desktop (`hibernate::spare`), the X server, traced processes, such as those under a debugger or Wine, and memory shared after a fork are left alone.
+
+Every thread of the app is stopped with `ptrace`; its private memory is copied into a memfd that no process keeps mapped, and dropped from the app by a `madvise(MADV_DONTNEED)` that one of its own threads runs from the vDSO's `svc` instruction. Android compresses the memfd like other memory, but no more than leaves a quarter of the swap free: below a fifth Android starts to end apps. The memfd moves on to an unlinked file in Portal's own storage when the device is short of memory or swap, when Portal keeps more than three eighths of the memory in all, or after 10 minutes. That is limited to 24 GiB a day for the sake of the storage, leaves 4 GiB free, and is skipped on slow storage unless there is need. Reading it back is faster than decompressing swap.
+
+When the desktop is back on screen, the pages return to their addresses before the threads go on. Interrupted system calls start over instead of reporting `EINTR`. The apps are bound to the thread that holds them (`PTRACE_O_EXITKILL`): without it their memory would be gone.
 
 `DesktopWake` holds a partial wake lock while there is a reason to work with the screen off: the user's setting, a Linux app that inhibits sleep, or music. `SessionEnds` reads Android's record of how the last process ended, and the Portal screen explains it when Android ended a running desktop.
 

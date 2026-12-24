@@ -1,13 +1,15 @@
-//! Puts the large apps of a hidden desktop to sleep, so that phone makers'
-//! limits on background apps do not end all of it (see
-//! `core::background_memory`).
+//! Puts the large apps of a hidden desktop to sleep, so that neither phone
+//! makers' and Android's limits on background apps nor a shortage of memory
+//! end all of it (see `core::background_memory`).
 //!
 //! Compressed swap does not help: what an app has swapped out still counts as
 //! its own. So a sleeping app is stopped with `ptrace`, which Portal's own
 //! processes may use on each other, and its memory moves to a file in memory
 //! that belongs to no process. Android compresses that file like any other
-//! memory. When the desktop is back on screen everything returns to its place
-//! before the app goes on, and the app has no way to tell.
+//! memory. When it is in the way there, or the desktop stays hidden for long,
+//! it moves on to storage. When the desktop is back on screen everything
+//! returns to its place before the app goes on, and the app has no way to
+//! tell.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -22,15 +24,18 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::android::utils::ndk;
-use crate::core::background_memory::{self as memory, Blocked, Process};
+use crate::core::background_memory::{self as memory, Blocked, Device, Process, Room, Wear};
 use crate::core::signal::{self, Signal};
 
 /// Long enough that a glance at another app costs nothing. OxygenOS wants to
 /// see an app over its limit for minutes.
 const FIRST: Duration = Duration::from_secs(15);
 const EVERY: Duration = Duration::from_secs(100);
-/// How soon a sleeping app that was ended is let go, for whoever waits for it.
-const PARTING: Duration = Duration::from_secs(5);
+/// How soon a shortage of memory is noticed, and a sleeping app that was ended
+/// let go, for whoever waits for it.
+const GLANCE: Duration = Duration::from_secs(5);
+/// Hidden for so long, the desktop leaves the memory to the user's other apps.
+const LONG: Duration = Duration::from_secs(10 * 60);
 /// A thread the kernel does not let go of, such as one that waits for its new
 /// child to start, takes longer. Its app stays awake.
 const STOPPING: Duration = Duration::from_millis(500);
@@ -41,8 +46,11 @@ const LETTING_GO: Duration = Duration::from_secs(5);
 const STEP: u64 = 32 << 20;
 /// Threads that put memory back.
 const HANDS: usize = 4;
-/// Below this many KiB the last of the swap belongs to Android.
-const SPARE_SWAP: u64 = 256 << 10;
+/// Bytes that stay free in storage.
+const SPARE_STORAGE: u64 = 4 << 30;
+/// Storage that writes fewer bytes a second would have the user wait too long
+/// for the apps.
+const SLOW: u64 = 200 << 20;
 const PTRACE_SEIZE: libc::c_int = 0x4206;
 const PTRACE_INTERRUPT: libc::c_int = 0x4207;
 const NT_PRSTATUS: libc::c_int = 1;
@@ -103,6 +111,7 @@ pub fn display_paused(paused: bool) {
 
 fn watch() {
     let mut sleeping: Vec<Sleeper> = Vec::new();
+    let mut storage = Storage::default();
     loop {
         changed().take();
         if !HIDDEN.load(Ordering::SeqCst) {
@@ -110,27 +119,41 @@ fn watch() {
             signal::wait(&[changed()], &[], None);
             continue;
         }
+        let hidden = awake_and_asleep();
         let mut before = Look::new();
         let mut pause = FIRST;
-        while !wait_while_hidden(pause, &mut sleeping) {
+        let mut short = false;
+        let mut unfit = HashSet::new();
+        while !wait_while_hidden(pause, &mut short, &mut sleeping) {
             pause = EVERY;
             let mut now = Look::new();
-            // Playing apps are spared, and their sound should not stutter.
-            if !crate::android::backend::pipewire_standalone_aaudio::media_playing() {
-                let mut more = false;
-                while put_to_sleep(&now.processes(&before), more, &mut sleeping) {
-                    more = true;
-                    now = Look::new();
-                }
+            let music = crate::android::backend::pipewire_standalone_aaudio::media_playing();
+            let mut more = false;
+            while put_to_sleep(
+                now.processes(&before, music),
+                music,
+                more,
+                &mut sleeping,
+                &mut unfit,
+            ) {
+                more = true;
+                now = Look::new();
             }
+            let long = awake_and_asleep().saturating_sub(hidden) >= LONG;
+            storage.take(&mut sleeping, now.held(), long);
             before = now;
         }
     }
 }
 
-/// True once the desktop is no longer hidden. Time the device sleeps counts,
-/// so a late step runs as soon as something wakes it.
-fn wait_while_hidden(time: Duration, sleeping: &mut Vec<Sleeper>) -> bool {
+fn device() -> Device {
+    Device::read(&fs::read_to_string("/proc/meminfo").unwrap_or_default())
+}
+
+/// True once the desktop is no longer hidden. Returns early when the device
+/// gets `short` of memory. Time the device sleeps counts, so a late step runs
+/// as soon as something wakes it.
+fn wait_while_hidden(time: Duration, short: &mut bool, sleeping: &mut Vec<Sleeper>) -> bool {
     let end = awake_and_asleep() + time;
     let timer = timer(time);
     loop {
@@ -144,12 +167,11 @@ fn wait_while_hidden(time: Duration, sleeping: &mut Vec<Sleeper>) -> bool {
         changed().take();
         if HIDDEN.load(Ordering::SeqCst) {
             let timer: Vec<_> = timer.iter().map(AsRawFd::as_raw_fd).collect();
-            let time = if sleeping.is_empty() {
-                left
-            } else {
-                left.min(PARTING)
-            };
-            signal::wait(&[changed()], &timer, Some(time));
+            signal::wait(&[changed()], &timer, Some(left.min(GLANCE)));
+        }
+        let was_short = std::mem::replace(short, device().short());
+        if *short && !was_short {
+            return !HIDDEN.load(Ordering::SeqCst);
         }
     }
 }
@@ -189,6 +211,7 @@ struct Look {
 }
 
 struct Seen {
+    parent: i32,
     /// Memory in KiB.
     held: u64,
     /// Clock ticks it ran for.
@@ -202,9 +225,11 @@ impl Look {
         let read = |entry: fs::DirEntry| {
             let pid = entry.file_name().to_str()?.parse().ok()?;
             let file = |name| fs::read_to_string(entry.path().join(name));
+            let (parent, ran) = memory::parent_and_ran(&file("stat").ok()?)?;
             let seen = Seen {
+                parent,
                 held: memory::held(&file("status").ok()?)?,
-                ran: memory::ran(&file("stat").ok()?)?,
+                ran,
                 wrote: memory::field(&file("io").unwrap_or_default(), "write_bytes").unwrap_or(0),
             };
             Some((pid, seen))
@@ -217,42 +242,79 @@ impl Look {
         }
     }
 
-    fn processes(&self, before: &Look) -> Vec<Process> {
+    /// KiB all of them hold.
+    fn held(&self) -> u64 {
+        self.found.values().map(|seen| seen.held).sum()
+    }
+
+    fn processes(&self, before: &Look, music: bool) -> Vec<Process> {
         // SAFETY: no pointers are passed.
         let ticks_a_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as u64;
         let time = self.at.saturating_sub(before.at).as_millis() as u64;
         let idle = |now: &Seen, before: &Seen| {
             let ran = now.ran.saturating_sub(before.ran) * 1000 / ticks_a_second;
-            memory::idle(time, ran, now.wrote.saturating_sub(before.wrote))
+            memory::idle(time, ran, now.wrote.saturating_sub(before.wrote), music)
         };
+        let work: Vec<i32> = self
+            .found
+            .iter()
+            .filter(|(pid, seen)| {
+                !before
+                    .found
+                    .get(pid)
+                    .is_some_and(|before| idle(seen, before))
+            })
+            .map(|(pid, _)| *pid)
+            .collect();
+        let parents = self.found.iter().map(|(pid, seen)| (*pid, seen.parent));
+        let working = memory::working(&work, &parents.collect());
         self.found
             .iter()
             .map(|(pid, seen)| Process {
                 pid: *pid,
                 held: seen.held,
-                idle: before
-                    .found
-                    .get(pid)
-                    .is_some_and(|before| idle(seen, before)),
+                idle: !working.contains(pid),
             })
             .collect()
     }
 }
 
+/// Whether a process belongs to the desktop itself rather than to an app.
+fn draws(pid: i32, spared: &[i32]) -> bool {
+    // The compositor waits for the X server it started.
+    pid as u32 == std::process::id()
+        || spared.contains(&pid)
+        || fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|name| name == "Xwayland\n")
+}
+
+/// Makers known to leave the memory of background apps to Android.
+fn stock() -> bool {
+    static STOCK: OnceLock<bool> = OnceLock::new();
+    *STOCK.get_or_init(|| {
+        ndk::property(c"ro.product.manufacturer").is_some_and(|maker| maker == "Google")
+    })
+}
+
 /// True when some did.
-fn put_to_sleep(processes: &[Process], more: bool, sleeping: &mut Vec<Sleeper>) -> bool {
-    let device = fs::read_to_string("/proc/meminfo").unwrap_or_default();
-    let mut chosen = memory::choose(
-        processes.to_vec(),
-        memory::field(&device, "MemTotal").unwrap_or(0),
-        more,
-    );
+fn put_to_sleep(
+    processes: Vec<Process>,
+    music: bool,
+    more: bool,
+    sleeping: &mut Vec<Sleeper>,
+    unfit: &mut HashSet<i32>,
+) -> bool {
+    let held: u64 = processes.iter().map(|process| process.held).sum();
+    let mut room = Room::new(&device(), stock());
+    if music {
+        room = room.with_music();
+    }
+    let mut chosen = memory::choose(processes, room, more);
     {
         let spared = SPARED.lock().unwrap_or_else(PoisonError::into_inner);
         chosen.retain(|process| {
-            process.pid as u32 != std::process::id()
-                && !spared.contains(&process.pid)
+            !unfit.contains(&process.pid)
                 && !sleeping.iter().any(|sleeper| sleeper.pid == process.pid)
+                && !draws(process.pid, &spared)
         });
     }
     if chosen.is_empty() {
@@ -269,23 +331,31 @@ fn put_to_sleep(processes: &[Process], more: bool, sleeping: &mut Vec<Sleeper>) 
                 if let Err(error) = sleeper.store() {
                     log::warn!("Could not store process {}: {error}", process.pid);
                 }
+                // Nothing gained: it may as well go on.
+                if sleeper.runs.is_empty() {
+                    unfit.insert(process.pid);
+                    continue;
+                }
                 count += 1;
                 stored += sleeper.stored();
                 // Also when it kept some: what is stored has to come back.
                 sleeping.push(sleeper);
             }
+            // Such as one that is traced. It may do at the next look.
             Ok(None) => {}
             Err(error) => log::debug!("Could not stop process {}: {error}", process.pid),
         }
     }
-    let held: u64 = processes.iter().map(|process| process.held).sum();
+    if count == 0 {
+        return false;
+    }
     log::info!(
         "[memory] hidden desktop: {} MB, of which {} MB sleep with {count} processes after {} ms",
         held >> 10,
         stored >> 20,
         started.elapsed().as_millis()
     );
-    count > 0
+    true
 }
 
 fn wake(sleeping: &mut Vec<Sleeper>) {
@@ -324,7 +394,17 @@ struct Sleeper {
     threads: Vec<Stopped>,
     /// What was moved out, in the order it lies in `file`.
     runs: Vec<(u64, u64)>,
-    file: Option<File>,
+    file: Option<OwnedFd>,
+    /// Where the first so many of the `pieces` are instead.
+    storage: Option<File>,
+    moved: usize,
+}
+
+/// Successive runs of about a step's quarter together.
+struct Piece {
+    offset: u64,
+    length: u64,
+    runs: std::ops::Range<usize>,
 }
 
 impl Sleeper {
@@ -342,6 +422,8 @@ impl Sleeper {
             threads: Vec::new(),
             runs: Vec::new(),
             file: None,
+            storage: None,
+            moved: 0,
         };
         let give_up = Instant::now() + STOPPING;
         let mut seen = HashSet::new();
@@ -421,7 +503,6 @@ impl Sleeper {
             .map(|(start, end)| end - start)
             .sum();
         let file = ndk::memory_file(c"portal-sleeping-app", size as usize)?;
-        let mut room = swap_free();
         let mut offset = 0;
         for (start, end, runs) in steps {
             if !HIDDEN.load(Ordering::SeqCst) {
@@ -430,7 +511,9 @@ impl Sleeper {
             let length = runs.iter().map(|(start, end)| end - start).sum();
             let window = Window::new(&file, offset, length)?;
             window.copy(self.pid, &runs, Direction::Out)?;
-            self.file.get_or_insert(file.try_clone()?.into());
+            if self.file.is_none() {
+                self.file = Some(file.try_clone()?);
+            }
             // From here on the only copy is the stored one.
             self.runs.extend(runs);
             offset += length;
@@ -439,38 +522,94 @@ impl Sleeper {
                 libc::SYS_madvise as u64,
                 [start, end - start, libc::MADV_DONTNEED as u64],
             )?;
-            if room > SPARE_SWAP + (length >> 10) {
-                room -= length >> 10;
+            if device().can_swap(length >> 10) {
                 window.compress();
             }
         }
         Ok(())
     }
 
-    fn restore(&mut self) -> io::Result<()> {
-        let Some(file) = self.file.take() else {
-            return Ok(());
-        };
-        let file = OwnedFd::from(file);
-        // Pieces of about a step, so all hands are busy to the end.
+    fn pieces(&self) -> Vec<Piece> {
         let mut pieces = Vec::new();
         let (mut offset, mut length, mut first) = (0, 0, 0);
         for (index, (start, end)) in self.runs.iter().enumerate() {
             length += end - start;
             if length >= STEP / 4 || index + 1 == self.runs.len() {
-                pieces.push((offset, length, first..index + 1));
+                pieces.push(Piece {
+                    offset,
+                    length,
+                    runs: first..index + 1,
+                });
                 offset += length;
                 (length, first) = (0, index + 1);
             }
         }
+        pieces
+    }
+
+    /// Bytes that are not in storage.
+    fn in_memory(&self) -> u64 {
+        let pieces = self.pieces();
+        pieces[self.moved.min(pieces.len())..]
+            .iter()
+            .map(|piece| piece.length)
+            .sum()
+    }
+
+    /// Move the rest of what is stored on to `storage`, as far as the desktop
+    /// stays hidden and `go_on`, told of the bytes and the time so far, agrees.
+    fn move_to_storage(&mut self, go_on: impl Fn(u64, Duration) -> bool) -> io::Result<u64> {
+        let Some(file) = &self.file else {
+            return Ok(0);
+        };
+        let pieces = self.pieces();
+        let storage = match &mut self.storage {
+            Some(storage) => storage,
+            none => none.insert(unnamed_file()?),
+        };
+        let started = Instant::now();
+        let mut done = 0;
+        for piece in &pieces[self.moved..] {
+            if !HIDDEN.load(Ordering::SeqCst) || !go_on(done, started.elapsed()) {
+                break;
+            }
+            let window = Window::new(file, piece.offset, piece.length)?;
+            // SAFETY: the window's own range, which nothing writes to.
+            let bytes = unsafe { std::slice::from_raw_parts(window.start.cast(), window.length) };
+            storage.write_all_at(bytes, piece.offset)?;
+            // Only what has arrived may go from memory.
+            storage.sync_data()?;
+            self.moved += 1;
+            window.free();
+            forget(storage, piece);
+            done += piece.length;
+        }
+        Ok(done)
+    }
+
+    fn restore(&mut self) -> io::Result<()> {
+        let Some(file) = self.file.take() else {
+            return Ok(());
+        };
+        let storage = self.storage.take().map(OwnedFd::from);
+        let pieces = self.pieces();
         let next = AtomicUsize::new(0);
         let work = || -> io::Result<()> {
-            while let Some((offset, length, runs)) =
-                pieces.get(next.fetch_add(1, Ordering::Relaxed))
-            {
-                let window = Window::new(&file, *offset, *length)?;
-                window.copy(self.pid, &self.runs[runs.clone()], Direction::In)?;
-                window.free();
+            loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some(piece) = pieces.get(index) else {
+                    break;
+                };
+                let runs = &self.runs[piece.runs.clone()];
+                let storage = storage.as_ref().filter(|_| index < self.moved);
+                let window = Window::new(storage.unwrap_or(&file), piece.offset, piece.length)?;
+                if storage.is_some() {
+                    window.fetch();
+                }
+                window.copy(self.pid, runs, Direction::In)?;
+                if storage.is_none() {
+                    window.free();
+                }
             }
             Ok(())
         };
@@ -505,9 +644,98 @@ fn used(pages: &File, start: u64, end: u64) -> io::Result<Vec<(u64, u64)>> {
     Ok(memory::runs(start, page, &entries))
 }
 
-fn swap_free() -> u64 {
-    let device = fs::read_to_string("/proc/meminfo").unwrap_or_default();
-    memory::field(&device, "SwapFree").unwrap_or(0)
+/// A new file in storage that goes away with Portal, however it ends.
+fn unnamed_file() -> io::Result<File> {
+    let path = Path::new(crate::core::config::APP_FILES_ROOT).join("sleeping-app");
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&path)?;
+    fs::remove_file(&path)?;
+    Ok(file)
+}
+
+fn storage_free() -> u64 {
+    // SAFETY: a valid path and a writable result.
+    unsafe {
+        let mut found: libc::statvfs64 = std::mem::zeroed();
+        let path = std::ffi::CString::new(crate::core::config::APP_FILES_ROOT).unwrap_or_default();
+        match libc::statvfs64(path.as_ptr(), &mut found) {
+            0 => found.f_bavail * found.f_frsize,
+            _ => 0,
+        }
+    }
+}
+
+/// Have Android drop its own copy of what is in storage.
+fn forget(storage: &File, piece: &Piece) {
+    // SAFETY: no pointers are passed.
+    unsafe {
+        libc::posix_fadvise64(
+            storage.as_raw_fd(),
+            piece.offset as libc::off64_t,
+            piece.length as libc::off64_t,
+            libc::POSIX_FADV_DONTNEED,
+        )
+    };
+}
+
+/// What storage takes, over all desktops this process shows.
+#[derive(Default)]
+struct Storage {
+    wear: Wear,
+    slow: bool,
+}
+
+impl Storage {
+    /// Move sleeping memory to storage where it is in the way: Android 17
+    /// counts it as Portal's, the device needs it, or the user is away for
+    /// `long`. `held`: KiB the processes still hold.
+    fn take(&mut self, sleeping: &mut [Sleeper], held: u64, long: bool) {
+        let started = Instant::now();
+        let mut total = 0;
+        // What has the most to give first.
+        sleeping.sort_by_key(|sleeper| std::cmp::Reverse(sleeper.in_memory()));
+        for index in 0..sleeping.len() {
+            let kept: u64 = sleeping.iter().map(Sleeper::in_memory).sum();
+            let device = device();
+            let needed =
+                device.short() || !device.can_swap(0) || held + (kept >> 10) > device.keeps();
+            let sleeper = &mut sleeping[index];
+            let amount = sleeper.in_memory();
+            if amount == 0 || !(needed || (long && !self.slow)) {
+                break;
+            }
+            if storage_free() < SPARE_STORAGE + amount
+                || !self.wear.allows(awake_and_asleep().as_secs(), amount)
+            {
+                log::info!("[memory] storage has no room for {} MB", amount >> 20);
+                break;
+            }
+            let fast = |done: u64, time: Duration| {
+                done < 4 * STEP || done as f64 >= SLOW as f64 * time.as_secs_f64()
+            };
+            match sleeper.move_to_storage(|done, time| needed || fast(done, time)) {
+                Ok(done) => {
+                    total += done;
+                    self.slow |= !needed && done < amount && HIDDEN.load(Ordering::SeqCst);
+                }
+                Err(error) => {
+                    log::warn!("Could not move process {} to storage: {error}", sleeper.pid);
+                    break;
+                }
+            }
+        }
+        if total > 0 {
+            log::info!(
+                "[memory] {} MB of it moved to storage after {} ms",
+                total >> 20,
+                started.elapsed().as_millis()
+            );
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -523,7 +751,7 @@ struct Window {
 }
 
 impl Window {
-    fn new(file: &OwnedFd, offset: u64, length: u64) -> io::Result<Window> {
+    fn new(file: &impl AsRawFd, offset: u64, length: u64) -> io::Result<Window> {
         let length = length as usize;
         // SAFETY: a new mapping where the kernel likes.
         let start = unsafe {
@@ -600,6 +828,12 @@ impl Window {
     fn compress(&self) {
         // SAFETY: the window's own range. Refused before Linux 5.4.
         unsafe { libc::madvise(self.start, self.length, libc::MADV_PAGEOUT) };
+    }
+
+    /// Read all of it from storage at once rather than page by page.
+    fn fetch(&self) {
+        // SAFETY: the window's own range.
+        unsafe { libc::madvise(self.start, self.length, libc::MADV_WILLNEED) };
     }
 
     /// Give the memory behind it back to Android.
