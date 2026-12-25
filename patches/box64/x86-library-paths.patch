@@ -1,0 +1,57 @@
+--- a/src/include/fileutils.h
++++ b/src/include/fileutils.h
+@@ -12,6 +12,8 @@
+ // 1: if file is an x86 elf, 0: if not (or not found)
+ int FileIsX86ELF(const char* filename);
+ int FileIsX64ELF(const char* filename);
++// a file for the cpu that box64 itself runs on
++int FileIsNativeELF(const char* filename);
+ int FileIsX64X86ELF(const char* filename);
+ int FileIsShell(const char* filename);
+ int FileIsPython(const char* filename);
+--- a/src/librarian/library.c
++++ b/src/librarian/library.c
+@@ -631,6 +631,9 @@
+     // still not loaded but notwrapped indicated: use wrapped...
+     if(lib->type==LIB_UNNKNOW && notwrapped && !precise)
+         initWrappedLib(lib, context);
++    // a program that searches the folders of the system finds the native library there
++    if(lib->type==LIB_UNNKNOW && precise && FileIsNativeELF(path))
++        initWrappedLib(lib, context);
+     // a library that dlopen asks for can be optional, so only get what something is linked to
+     if(lib->type==LIB_UNNKNOW && verneeded && !essential && fetchNeededLib(path, context))
+         initEmulatedLib(path, lib, context, verneeded, NULL);
+--- a/src/tools/fileutils.c
++++ b/src/tools/fileutils.c
+@@ -7,6 +7,7 @@
+ #include <unistd.h>
+ #include <limits.h>
+ #include <stdint.h>
++#include <elf.h>
+ 
+ #ifndef MAX_PATH
+ #define MAX_PATH 4096
+@@ -82,6 +83,23 @@
+     return 0;
+ }
+ 
++int FileIsNativeELF(const char* filename)
++{
++    Elf64_Ehdr own, head;
++    const char* names[] = {"/proc/self/exe", filename};
++    Elf64_Ehdr* heads[] = {&own, &head};
++    for(int i=0; i<2; ++i) {
++        FILE *f = fopen(names[i], "rb");
++        if(!f)
++            return 0;
++        int sz = fread(heads[i], sizeof(Elf64_Ehdr), 1, f);
++        fclose(f);
++        if(sz!=1)
++            return 0;
++    }
++    return !memcmp(head.e_ident, own.e_ident, EI_VERSION) && head.e_machine==own.e_machine;
++}
++
+ int FileIsX86ELF(const char* filename)
+ {
+     FILE *f = fopen(filename, "rb");

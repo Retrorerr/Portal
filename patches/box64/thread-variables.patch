@@ -1,0 +1,50 @@
+--- a/src/box64context.c
++++ b/src/box64context.c
+@@ -515,10 +515,13 @@
+     mutex_unlock(&ctx->mutex_tls);
+ }
+ 
+-int AddTLSPartition(box64context_t* context, int tlssize) {
++int AddTLSPartition(box64context_t* context, int tlssize, int tlsalign) {
+     mutex_lock(&context->mutex_tls);
+     int oldsize = context->tlssize;
+     // should in fact first try to map a hole, but rewinding all elfs and checking filled space, like with the mapmem utilities
++    // the size of the partitions before it can be anything, so align the start of this one
++    if(tlssize && tlsalign>1)
++        tlssize = ((oldsize+tlssize+tlsalign-1)&~(tlsalign-1)) - oldsize;
+     context->tlssize += tlssize;
+     context->tlsdata = box_realloc(context->tlsdata, context->tlssize);
+     memmove(context->tlsdata+tlssize, context->tlsdata, oldsize);   // move to the top, using memmove as regions will probably overlap
+--- a/src/elfs/elfloader.c
++++ b/src/elfs/elfloader.c
+@@ -304,7 +304,7 @@
+     unlockMmapMutex();
+ 
+     head->multiblocks = (multiblock_t*)box_calloc(head->multiblock_n, sizeof(multiblock_t));
+-    head->tlsbase = AddTLSPartition(context, head->tlssize);
++    head->tlsbase = AddTLSPartition(context, head->tlssize, head->tlsalign);
+     // and now, create all individual blocks
+     head->memory = (char*)0xffffffffffffffff;
+     int n = 0;
+--- a/src/elfs/elfloader32.c
++++ b/src/elfs/elfloader32.c
+@@ -210,7 +210,7 @@
+     setProtection_elf((uintptr_t)raw, sz, 0);
+ 
+     head->multiblocks = (multiblock_t*)box_calloc(head->multiblock_n, sizeof(multiblock_t));
+-    head->tlsbase = AddTLSPartition(context, head->tlssize);
++    head->tlsbase = AddTLSPartition(context, head->tlssize, head->tlsalign);
+     // and now, create all individual blocks
+     head->memory = (char*)0xffffffff;
+     int n = 0;
+--- a/src/include/box64context.h
++++ b/src/include/box64context.h
+@@ -303,7 +303,7 @@
+ void RemoveElfHeader(box64context_t* ctx, elfheader_t* head);
+ 
+ // return the tlsbase (negative) for the new TLS partition created (no partition index is stored in the context)
+-int AddTLSPartition(box64context_t* context, int tlssize);
++int AddTLSPartition(box64context_t* context, int tlssize, int tlsalign);
+ 
+ // defined in fact in threads.c
+ void thread_set_emu(x64emu_t* emu);
