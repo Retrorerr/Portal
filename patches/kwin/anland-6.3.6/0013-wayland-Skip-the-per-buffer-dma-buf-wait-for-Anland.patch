@@ -29,7 +29,7 @@ index 521766e..4559475 100644
 +    // Mailbox clients commonly replace a fully damaged buffer repeatedly before
 +    // the next composite. The latest buffer is installed through bufferChanged,
 +    // so repeating damage propagation is redundant.
-+    const bool damageAlreadyPending = !region.isEmpty() && m_damage.contains(region.boundingRect());
++    const bool damageAlreadyPending = !region.isEmpty() && region.subtracted(m_damage).isEmpty();
 +    if (damageAlreadyPending) {
 +        return;
 +    }
