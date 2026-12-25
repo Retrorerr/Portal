@@ -255,12 +255,17 @@ pub fn drain_pending_events() -> Vec<AccessibilityKeyEvent> {
     bridge.pending_events.drain(..).collect()
 }
 
+/// Release service-owned keys whose release Android will no longer send.
+fn drop_service_keys() {
+    release_service_keys();
+    if let Some(proxy) = event_loop_proxy() {
+        let _ = proxy.send_event(AppUserEvent::AccessibilityInputReady);
+    }
+}
+
 fn set_service_connected(connected: bool) {
     if !connected {
-        release_service_keys();
-        if let Some(proxy) = event_loop_proxy() {
-            let _ = proxy.send_event(AppUserEvent::AccessibilityInputReady);
-        }
+        drop_service_keys();
     }
     let mut bridge = bridge()
         .lock()
@@ -385,6 +390,14 @@ pub extern "system" fn Java_app_polarbear_KeyboardAccessibilityService_nativeSet
     connected: jboolean,
 ) {
     set_service_connected(connected == JNI_TRUE);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_KeyboardAccessibilityService_nativeReleaseKeys(
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
+) {
+    drop_service_keys();
 }
 
 #[no_mangle]

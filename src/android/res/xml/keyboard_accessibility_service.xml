@@ -2,13 +2,13 @@
 <!--
   Hardware keys for the Linux desktop, and the mouse and touchpad for a
   desktop on another display. No accessibility events and no window content:
-  the service never sees what other apps show.
+  the service never sees what other apps show. The key filter is a capability
+  here; the service turns it on only while Portal is in use.
 -->
 <accessibility-service
     xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/accessibility_description_text"
     android:summary="@string/keyboard_service_label"
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:accessibilityFlags="flagRequestFilterKeyEvents"
     android:canRequestFilterKeyEvents="true"
     android:canRetrieveWindowContent="false" />

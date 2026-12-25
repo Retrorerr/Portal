@@ -632,6 +632,7 @@ internal class DesktopControlView(
         TabletGrab.routed = routedInput
         if (!KeyboardAccessibilityService.routeMotion(true)) {
             TabletGrab.routed = null
+            KeyboardAccessibilityService.routeMotion(false)
             return false
         }
         routed = true

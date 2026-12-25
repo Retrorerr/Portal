@@ -325,6 +325,7 @@ open class PortalActivity : GameActivity() {
     override fun onStart() {
         super.onStart()
         onScreen = true
+        KeyboardAccessibilityService.setPortalVisible(true)
         DesktopSleep.returning()
         SessionService.sync(this)
         SetupService.setPortalVisible(this, true)
@@ -338,6 +339,7 @@ open class PortalActivity : GameActivity() {
         SetupService.setPortalVisible(this, false)
         super.onStop()
         onScreen = false
+        KeyboardAccessibilityService.setPortalVisible(false)
         DesktopBridge.left()
         DesktopMedia.visibilityChanged(this)
         DesktopWake.visibilityChanged(this)

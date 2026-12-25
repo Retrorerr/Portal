@@ -13,6 +13,8 @@ import android.view.accessibility.AccessibilityEvent;
 public class KeyboardAccessibilityService extends AccessibilityService {
     private static final String TAG = "LocalDesktopA11y";
     private static KeyboardAccessibilityService instance;
+    /** UI thread, like the service's callbacks. */
+    private static boolean portalVisible;
 
     static {
         System.loadLibrary("localdesktop");
@@ -31,12 +33,42 @@ public class KeyboardAccessibilityService extends AccessibilityService {
         AccessibilityServiceInfo info = new AccessibilityServiceInfo();
         info.packageNames = new String[] {getPackageName()};
         info.eventTypes = 0;
-        info.flags = AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS;
+        setKeyFilter(info);
         info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC;
         setServiceInfo(info);
         // A desktop already on a monitor took the mouse without the service
         // (switched on just now, in the monitor setup): hand it over now.
         TabletGrab.serviceConnected();
+    }
+
+    /**
+     * With the key filter on, Android holds back every key in every app until
+     * this process has answered. In the background Android slows or freezes the
+     * process, and keys then arrive late and repeat (#37). So the filter is on
+     * only while Portal is on screen or a grab holds the keyboard. A grab keeps
+     * it even while the mouse is let through (AndroidCursorShield). False when
+     * it already was right.
+     */
+    private static boolean setKeyFilter(AccessibilityServiceInfo info) {
+        int filter = AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS;
+        boolean on = portalVisible || TabletGrab.isRouted();
+        if (on == ((info.flags & filter) != 0)) return false;
+        info.flags ^= filter;
+        // Releases of keys still held would no longer arrive.
+        if (!on) nativeReleaseKeys();
+        Log.i(TAG, "Key filter " + (on ? "on" : "off"));
+        return true;
+    }
+
+    /** UI thread: Portal came on screen or left it. */
+    static void setPortalVisible(boolean visible) {
+        portalVisible = visible;
+        KeyboardAccessibilityService service = instance;
+        if (service == null) return;
+        AccessibilityServiceInfo info = service.getServiceInfo();
+        // Unchanged settings aren't sent: Android cancels touches in progress
+        // when the filter goes on or off.
+        if (info != null && setKeyFilter(info)) service.setServiceInfo(info);
     }
 
     /**
@@ -53,7 +85,11 @@ public class KeyboardAccessibilityService extends AccessibilityService {
         return instance;
     }
 
-    /** UI thread: sends the mouse and touchpad to {@link TabletGrab} instead of the tablet's apps. */
+    /**
+     * UI thread: sends the mouse and touchpad to {@link TabletGrab} instead of
+     * the tablet's apps. Set or clear {@link TabletGrab#routed} first: the
+     * keyboard follows it.
+     */
     static boolean routeMotion(boolean routed) {
         KeyboardAccessibilityService service = instance;
         if (Build.VERSION.SDK_INT < 34 || service == null) return false;
@@ -61,6 +97,7 @@ public class KeyboardAccessibilityService extends AccessibilityService {
         if (info == null) return false;
         int sources = routed ? InputDevice.SOURCE_MOUSE : 0;
         info.setMotionEventSources(sources);
+        setKeyFilter(info);
         service.setServiceInfo(info);
         AccessibilityServiceInfo applied = service.getServiceInfo();
         int now = applied == null ? -1 : applied.getMotionEventSources();
@@ -144,6 +181,8 @@ public class KeyboardAccessibilityService extends AccessibilityService {
     }
 
     private static native void nativeSetServiceConnected(boolean connected);
+
+    private static native void nativeReleaseKeys();
 
     private static native boolean nativeOnKeyEvent(
         int action,
