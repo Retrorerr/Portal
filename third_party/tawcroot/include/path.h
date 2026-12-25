@@ -354,6 +354,11 @@ long tawcroot_fd_to_guest_abs_host(int fd, const char *host, size_t n,
  * marks an O_PATH fd handed out for a read-only open of a directory the
  * host lets us search but not list (syscalls_fs.c handle_openat). */
 void tawcroot_fd_name_note(int fd, const char *guest_abs, int dir_fallback);
+/* Describe a /dev node whose stat Android refuses (syscalls_fs.c). 0 when
+ * `path` under `fd` ("" for `fd` itself) isn't one. */
+struct stat;
+int tawcroot_stat_denied_device(int fd, const char *path, int flags,
+				struct stat *st);
 /* Whether `fd` is still such a stand-in (same inode as when noted). */
 int tawcroot_fd_is_dir_fallback(int fd);
 /* Open a listing of the bind children beneath the unreadable guest

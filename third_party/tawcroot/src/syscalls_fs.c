@@ -581,8 +581,12 @@ static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
 		path_fallback = fd >= 0;
 	}
 	/* A mounted directory the app may not even search (/dev/snd). */
-	if (fd == TAWC_EACCES && (flags & O_PATH) && t.is_root) {
+	if (fd == TAWC_EACCES && t.is_root &&
+	    ((flags & O_PATH) ||
+	     ((flags & O_DIRECTORY) && (flags & O_ACCMODE) == O_RDONLY &&
+	      !(flags & O_CREAT)))) {
 		fd = tawcroot_path_open_opath(t.fd, "", flags);
+		path_fallback = fd >= 0 && !(flags & O_PATH);
 		if (fd >= 0 && !(flags & O_CLOEXEC))
 			TAWC_RAW(TAWC_SYS_fcntl, fd, F_SETFD, 0, 0, 0, 0);
 	}
@@ -602,8 +606,8 @@ static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	if (erofs_creat_retry && fd == TAWC_ENOENT) return TAWC_EROFS;
 	if (fd >= 0 && pad_open)
 		fd = tawcroot_gamepad_reader((int)fd, flags);
-	if (fd >= 0 && ((flags & O_PATH) || path_fallback) &&
-	    t.fd != tawcroot_rootfs_fd)
+	if (fd >= 0 && (path_fallback || ((flags & O_PATH) &&
+					  t.fd != tawcroot_rootfs_fd)))
 		note_fd_name((int)fd, dirfd, gpath, path_fallback);
 	if (path_fallback) {
 		TAWCROOT_PATH_SCRATCH_AUTO(ls);
@@ -845,8 +849,8 @@ static int match_mountinfo_blkdev_line(const char *line, const char *line_end,
  * user sees one of root's: there, but not to be opened. `path` is relative
  * to `fd`; "" means `fd` itself. Block devices and sockets keep the error:
  * their type can't be told from here. */
-static int stat_denied_device(int fd, const char *path, int flags,
-			      struct stat *st)
+int tawcroot_stat_denied_device(int fd, const char *path, int flags,
+				struct stat *st)
 {
 	int nofollow = (flags & AT_SYMLINK_NOFOLLOW) ? O_NOFOLLOW : 0;
 	long own = -1;
@@ -988,7 +992,7 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 			long rv = TAWC_RAW(TAWC_SYS_fstatat, dirfd, (long)"",
 					   (long)&local, flags, 0, 0);
 			if (rv == TAWC_EACCES &&
-			    stat_denied_device(dirfd, "", flags, &local))
+			    tawcroot_stat_denied_device(dirfd, "", flags, &local))
 				return finish_stat(0, &local, out, NULL, -1, NULL);
 			FD_HOST_MEMO_AUTO(memo);
 			if (rv == 0) {
@@ -1092,7 +1096,7 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 				TAWCROOT_PATH_SCRATCH_SIZE, &local))
 		return finish_stat(0, &local, out, NULL, -1, NULL);
 	if (rv == TAWC_EACCES &&
-	    stat_denied_device(t.fd, resolved, flags, &local))
+	    tawcroot_stat_denied_device(t.fd, resolved, flags, &local))
 		return finish_stat(0, &local, out, NULL, -1, NULL);
 	/* A namespace the kernel lacks but the emulation provides: lstat
 	 * shows a link like the ones the kernel has (cgroup's, always
@@ -1638,7 +1642,8 @@ static long handle_faccessat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	long rv = TAWC_RAW(TAWC_SYS_faccessat, t.fd, (long)p,
 			   mode, 0, 0, 0);
 	struct stat dev;  /* there, as stat says */
-	if (rv == TAWC_EACCES && !mode && stat_denied_device(t.fd, p, 0, &dev))
+	if (rv == TAWC_EACCES && !mode &&
+	    tawcroot_stat_denied_device(t.fd, t.is_root ? "" : p, 0, &dev))
 		return 0;
 	return rv;
 }
@@ -2592,7 +2597,7 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 					   mask, &local);
 			struct stat dev;
 			if (rv == TAWC_EACCES &&
-			    stat_denied_device(dirfd, "", flags, &dev)) {
+			    tawcroot_stat_denied_device(dirfd, "", flags, &dev)) {
 				tawcroot_stat_to_statx(&dev, &local);
 				return finish_statx(0, &local, out, NULL, -1, NULL);
 			}
@@ -2702,7 +2707,7 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 		if (stat_mounted_block_dev(scratch->buf[0], scratch->buf[2],
 					TAWCROOT_PATH_SCRATCH_SIZE, &blk_st) ||
 		    (rv == TAWC_EACCES &&
-		     stat_denied_device(t.fd, resolved, flags, &blk_st))) {
+		     tawcroot_stat_denied_device(t.fd, resolved, flags, &blk_st))) {
 			tawcroot_stat_to_statx(&blk_st, &local);
 			return finish_statx(0, &local, out, NULL, -1, NULL);
 		}
@@ -2766,7 +2771,7 @@ static long handle_fstat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	if (!out) return TAWC_EFAULT;
 	struct stat local;
 	long rv = TAWC_RAW(TAWC_SYS_fstat, fd, (long)&local, 0, 0, 0, 0);
-	if (rv == TAWC_EACCES && stat_denied_device(fd, "", 0, &local))
+	if (rv == TAWC_EACCES && tawcroot_stat_denied_device(fd, "", 0, &local))
 		return finish_stat(0, &local, out, NULL, -1, NULL);
 	FD_HOST_MEMO_AUTO(memo);
 	if (rv == 0) {

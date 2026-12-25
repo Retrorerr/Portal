@@ -16,7 +16,9 @@
 extern long tawcroot_raw_syscall(long nr, long a, long b, long c,
 				 long d, long e, long f);
 
+#ifndef TAWC_RAW /* tests/tawcroot/deny.c plays Android's refusals */
 #define TAWC_RAW(nr, ...) tawcroot_raw_syscall((nr), ##__VA_ARGS__)
+#endif
 
 static inline long tawc_write(int fd, const void *buf, size_t n)
 { return TAWC_RAW(TAWC_SYS_write, fd, (long)buf, (long)n, 0, 0, 0); }

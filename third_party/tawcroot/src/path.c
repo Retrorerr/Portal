@@ -302,10 +302,21 @@ static struct {
 } g_fdname[FDNAME_SLOTS];
 static uint32_t g_fdname_lock;
 
+/* What the guest is told by stat, so that a device Android won't describe
+ * has an inode here too. "" is `fd` itself. */
+static int stat_name(int fd, const char *path, int flags, struct stat *st)
+{
+	long r = *path ? TAWC_RAW(TAWC_SYS_fstatat, fd, (long)path, (long)st,
+				  flags, 0, 0)
+		       : TAWC_RAW(TAWC_SYS_fstat, fd, (long)st, 0, 0, 0, 0);
+	return r == 0 || (r == TAWC_EACCES &&
+			  tawcroot_stat_denied_device(fd, path, flags, st));
+}
+
 static int same_inode(int fd, const char *guest, uint64_t dev, uint64_t ino)
 {
 	struct stat st;
-	if (TAWC_RAW(TAWC_SYS_fstat, fd, (long)&st, 0, 0, 0, 0) != 0 ||
+	if (!stat_name(fd, "", 0, &st) ||
 	    (uint64_t)st.st_dev != dev || (uint64_t)st.st_ino != ino)
 		return 0;
 	if (!guest) return 1;
@@ -317,9 +328,7 @@ static int same_inode(int fd, const char *guest, uint64_t dev, uint64_t ino)
 		TAWCROOT_PATH_INTENT_READ);
 	if (r.err) return 0;
 	const char *s = scratch->buf[1];
-	if (TAWC_RAW(TAWC_SYS_fstatat, r.base_fd, (long)(*s ? s : "."),
-		     (long)&st, AT_SYMLINK_NOFOLLOW, 0, 0) != 0)
-		return 0;
+	if (!stat_name(r.base_fd, s, AT_SYMLINK_NOFOLLOW, &st)) return 0;
 	if (S_ISLNK(st.st_mode) && !tawc_starts_with(guest, "/proc/")) {
 		/* Opened through a symlink leaf: the name holds when it
 		 * still leads to the fd's inode. Not for /proc's magic fd
@@ -329,9 +338,7 @@ static int same_inode(int fd, const char *guest, uint64_t dev, uint64_t ino)
 		r = tawcroot_path_translate(name, scratch->buf[1],
 			TAWCROOT_PATH_SCRATCH_SIZE, TAWCROOT_PATH_FOLLOW,
 			TAWCROOT_PATH_INTENT_READ);
-		if (r.err || TAWC_RAW(TAWC_SYS_fstatat, r.base_fd,
-				      (long)(*s ? s : "."), (long)&st, 0, 0, 0) != 0)
-			return 0;
+		if (r.err || !stat_name(r.base_fd, s, 0, &st)) return 0;
 	}
 	return (uint64_t)st.st_dev == dev && (uint64_t)st.st_ino == ino;
 }
@@ -343,7 +350,7 @@ static void fd_name_record(int fd, const char *guest_abs, int covered,
 	    tawc_strlen(guest_abs) >= sizeof g_fdname[0].path)
 		return;
 	struct stat st;
-	if (TAWC_RAW(TAWC_SYS_fstat, fd, (long)&st, 0, 0, 0, 0) != 0) return;
+	if (!stat_name(fd, "", 0, &st)) return;
 	while (__atomic_exchange_n(&g_fdname_lock, 1, __ATOMIC_ACQUIRE)) {}
 	unsigned i = (unsigned)fd % FDNAME_SLOTS;
 	g_fdname[i].fd = fd;

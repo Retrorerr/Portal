@@ -14,6 +14,10 @@ fn build(command: &mut Command) {
 }
 
 fn build_tawcroot(directory: &Path) -> PathBuf {
+    build_tawcroot_with(directory, &[])
+}
+
+fn build_tawcroot_with(directory: &Path, options: &[&str]) -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let engine = root.join("third_party/tawcroot");
     let tawcroot = directory.join("tawcroot");
@@ -31,6 +35,7 @@ fn build_tawcroot(directory: &Path) -> PathBuf {
             .arg(root.join("tests/tawcroot/host.h"))
             .arg("-I")
             .arg(engine.join("include"))
+            .args(options)
             .args(["-static", "-nostdlib", "-nostartfiles", "-no-pie"])
             .args(["-Wl,--build-id=none", "-Wl,-z,noexecstack"])
             .arg("-Wl,-Ttext-segment=0x10000000")
@@ -136,4 +141,32 @@ fn open_tree_stays_inside_the_guest() {
     }
     std::fs::copy(&program, guest.join("test")).unwrap();
     assert_ok(&run.args(["--", "/test"]).output().unwrap());
+}
+
+/// Android refuses to describe `/dev/snd` and other devices. Sandboxes and
+/// file tools must get past them all the same.
+#[test]
+fn denied_devices_are_there_but_closed() {
+    let directory = tempfile::tempdir().unwrap();
+    let tawcroot = build_tawcroot_with(
+        directory.path(),
+        &[
+            "-DDENY_DEVICES",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tawcroot/deny.c"),
+        ],
+    );
+    let program = build_program(directory.path(), "denied_test");
+    // The one place below /dev where a test may create files.
+    let devices = tempfile::tempdir_in("/dev/shm").unwrap();
+    std::fs::write(devices.path().join("denied-node"), "").unwrap();
+    for folder in ["denied-folder", "sandbox"] {
+        std::fs::create_dir(devices.path().join(folder)).unwrap();
+    }
+    let run = Command::new(&tawcroot)
+        .args(["-r", "/", "--"])
+        .arg(&program)
+        .arg(devices.path())
+        .output()
+        .unwrap();
+    assert_ok(&run);
 }
