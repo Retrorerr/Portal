@@ -34,6 +34,83 @@ static const char title_pad[EXEC_TITLE_PAD] = {
 	[0 ... EXEC_TITLE_PAD - 2] = ' ',
 };
 
+/* The reserve behind tawcroot_exec_alloc. Untouched it is only address
+ * space. 16 KiB is the largest page size. */
+#define RESERVE_PAGE  (16 * 1024)
+#define RESERVE_BYTES (2 * 1024 * 1024)
+static struct {
+	int holder;      /* the thread using it, 0 for none */
+	size_t used;
+	_Alignas(RESERVE_PAGE) unsigned char bytes[RESERVE_BYTES];
+} reserve __attribute__((aligned(RESERVE_PAGE)));
+
+/* Threads and posix_spawn children share the reserve, a forked child has a
+ * copy: that one starts out empty, or a holder that exists only in the parent
+ * would keep it locked for good. */
+static int reserve_lock(void)
+{
+	int self = (int)TAWC_RAW(TAWC_SYS_gettid, 0, 0, 0, 0, 0, 0);
+	if (__atomic_load_n(&reserve.holder, __ATOMIC_ACQUIRE) == self) return 1;
+	(void)TAWC_RAW(TAWC_SYS_madvise, (long)&reserve, sizeof reserve,
+		       18 /* MADV_WIPEONFORK, Linux 4.14 */, 0, 0, 0);
+	for (int tries = 0; tries < 100000; tries++) {
+		int holder = 0;
+		if (__atomic_compare_exchange_n(&reserve.holder, &holder, self, 0,
+						__ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE))
+			return 1;
+		/* A child killed halfway never lets go. */
+		if (TAWC_RAW(TAWC_SYS_kill, holder, 0, 0, 0, 0, 0) == TAWC_ESRCH &&
+		    __atomic_compare_exchange_n(&reserve.holder, &holder, self, 0,
+						__ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) {
+			(void)TAWC_RAW(TAWC_SYS_madvise, (long)reserve.bytes,
+				       RESERVE_BYTES, 4 /* MADV_DONTNEED */, 0, 0, 0);
+			reserve.used = 0;
+			return 1;
+		}
+		(void)TAWC_RAW(TAWC_SYS_sched_yield, 0, 0, 0, 0, 0, 0);
+	}
+	return 0;
+}
+
+long tawcroot_exec_alloc(size_t bytes)
+{
+	long mapping = tawc_mmap(0, bytes,
+		TAWC_MM_PROT_READ | TAWC_MM_PROT_WRITE,
+		TAWC_MM_MAP_PRIVATE | TAWC_MM_MAP_ANON, -1, 0);
+	if (mapping != TAWC_ENOMEM) return mapping;
+	/* Whole pages, so that freeing leaves them zeroed. */
+	bytes = (bytes + RESERVE_PAGE - 1) & ~(size_t)(RESERVE_PAGE - 1);
+	if (bytes > RESERVE_BYTES || !reserve_lock()) return TAWC_ENOMEM;
+	if (bytes > RESERVE_BYTES - reserve.used) {
+		if (!reserve.used)
+			__atomic_store_n(&reserve.holder, 0, __ATOMIC_RELEASE);
+		return TAWC_ENOMEM;
+	}
+	void *memory = reserve.bytes + reserve.used;
+	reserve.used += bytes;
+	return (long)memory;
+}
+
+static int is_reserve(const void *memory)
+{
+	const unsigned char *at = memory;
+	return at >= reserve.bytes && at < reserve.bytes + RESERVE_BYTES;
+}
+
+void tawcroot_exec_free(void *memory, size_t bytes)
+{
+	if (!is_reserve(memory)) {
+		(void)tawc_munmap(memory, bytes);
+		return;
+	}
+	reserve.used = (size_t)((unsigned char *)memory - reserve.bytes);
+	(void)TAWC_RAW(TAWC_SYS_madvise, (long)memory,
+		       (long)(RESERVE_BYTES - reserve.used),
+		       4 /* MADV_DONTNEED */, 0, 0, 0);
+	if (!reserve.used)
+		__atomic_store_n(&reserve.holder, 0, __ATOMIC_RELEASE);
+}
+
 struct prepare_scratch {
 	struct tawc_loader_image image;
 	const char *bind_src[TAWCROOT_EXEC_STATE_MAX_BINDS];
@@ -368,9 +445,7 @@ static long prepare(const char *path, int argc,
 
 	size_t state_size = tawcroot_exec_state_estimate_bytes(path, argc,
 	                                                       argv, envp, &extras);
-	long state_map = tawc_mmap(0, state_size,
-		TAWC_MM_PROT_READ | TAWC_MM_PROT_WRITE,
-		TAWC_MM_MAP_PRIVATE | TAWC_MM_MAP_ANON, -1, 0);
+	long state_map = tawcroot_exec_alloc(state_size);
 	if (tawc_loader_mmap_is_err((uintptr_t)state_map)) {
 		tawc_close((int)mfd);
 		return state_map;
@@ -379,7 +454,7 @@ static long prepare(const char *path, int argc,
 	long w = tawcroot_exec_state_write(state_buf, state_size,
 	                                   path, argc, argv, envp, &extras);
 	if (w < 0) {
-		tawc_munmap(state_buf, state_size);
+		tawcroot_exec_free(state_buf, state_size);
 		tawc_close((int)mfd);
 		return w;
 	}
@@ -389,13 +464,13 @@ static long prepare(const char *path, int argc,
 		long r = tawc_write((int)mfd, state_buf + bytes,
 		                    (size_t)(w - bytes));
 		if (r <= 0) {
-			tawc_munmap(state_buf, state_size);
+			tawcroot_exec_free(state_buf, state_size);
 			tawc_close((int)mfd);
 			return r < 0 ? r : TAWC_EFAULT;
 		}
 		bytes += r;
 	}
-	tawc_munmap(state_buf, state_size);
+	tawcroot_exec_free(state_buf, state_size);
 
 	/* Rewind the memfd so the child's lseek(SEEK_END) reports the
 	 * right size and its mmap starts at offset 0. */
@@ -411,14 +486,12 @@ long tawcroot_exec_handler_prepare(const char *path, int argc,
                                    const char *const *argv,
                                    const char *const *envp)
 {
-	long mapping = tawc_mmap(0, sizeof(struct prepare_scratch),
-		TAWC_MM_PROT_READ | TAWC_MM_PROT_WRITE,
-		TAWC_MM_MAP_PRIVATE | TAWC_MM_MAP_ANON, -1, 0);
+	long mapping = tawcroot_exec_alloc(sizeof(struct prepare_scratch));
 	if (tawc_loader_mmap_is_err((uintptr_t)mapping)) return mapping;
 	struct prepare_scratch *scratch = (void *)(uintptr_t)mapping;
 	int executable_fd = -1;
 	long result = prepare(path, argc, argv, envp, &executable_fd, scratch);
-	tawc_munmap(scratch, sizeof *scratch);
+	tawcroot_exec_free(scratch, sizeof *scratch);
 	if (result < 0 && executable_fd >= 0) tawc_close(executable_fd);
 	return result;
 }

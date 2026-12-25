@@ -1,12 +1,14 @@
 /* Runs inside tawcroot (see tests/tawcroot_spawn.rs). Starting programs must
  * not leave memory mappings behind in the program that starts them, and each
  * started program must see exactly the command line and environment it was
- * given. */
+ * given, also when the starting process is over its own memory limit. */
 #include <pthread.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -41,6 +43,59 @@ static int run(char **argv, char **envp)
 	if (rc) return rc;
 	if (waitpid(pid, &status, 0) != pid) return -1;
 	return status ? -1 : 0;
+}
+
+/* As image loaders do it: the child limits its memory, then starts the
+ * program. The limit is for that program; what the parent holds, and the
+ * child with it, may be far more. */
+static int run_limited(char **argv, char **envp, int shared)
+{
+	const struct rlimit limit = { 512 << 20, 512 << 20 };
+	int status = 0;
+	pid_t pid = shared ? vfork() : fork();
+	if (!pid) {
+		if (!setrlimit(RLIMIT_AS, &limit)) execve(argv[0], argv, envp);
+		_exit(1);
+	}
+	if (pid < 0 || waitpid(pid, &status, 0) != pid) return -1;
+	return status;
+}
+
+static void *spawn_limited(void *unused)
+{
+	char *argv[] = { self, "quit", NULL };
+	char *envp[] = { "A=1", NULL };
+	(void)unused;
+	for (int i = 0; i < SPAWNS; i++)
+		if (run_limited(argv, envp, i & 1)) fail("limited spawn", i, 0);
+	return NULL;
+}
+
+static void check_limited(void)
+{
+	static const size_t lengths[] = { 0, 5, 4096, 100000 };
+	void *held = mmap(NULL, (size_t)4 << 30, PROT_NONE,
+			  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	pthread_t t[THREADS];
+	if (held == MAP_FAILED) fail("reserve", -1, 0);
+	int before = mappings();
+	for (size_t i = 0; i < 2 * (sizeof lengths / sizeof *lengths); i++) {
+		size_t length = lengths[i / 2];
+		char *arg = malloc(length + 1);
+		char *argv[] = { self, "check", arg, "", "last", NULL };
+		char *envp[] = { "FIRST=1", "EMPTY=", "LAST=two words", NULL };
+		memset(arg, 'x', length);
+		arg[length] = 0;
+		/* Past 84 KiB only the arguments themselves are complete. */
+		if (length > 80000) argv[1] = "quit";
+		if (run_limited(argv, envp, i & 1)) fail("limited, length", (long)length, 0);
+		free(arg);
+	}
+	for (int i = 0; i < THREADS; i++)
+		if (pthread_create(&t[i], NULL, spawn_limited, NULL)) fail("thread", i, 0);
+	for (int i = 0; i < THREADS; i++) pthread_join(t[i], NULL);
+	if (mappings() > before + SLACK) fail("mappings after limited", mappings(), before);
+	munmap(held, (size_t)4 << 30);
 }
 
 static void *spawn_many(void *unused)
@@ -122,6 +177,7 @@ int main(int argc, char **argv, char **envp)
 	big[120000] = 0;
 	char *huge[] = { self, "quit", big, NULL };
 	if (run(huge, envp)) fail("very long command line", 120000, 0);
+	check_limited();
 	puts("ok");
 	return 0;
 }

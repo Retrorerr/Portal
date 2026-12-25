@@ -1,5 +1,5 @@
 /* The kernel as tawcroot meets it on Android: most devices can be named and
- * opened with O_PATH, but not described, opened or searched. Here that goes
+ * opened with O_PATH, but not described, changed, opened or searched. Here that goes
  * for files whose name starts with "denied-". */
 #include <errno.h>
 #include <fcntl.h>
@@ -30,11 +30,11 @@ long denying_syscall(long nr, long a, long b, long c, long d,
 	const char *path = (const char *)b;
 	int fd = (int)a, own = -1, nofollow = 0, refused;
 	switch (nr) {
-	case SYS_fstat: path = ""; break;
+	case SYS_fstat: case SYS_fchmod: path = ""; break;
 	case SYS_openat: nofollow = (int)c & O_NOFOLLOW; break;
 	case SYS_newfstatat: nofollow = d & AT_SYMLINK_NOFOLLOW ? O_NOFOLLOW : 0; break;
 	case SYS_statx: nofollow = c & AT_SYMLINK_NOFOLLOW ? O_NOFOLLOW : 0; break;
-	case SYS_faccessat: break;
+	case SYS_faccessat: case SYS_fchmodat: break;
 	default: return tawcroot_raw_syscall(nr, a, b, c, d, e, f);
 	}
 	if (path && path[0] == '.' && !path[1] && fd >= 0 && denied(fd))

@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 static int failures;
@@ -34,11 +35,30 @@ static void described(const char *path, mode_t type)
 	CHECK(access(path, F_OK) == 0);
 	int fd = open(path, O_PATH | O_CLOEXEC);
 	CHECK(fd >= 0);
+	/* systemd takes no answer without the mount. */
+	CHECK(statx(fd, "", AT_EMPTY_PATH, STATX_MNT_ID, &stx) == 0 &&
+	      stx.stx_mask & STATX_MNT_ID &&
+	      stx.stx_attributes_mask & STATX_ATTR_MOUNT_ROOT);
+	CHECK(statx(AT_FDCWD, path, 0, STATX_MNT_ID, &stx) == 0 &&
+	      stx.stx_mask & STATX_MNT_ID &&
+	      stx.stx_attributes_mask & STATX_ATTR_MOUNT_ROOT);
 	CHECK(fstat(fd, &by_fd) == 0 && by_fd.st_mode == st.st_mode &&
 	      by_fd.st_ino == st.st_ino);
 	CHECK(fstatat(fd, "", &by_fd, AT_EMPTY_PATH) == 0 &&
 	      by_fd.st_ino == st.st_ino);
 	close(fd);
+}
+
+/* Package installs set these up as root, by name and by descriptor. */
+static void set_up_by_root(const char *path)
+{
+	int fd = open(path, O_PATH | O_CLOEXEC);
+	CHECK(chmod(path, 0666) == 0);
+	CHECK(chown(path, 0, 6) == 0);
+	CHECK(fchownat(fd, "", 0, 6, AT_EMPTY_PATH) == 0);
+	CHECK(syscall(452 /* fchmodat2 */, fd, "", 0666, AT_EMPTY_PATH) == 0);
+	close(fd);
+	CHECK(chown("missing", 0, 6) == -1 && errno == ENOENT);
 }
 
 /* Listing one finds nothing; it is no error a program could trip over. */
@@ -87,6 +107,9 @@ int main(int argc, char **argv)
 	described(node, S_IFCHR);
 	described(folder, S_IFDIR);
 	described("denied-node", S_IFCHR);
+	CHECK(geteuid() == 0);
+	set_up_by_root(node);
+	set_up_by_root(folder);
 	CHECK(access(node, R_OK) == -1 && errno == EACCES);
 	CHECK(open(node, O_RDONLY) == -1 && errno == EACCES);
 	CHECK(open(node, O_RDWR) == -1 && errno == EACCES);

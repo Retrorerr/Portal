@@ -43,7 +43,8 @@
  *       `execve` syscall.
  *
  * The handler uses raw_sys.h for every syscall. Paths, pointer arrays,
- * metadata and strings live in per-call mappings, not shared statics.
+ * metadata and strings live in per-call mappings, not shared statics,
+ * except in a process that may map nothing more (tawcroot_exec_alloc).
  * No staging lock can leak across posix_spawn or be inherited locked
  * by a fork concurrent with another thread's exec. The phase split
  * lets callers release temporary mappings before the terminal exec.
@@ -56,6 +57,18 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* Zeroed working memory for starting a program. On Linux a program may be
+ * started from a process that is already over its own memory limit: execve
+ * only counts the new one. Image loaders rely on it (glycin sets RLIMIT_AS in
+ * the child of a browser that has reserved many GiB). mmap refuses such a
+ * process everything, so these then hand out a reserve inside tawcroot.
+ * Free in reverse order, and all of it before the exec: a posix_spawn child
+ * shares the reserve with its parent. -ENOMEM when neither has room. */
+long tawcroot_exec_alloc(size_t bytes);
+void tawcroot_exec_free(void *memory, size_t bytes);
+/* What one part of a program start may take of the reserve. */
+#define TAWCROOT_EXEC_RESERVE_ARGS (512 * 1024)
 
 /* Phase 1 of the re-exec dance: validate the target and serialize the
  * exec request. See module header.

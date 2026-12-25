@@ -1908,6 +1908,10 @@ static long handle_fchmodat2(const tawcroot_syscall_args *args, ucontext_t *uc)
 					       0, 0, 0);
 	}
 	if (owned) tawc_close(fd);
+	/* Same contract as fchmodat. */
+	if ((result == TAWC_EPERM || result == TAWC_EACCES) &&
+	    tawcroot_identity_euid() == 0)
+		return 0;
 	return result;
 }
 
@@ -2194,6 +2198,9 @@ static long handle_fchownat(const tawcroot_syscall_args *args, ucontext_t *uc)
 			struct stat probe;
 			long rv = TAWC_RAW(TAWC_SYS_fstatat, dirfd, (long)"",
 					   (long)&probe, AT_EMPTY_PATH, 0, 0);
+			if (rv == TAWC_EACCES &&
+			    tawcroot_stat_denied_device(dirfd, "", 0, &probe))
+				return 0;
 			if (rv < 0) return rv;
 			chown_record_fd(dirfd, (unsigned int)args->c,
 					(unsigned int)args->d);
@@ -2250,6 +2257,9 @@ static long handle_fchownat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	struct stat probe;
 	long rv = TAWC_RAW(TAWC_SYS_fstatat, t.fd, (long)p,
 			   (long)&probe, sflags, 0, 0);
+	if (rv == TAWC_EACCES &&
+	    tawcroot_stat_denied_device(t.fd, p, sflags, &probe))
+		return 0;
 	if (rv == 0 && !t.is_root) {
 		/* Kernel-wise nothing changed (untrusted_app can't
 		 * chown); the record is the only durable effect. */
@@ -2547,6 +2557,21 @@ void tawcroot_statx_fill_mnt_id(int dirfd, const char *path,
 	TAWC_RAW(TAWC_SYS_close, fd, 0, 0, 0, 0, 0);
 }
 
+/* A denied device (tawcroot_stat_denied_device) as statx sees it. The mount
+ * comes from /dev, as its device number does: systemd refuses an answer
+ * without one (EUNATCH), and systemd-tmpfiles then fails. */
+static void denied_device_statx(const struct stat *st, unsigned int mask,
+				struct statx *sx)
+{
+	struct statx dev;
+	tawcroot_stat_to_statx(st, sx);
+	if (tawc_statx(AT_FDCWD, "/dev", 0, mask | STATX_INO, &dev) != 0) return;
+	tawcroot_statx_fill_mnt_id(AT_FDCWD, "/dev", mask, &dev);
+	sx->stx_mnt_id = dev.stx_mnt_id;
+	sx->stx_mask |= dev.stx_mask & (STATX_MNT_ID | STATX_MNT_ID_UNIQUE);
+	sx->stx_attributes_mask = dev.stx_attributes_mask;
+}
+
 /* statx flavour of finish_stat: stamp the fake-owner view AND set the
  * mask bits so the guest sees the fields as populated (review C11).
  * `t` is the translated path (record lookup rides it); NULL means
@@ -2609,7 +2634,7 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 			struct stat dev;
 			if (rv == TAWC_EACCES &&
 			    tawcroot_stat_denied_device(dirfd, "", flags, &dev)) {
-				tawcroot_stat_to_statx(&dev, &local);
+				denied_device_statx(&dev, mask, &local);
 				return finish_statx(0, &local, out, NULL, -1, NULL);
 			}
 			FD_HOST_MEMO_AUTO(memo);
@@ -2716,10 +2741,13 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 	if (rv == TAWC_EACCES || rv == TAWC_ENOENT) {
 		struct stat blk_st;
 		if (stat_mounted_block_dev(scratch->buf[0], scratch->buf[2],
-					TAWCROOT_PATH_SCRATCH_SIZE, &blk_st) ||
-		    (rv == TAWC_EACCES &&
-		     tawcroot_stat_denied_device(t.fd, resolved, flags, &blk_st))) {
+					TAWCROOT_PATH_SCRATCH_SIZE, &blk_st)) {
 			tawcroot_stat_to_statx(&blk_st, &local);
+			return finish_statx(0, &local, out, NULL, -1, NULL);
+		}
+		if (rv == TAWC_EACCES &&
+		    tawcroot_stat_denied_device(t.fd, resolved, flags, &blk_st)) {
+			denied_device_statx(&blk_st, mask, &local);
 			return finish_statx(0, &local, out, NULL, -1, NULL);
 		}
 	}

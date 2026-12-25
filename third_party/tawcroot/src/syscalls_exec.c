@@ -210,9 +210,13 @@ static long do_exec_path(struct exec_scratch *scratch, const char *path,
 	if (limit > 6 * 1024 * 1024) limit = 6 * 1024 * 1024;
 	if (limit < max_string) limit = max_string;
 	size_t budget = (size_t)limit;
-	long mapping = tawc_mmap(0, budget,
-		TAWC_MM_PROT_READ | TAWC_MM_PROT_WRITE,
-		TAWC_MM_MAP_PRIVATE | TAWC_MM_MAP_ANON, -1, 0);
+	long too_big = TAWC_E2BIG;
+	long mapping = tawcroot_exec_alloc(budget);
+	if (mapping == TAWC_ENOMEM && budget > TAWCROOT_EXEC_RESERVE_ARGS) {
+		budget = TAWCROOT_EXEC_RESERVE_ARGS;
+		too_big = TAWC_ENOMEM;
+		mapping = tawcroot_exec_alloc(budget);
+	}
 	if (tawc_loader_mmap_is_err((uintptr_t)mapping)) return mapping;
 	char *strings = (char *)(uintptr_t)mapping;
 	/* Every entry costs at least 9 bytes of the budget (an empty
@@ -222,11 +226,9 @@ static long do_exec_path(struct exec_scratch *scratch, const char *path,
 	if (max_entries > TAWCROOT_EXEC_MAX_ENTRIES)
 		max_entries = TAWCROOT_EXEC_MAX_ENTRIES;
 	size_t table_bytes = (max_entries + 2) * sizeof(const char *);
-	long table = tawc_mmap(0, table_bytes,
-		TAWC_MM_PROT_READ | TAWC_MM_PROT_WRITE,
-		TAWC_MM_MAP_PRIVATE | TAWC_MM_MAP_ANON, -1, 0);
+	long table = tawcroot_exec_alloc(table_bytes);
 	if (tawc_loader_mmap_is_err((uintptr_t)table)) {
-		(void)tawc_munmap(strings, budget);
+		tawcroot_exec_free(strings, budget);
 		return table;
 	}
 	size_t argv_bytes = 0, env_bytes = 0;
@@ -239,24 +241,24 @@ static long do_exec_path(struct exec_scratch *scratch, const char *path,
 	long argc = collect_array(rd, guest_argv, strings, budget,
 	                          argv_ptrs, (int)max_entries, max_string,
 	                          &argv_bytes);
-	if (argc < 0) { rc = argc; goto done; }
+	if (argc < 0) { rc = argc == TAWC_E2BIG ? too_big : argc; goto done; }
 	envp_ptrs = argv_ptrs + argc + 1;
 	long envc = collect_array(rd, guest_envp, strings + argv_bytes,
 	                          budget - argv_bytes, envp_ptrs,
 	                          (int)(max_entries - (size_t)argc),
 	                          max_string, &env_bytes);
-	if (envc < 0) { rc = envc; goto done; }
+	if (envc < 0) { rc = envc == TAWC_E2BIG ? too_big : envc; goto done; }
 	/* Include the pointer charge and AT_EXECFN string, as Linux does. */
 	size_t pointer_bytes = ((size_t)(argc ? argc : 1) + (size_t)envc)
 	                       * sizeof(char *);
 	if (argv_bytes + env_bytes + pointer_bytes + tawc_strlen(path) + 1 > budget) {
-		rc = TAWC_E2BIG;
+		rc = too_big;
 		goto done;
 	}
 	rc = tawcroot_exec_handler_prepare(path, (int)argc, argv_ptrs, envp_ptrs);
 done:
-	(void)tawc_munmap((void *)(uintptr_t)table, table_bytes);
-	(void)tawc_munmap(strings, budget);
+	tawcroot_exec_free((void *)(uintptr_t)table, table_bytes);
+	tawcroot_exec_free(strings, budget);
 	return rc;
 }
 
@@ -283,14 +285,12 @@ static long do_exec(struct exec_scratch *scratch, const void *guest_path,
 static long handle_execve(const tawcroot_syscall_args *args, ucontext_t *uc)
 {
 	(void)uc;
-	long mapping = tawc_mmap(0, sizeof(struct exec_scratch),
-		TAWC_MM_PROT_READ | TAWC_MM_PROT_WRITE,
-		TAWC_MM_MAP_PRIVATE | TAWC_MM_MAP_ANON, -1, 0);
+	long mapping = tawcroot_exec_alloc(sizeof(struct exec_scratch));
 	if (tawc_loader_mmap_is_err((uintptr_t)mapping)) return mapping;
 	struct exec_scratch *scratch = (void *)(uintptr_t)mapping;
 	long r = do_exec(scratch, (const void *)args->a, (char *const *)args->b,
 	                 (char *const *)args->c);
-	tawc_munmap(scratch, sizeof *scratch);
+	tawcroot_exec_free(scratch, sizeof *scratch);
 	if (r < 0) return r;
 	/* commit() returns only on failure; on success it execveats away —
 	 * past the rescue wrapper, which would then never put back a mode
@@ -359,13 +359,11 @@ static long do_execveat(struct exec_scratch *scratch, const tawcroot_syscall_arg
 static long handle_execveat(const tawcroot_syscall_args *args, ucontext_t *uc)
 {
 	(void)uc;
-	long mapping = tawc_mmap(0, sizeof(struct exec_scratch),
-		TAWC_MM_PROT_READ | TAWC_MM_PROT_WRITE,
-		TAWC_MM_MAP_PRIVATE | TAWC_MM_MAP_ANON, -1, 0);
+	long mapping = tawcroot_exec_alloc(sizeof(struct exec_scratch));
 	if (tawc_loader_mmap_is_err((uintptr_t)mapping)) return mapping;
 	struct exec_scratch *scratch = (void *)(uintptr_t)mapping;
 	long r = do_execveat(scratch, args);
-	tawc_munmap(scratch, sizeof *scratch);
+	tawcroot_exec_free(scratch, sizeof *scratch);
 	if (r < 0) return r;
 	/* See handle_execve. */
 	tawcroot_rescue_restore();
