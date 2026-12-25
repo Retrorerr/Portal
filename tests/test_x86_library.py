@@ -3,6 +3,7 @@ import importlib.util
 import io
 import lzma
 from pathlib import Path
+import re
 import tarfile
 import tempfile
 import unittest
@@ -140,6 +141,16 @@ class IndexTests(unittest.TestCase):
                 self.assertRegex(path, rf'^pool/main/.+_{arch}\.deb$')
                 self.assertGreater(size, 1000)
                 self.assertRegex(checksum, r'^[0-9a-f]{64}$')
+
+
+class LicenceTests(unittest.TestCase):
+    def test_every_library_that_ships_has_its_licence(self):
+        listed = (ASSETS.parent / 'patches/box64/LIBRARY-LICENSES').read_text(encoding='utf-8').partition('=====')[0]
+        with tarfile.open(ASSETS / 'guest-arm64/portal-box64-libs.tar') as archive:
+            names = {Path(member.name).name for member in archive if member.isfile()}
+        self.assertTrue(names)
+        for name in names:
+            self.assertRegex(listed, rf'(?m)(?:^|[ ,]){re.escape(name)}(?:[ ,]|$)')
 
 
 if __name__ == '__main__':

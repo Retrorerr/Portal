@@ -18,12 +18,14 @@ const LIBRARIES: CompressedPayload = compressed_payload!("guest-arm64/portal-box
 const FETCH_LIBRARY: &str = include_str!("../../../assets/portal-x86-library.py");
 const LIBRARY_INDEX: &[u8] = include_bytes!("../../../assets/guest-arm64/portal-x86-libraries.xz");
 const LICENSE: &[u8] = include_bytes!("../../../patches/box64/LICENSE");
+const LIBRARY_LICENSES: &[u8] = include_bytes!("../../../patches/box64/LIBRARY-LICENSES");
 
 /// Keep Box64 current. Runs before every session.
 pub(super) fn sync_box64(root: &Path) {
     let synced = GuestAssets::install(root, |assets| {
         let folder = Path::new(BOX64_DIR_REL);
         assets.file(folder.join("LICENSE"), LICENSE, 0o644);
+        assets.file(folder.join("LIBRARY-LICENSES"), LIBRARY_LICENSES, 0o644);
         assets.payload(folder.join("libraries.xz"), LIBRARY_INDEX, 0o644);
         assets.script(folder.join("fetch-library"), FETCH_LIBRARY);
         assets.note(folder, sync_libraries(&assets.join(folder)));
