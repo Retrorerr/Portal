@@ -47,3 +47,15 @@
      // align
      tmp = (R_ESP)&~(emu->context->stackalign-1);
      memset((void*)tmp, 0, from_ptr(R_ESP)-tmp);
+--- a/src/elfs/elfparser32.c
++++ b/src/elfs/elfparser32.c
+@@ -116,7 +116,8 @@
+     }
+ 
+     elfheader_t *h = actual_calloc(1, sizeof(elfheader_t));
+-    h->name = box_strdup(name);
++    // dl_iterate_phdr gives it to the program, which throwing a C++ exception does
++    h->name = strcpy(actual_malloc(strlen(name)+1), name);
+     h->entrypoint = header.e_entry;
+     h->numPHEntries = header.e_phnum;
+     h->numSHEntries = header.e_shnum;
