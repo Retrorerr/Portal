@@ -799,22 +799,25 @@ impl<T: 'static> EventLoop<T> {
             }
         }
 
-        if self.running {
-            if resized {
-                let size = if let Some(native_window) = self.android_app.native_window().as_ref() {
-                    let width = native_window.width() as _;
-                    let height = native_window.height() as _;
-                    PhysicalSize::new(width, height)
-                } else {
-                    PhysicalSize::new(0, 0)
-                };
-                let event = Event::WindowEvent {
-                    window_id: window::WindowId(WindowId),
-                    event: WindowEvent::Resized(size),
-                };
-                callback(event, self.window_target());
-            }
+        // Sent while paused too: the surface is still on screen under a
+        // permission prompt or beside another window, and Android reports each
+        // new size only once.
+        if resized {
+            let size = if let Some(native_window) = self.android_app.native_window().as_ref() {
+                let width = native_window.width() as _;
+                let height = native_window.height() as _;
+                PhysicalSize::new(width, height)
+            } else {
+                PhysicalSize::new(0, 0)
+            };
+            let event = Event::WindowEvent {
+                window_id: window::WindowId(WindowId),
+                event: WindowEvent::Resized(size),
+            };
+            callback(event, self.window_target());
+        }
 
+        if self.running {
             pending_redraw |= self.redraw_flag.get_and_reset();
             if pending_redraw {
                 pending_redraw = false;

@@ -1751,6 +1751,9 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
             }
 
             event_loop.set_control_flow(wake_at.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+        } else {
+            // A deadline the desktop left behind would keep the loop spinning.
+            event_loop.set_control_flow(ControlFlow::Wait);
         }
     }
 }
