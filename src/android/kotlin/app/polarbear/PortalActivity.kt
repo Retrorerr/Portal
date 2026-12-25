@@ -871,6 +871,8 @@ open class PortalActivity : GameActivity() {
         if (SessionControls.blocksDesktopInput()) {
             presentedPad?.releaseMouse()
             DesktopControlActivity.releaseTabletInput()
+            // Their releases go to the page from now on, not to the game.
+            GamepadBridge.releaseAll()
         }
     }
 

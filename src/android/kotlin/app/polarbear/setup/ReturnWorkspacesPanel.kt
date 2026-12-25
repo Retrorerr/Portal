@@ -367,7 +367,7 @@ private fun WorkspacesCard(state: Workspaces.State, palette: PortalPalette, onCl
         if (state.workspaces.firstOrNull { it.id == id }?.needsSetup == true) {
             // Its installer runs after a restart; the card stays to say so,
             // or to show why it can't.
-            if (Workspaces.setUp(context, id, surface) != null) chosen = null
+            if (Workspaces.setUp(context, id, surface, stayed = { chosen = null }) != null) chosen = null
             return@LaunchedEffect
         }
         // The switch starts at once; only the card's fold waits for the
@@ -407,7 +407,10 @@ private fun WorkspacesCard(state: Workspaces.State, palette: PortalPalette, onCl
                     palette = palette,
                     onBack = { if (created == null) naming = false },
                     onCreate = { name ->
-                        val refusal = Workspaces.create(context, name, Workspaces.DISTRO_DEBIAN, host?.desktopSurface())
+                        val refusal = Workspaces.create(context, name, Workspaces.DISTRO_DEBIAN, host?.desktopSurface()) {
+                            created = null
+                            naming = false
+                        }
                         if (refusal == null) created = name.trim()
                         refusal
                     },

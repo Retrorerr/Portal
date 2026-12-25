@@ -251,13 +251,15 @@ object Workspaces {
 
     /**
      * Make a new workspace for [distro], and restart Portal into its installer.
-     * Null when the restart has begun, else why it can't. Main thread.
+     * Null when the restart has begun, else why it can't. [stayed] is called
+     * if the running desktop then can't be closed. Main thread.
      */
     fun create(
         context: Context,
         name: String,
         distro: String = DISTRO_DEBIAN,
         surface: SurfaceView?,
+        stayed: () -> Unit = {},
     ): String? {
         transferRefusal()?.let { return it }
         val refusal = try {
@@ -265,7 +267,7 @@ object Workspaces {
         } catch (_: UnsatisfiedLinkError) {
             "Portal couldn't make the workspace."
         }
-        if (refusal == null) restartInto(context, surface)
+        if (refusal == null) restartInto(context, surface, stayed)
         return refusal
     }
 
@@ -280,9 +282,9 @@ object Workspaces {
     /**
      * Open a workspace whose install hasn't finished: Portal restarts into
      * its installer, which carries on where it stopped. Null when the
-     * restart has begun. Main thread.
+     * restart has begun; [stayed] as for [create]. Main thread.
      */
-    fun setUp(context: Context, id: String, surface: SurfaceView?): String? {
+    fun setUp(context: Context, id: String, surface: SurfaceView?, stayed: () -> Unit = {}): String? {
         transferRefusal()?.let { reason ->
             state.value = state.value.copy(error = reason)
             return reason
@@ -295,7 +297,7 @@ object Workspaces {
         if (refusal == null) {
             main.removeCallbacks(clearOpening)
             opening.value = id
-            restartInto(context, surface)
+            restartInto(context, surface, stayed)
         }
         return refusal
     }
@@ -363,7 +365,7 @@ object Workspaces {
     }
 
     /** Save this desktop's frame, stop Plasma cleanly, then restart Portal. */
-    private fun restartInto(context: Context, surface: SurfaceView?) {
+    private fun restartInto(context: Context, surface: SurfaceView?, stayed: () -> Unit) {
         val app = context.applicationContext
         val activity = context.findActivity()
         capture(state.value.active, surface) {
@@ -374,7 +376,13 @@ object Workspaces {
                     Log.e(TAG, "nativeStopForWorkspaceRestart unavailable")
                     false
                 }
-                if (stopped) main.post { relaunch(activity?.takeUnless { it.isFinishing || it.isDestroyed } ?: app) }
+                main.post {
+                    if (stopped) {
+                        relaunch(activity?.takeUnless { it.isFinishing || it.isDestroyed } ?: app)
+                    } else {
+                        stayed() // The native state says why.
+                    }
+                }
             }, "portal-workspace-restart").start()
         }
     }
