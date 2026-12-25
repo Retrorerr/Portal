@@ -29,6 +29,7 @@ plasmanotifyrc="$DESKTOP_HOME/.config/plasmanotifyrc"
 powerdevilrc="$DESKTOP_HOME/.config/powerdevilrc"
 kmixrc="$DESKTOP_HOME/.config/kmixrc"
 ksplashrc="$DESKTOP_HOME/.config/ksplashrc"
+kglobalshortcutsrc="$DESKTOP_HOME/.config/kglobalshortcutsrc"
 
 if command -v kwriteconfig6 >/dev/null 2>&1; then
     kwriteconfig6 --file "$kwinrc" --group Plugins --key glassEnabled false
@@ -63,6 +64,20 @@ if command -v kwriteconfig6 >/dev/null 2>&1; then
     kwriteconfig6 --file "$kmixrc" --group Global --key ShowOSD true
     kwriteconfig6 --file "$ksplashrc" --group KSplash --key Engine --delete 2>/dev/null || true
 
+    # Caelestia clears KWin's virtual desktop shortcuts. Without an entry KWin
+    # registers its default again; shortcuts the user has set stay.
+    if [ -f "$kglobalshortcutsrc" ] && command -v kreadconfig6 >/dev/null 2>&1; then
+        i=1
+        while [ "$i" -le 10 ]; do
+            for key in "Switch to Desktop $i" "Window to Desktop $i"; do
+                case "$(kreadconfig6 --file "$kglobalshortcutsrc" --group kwin --key "$key" 2>/dev/null || true)" in
+                    none,*) kwriteconfig6 --file "$kglobalshortcutsrc" --group kwin --key "$key" --delete ;;
+                esac
+            done
+            i=$((i + 1))
+        done
+    fi
+
     # Strip Portal-managed Caelestia/Noctalia KWin rules while keeping any
     # user-defined rules intact.
     if [ -f "$kwinrulesrc" ] && command -v kreadconfig6 >/dev/null 2>&1; then
@@ -95,7 +110,7 @@ if id -u "$DESKTOP_USER" >/dev/null 2>&1; then
     chown 1000:1000 \
         "$kwinrc" "$kwinrulesrc" "$plasmashellrc" \
         "$plasmarc" "$kdeglobals" "$plasmanotifyrc" \
-        "$powerdevilrc" "$kmixrc" "$ksplashrc" 2>/dev/null || true
+        "$powerdevilrc" "$kmixrc" "$ksplashrc" "$kglobalshortcutsrc" 2>/dev/null || true
     if command -v kbuildsycoca6 >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1; then
         runuser -u "$DESKTOP_USER" -- env HOME="$DESKTOP_HOME" kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
     fi
