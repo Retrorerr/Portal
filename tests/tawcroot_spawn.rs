@@ -116,3 +116,24 @@ fn a_sandbox_with_the_gpu_gets_all_of_it() {
         assert_ok(&run);
     }
 }
+
+/// Flatpak finds its way from `/` with `open_tree`, which must start at the
+/// guest's root like every other open.
+#[test]
+fn open_tree_stays_inside_the_guest() {
+    let directory = tempfile::tempdir().unwrap();
+    let tawcroot = build_tawcroot(directory.path());
+    let program = build_program(directory.path(), "open_tree_test");
+    let guest = directory.path().join("guest");
+    std::fs::create_dir_all(guest.join("only-in-guest/below")).unwrap();
+    std::os::unix::fs::symlink("only-in-guest", guest.join("link")).unwrap();
+    let mut run = Command::new(&tawcroot);
+    run.arg("-r").arg(&guest);
+    // The program and the libraries it needs.
+    for path in ["/usr", "/lib", "/lib64"] {
+        std::fs::create_dir_all(guest.join(path.trim_start_matches('/'))).unwrap();
+        run.arg("-b").arg(format!("{path}:{path}"));
+    }
+    std::fs::copy(&program, guest.join("test")).unwrap();
+    assert_ok(&run.args(["--", "/test"]).output().unwrap());
+}

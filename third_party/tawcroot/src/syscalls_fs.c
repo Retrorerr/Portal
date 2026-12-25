@@ -4021,6 +4021,44 @@ static long guest_symlink(const char *gabs, char *out, size_t cap)
 	return n;
 }
 
+#define TAWC_OPEN_TREE_CLONE 1
+#define TAWC_AT_NO_AUTOMOUNT 0x800
+
+/* open_tree(2). Without OPEN_TREE_CLONE it is an O_PATH open that triggers
+ * no automounts, and libglnx walks paths with it (Flatpak 1.18). Left to the
+ * kernel, "/" is Android's root. Cloning a mount takes a capability no app
+ * has. */
+static long handle_open_tree(const tawcroot_syscall_args *args, ucontext_t *uc)
+{
+	int dirfd = (int)args->a;
+	unsigned int flags = (unsigned int)args->c;
+	if (flags & TAWC_OPEN_TREE_CLONE) return TAWC_EPERM;
+	if (flags & ~(unsigned int)(O_CLOEXEC | AT_EMPTY_PATH |
+				    AT_SYMLINK_NOFOLLOW | TAWC_AT_NO_AUTOMOUNT))
+		return TAWC_EINVAL;
+	if (!args->b) return TAWC_EFAULT;
+	int cloexec = (int)(flags & O_CLOEXEC);
+	if (flags & AT_EMPTY_PATH) {
+		long empty = guest_path_is_empty((const char *)args->b);
+		if (empty < 0) return empty;
+		if (empty) {
+			if (dirfd == AT_FDCWD)
+				return tawc_openat(AT_FDCWD, ".",
+						   O_PATH | cloexec, 0);
+			if (tawcroot_fd_is_reserved(dirfd)) return TAWC_EBADF;
+			return TAWC_RAW(TAWC_SYS_fcntl, dirfd,
+					cloexec ? F_DUPFD_CLOEXEC : F_DUPFD,
+					0, 0, 0, 0);
+		}
+	}
+	tawcroot_syscall_args o = *args;
+	o.nr = TAWC_SYS_openat;
+	o.c = O_PATH | cloexec |
+	      ((flags & AT_SYMLINK_NOFOLLOW) ? O_NOFOLLOW : 0);
+	o.d = 0;
+	return handle_openat(&o, uc);
+}
+
 #define TAWC_RESOLVE_NO_XDEV       0x01
 #define TAWC_RESOLVE_NO_MAGICLINKS 0x02
 #define TAWC_RESOLVE_NO_SYMLINKS   0x04
@@ -4143,6 +4181,7 @@ void tawcroot_fs_register(void)
 	tawcroot_dispatch_install(TAWC_SYS_readlinkat,  handle_readlinkat);
 	/* fchmodat2 is translated here, including O_PATH and empty paths. */
 	tawcroot_dispatch_install(TAWC_SYS_openat2,     handle_openat2);
+	tawcroot_dispatch_install(TAWC_SYS_open_tree,   handle_open_tree);
 	tawcroot_dispatch_install(TAWC_SYS_fchmodat2,   handle_fchmodat2);
 	tawcroot_dispatch_install(TAWC_SYS_inotify_add_watch,
 				  handle_inotify_add_watch);
