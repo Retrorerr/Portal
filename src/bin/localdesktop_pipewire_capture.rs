@@ -1656,7 +1656,8 @@ mod android {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take();
             if let Some(opened) = opened {
-                self.live.store(false, Ordering::Release);
+                // `live` stays set: the worker clears it as it blackens the
+                // last picture.
                 unsafe { release(opened) };
                 note!("{}: camera closed", self.node_name);
             }
