@@ -143,6 +143,12 @@ if [ -d "$portal_gpu/usr/lib" ]; then
 fi
 unset portal_gpu icd
 
+# Steam opens folders, links and other system programs with these two, as set
+# by Valve's steam.sh. Without them such a program loads Steam's older bundled
+# libraries and can fail to start.
+export SYSTEM_PATH="$PATH"
+export SYSTEM_LD_LIBRARY_PATH="${LD_LIBRARY_PATH-}"
+
 export STEAM_RUNTIME_ROOT="$STEAM_ROOT/steamrtarm64"
 export LD_LIBRARY_PATH="$STEAM_ROOT/steamrtarm64:$STEAM_ROOT/steamrtarm64/libs:$portal_lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 # Wine esync wants many descriptors; Android caps the hard limit at 32768.

@@ -55,6 +55,40 @@ class SteamLauncherTests(unittest.TestCase):
     def test_forwarding_a_url_keeps_steams_pid(self):
         self.assertEqual(self.launch()['legacy_pid'], '1234\n')
 
+    def test_programs_steam_opens_do_not_get_its_bundled_libraries(self):
+        with tempfile.TemporaryDirectory(prefix='portal-steam-open-') as tmp:
+            root = Path(tmp)
+            gpu = root / 'gpu'
+            (gpu / 'usr/lib').mkdir(parents=True)
+            runtime = root / 'Steam/steamrtarm64'
+            runtime.mkdir(parents=True)
+            client = runtime / 'steam'
+            # The prefix Steam puts in front of the commands it runs.
+            client.write_text(
+                '#!/bin/sh\n'
+                'echo "client=$LD_LIBRARY_PATH"\n'
+                'LD_LIBRARY_PATH="${SYSTEM_LD_LIBRARY_PATH-${LD_LIBRARY_PATH}}" PATH="${SYSTEM_PATH-${PATH}}" '
+                "sh -c 'echo \"opened=$LD_LIBRARY_PATH\"; echo \"path=$PATH\"'\n"
+            )
+            client.chmod(0o700)
+            clean = {key: value for key, value in os.environ.items()
+                     if key not in ('LD_LIBRARY_PATH', 'LD_PRELOAD', 'SYSTEM_LD_LIBRARY_PATH', 'SYSTEM_PATH')}
+            clean.update(HOME=tmp, PORTAL_STEAM_ROOT=str(root / 'Steam'))
+            for overlay, inherited, expected in (
+                (root / 'none', None, ''),
+                (root / 'none', '/session/lib', '/session/lib'),
+                (gpu, None, f'{gpu}/usr/lib'),
+            ):
+                env = dict(clean, PORTAL_GPU_OVERLAY=str(overlay))
+                if inherited:
+                    env['LD_LIBRARY_PATH'] = inherited
+                result = subprocess.run(['sh', str(LAUNCHER)], env=env, capture_output=True,
+                                        text=True, timeout=15, check=True)
+                lines = dict(line.split('=', 1) for line in result.stdout.splitlines())
+                self.assertIn(str(runtime), lines['client'].split(':'))
+                self.assertEqual(lines['opened'], expected)
+                self.assertEqual(lines['path'], clean['PATH'])
+
     def test_omarchy_gpu_overlay_is_exported_for_steam_proton_and_box64(self):
         with tempfile.TemporaryDirectory(prefix='portal-steam-gpu-') as tmp:
             root = Path(tmp)
