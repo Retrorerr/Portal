@@ -1,8 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::{
-    fs::{self, OpenOptions},
-    io::Write,
-};
+use std::fs;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -199,17 +196,11 @@ fn process_config_file(full_config_path: String) -> Vec<String> {
             }
         }
 
-        // Rewrite config with try_* lines commented out
-        let _ = OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .open(&full_config_path)
-            .and_then(|mut file| {
-                for line in &write_back_lines {
-                    writeln!(file, "{line}")?;
-                }
-                Ok(())
-            });
+        // Rewrite config with try_* lines commented out. Most launches have
+        // nothing to change, and a rewrite cut short would lose the file.
+        if !content.lines().eq(&write_back_lines) {
+            let _ = fs::write(&full_config_path, write_back_lines.join("\n") + "\n");
+        }
     }
 
     // Convert effective config back to lines
