@@ -1,5 +1,5 @@
 //! Builds tawcroot for the host and starts programs under it: with
-//! posix_spawn the child shares its parent's memory until it starts, so
+//! `posix_spawn` the child shares its parent's memory until it starts, so
 //! anything tawcroot maps for the start would stay in the parent for good.
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
