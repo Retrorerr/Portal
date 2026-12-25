@@ -80,7 +80,7 @@ def unescape(field):
 def mount_table(text):
     """{mount point: (major, minor, type, device)} of /proc/self/mountinfo."""
     mounts = {}
-    for line in text.encode("utf-8", "surrogateescape").decode("latin-1").splitlines():
+    for line in text.encode("utf-8", "surrogateescape").decode("latin-1").split("\n"):
         left, separator, right = line.partition(" - ")
         fields, source = left.split(), right.split()
         if separator and len(fields) >= 5 and len(source) >= 2:
