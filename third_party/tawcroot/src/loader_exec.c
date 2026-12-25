@@ -163,33 +163,6 @@ long tawcroot_shebang_read(int fd, char *line, size_t cap,
 	return 0;
 }
 
-const char *tawcroot_foreign_elf_interp(int fd)
-{
-#if defined(__aarch64__)
-	uint8_t eh[20];
-	if (tawc_pread64(fd, eh, sizeof eh, 0) != (long)sizeof eh) return 0;
-	if (eh[0] != 0x7f || eh[1] != 'E' || eh[2] != 'L' || eh[3] != 'F' ||
-	    eh[4] != 2 /* ELFCLASS64 */ || eh[5] != 1 /* LSB */)
-		return 0;
-	unsigned type = eh[16] | (unsigned)eh[17] << 8;
-	unsigned machine = eh[18] | (unsigned)eh[19] << 8;
-	if (machine != TAWC_EM_X86_64 || (type != TAWC_ET_EXEC && type != TAWC_ET_DYN))
-		return 0;
-	/* Steam includes an ARM64 Box64 build that preserves the x86 D-Bus ABI.
-	 * Use it for x86 ELFs started by shell launchers as well as direct games. */
-	const char *portal_box64 = "/usr/share/steam/compatibilitytools.d/portal-box64/box64";
-	long portal_fd = tawcroot_rescue_open_in_view(portal_box64);
-	if (portal_fd >= 0) {
-		tawc_close((int)portal_fd);
-		return portal_box64;
-	}
-	return "/usr/bin/box64";
-#else
-	(void)fd;
-	return 0;
-#endif
-}
-
 /* Resolve a #! shebang chain. Rewrites `argv_out` in place the way the
  * kernel's binfmt_script does: drop the caller's argv[0], prepend
  * [interpreter, optional single shebang argument, script path]. The

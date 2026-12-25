@@ -1,0 +1,328 @@
+--- a/src/elfs/elfparser.c
++++ b/src/elfs/elfparser.c
+@@ -5,6 +5,7 @@
+ #include <elf.h>
+ 
+ #include "box64version.h"
++#include "box64context.h"
+ #include "elfloader.h"
+ #include "debug.h"
+ #include "elfload_dump.h"
+@@ -256,6 +257,12 @@
+         if (BOX64ENV(dump) && h->SymTab._64) DumpSymTab64(h);
+ 
+         LoadNamedSection(f, h->SHEntries._64, h->numSHEntries, h->SHStrTab, ".dynamic", "Dynamic", SHT_DYNAMIC, (void**)&h->Dynamic._64, &h->numDynamic);
++        if(FindSection(h->SHEntries._64, h->numSHEntries, h->SHStrTab, ".go.buildinfo")) {
++            my_context->go_program = 1;
++            // the Go compiler keeps flags across a call it knows to leave them alone
++            if(BOX64ENV(dynarec_safeflags)<2)
++                SET_BOX64ENV(dynarec_safeflags, 2);
++        }
+     } else
+         // look for Dynarec section in program header
+         LoadProgramSection(f, h, sizeof(Elf64_Dyn), PT_DYNAMIC, (void**)&h->Dynamic._64, &h->numDynamic);
+--- a/src/emu/x64syscall.c
++++ b/src/emu/x64syscall.c
+@@ -42,6 +42,7 @@
+ #include "elfloader.h"
+ #include "x64int_private.h"
+ #include "syscall_user_dispatch.h"
++#include "threads.h"
+ #include "cpumask.h"
+ #include "custommem.h"
+ 
+@@ -614,6 +615,22 @@
+     }
+     // check wrapper first
+     uint32_t cnt = sizeof(syscallwrap) / sizeof(scwrap_t);
++    emuthread_t* raw_thread = (s==60 || s==218)?my_raw_thread_current():NULL;
++    if(raw_thread && s==60) {   // sys_exit: the host thread ends once out of the emulation
++        emu->quit = 1;
++        return;
++    }
++    if(raw_thread) {    // sys_set_tid_address: the host's libc uses the one of the kernel
++        raw_thread->clear_tid = (int*)R_RDI;
++        S_RAX = syscall(__NR_gettid);
++        return;
++    }
++    if(s==234 && my_context->go_program && R_EDX==X64_SIGURG) {
++        // Go interrupts its own threads to preempt them, and only the exact instruction and stack
++        // will do. Those are not known inside a translated one. It is a hint: Go manages without it
++        S_RAX = 0;
++        return;
++    }
+     // __NR_io_setup is 0, so syscallwrap[s].nats alone is not enough
+     if(s<cnt && !(syscallwrap[s].nats == 0 && syscallwrap[s].nbpars == 0)) {
+         int sc = syscallwrap[s].nats;
+@@ -818,6 +835,18 @@
+                 S_RAX = fork_like_clone(emu, R_RDI, R_RSI, (int*)R_RDX, (int*)R_R10, (void*)R_R8);
+                 if(S_RAX==-1)
+                     S_RAX = -errno;
++            } else if((R_RDI&CLONE_THREAD) && R_RSI) {
++                x64emu_t * newemu = NewX64Emu(emu->context, R_RIP, R_RSI, 0, 0);
++                SetupX64Emu(newemu, emu);
++                newemu->regs[_AX].q[0] = 0;
++                newemu->regs[_SP].q[0] = R_RSI;
++                if(R_RDI&CLONE_SETTLS) {
++                    newemu->segs[_FS] = 0;
++                    newemu->segs_offs[_FS] = R_R8;
++                }
++                S_RAX = my_raw_thread(newemu, R_RDI, (int*)R_RDX, (int*)R_R10);
++                if(S_RAX==-1)
++                    S_RAX = -errno;
+             } else {
+                 log_raw_clone("syscall", R_RDI);
+                 if(R_RSI)
+--- a/src/emu/x64tls.c
++++ b/src/emu/x64tls.c
+@@ -99,6 +99,11 @@
+     my_context->seggdt[idx].access = user_segment_access(td);
+     if(idx>5) {
+         emu->seggdt[idx] = my_context->seggdt[idx];
++        // like the kernel, a segment that is in use follows
++        if((emu->segs[_FS]>>3)==idx)
++            emu->segs_offs[_FS] = td->base_addr;
++        if((emu->segs[_GS]>>3)==idx)
++            emu->segs_offs[_GS] = td->base_addr;
+     }
+ 
+     return 0;
+--- a/src/emu/x86syscall_32.c
++++ b/src/emu/x86syscall_32.c
+@@ -40,6 +40,7 @@
+ #include "converter32.h"
+ #include "custommem.h"
+ #include "syscall_user_dispatch.h"
++#include "threads.h"
+ 
+ 
+ // Syscall table for x86_64 can be found 
+@@ -407,6 +408,16 @@
+                 S_RAX = my_vfork(emu);
+                 if(S_RAX==-1)
+                     S_RAX = -errno;
++            } else if((R_EBX&CLONE_THREAD) && R_ECX) {
++                x64emu_t * newemu = NewX64Emu(emu->context, R_EIP, R_ECX, 0, 0);
++                SetupX64Emu(newemu, emu);
++                newemu->regs[_AX].q[0] = 0;
++                newemu->regs[_SP].q[0] = R_ECX;
++                if(R_EBX&CLONE_SETTLS)
++                    my_set_thread_area_32(newemu, (thread_area_32_t*)from_ptrv(R_ESI));
++                S_EAX = my_raw_thread(newemu, R_EBX, (int*)from_ptrv(R_EDX), (int*)from_ptrv(R_EDI));
++                if(S_EAX==-1)
++                    S_EAX = -errno;
+             } else {
+                 if(R_ECX)
+                 {
+--- a/src/include/box64context.h
++++ b/src/include/box64context.h
+@@ -127,6 +127,7 @@
+ 
+     char*               fullpath;
+     char*               box64path;      // path of current box64 executable
++    int                 go_program;     // a Go runtime is loaded
+     char*               box86path;      // path of box86 executable (if present)
+     char*               bashpath;       // path of x86_64 bash (defined with BOX64_BASH or by running bash directly)
+     char*               pythonpath;     // path of python helper (defined with BOX64_PYTHON3 or box64-python)
+--- a/src/include/threads.h
++++ b/src/include/threads.h
+@@ -17,7 +17,21 @@
+ 	int			pthread_t_ready;
+ 	int			cancel_cap, cancel_size;
+ 	void**		cancels;
++	int			raw;		// started by a clone syscall, value is the pid
++	int*		clear_tid;	// for raw: cleared, with a futex wake, when the thread ends
++	sigset_t	mask;		// of the signals, once the emu is in place
+ } emuthread_t;
++
++// Hold the signals of the program back while a thread starts: a handler that runs before
++// the emu of the thread is in place has other thread variables than the thread
++void hold_signals(sigset_t* previous);
++
++// The thread-creating clone syscall. A host thread of its own is needed, as the emu, the
++// signal stack and the libc of the host are all found through the host's TLS.
++// Takes emu (ready to run) and returns the tid, or -1 with errno set and emu freed
++long my_raw_thread(x64emu_t* emu, unsigned long flags, int* parent_tid, int* child_tid);
++// return the emuthread if current thread comes from my_raw_thread, NULL otherwise
++emuthread_t* my_raw_thread_current(void);
+ extern _Atomic int g_active_emu_workers;
+ void CleanStackSize(box64context_t* context);
+ 
+--- a/src/libtools/signals.c
++++ b/src/libtools/signals.c
+@@ -1668,7 +1668,7 @@
+                     newact.k_sa_handler = act->_u._sa_handler;
+                 }
+             }
+-            my_context->restorer[signum] = (act->sa_flags&0x04000000)?(uintptr_t)act->sa_restorer:0;
++            my_context->restorer[signum] = 0;  // all it does is the sigreturn syscall, for a frame of the kernel
+             my_context->onstack[signum] = (act->sa_flags & SA_ONSTACK) ? 1 : 0;
+         }
+ 
+@@ -1716,7 +1716,7 @@
+                     newact.sa_handler = act->_u._sa_handler;
+                 }
+             }
+-            my_context->restorer[signum] = (act->sa_flags&0x04000000)?(uintptr_t)act->sa_restorer:0;
++            my_context->restorer[signum] = 0;  // all it does is the sigreturn syscall, for a frame of the kernel
+             my_context->onstack[signum] = (act->sa_flags & SA_ONSTACK) ? 1 : 0;
+         }
+ 
+--- a/src/libtools/threads.c
++++ b/src/libtools/threads.c
+@@ -6,6 +6,11 @@
+ #include <pthread.h>
+ #include <errno.h>
+ #include <setjmp.h>
++#include <sys/syscall.h>
++#include <linux/futex.h>
++#include <unistd.h>
++#include <signal.h>
++#include <sched.h>
+ 
+ #include "x64_signals.h"
+ #include "os.h"
+@@ -323,6 +328,16 @@
+ 	pthread_setspecific(thread_key, et);
+ }
+ 
++void hold_signals(sigset_t* previous)
++{
++	sigset_t all;
++	sigfillset(&all);
++	sigdelset(&all, SIGSEGV);
++	sigdelset(&all, SIGBUS);
++	sigdelset(&all, SIGILL);
++	pthread_sigmask(SIG_SETMASK, &all, previous);
++}
++
+ static void* pthread_routine(void* p)
+ {
+ 	atomic_fetch_add_explicit(&g_active_emu_workers, 1, memory_order_relaxed);
+@@ -358,6 +373,7 @@
+ 	R_RIP = et->fnc;
+ 	R_RDI = (uintptr_t)et->arg;
+ 	pthread_cleanup_push(emuthread_cancel, p);
++	pthread_sigmask(SIG_SETMASK, &et->mask, NULL);
+ 	DynaRun(emu);
+ 	pthread_cleanup_pop(0);
+ 	void* ret = (void*)R_RAX;
+@@ -366,6 +382,79 @@
+ 	return ret;
+ }
+ 
++typedef struct raw_thread_s {
++	x64emu_t*	emu;
++	unsigned long	flags;
++	int*		parent_tid;
++	int*		child_tid;
++	sigset_t	mask;
++	_Atomic int	tid;
++} raw_thread_t;
++
++emuthread_t* my_raw_thread_current(void)
++{
++	emuthread_t* et = (emuthread_t*)pthread_getspecific(thread_key);
++	// after a fork, this is the main thread of a new process
++	return (et && et->raw && et->raw==getpid())?et:NULL;
++}
++
++static void* raw_thread_routine(void* p)
++{
++	raw_thread_t* args = (raw_thread_t*)p;
++	x64emu_t* emu = args->emu;
++	sigset_t mask = args->mask;
++	int tid = GetTID();
++	atomic_fetch_add_explicit(&g_active_emu_workers, 1, memory_order_relaxed);
++	thread_forget_emu();
++	thread_set_emu(emu);
++	emuthread_t* et = (emuthread_t*)pthread_getspecific(thread_key);
++	et->raw = getpid();
++	if(args->flags&CLONE_CHILD_CLEARTID)
++		et->clear_tid = args->child_tid;
++	if(args->flags&CLONE_PARENT_SETTID)
++		*args->parent_tid = tid;
++	if(args->flags&CLONE_CHILD_SETTID)
++		*args->child_tid = tid;
++	atomic_store(&args->tid, tid);	// args is gone after this
++	syscall(__NR_futex, &args->tid, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
++	pthread_sigmask(SIG_SETMASK, &mask, NULL);
++	DynaRun(emu);
++	atomic_fetch_sub_explicit(&g_active_emu_workers, 1, memory_order_relaxed);
++	int* clear_tid = et->clear_tid;
++	if(clear_tid) {
++		__atomic_store_n(clear_tid, 0, __ATOMIC_SEQ_CST);
++		syscall(__NR_futex, clear_tid, FUTEX_WAKE, 1, NULL, NULL, 0);
++	}
++	return NULL;	// emu is freed with the key
++}
++
++long my_raw_thread(x64emu_t* emu, unsigned long flags, int* parent_tid, int* child_tid)
++{
++	raw_thread_t args = {0};
++	args.emu = emu;
++	args.flags = flags;
++	args.parent_tid = parent_tid;
++	args.child_tid = child_tid;
++	pthread_attr_t attr;
++	pthread_attr_init(&attr);
++	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
++	pthread_attr_setstacksize(&attr, 1024*1024);
++	hold_signals(&args.mask);
++	pthread_t thread;
++	int err = pthread_create(&thread, &attr, raw_thread_routine, &args);
++	pthread_attr_destroy(&attr);
++	if(!err)
++		while(!atomic_load(&args.tid))
++			syscall(__NR_futex, &args.tid, FUTEX_WAIT_PRIVATE, 0, NULL, NULL, 0);
++	pthread_sigmask(SIG_SETMASK, &args.mask, NULL);
++	if(err) {
++		FreeX64Emu(&emu);
++		errno = err;
++		return -1;
++	}
++	return args.tid;
++}
++
+ #ifdef NOALIGN
+ #define PTHREAD_ATTR_ALIGN(A)
+ #define PTHREAD_ATTR_UNALIGN(A)
+@@ -684,11 +773,14 @@
+ 	#endif
+ 	// create thread
+ 	PTHREAD_ATTR_ALIGN(attr);
++	hold_signals(&et->mask);
++	sigset_t mask = et->mask;	// et is gone once the thread ends
+ 	int ret = pthread_create((pthread_t*)t, PTHREAD_ATTR(attr),
+ 		pthread_routine, et);
+ 	// no need too unalign for attr, it's const
+ 	// publish the guest pthread_t before the new thread runs guest code
+ 	__atomic_store_n(&et->pthread_t_ready, 1, __ATOMIC_RELEASE);
++	pthread_sigmask(SIG_SETMASK, &mask, NULL);
+ 	return ret;
+ }
+ 
+--- a/src/libtools/threads32.c
++++ b/src/libtools/threads32.c
+@@ -139,6 +139,7 @@
+     PushExit_32(emu);
+     R_EIP = to_ptr(et->fnc);
+     pthread_cleanup_push(emuthread_cancel, p);
++    pthread_sigmask(SIG_SETMASK, &et->mask, NULL);
+     DynaRun(et->emu);
+     pthread_cleanup_pop(0);
+     void* ret = from_ptrv(R_EAX);
+@@ -261,10 +262,13 @@
+     #endif
+     // create thread
+     pthread_t pth = 0;
++    hold_signals(&et->mask);
++    sigset_t mask = et->mask;   // et is gone once the thread ends
+     int ret = pthread_create(&pth, my_attr?my_attr:get_attr(attr), pthread_routine, et);
+     if(my_attr) pthread_attr_destroy(my_attr);
+     if(!ret && t) *(ulong_t*)t = (ulong_t)to_hash((uintptr_t)pth);
+     __atomic_store_n(&et->pthread_t_ready, 1, __ATOMIC_RELEASE);
++    pthread_sigmask(SIG_SETMASK, &mask, NULL);
+     return ret;
+ }
+ 

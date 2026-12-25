@@ -306,7 +306,7 @@ yay -S cbonsai
 - **Caelestia (Hyprland).** Tap the Arch logo at the top left or press **Super + Space** for the launcher. **Super + Return** opens a terminal. The KDE version of Caelestia is a separate port.
 - **Vanilla Hyprland.** Tap **Apps** on Waybar or press **Super + Space** for the app grid. Tap a number to switch workspaces. **Super + Return** opens a terminal, **Super + E** opens files, **Super + V** toggles floating and **Super + Q** closes the focused window. Add your own settings in `~/.config/portal-hypr/vanilla/user.lua`. Switching away and back keeps your edits.
 - **Updates.** Portal checks for Arch updates in the background and lists them under **Updates**. **Update** closes your desktop, runs one full `pacman -Syu` and opens your desktop again. `sudo pacman -Syu` in Konsole works just as well. Avoid `pacman -Sy` on its own: refreshing the package lists without upgrading leaves a partial upgrade that can break the next install.
-- **The AUR.** Use `yay -S <package>`, or `git clone https://aur.archlinux.org/<package>.git`, then `makepkg -si` in that folder for a PKGBUILD that lists a dependency yay cannot find. Only `aarch64` and `any` packages run. An AUR package that ships x86_64 programs builds but fails with "Exec format error".
+- **The AUR.** Use `yay -S <package>`, or `git clone https://aur.archlinux.org/<package>.git`, then `makepkg -si` in that folder for a PKGBUILD that lists a dependency yay cannot find. Packages for `aarch64` and `any` install as usual. One that lists only `x86_64` is refused until you accept yay's architecture question or use `makepkg -siA`. The x86 programs in it then run (see [x86 programs](#x86-programs)), but a package that downloads its files only for `x86_64` still can't be built. Use the program's AppImage or archive instead.
 - **Portal's packages.** KWin, Mesa and Xwayland come from Portal's own `[portal]` repository, which `/etc/pacman.conf` lists first so that Arch's builds never replace them. Keep it first. When installed, Portal's KWin requires a specific Qt version. When Arch Linux ARM moves to a new Qt, pacman refuses the upgrade with a message like `breaks dependency 'qt6-base=6.12.1' required by kwin` until Portal publishes a KWin for the new Qt. Nothing is broken meanwhile: Portal holds the update back and offers it once it can install. Don't force it with `--overwrite`, and don't remove `kwin`.
 - **Interrupted updates.** If pacman is stopped part-way (Android closed Portal, or the desktop restarted), Portal removes pacman's leftover lock the next time the desktop starts. An interrupted **Update** shows as **Finish the last update** and repairs the half-installed packages. For one you ran in Konsole, run `sudo pacman -Syu` again.
 - **Fonts.** For Chinese, Japanese and Korean text, install `noto-fonts-cjk`.
@@ -328,10 +328,11 @@ with spaces, are passed through to the application.
 
 - Type 2 AppImages extract into a reusable cache without requiring FUSE.
   Mark the downloaded file executable first. Each updated image gets its
-  own cache; a failed extraction can be retried.
-- Native Linux bundles keep their own libraries and Qt plugins. x86-64
-  Linux programs use Box64 when installed; other x86 programs require FEX
-  and its matching RootFS. The launcher explains which runtime is missing.
+  own cache; a failed extraction can be retried. Started by name in a
+  terminal, an AppImage unpacks itself again each time, so a large one
+  opens faster with `portal-run`.
+- Native Linux bundles keep their own libraries and Qt plugins. x86
+  programs need no launcher, see below.
 - Java archives use the installed Java runtime. `.NET` DLLs require the
   application's matching `dotnet` runtime.
 - Windows `.exe` and `.msi` files use Wine when installed. Otherwise, an
@@ -347,6 +348,30 @@ App compatibility depends on the application's architecture, dependencies
 and required kernel features. Extraction or a successful launch alone does
 not verify graphics, input or every application feature. See the
 [compatibility coverage](app-compatibility.md) for tested paths and limits.
+
+### x86 programs
+
+Linux programs built for Intel and AMD computers run in every workspace. Start
+them like any other program: from a terminal, a script, the app menu or another
+program. Portal passes them to Box64, which it brings itself. Steam isn't
+needed.
+
+- **Libraries.** Portal uses the workspace's own ARM libraries where it can.
+  When a program is linked to an x86 library that is missing, Portal downloads
+  it from Debian the first time and keeps it in
+  `~/.local/share/portal/x86-libraries`. You can delete that folder; missing
+  libraries are downloaded again. Without a connection the program ends with a
+  message that names the library.
+- **Speed.** x86 programs start slower and use more battery than ARM ones.
+  Choose the ARM64 (`aarch64`) download when there is one.
+- **32-bit programs.** These work too, but are less tested. Fully static ones
+  don't run, which includes 32-bit Go programs.
+- **What doesn't run.** Kernel modules, virtual machines, debuggers that attach
+  to x86 programs, and programs with anti-cheat or some copy protection. A
+  program can also use a library function that Box64 doesn't know yet.
+- **Debian packages.** To install an `amd64` package with apt, allow them once
+  with `sudo dpkg --add-architecture amd64 && sudo apt update`. If the program
+  also comes as an AppImage or archive, that is simpler.
 
 ### Clipboard and workspace changes
 

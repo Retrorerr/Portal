@@ -22,7 +22,7 @@ pub const INSTALL_PLAN_VERSION: u32 = 1;
 pub const INSTALL_PLAN_FILE: &str = "portal-install-plan-v1.json";
 const MAX_INSTALL_PLAN_BYTES: u64 = 8 * 1024;
 static INITIAL_PLAN_COMMIT_LOCK: Mutex<()> = Mutex::new(());
-/// KWin 6.3.6 accepts output scales up to (and including) 5.0. Reject a
+/// `KWin` 6.3.6 accepts output scales up to (and including) 5.0. Reject a
 /// choice whose fixed `Large` multiplier would exceed that limit; silently
 /// clamping would make the persisted user choice differ from what was applied.
 pub const MAX_INSTALL_DENSITY_DPI: u32 = 695;
@@ -269,9 +269,9 @@ impl OptionalApp {
             // Libraries Valve's ARM64 client links that Portal's image
             // lacks (libnm, GTK 2), the tools it shells out to (lsof,
             // lsb_release, lspci, zenity), the CEF/Vulkan runtime it expects,
-            // SDL2 for Wine's controller backend, Box64 for x86 Linux games
-            // (Portal's portal-box64 compat tool), and PipeWire's ALSA
-            // plugin since those games open ALSA's default device.
+            // SDL2 for Wine's controller backend, and PipeWire's ALSA plugin
+            // since x86 Linux games open ALSA's default device. Portal's own
+            // Box64 runs those.
             Self::Steam => &[
                 "libnm0",
                 "libgtk2.0-0t64",
@@ -286,7 +286,6 @@ impl OptionalApp {
                 "libva2",
                 "xdg-utils",
                 "libsdl2-2.0-0",
-                "box64",
                 "pipewire-alsa",
             ],
             Self::Thunderbird => &["thunderbird"],
@@ -305,7 +304,7 @@ impl OptionalApp {
                 // Omarchy publishes its own signed ARM64 `steam` package
                 // depending on gtk2, libibus, lsof, openal, libnm, nss,
                 // vulkan-icd-loader, sdl2-compat, etc.; add the helper tools
-                // Portal's launcher and Box64 runtime expect.
+                // Portal's launcher and Box64 tool expect.
                 Self::Steam => &["steam", "zenity", "bubblewrap", "lsb-release"],
                 _ => &[],
             },
@@ -372,11 +371,6 @@ impl OptionalApp {
             (Self::Steam, crate::core::distro::GuestDistro::Omarchy) => "steam.desktop",
             _ => self.desktop_file_id(),
         }
-    }
-
-    /// URL format consumed by Plasma's Task Manager launcher list.
-    pub fn plasma_launcher_url(self) -> String {
-        format!("applications:{}", self.desktop_file_id())
     }
 
     /// Distribution-specific URL consumed by Plasma's Task Manager launcher list.
@@ -526,10 +520,10 @@ impl InstallPlan {
         self.density_dpi.min(cap)
     }
 
-    /// One initial KScreen output scale, derived from Android's actual display
+    /// One initial `KScreen` output scale, derived from Android's actual display
     /// density rather than a tablet preset.  These are deliberately modest,
     /// bounded multipliers around the baseline: the selected output scale is
-    /// still fractional and remains a one-time seed for user-owned KScreen
+    /// still fractional and remains a one-time seed for user-owned `KScreen`
     /// configuration.
     pub fn initial_output_scale(&self) -> f64 {
         let multiplier = match self.interface_size {
@@ -571,46 +565,9 @@ impl InstallPlan {
 /// other fields must exactly match the immutable native plan and this Plasma
 /// launch attempt. `launcher_apps` are the selected apps this attempt pins:
 /// an app setup handed to the app manager has no launcher to pin yet.
-pub fn validate_initial_setup_proof(
-    contents: &str,
-    plan: &InstallPlan,
-    launcher_apps: &[OptionalApp],
-    appearance: AppliedAppearance,
-    attempt_id: &str,
-) -> anyhow::Result<(u32, f64)> {
-    validate_initial_setup_proof_for(
-        contents,
-        plan,
-        launcher_apps,
-        appearance,
-        attempt_id,
-        crate::core::distro::GuestDistro::Debian13,
-    )
-}
-
-/// Distribution-aware variant of [`validate_initial_setup_proof`].
-pub fn validate_initial_setup_proof_for(
-    contents: &str,
-    plan: &InstallPlan,
-    launcher_apps: &[OptionalApp],
-    appearance: AppliedAppearance,
-    attempt_id: &str,
-    distro: crate::core::distro::GuestDistro,
-) -> anyhow::Result<(u32, f64)> {
-    validate_initial_setup_proof_for_shell(
-        contents,
-        plan,
-        launcher_apps,
-        appearance,
-        attempt_id,
-        distro,
-        true,
-    )
-}
-
-/// Validate a first-run setup proof for either Plasma (which requires
-/// non-empty taskbar `widget_ids`) or an alternate desktop shell such as
-/// Caelestia (where `plasmashell` does not run and `widget_ids` is empty).
+///
+/// Plasma requires non-empty taskbar `widget_ids`; an alternate desktop shell
+/// such as Caelestia does not (there `plasmashell` does not run and `widget_ids` is empty).
 pub fn validate_initial_setup_proof_for_shell(
     contents: &str,
     plan: &InstallPlan,
@@ -845,7 +802,7 @@ impl PersistedInstallPlan {
     pub fn read(path: &Path) -> anyhow::Result<Option<Self>> {
         let metadata = match fs::symlink_metadata(path) {
             Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error).context("Could not inspect persisted install plan"),
         };
         anyhow::ensure!(
@@ -962,7 +919,7 @@ impl PersistedInstallPlan {
                         // renameat2 consumes the staged path. The portable
                         // hard-link fallback removes it inside the helper.
                     }
-                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                         let concurrent = Self::read(path)?.context(
                             "A competing first-run plan disappeared before it could be read",
                         )?;
@@ -1076,17 +1033,18 @@ fn commit_initial_plan_without_replacement(temporary: &Path, destination: &Path)
 const fn valid_state_transition(from: InstallPlanState, to: InstallPlanState) -> bool {
     matches!(
         (from, to),
-        (InstallPlanState::InProgress, InstallPlanState::InProgress)
-            | (InstallPlanState::InProgress, InstallPlanState::Failed)
-            | (InstallPlanState::InProgress, InstallPlanState::Complete)
-            | (InstallPlanState::Failed, InstallPlanState::Failed)
-            | (InstallPlanState::Failed, InstallPlanState::InProgress)
-            | (InstallPlanState::Complete, InstallPlanState::Complete)
+        (
+            InstallPlanState::InProgress,
+            InstallPlanState::InProgress | InstallPlanState::Failed | InstallPlanState::Complete
+        ) | (
+            InstallPlanState::Failed,
+            InstallPlanState::Failed | InstallPlanState::InProgress
+        ) | (InstallPlanState::Complete, InstallPlanState::Complete)
     )
 }
 
 #[cfg(unix)]
-fn sync_directory(path: &Path) -> std::io::Result<()> {
+fn sync_directory(path: &Path) -> io::Result<()> {
     fs::File::open(path)?.sync_all()
 }
 
@@ -1117,14 +1075,30 @@ mod tests {
             .collect()
     }
 
+    /// The proof of a Plasma attempt on Debian.
+    fn validate_initial_setup_proof(
+        contents: &str,
+        plan: &InstallPlan,
+        launcher_apps: &[OptionalApp],
+        appearance: AppliedAppearance,
+        attempt_id: &str,
+    ) -> anyhow::Result<(u32, f64)> {
+        validate_initial_setup_proof_for_shell(
+            contents,
+            plan,
+            launcher_apps,
+            appearance,
+            attempt_id,
+            crate::core::distro::GuestDistro::Debian13,
+            true,
+        )
+    }
+
     #[test]
     fn valid_plan_is_canonical_and_maps_only_allowlisted_packages() {
         let plan = InstallPlan::from_json(VALID_PLAN).unwrap();
         assert_eq!(plan.device_baseline_scale(), 2.0);
-        assert_eq!(
-            packages(&plan),
-            vec!["gimp", "libreoffice", "vlc"]
-        );
+        assert_eq!(packages(&plan), vec!["gimp", "libreoffice", "vlc"]);
         assert_eq!(
             plan.selected_apps()
                 .iter()
@@ -1140,7 +1114,7 @@ mod tests {
             plan.selected_apps()
                 .iter()
                 .copied()
-                .map(OptionalApp::plasma_launcher_url)
+                .map(|app| app.plasma_launcher_url_for(crate::core::distro::GuestDistro::Debian13))
                 .collect::<Vec<_>>(),
             vec![
                 "applications:gimp.desktop",
@@ -1191,7 +1165,7 @@ mod tests {
             assert_eq!(app.id(), id);
             assert_eq!(app.desktop_file_id(), desktop_file);
             assert_eq!(
-                app.plasma_launcher_url(),
+                app.plasma_launcher_url_for(crate::core::distro::GuestDistro::Debian13),
                 format!("applications:{desktop_file}")
             );
         }
@@ -1276,10 +1250,7 @@ mod tests {
             plan.selected_apps(),
             &[OptionalApp::Chatgpt, OptionalApp::Claude, OptionalApp::Gimp]
         );
-        assert_eq!(
-            packages(&plan),
-            vec!["chatgpt", "claude-desktop", "gimp"]
-        );
+        assert_eq!(packages(&plan), vec!["chatgpt", "claude-desktop", "gimp"]);
     }
 
     #[test]
@@ -1315,7 +1286,7 @@ mod tests {
         let launchers = launcher_apps
             .iter()
             .copied()
-            .map(OptionalApp::plasma_launcher_url)
+            .map(|app| app.plasma_launcher_url_for(crate::core::distro::GuestDistro::Debian13))
             .collect::<Vec<_>>()
             .join(",");
         let scale = plan.initial_output_scale_string();
@@ -1724,13 +1695,14 @@ mod tests {
             plan.initial_output_scale_string(),
             plan.initial_output_scale_string(),
         );
-        assert!(validate_initial_setup_proof_for(
+        assert!(validate_initial_setup_proof_for_shell(
             &proof,
             &plan,
             plan.selected_apps(),
             AppliedAppearance::Dark,
             "99-100",
             distro,
+            true,
         )
         .is_ok());
         assert!(validate_initial_setup_proof(

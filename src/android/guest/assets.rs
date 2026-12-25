@@ -65,7 +65,7 @@ impl<'a> GuestAssets<'a> {
         }
     }
 
-    fn note(&self, path: &Path, result: io::Result<()>) {
+    pub(super) fn note(&self, path: &Path, result: io::Result<()>) {
         if let Err(error) = result {
             self.failures.borrow_mut().push((path.to_owned(), error));
         }

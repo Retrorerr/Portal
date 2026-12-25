@@ -1,0 +1,155 @@
+--- a/src/box64context.c
++++ b/src/box64context.c
+@@ -394,6 +394,7 @@
+ 
+     box_free(ctx->fullpath);
+     box_free(ctx->box64path);
++    box_free(ctx->box64_fetched_lib);
+     box_free(ctx->bashpath);
+     box_free(ctx->pythonpath);
+ 
+--- a/src/core.c
++++ b/src/core.c
+@@ -565,6 +565,23 @@
+             AddPath("/data/data/com.termux/files/usr/lib/x86_64-linux-gnu", &context->box64_ld_lib, 1);
+     }
+     #endif
++    // x86 libraries kept beside box64 itself, after the ones of the system
++    const char* slash = context->box64path?strrchr(context->box64path, '/'):NULL;
++    if(slash) {
++        char beside[slash-context->box64path+sizeof("/x86_64")];
++        sprintf(beside, "%.*s/%s", (int)(slash-context->box64path), context->box64path, box64_is32bits?"i386":"x86_64");
++        if(FileExist(beside, 0))
++            AddPath(beside, &context->box64_ld_lib, 1);
++    }
++    // and the ones that were fetched for the user, see fetchLibrary
++    const char* home = getenv("HOME");
++    if(home && home[0]=='/') {
++        const char* arch = box64_is32bits?"i386":"x86_64";
++        size_t size = strlen(home) + sizeof("/.local/share/portal/x86-libraries/x86_64");
++        context->box64_fetched_lib = box_malloc(size);
++        snprintf(context->box64_fetched_lib, size, "%s/.local/share/portal/x86-libraries/%s", home, arch);
++        AddPath(context->box64_fetched_lib, &context->box64_ld_lib, 1);
++    }
+     if(getenv("LD_LIBRARY_PATH"))
+         PrependList(&context->box64_ld_lib, getenv("LD_LIBRARY_PATH"), 1);   // in case some of the path are for x86 world
+ }
+@@ -1572,6 +1589,10 @@
+     // Call librarian to load all dependant elf
+     if(LoadNeededLibs(elf_header, my_context->maplib, 0, 0, 0, my_context, emu)) {
+         printf_log(LOG_NONE, "Error: Loading needed libs in elf %s\n", my_context->argv[0]);
++        extern const char* missing_lib;
++        int fetchLibrary(const char* folder, const char* name);
++        if(missing_lib)
++            fetchLibrary(NULL, missing_lib);
+         FreeBox64Context(&my_context);
+         return -1;
+     }
+--- a/src/include/box64context.h
++++ b/src/include/box64context.h
+@@ -128,6 +128,7 @@
+     char*               fullpath;
+     char*               box64path;      // path of current box64 executable
+     int                 go_program;     // a Go runtime is loaded
++    char*               box64_fetched_lib;  // folder of the x86 libraries that were missing and got fetched
+     char*               box86path;      // path of box86 executable (if present)
+     char*               bashpath;       // path of x86_64 bash (defined with BOX64_BASH or by running bash directly)
+     char*               pythonpath;     // path of python helper (defined with BOX64_PYTHON3 or box64-python)
+--- a/src/librarian/library.c
++++ b/src/librarian/library.c
+@@ -11,6 +11,10 @@
+ #include <errno.h>
+ #include <link.h>
+ #include <stdarg.h>
++#include <pthread.h>
++#include <signal.h>
++#include <sys/personality.h>
++#include <sys/wait.h>
+ 
+ #include "debug.h"
+ #include "library.h"
+@@ -438,6 +442,74 @@
+     }
+ }
+ 
++// The folder of box64 can have a program that gets a missing library. Returns 1 if it did.
++// With no folder, it only tells the user that the program can't start
++int fetchLibrary(const char* folder, const char* name)
++{
++    const char* box64path = my_context->box64path;
++    const char* slash = box64path?strrchr(box64path, '/'):NULL;
++    if(!slash)
++        return 0;
++    char helper[MAX_PATH];
++    if((size_t)snprintf(helper, sizeof(helper), "%.*s/fetch-library", (int)(slash-box64path), box64path)>=sizeof(helper)
++     || access(helper, X_OK))
++        return 0;
++    // the program may have changed its environment for its own libraries
++    static const char* const kept[] = {"HOME", "USER", "LANG", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR",
++        "DBUS_SESSION_BUS_ADDRESS", "http_proxy", "https_proxy", "no_proxy"};
++    const int nkept = sizeof(kept)/sizeof(kept[0]);
++    char* envp[sizeof(kept)/sizeof(kept[0])+2];
++    int n = 0;
++    envp[n++] = "PATH=/usr/local/bin:/usr/bin:/bin";
++    for(int i=0; i<nkept; ++i) {
++        const char* value = getenv(kept[i]);
++        if(!value)
++            continue;
++        size_t size = strlen(kept[i]) + strlen(value) + 2;
++        envp[n] = box_malloc(size);
++        snprintf(envp[n++], size, "%s=%s", kept[i], value);
++    }
++    envp[n] = NULL;
++    char* fetch[] = {helper, (char*)folder, (char*)name, NULL};
++    char* failed[] = {helper, "--failed", my_context->argv[0], (char*)name, NULL};
++    // keep this child from a handler of the program
++    sigset_t block, mask;
++    sigemptyset(&block);
++    sigaddset(&block, SIGCHLD);
++    pthread_sigmask(SIG_BLOCK, &block, &mask);
++    pid_t pid = fork();
++    if(!pid) {
++        #ifdef BOX32
++        if(box64_is32bits)
++            personality(PER_LINUX);
++        #endif
++        pthread_sigmask(SIG_SETMASK, &mask, NULL);
++        dup2(STDERR_FILENO, STDOUT_FILENO);
++        execve(helper, folder?fetch:failed, envp);
++        _exit(127);
++    }
++    int status = -1;
++    if(pid>0)
++        while(waitpid(pid, &status, 0)<0 && errno==EINTR);
++    pthread_sigmask(SIG_SETMASK, &mask, NULL);
++    for(int i=1; i<n; ++i)
++        box_free(envp[i]);
++    return pid>0 && WIFEXITED(status) && !WEXITSTATUS(status);
++}
++
++const char* missing_lib = NULL;
++// Get a library that a program or another library is linked to
++static int fetchNeededLib(const char* name, box64context_t* context)
++{
++    if(strchr(name, '/') || !context->box64_fetched_lib)
++        return 0;
++    if(fetchLibrary(context->box64_fetched_lib, name))
++        return 1;
++    if(!missing_lib)
++        missing_lib = box_strdup(name);
++    return 0;
++}
++
+ static void initDummyLib(library_t *lib)
+ {
+     memset(lib, 0, sizeof(library_t));
+@@ -559,6 +631,9 @@
+     // still not loaded but notwrapped indicated: use wrapped...
+     if(lib->type==LIB_UNNKNOW && notwrapped && !precise)
+         initWrappedLib(lib, context);
++    // a library that dlopen asks for can be optional, so only get what something is linked to
++    if(lib->type==LIB_UNNKNOW && verneeded && !essential && fetchNeededLib(path, context))
++        initEmulatedLib(path, lib, context, verneeded, NULL);
+     // nothing loaded, so error...
+     if(lib->type==LIB_UNNKNOW)
+     {

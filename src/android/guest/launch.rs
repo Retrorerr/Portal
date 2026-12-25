@@ -537,6 +537,9 @@ pub fn launch() {
                 .join(crate::core::machine_name::CURRENT),
             "/proc/sys/kernel/hostname",
         ));
+        // An AppImage mounts itself through FUSE, which Android keeps from
+        // apps. Its own runtime unpacks itself instead when asked to.
+        extra_env.push(("APPIMAGE_EXTRACT_AND_RUN".into(), "1".into()));
         // Abstract AF_UNIX listener owned by ScreenInhibition in PortalActivity.
         extra_env.push((
             "PORTAL_SCREEN_INHIBIT_SOCKET".into(),

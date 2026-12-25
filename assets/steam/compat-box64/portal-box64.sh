@@ -109,9 +109,11 @@ fi
 ulimit -n "$(ulimit -Hn)" 2>/dev/null
 export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-4G}"
 
-box64="${PORTAL_BOX64:-${0%/*}/box64}"
+# Every Portal system has its own Box64. Older ones kept it beside this tool.
+box64="${PORTAL_BOX64:-/usr/local/lib/portal/box64/box64}"
 if [ -z "$PORTAL_BOX64" ] && [ ! -x "$box64" ]; then
-    box64=$(command -v box64)
+    box64="${0%/*}/box64"
+    [ -x "$box64" ] || box64=$(command -v box64)
 fi
 
 # The ELF class and machine of a file: x86_64, i386, aarch64 or empty.

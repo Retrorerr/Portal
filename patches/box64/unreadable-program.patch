@@ -1,0 +1,18 @@
+--- a/src/core.c
++++ b/src/core.c
+@@ -1335,6 +1335,15 @@
+         int x86 = my_context->box86path?FileIsX86ELF(my_context->fullpath):0;
+         int script = my_context->bashpath?FileIsShell(my_context->fullpath):0;
+         int python3 = my_context->pythonpath?FileIsPython(my_context->fullpath):0;
++        // the system runs x86 programs with box64, so launching this one again would come back here forever
++        if(FileIsX64ELF(my_context->fullpath) || (FileIsX86ELF(my_context->fullpath) && (!x86 || !strcmp(my_context->box86path, my_context->box64path)))) {
++            printf_log(LOG_NONE, "Error: Reading elf header of %s\n", my_context->fullpath);
++            fclose(f);
++            FreeCollection(&ld_preload);
++            free_contextargv();
++            FreeBox64Context(&my_context);
++            return -1;
++        }
+         printf_log(LOG_NONE, "Error: Reading elf header of %s, Try to launch %s instead\n", my_context->fullpath, x86?"using box86":(script?"using bash":"natively"));
+         #ifndef BOX32
+         if(!x86 && !my_context->box86path && FileIsX86ELF(my_context->fullpath))

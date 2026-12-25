@@ -186,6 +186,24 @@ static long apply_root(long new_fd, int new_root_ro, const char *guest)
 	return 0;
 }
 
+/* A peer may leave the root in a directory that is gone when this process
+ * looks: a browser sandbox has a child chroot into its own /proc/self/fdinfo
+ * and exit. The kernel's root is then the deleted directory, empty for good,
+ * so make one of those. Another process can remove it in between: try again. */
+static long open_deleted_directory(void)
+{
+    static const char name[] = ".tawcroot-deleted-root";
+    long fd = TAWC_ENOENT;
+    for (int tries = 0; fd == TAWC_ENOENT && tries < 16; tries++) {
+        long error = TAWC_RAW(TAWC_SYS_mkdirat, tawcroot_rootfs_fd, (long)name, 0700, 0, 0, 0);
+        if (error < 0 && error != TAWC_EEXIST) return error;
+        fd = tawc_openat(tawcroot_rootfs_fd, name,
+                         O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0);
+        (void)TAWC_RAW(TAWC_SYS_unlinkat, tawcroot_rootfs_fd, (long)name, AT_REMOVEDIR, 0, 0, 0);
+    }
+    return fd;
+}
+
 long tawcroot_fs_sync(void)
 {
     if (!shared) return 0;
@@ -199,6 +217,7 @@ long tawcroot_fs_sync(void)
     if (atomic_load_explicit(&shared->sequence, memory_order_acquire) != version)
         return TAWC_EAGAIN;
     long fd = tawc_openat(AT_FDCWD, scratch->buf[0], O_PATH | O_DIRECTORY | O_CLOEXEC, 0);
+    if (fd == TAWC_ENOENT) fd = open_deleted_directory();
     if (fd < 0) return fd;
     long result = apply_root(fd, ro, scratch->buf[1]);
     if (!result) seen = version;

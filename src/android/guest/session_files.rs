@@ -23,9 +23,9 @@ use std::{fs, os::unix::fs::PermissionsExt, path::Path, sync::Arc};
 
 const KWIN_WRAPPER: &str = include_str!("../../../assets/localdesktop-kwin-wrapper-v2.sh");
 
-/// KWin script: undecorated X11 windows covering their output (borderless
+/// `KWin` script: undecorated X11 windows covering their output (borderless
 /// fullscreen games) become fullscreen, above the panel. Enabled by default;
-/// System Settings > Window Management > KWin Scripts can turn it off.
+/// System Settings > Window Management > `KWin` Scripts can turn it off.
 const KWIN_SCRIPT_BORDERLESS_FULLSCREEN: [(&str, &str); 2] = [
     (
         "metadata.json",
@@ -198,14 +198,14 @@ const PORTAL_IME_BRIDGE: &str = include_str!("../../../assets/portal-ime-bridge.
 
 const PORTAL_IME_DESKTOP: &str = include_str!("../../../assets/portal-ime.desktop");
 
-/// Project Anland X11/GTK input-method bridge: IBus engine routing X11
+/// Project Anland X11/GTK input-method bridge: `IBus` engine routing X11
 /// editable focus (real FocusIn/FocusOut) and host commits into GTK clients
 /// (proven: Firefox URL bar/input/textarea/contenteditable, exact Unicode).
 const PORTAL_IBUS_ENGINE: &str = include_str!("../../../assets/portal-ibus-engine.py");
 
 const PORTAL_IBUS_COMPONENT: &str = include_str!("../../../assets/portal-ibus-component.xml");
 
-/// IBus lazy starter for the Plasma autostart entry. Returns in milliseconds
+/// `IBus` lazy starter for the Plasma autostart entry. Returns in milliseconds
 /// and does all work detached with bounded waits: never apt-get, never a
 /// fixed sleep on the splash->desktop path. Packages are provisioned by
 /// `provision_ibus_packages`, ahead of it or behind the running desktop.
@@ -214,7 +214,7 @@ const PORTAL_IBUS_LAZY: &str = include_str!("../../../assets/portal-ibus-lazy.sh
 const PORTAL_SYSTEM_SERVICES: &str = include_str!("../../../assets/portal-system-services.sh");
 
 /// Flatpak's bubblewrap front-end (`FLATPAK_BWRAP`, set by startplasma):
-/// drops binds of device nodes SELinux hides from stat and gives
+/// drops binds of device nodes `SELinux` hides from stat and gives
 /// `--device=dri` sandboxes the kgsl GPU and DMA heaps.
 const PORTAL_FLATPAK_BWRAP: &str = include_str!("../../../assets/portal-flatpak-bwrap.py");
 
@@ -232,7 +232,7 @@ const OUTPUT_SCALE_AUTOSTART: &str = concat!(
     "NoDisplay=true\n",
 );
 
-/// Opens the default KWallet at login the way kwallet-pam would, so apps
+/// Opens the default `KWallet` at login the way kwallet-pam would, so apps
 /// that keep secrets there (Chromium, Electron) never stop on its wizard.
 const KWALLET_UNLOCK_HELPER: &str = include_str!("../../../assets/portal-kwallet-unlock.py");
 
@@ -365,7 +365,7 @@ pub(super) fn sync_guest_session_directories(fs_root: &Path) -> anyhow::Result<(
     Ok(())
 }
 
-pub(super) fn sync_kwin_wrapper(assets: &GuestAssets) {
+pub(super) fn sync_kwin_wrapper(assets: &GuestAssets<'_>) {
     let wrapper = assets.join("usr/local/bin/kwin_wayland");
     if crate::core::config::active_distro() == crate::core::distro::GuestDistro::ArchArm
         && !assets.join("usr/bin/kwin_wayland").is_file()
@@ -384,7 +384,7 @@ pub(super) fn sync_kwin_wrapper(assets: &GuestAssets) {
 /// installs or removes Debian packages and never touches user home
 /// configuration; the only system files it edits are the sudo-access ones
 /// described in `core::guest_sudo`.
-pub(super) fn sync_portal_runtime_assets(assets: &GuestAssets) {
+pub(super) fn sync_portal_runtime_assets(assets: &GuestAssets<'_>) {
     assets.script(
         "usr/local/lib/portal/portal-file-transfer.py",
         include_str!("../../../assets/portal-file-transfer.py"),
@@ -588,6 +588,7 @@ pub(super) fn sync_portal_runtime_assets(assets: &GuestAssets) {
         include_bytes!("../../../assets/portal-run.desktop"),
         0o644,
     );
+    super::box64::sync_box64(assets);
     super::steam::sync_steam_integration(assets);
     browser::sync_default_applications(assets);
     browser::repair_user_default_browser(assets);
@@ -615,7 +616,7 @@ pub(super) fn sync_sudo_access(fs_root: &Path) {
 
 /// Give unprefixed menu lookups Plasma's menu.
 ///
-/// KService indexes applications through `${XDG_MENU_PREFIX}applications.menu`.
+/// `KService` indexes applications through `${XDG_MENU_PREFIX}applications.menu`.
 /// The session exports `XDG_MENU_PREFIX=plasma-`, but Debian ships no plain
 /// `applications.menu`, so any process without that variable that triggers
 /// kbuildsycoca6 rewrote the shared database with zero applications: every
@@ -633,7 +634,7 @@ fn sync_default_menu(fs_root: &Path) {
 
 /// Make the rootfs's own Android host path resolve inside the guest.
 ///
-/// PRoot translates paths in syscalls but not the contents of
+/// `PRoot` translates paths in syscalls but not the contents of
 /// `/proc/<pid>/maps`, which therefore list libraries under the host path
 /// (`/data/data/<package>/files/runtime-B/usr/lib/...`). Software that locates
 /// its resources relative to its own library by parsing maps sees a path that
@@ -683,12 +684,12 @@ fn sync_guest_host_path_alias(fs_root: &Path) {
 /// Earlier helpers forced `--password-store=basic`. Electron's safeStorage is
 /// unavailable with that store, so apps such as Claude could not keep their
 /// sign-in; derived entries drop it and use the desktop's secret service.
-/// They also forced `--no-sandbox`, which PRoot's namespace emulation made
+/// They also forced `--no-sandbox`, which `PRoot`'s namespace emulation made
 /// unnecessary: derived entries drop it and keep Chromium's sandbox.
 /// Unchanged derived entries also retire forced Electron backend and stdio
 /// options; native runtime selection now works without them. Options the
 /// vendor's own Exec carries stay.
-fn sync_chromium_entries(assets: &GuestAssets) {
+fn sync_chromium_entries(assets: &GuestAssets<'_>) {
     assets.script(
         "usr/local/bin/localdesktop-no-sandbox-entries",
         CHROMIUM_ENTRIES_HELPER,
@@ -728,46 +729,47 @@ fn sync_chromium_entries(assets: &GuestAssets) {
         };
         // The proof above matched the entries line by line, Exec lines included.
         let mut vendor_exec = source.lines().filter(|line| line.starts_with("Exec="));
-        let updated = text
-            .split_inclusive('\n')
-            .map(|line| {
-                let body = line.trim_end_matches(['\r', '\n']);
-                let eol = &line[body.len()..];
-                let Some(exec) = body.strip_prefix("Exec=") else {
-                    return line.to_owned();
-                };
-                let vendor = vendor_exec.next().unwrap_or_default();
-                let mut exec = exec.to_owned();
-                if !vendor.contains(" --password-store=basic") {
-                    exec = exec.replace(" --password-store=basic", "");
+        let mut updated = String::with_capacity(text.len());
+        for line in text.split_inclusive('\n') {
+            let body = line.trim_end_matches(['\r', '\n']);
+            let eol = &line[body.len()..];
+            let Some(exec) = body.strip_prefix("Exec=") else {
+                updated.push_str(line);
+                continue;
+            };
+            let vendor = vendor_exec.next().unwrap_or_default();
+            let mut exec = exec.to_owned();
+            if !vendor.contains(" --password-store=basic") {
+                exec = exec.replace(" --password-store=basic", "");
+            }
+            if !vendor.contains(" --no-sandbox") {
+                exec = exec.replace(" --no-sandbox", "");
+            }
+            let exec = exec.as_str();
+            let (program, rest) = match exec.split_once(' ') {
+                Some((program, rest)) => (program, format!(" {rest}")),
+                None => (exec, String::new()),
+            };
+            let mut added = String::new();
+            for (probe, flag) in [
+                (
+                    "--disable-features=",
+                    "--disable-features=GlobalShortcutsPortal",
+                ),
+                (
+                    "wayland-ime",
+                    "--enable-wayland-ime --wayland-text-input-version=3",
+                ),
+            ] {
+                if !exec.contains(probe) {
+                    added.push(' ');
+                    added.push_str(flag);
                 }
-                if !vendor.contains(" --no-sandbox") {
-                    exec = exec.replace(" --no-sandbox", "");
-                }
-                let exec = exec.as_str();
-                let (program, rest) = match exec.split_once(' ') {
-                    Some((program, rest)) => (program, format!(" {rest}")),
-                    None => (exec, String::new()),
-                };
-                let mut added = String::new();
-                for (probe, flag) in [
-                    (
-                        "--disable-features=",
-                        "--disable-features=GlobalShortcutsPortal",
-                    ),
-                    (
-                        "wayland-ime",
-                        "--enable-wayland-ime --wayland-text-input-version=3",
-                    ),
-                ] {
-                    if !exec.contains(probe) {
-                        added.push(' ');
-                        added.push_str(flag);
-                    }
-                }
-                format!("Exec={program}{added}{rest}{eol}")
-            })
-            .collect::<String>();
+            }
+            for part in ["Exec=", program, &added, &rest, eol] {
+                updated.push_str(part);
+            }
+        }
         if updated != original {
             if fs::read_to_string(&path).ok().as_deref() != Some(original.as_str()) {
                 continue;
@@ -856,7 +858,7 @@ pub(super) fn refresh_chromium_entries(fs_root: &Path) {
     }
 }
 
-/// Retire only the exact Portal-owned LibreOffice launcher generation.
+/// Retire only the exact Portal-owned `LibreOffice` launcher generation.
 /// Native Qt Wayland now owns scaling and event compression; independent
 /// Qt builds must never inherit a Qt 6.8 private-API input preload.
 fn retire_libreoffice_launchers(fs_root: &Path) {
@@ -866,7 +868,7 @@ fn retire_libreoffice_launchers(fs_root: &Path) {
 }
 
 /// Thunderbird default preferences. Like Firefox (see `browser::sync_firefox_config`),
-/// it renders at KWin's fractional scale on Wayland and forces GPU WebRender
+/// it renders at `KWin`'s fractional scale on Wayland and forces GPU `WebRender`
 /// past the gfxInfo blocklist, without which it composited in software
 /// (`WebRender (Software)`, device-verified).
 fn sync_thunderbird_defaults(fs_root: &Path) {
@@ -890,7 +892,7 @@ pref(\"layers.acceleration.force-enabled\", true);\n";
 
 /// Also run at every session start (`sync_portal_runtime_assets`), so
 /// existing installs pick up a changed shim.
-pub(super) fn sync_bwrap_shim(assets: &GuestAssets) {
+pub(super) fn sync_bwrap_shim(assets: &GuestAssets<'_>) {
     // Replace old pass-through shims on upgrade. Never strip requested isolation.
     assets.script(
         "usr/local/bin/bwrap",
@@ -918,7 +920,7 @@ User=root\n"
 /// Stage Portal's Arch desktop shell setup scripts and direct-Anland Hyprland
 /// runtime files into the guest rootfs so both first-run setup and live veil
 /// shell switches always run the latest version.
-pub(super) fn sync_arch_shell_setup_scripts(assets: &GuestAssets) {
+pub(super) fn sync_arch_shell_setup_scripts(assets: &GuestAssets<'_>) {
     let distro = crate::core::config::active_distro();
     if distro == crate::core::distro::GuestDistro::Omarchy {
         sync_omarchy_session_files(assets);
@@ -966,7 +968,7 @@ pub(super) fn sync_arch_shell_setup_scripts(assets: &GuestAssets) {
 /// The private Aquamarine backend is shared by Arch and Omarchy. Its display
 /// ABI must survive a rolling distro upgrade to a different libdisplay-info
 /// SONAME, without replacing anything in the package manager's /usr/lib.
-fn sync_anland_backend(assets: &GuestAssets, base: &Path) {
+fn sync_anland_backend(assets: &GuestAssets<'_>, base: &Path) {
     assets.binary(
         base.join("anland/libaquamarine.so.15"),
         include_bytes!("../../../assets/guest-arm64/portal-aquamarine.so"),
@@ -988,7 +990,7 @@ fn sync_anland_backend(assets: &GuestAssets, base: &Path) {
 }
 
 /// What every Hyprland session needs, with the systemd stand-ins in `bin`.
-fn sync_hyprland_session_files(assets: &GuestAssets, base: &Path, bin: &str) {
+fn sync_hyprland_session_files(assets: &GuestAssets<'_>, base: &Path, bin: &str) {
     assets.systemctl(&format!("usr/local/lib/portal/{bin}/systemctl"));
     for (name, script) in [
         (
@@ -1021,7 +1023,7 @@ fn sync_hyprland_session_files(assets: &GuestAssets, base: &Path, bin: &str) {
 /// Shared direct-Anland Hyprland runtime files for Arch Linux ARM workspaces:
 /// Portal's private Aquamarine Anland backend, `systemctl --user` stand-in,
 /// and the thin Hyprland session launcher + Lua entry config.
-fn sync_arch_hyprland_session_files(assets: &GuestAssets) {
+fn sync_arch_hyprland_session_files(assets: &GuestAssets<'_>) {
     let base = assets.join("usr/local/lib/portal");
     assets.script(
         base.join("portal-hyprland-session"),
@@ -1038,7 +1040,7 @@ fn sync_arch_hyprland_session_files(assets: &GuestAssets) {
 /// session (Hyprland's private Anland backend, the GPU overlay helper and a
 /// `systemctl --user` stand-in for the user units Omarchy starts), and the
 /// pacman option Android's kernels need. Everything else is Omarchy's own.
-fn sync_omarchy_session_files(assets: &GuestAssets) {
+fn sync_omarchy_session_files(assets: &GuestAssets<'_>) {
     use crate::core::omarchy;
     let base = assets.join("usr/local/lib/portal");
     assets.script(
@@ -1076,7 +1078,7 @@ fn sync_omarchy_session_files(assets: &GuestAssets) {
 }
 
 /// Apps now install with their developers' own installers: drop Portal's
-/// old .deb-to-pacman packager and its ChatGPT update stamp.
+/// old .deb-to-pacman packager and its `ChatGPT` update stamp.
 fn remove_retired_app_installers(fs_root: &Path) {
     for path in [
         "usr/local/lib/portal/portal-arch-deb-install.py",
@@ -1087,7 +1089,7 @@ fn remove_retired_app_installers(fs_root: &Path) {
 }
 
 /// Also run at every session start, like `sync_bwrap_shim`.
-pub(super) fn sync_system_services(assets: &GuestAssets) {
+pub(super) fn sync_system_services(assets: &GuestAssets<'_>) {
     assets.script(
         "usr/local/sbin/portal-system-services",
         PORTAL_SYSTEM_SERVICES,
@@ -1186,15 +1188,15 @@ pub(super) fn sync_system_services(assets: &GuestAssets) {
     );
 }
 
-/// The Portal cameras for apps that read /dev/videoN or use GStreamer's
-/// pipewiresrc. The cameras themselves are PipeWire nodes published by the
+/// The Portal cameras for apps that read /dev/videoN or use `GStreamer`'s
+/// pipewiresrc. The cameras themselves are `PipeWire` nodes published by the
 /// Android-side capture helper; these pieces only let guest apps reach them.
 /// libpw-v4l2 and libgstpipewire are Debian 1.4.2-1 builds, ABI-matched to
-/// the guest's libpipewire (scripts/build_pipewire_camera_bridge.py), and
+/// the guest's libpipewire (`scripts/build_pipewire_camera_bridge.py`), and
 /// step aside when the user installs the packages themselves. The session
 /// preloads portal-v4l2.so, which loads libpw-v4l2 only on a /dev/videoN
 /// open (recipe: assets/guest-arm64/portal-v4l2-recipe.txt).
-fn install_camera_bridge(assets: &GuestAssets) {
+fn install_camera_bridge(assets: &GuestAssets<'_>) {
     assets.binary(
         "usr/local/lib/portal/portal-v4l2.so",
         include_bytes!("../../../assets/guest-arm64/portal-v4l2.so"),
@@ -1294,7 +1296,7 @@ fn repair_owner_only_portal_paths(fs_root: &Path) {
     }
 }
 
-fn sync_screen_inhibition(assets: &GuestAssets) {
+fn sync_screen_inhibition(assets: &GuestAssets<'_>) {
     if crate::core::config::active_distro().uses_apk_binary_overlays() {
         assets.binary(
             "usr/local/lib/portal/kwin-idle-inhibit.so",
@@ -1336,7 +1338,7 @@ fn sync_screen_inhibition(assets: &GuestAssets) {
 /// Qt animation timer at the display rate for every Qt Widgets app (Qt's
 /// fixed 16 ms tick judders on 120/144 Hz outputs); the session preloads it.
 /// Source: `assets/guest-arm64/qt-anim-rate.c`.
-fn sync_qt_anim_rate(assets: &GuestAssets) {
+fn sync_qt_anim_rate(assets: &GuestAssets<'_>) {
     assets.binary(
         "usr/local/lib/portal/qt-anim-rate.so",
         include_bytes!("../../../assets/guest-arm64/qt-anim-rate.so"),
@@ -1347,7 +1349,7 @@ fn sync_qt_anim_rate(assets: &GuestAssets) {
 /// preloads it first). Steam's `steam-launch-wrapper` reads an uninitialised
 /// path buffer and exits 255 once three libraries are preloaded, so no game
 /// started. Source: `assets/guest-arm64/portal-stackclean.c`.
-fn sync_stackclean(assets: &GuestAssets) {
+fn sync_stackclean(assets: &GuestAssets<'_>) {
     assets.binary(
         "usr/local/lib/portal/portal-stackclean.so",
         include_bytes!("../../../assets/guest-arm64/portal-stackclean.so"),
@@ -1611,8 +1613,7 @@ pub(super) fn validate_required_session_files(fs_root: &Path) -> anyhow::Result<
     let kwin_dir = fs_root.join("usr/local/lib/portal");
     anyhow::ensure!(
         fs::metadata(kwin_dir.join("libkwin.so.6.3.6"))
-            .map(|metadata| metadata.len() == KWIN_LIBRARY.len)
-            .unwrap_or(false),
+            .is_ok_and(|metadata| metadata.len() == KWIN_LIBRARY.len),
         "Required Portal KWin overlay is incomplete"
     );
     for (link, target) in [
@@ -1629,8 +1630,7 @@ pub(super) fn validate_required_session_files(fs_root: &Path) -> anyhow::Result<
         let anland_dir = fs_root.join("usr/local/lib/portal-anland");
         anyhow::ensure!(
             fs::metadata(anland_dir.join("libkwin.so.6.3.6"))
-                .map(|metadata| metadata.len() == KWIN_ANLAND_LIBRARY.len)
-                .unwrap_or(false),
+                .is_ok_and(|metadata| metadata.len() == KWIN_ANLAND_LIBRARY.len),
             "Required Anland KWin library is incomplete"
         );
         for (link, target) in [
@@ -1648,7 +1648,7 @@ pub(super) fn validate_required_session_files(fs_root: &Path) -> anyhow::Result<
 
 /// Settings pages for hardware and services Android owns do nothing in the
 /// guest. Hidden at every session start, because a Plasma update brings them
-/// back. KWin's touchscreen gestures and Portal's touchpad page stay.
+/// back. `KWin`'s touchscreen gestures and Portal's touchpad page stay.
 fn sync_plasma_settings_modules(fs_root: &Path) {
     let applications = fs_root.join("usr/share/applications");
     for (desktop_file, hidden) in [

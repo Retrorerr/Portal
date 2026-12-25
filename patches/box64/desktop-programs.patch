@@ -1,0 +1,446 @@
+--- a/src/core.c
++++ b/src/core.c
+@@ -471,6 +471,7 @@
+     GO("libicuuc.so.76");
+     GO("libicui18n.so.76");
+     GO("libSDL3.so.0");
++    GO("libsqlite3.so.0");
+     #undef GO
+ 
+     if(BOX64ENV(nosigsegv)) {
+--- a/src/elfs/elfloader.c
++++ b/src/elfs/elfloader.c
+@@ -779,7 +779,7 @@
+                             printf_log(LOG_INFO, "Warning: Weak Symbol %s not found, cannot apply R_X86_64_JUMP_SLOT @%p (%p)\n", symname, p, *(void**)p);
+                         } else {
+                             printf_log(LOG_NONE, "Error: Symbol %s not found, cannot apply R_X86_64_JUMP_SLOT @%p (%p) in %s (%sver=%d / %s)\n", symname, p, *(void**)p, head->name, veropt?"opt":"", version, vername?vername:"(none)");
+-                            ret_ok = 1;
++                            ret_ok = !(head->flags&DF_BIND_NOW);    // most likely something a wrapped library lacks, and the program may never use it
+                         }
+                         // return -1;
+                     } else {
+@@ -809,7 +809,7 @@
+                 if (!offs && !elfsym) {
+                     printf_log(LOG_INFO, "%s: Symbol %s not found, cannot apply R_X86_64_64 @%p (%p) in %s\n", (bind==STB_GLOBAL)?"Error":"Warning", symname, p, *(void**)p, head->name);
+                     if(bind==STB_GLOBAL)
+-                        ret_ok = 1;
++                        ret_ok = !(head->flags&DF_BIND_NOW);
+                 } else {
+                     printf_dump(LOG_NEVER, "Apply %s R_X86_64_64 @%p with sym=%s (%sver=%d/%s) addend=0x%lx (%p -> %p)\n",
+                         BindSym(bind), p, symname, veropt?"opt":"", version, vername?vername:"(none)", rela[i].r_addend, *(void**)p, (void*)(offs+rela[i].r_addend/*+*(uint64_t*)p*/));
+--- a/src/elfs/elfloader32.c
++++ b/src/elfs/elfloader32.c
+@@ -549,7 +549,7 @@
+             case R_386_PC32:
+                     if (!offs) {
+                         printf_log(LOG_NONE, "Error: Global Symbol %s not found, cannot apply R_386_PC32 %p (%p) in %s\n", symname, p, from_ptrv(*p), head->name);
+-                        ret_ok = 1;
++                        ret_ok = !(head->flags&DF_BIND_NOW);    // most likely something a wrapped library lacks, and the program may never use it
+                     }
+                     if(offs)
+                         printf_dump(LOG_NEVER, "Apply [%d] %s R_386_PC32 %p with sym=%s (ver=%d/%s), (%p -> %p/%p)\n", i, (bind==STB_LOCAL)?"Local":((bind==STB_WEAK)?"Weak":"Global"), p, symname, version, vername?vername:"(none)", from_ptrv(*(ptr_t*)p), from_ptrv(*(ptr_t*)p+(offs-to_ptrv(p))), from_ptrv(offs));
+@@ -624,7 +624,7 @@
+                             printf_log(LOG_INFO, "Warning: Weak Symbol %s not found, cannot apply R_386_JMP_SLOT %p (%p)\n", symname, p, from_ptrv(*p));
+                         } else {
+                             printf_log(LOG_NONE, "Error: Symbol %s not found, cannot apply R_386_JMP_SLOT %p (%p) in %s\n", symname, p, from_ptrv(*p), head->name);
+-                            ret_ok = 1;
++                            ret_ok = !(head->flags&DF_BIND_NOW);
+                         }
+                     } else {
+                         if(p) {
+@@ -651,7 +651,7 @@
+                         if(strcmp(symname, "__gmon_start__") && strcmp(symname, "data_start") && strcmp(symname, "__data_start")) {
+                             printf_log(LOG_NONE, "%s: Symbol sym=%s(%s%s%s/version %d) not found, cannot apply R_386_32 %p (%p) in %s\n", (bind==STB_GLOBAL)?"Error":"Warning", symname, symname, vername?"@":"", vername?vername:"", version, p, from_ptrv(*p), head->name);
+                             if(bind==STB_GLOBAL)
+-                                ret_ok = 1;
++                                ret_ok = !(head->flags&DF_BIND_NOW);
+                         }
+                 } else {
+                     printf_dump(LOG_NEVER, "Apply %s R_386_32 %p with sym=%s (ver=%d/%s) (%p -> %p)\n", (bind==STB_LOCAL)?"Local":((bind==STB_WEAK)?"Weak":"Global"), p, symname, version, vername?vername:"(none)", from_ptrv(*p), from_ptrv(offs+*p));
+--- a/src/tools/gtkclass.c
++++ b/src/tools/gtkclass.c
+@@ -402,16 +402,59 @@
+ REVERSE(A, NAME)                                    \
+ AUTOBRIDGE(A, NAME)
+ 
++// Every class of a program goes through GObjectClass, and big toolkits have more than 40
++#define SLOTS10(M, D, ...)  \
++    M(D##0, __VA_ARGS__) M(D##1, __VA_ARGS__) M(D##2, __VA_ARGS__) M(D##3, __VA_ARGS__) M(D##4, __VA_ARGS__) \
++    M(D##5, __VA_ARGS__) M(D##6, __VA_ARGS__) M(D##7, __VA_ARGS__) M(D##8, __VA_ARGS__) M(D##9, __VA_ARGS__)
++#define SLOTS(M, ...)   \
++    SLOTS10(M, 1, __VA_ARGS__) SLOTS10(M, 2, __VA_ARGS__) SLOTS10(M, 3, __VA_ARGS__) SLOTS10(M, 4, __VA_ARGS__) \
++    SLOTS10(M, 5, __VA_ARGS__) SLOTS10(M, 6, __VA_ARGS__) SLOTS10(M, 7, __VA_ARGS__) SLOTS10(M, 8, __VA_ARGS__) \
++    SLOTS10(M, 9, __VA_ARGS__) SLOTS10(M, 10, __VA_ARGS__) SLOTS10(M, 11, __VA_ARGS__) SLOTS10(M, 12, __VA_ARGS__) \
++    SLOTS10(M, 13, __VA_ARGS__) SLOTS10(M, 14, __VA_ARGS__) SLOTS10(M, 15, __VA_ARGS__) SLOTS10(M, 16, __VA_ARGS__) \
++    SLOTS10(M, 17, __VA_ARGS__) SLOTS10(M, 18, __VA_ARGS__) SLOTS10(M, 19, __VA_ARGS__) SLOTS10(M, 20, __VA_ARGS__) \
++    SLOTS10(M, 21, __VA_ARGS__) SLOTS10(M, 22, __VA_ARGS__) SLOTS10(M, 23, __VA_ARGS__) SLOTS10(M, 24, __VA_ARGS__)
++
++#define SLOT_FIND(N, NAME)  if(my_##NAME##_fct_##N == (uintptr_t)fct) return my_##NAME##_##N;
++#define SLOT_NEW(N, NAME)   if(my_##NAME##_fct_##N == 0) {my_##NAME##_fct_##N = (uintptr_t)fct; return my_##NAME##_##N;}
++#define SLOT_REV(N, NAME)   if((void*)my_##NAME##_##N == fct) return (void*)my_##NAME##_fct_##N;
++
++#define WRAPPER_MANY(A, NAME, RET, DEF, FMT, ...)                   \
++SLOTS(WRAPPED, NAME##_##A, RET, DEF, FMT, __VA_ARGS__)              \
++static void* find_##NAME##_##A(wrapper_t W, void* fct)              \
++{                                                                   \
++    if(!fct) return fct;                                            \
++    void* tmp = GetNativeFnc((uintptr_t)fct);                       \
++    if(tmp) {                                                       \
++        if(!isBridgeAddress((uintptr_t)tmp))                        \
++            AddAutomaticBridge(my_bridge, W, tmp, 0, #NAME "_" #A); \
++        return tmp;                                                 \
++    }                                                               \
++    SLOTS(SLOT_FIND, NAME##_##A)                                    \
++    SLOTS(SLOT_NEW, NAME##_##A)                                     \
++    printf_log(LOG_NONE, "Warning, no more slot for " #A " " #NAME " gtkclass callback\n");    \
++    return NULL;                                                    \
++}                                                                   \
++static void* reverse_##NAME##_##A(wrapper_t W, void* fct)           \
++{                                                                   \
++    if(!fct) return fct;                                            \
++    SLOTS(SLOT_REV, NAME##_##A)                                     \
++    Dl_info info;                                                   \
++    if(dladdr(fct, &info))                                          \
++        return (void*)AddCheckBridge(my_bridge, W, fct, 0, NULL);   \
++    return fct;                                                     \
++}                                                                   \
++AUTOBRIDGE(A, NAME)
++
+ // ----- GObjectClass ------
+ // wrapper x64 -> natives of callbacks
+-WRAPPER(GObject, constructor, void*, (size_t type, uint32_t n_construct_properties, void* construct_properties), "Lup", type, n_construct_properties, construct_properties);
+-WRAPPER(GObject, set_property, void, (void* object, uint32_t property_id, void* value, void* pspec), "pupp", object, property_id, value, pspec);
+-WRAPPER(GObject, get_property, void, (void* object, uint32_t property_id, void* value, void* pspec), "pupp", object, property_id, value, pspec);
+-WRAPPER(GObject, dispose, void, (void* object), "p", object);
+-WRAPPER(GObject, finalize, void, (void* object), "p", object);
+-WRAPPER(GObject, dispatch_properties_changed, void, (size_t type, uint32_t n_pspecs, void* pspecs), "Lup", type, n_pspecs, pspecs);
+-WRAPPER(GObject, notify, void, (void* object, void* pspecs), "pp", object, pspecs);
+-WRAPPER(GObject, constructed, void, (void* object), "p", object);
++WRAPPER_MANY(GObject, constructor, void*, (size_t type, uint32_t n_construct_properties, void* construct_properties), "Lup", type, n_construct_properties, construct_properties);
++WRAPPER_MANY(GObject, set_property, void, (void* object, uint32_t property_id, void* value, void* pspec), "pupp", object, property_id, value, pspec);
++WRAPPER_MANY(GObject, get_property, void, (void* object, uint32_t property_id, void* value, void* pspec), "pupp", object, property_id, value, pspec);
++WRAPPER_MANY(GObject, dispose, void, (void* object), "p", object);
++WRAPPER_MANY(GObject, finalize, void, (void* object), "p", object);
++WRAPPER_MANY(GObject, dispatch_properties_changed, void, (size_t type, uint32_t n_pspecs, void* pspecs), "Lup", type, n_pspecs, pspecs);
++WRAPPER_MANY(GObject, notify, void, (void* object, void* pspecs), "pp", object, pspecs);
++WRAPPER_MANY(GObject, constructed, void, (void* object), "p", object);
+ 
+ #define SUPERGO() \
+     GO(constructor, pFLup);                 \
+@@ -5310,6 +5353,16 @@
+     return 0;
+ }
+ 
++// The class of a type starts with the one of its parent, so what is not known here is
++// handled as the closest parent that is
++static size_t knownGTKClass(size_t type)
++{
++    size_t known = type;
++    while(known && !isKnownGTKClass(known))
++        known = g_type_parent(known);
++    return known?known:type;
++}
++
+ int isGObjectDerivedType(size_t type)
+ {
+     if(my_GObject == (size_t)-1)
+@@ -5332,6 +5385,8 @@
+     else
+ 
+     printf_log(LOG_DEBUG, "wrapGTKClass(%p, %zd (%s))\n", cl, type, g_type_name(type));
++    if(strcmp(g_type_name(type), "MetaFrames"))
++        type = knownGTKClass(type);
+     GTKCLASSES()
+     if(type<0x35) {}  // GInterface (8) and other simple opbjects have no structure
+     else {
+@@ -5354,6 +5409,7 @@
+     else
+ 
+     printf_log(LOG_DEBUG, "...unwrapGTKClass(%p, %zd (%s))\n", cl, type, g_type_name(type));
++    type = knownGTKClass(type);
+     GTKCLASSES()
+     if(type<0x35) {}  // GInterface (8) and other simple opbjects have no structure
+     else {
+@@ -5373,6 +5429,7 @@
+     else
+ 
+     printf_log(LOG_DEBUG, "bridgeGTKClass(%p, %zd (%s))\n", cl, type, g_type_name(type));
++    type = knownGTKClass(type);
+     GTKCLASSES()
+     if(type<0x35) {}  // GInterface (8) and other simple opbjects have no structure
+     else {
+@@ -5444,6 +5501,7 @@
+     else
+ 
+     printf_log(LOG_DEBUG, "unwrapGTKInstance(%p, %zd (%s))\n", cl, type, g_type_name(type));
++    type = knownGTKClass(type);
+     GTKCLASSES()
+     if(type<0x35) {}  // GInterface (8) and other simple opbjects have no structure
+     else
+@@ -5461,6 +5519,7 @@
+     else
+ 
+     printf_log(LOG_DEBUG, "bridgeGTKInstance(%p, %zd (%s))\n", cl, type, g_type_name(type));
++    type = knownGTKClass(type);
+     GTKCLASSES()
+     if(type<0x35) {}  // GInterface (8) and other simple opbjects have no structure
+     else {
+--- a/src/wrapped/wrappedgdk3.c
++++ b/src/wrapped/wrappedgdk3.c
+@@ -221,6 +221,21 @@
+     return my->gdk_threads_add_timeout_full(priotity, interval, findGSourceFunc(f), data, findGDestroyNotifyFct(d));
+ }
+ 
++EXPORT uint32_t my3_gdk_threads_add_timeout(x64emu_t* emu, uint32_t interval, void* f, void* data)
++{
++    return my->gdk_threads_add_timeout(interval, findGSourceFunc(f), data);
++}
++
++EXPORT uint32_t my3_gdk_threads_add_timeout_seconds(x64emu_t* emu, uint32_t interval, void* f, void* data)
++{
++    return my->gdk_threads_add_timeout_seconds(interval, findGSourceFunc(f), data);
++}
++
++EXPORT uint32_t my3_gdk_threads_add_timeout_seconds_full(x64emu_t* emu, int priority, uint32_t interval, void* f, void* data, void* d)
++{
++    return my->gdk_threads_add_timeout_seconds_full(priority, interval, findGSourceFunc(f), data, findGDestroyNotifyFct(d));
++}
++
+ EXPORT void my3_gdk_threads_set_lock_functions(x64emu_t* emu, void* enter_fn, void* leave_fn)
+ {
+     my->gdk_threads_set_lock_functions(findGCallbackFct(enter_fn), findGCallbackFct(leave_fn));
+--- a/src/wrapped/wrappedgdk3_private.h
++++ b/src/wrapped/wrappedgdk3_private.h
+@@ -465,10 +465,10 @@
+ GO(gdk_text_property_to_utf8_list_for_display, iFppipip)
+ GOM(gdk_threads_add_idle, uFEpp)
+ GOM(gdk_threads_add_idle_full, uFEippp)
+-//GOM(gdk_threads_add_timeout, uFEupp)
++GOM(gdk_threads_add_timeout, uFEupp)
+ GOM(gdk_threads_add_timeout_full, uFEiuppp)
+-//GOM(gdk_threads_add_timeout_seconds, uFEupp)
+-//GOM(gdk_threads_add_timeout_seconds_full, uFEiuppp)
++GOM(gdk_threads_add_timeout_seconds, uFEupp)
++GOM(gdk_threads_add_timeout_seconds_full, uFEiuppp)
+ GO(gdk_threads_enter, vFv)
+ GO(gdk_threads_init, vFv)
+ GO(gdk_threads_leave, vFv)
+--- a/src/wrapped/wrappedgdkpixbuf2.c
++++ b/src/wrapped/wrappedgdkpixbuf2.c
+@@ -65,6 +65,20 @@
+ 
+ #undef SUPER
+ 
++void* findGAsyncReadyCallbackFct(void* fct);    // in wrappedgio2.c
++
++EXPORT void my_gdk_pixbuf_new_from_stream_async(x64emu_t* emu, void* stream, void* cancellable, void* f, void* data)
++{
++    (void)emu;
++    my->gdk_pixbuf_new_from_stream_async(stream, cancellable, findGAsyncReadyCallbackFct(f), data);
++}
++
++EXPORT void my_gdk_pixbuf_new_from_stream_at_scale_async(x64emu_t* emu, void* stream, int width, int height, int aspect, void* cancellable, void* f, void* data)
++{
++    (void)emu;
++    my->gdk_pixbuf_new_from_stream_at_scale_async(stream, width, height, aspect, cancellable, findGAsyncReadyCallbackFct(f), data);
++}
++
+ EXPORT void* my_gdk_pixbuf_new_from_data(x64emu_t* emu, void* data, int32_t colorspace, int32_t has_alpha, int32_t bpp, int32_t w, int32_t h, int32_t stride, void* destroy_func, void* destroy_data)
+ {
+     return my->gdk_pixbuf_new_from_data(data, colorspace, has_alpha, bpp, w, h, stride, finddestroy_pixbufFct(destroy_func), destroy_data);
+--- a/src/wrapped/wrappedgdkpixbuf2_private.h
++++ b/src/wrapped/wrappedgdkpixbuf2_private.h
+@@ -85,9 +85,9 @@
+ GO(gdk_pixbuf_new_from_resource, pFpp)
+ GO(gdk_pixbuf_new_from_resource_at_scale, pFpiiip)
+ GO(gdk_pixbuf_new_from_stream, pFppp)
+-//GOM(gdk_pixbuf_new_from_stream_async, vFEpppp)
++GOM(gdk_pixbuf_new_from_stream_async, vFEpppp)
+ GO(gdk_pixbuf_new_from_stream_at_scale, pFpiiipp)
+-//GOM(gdk_pixbuf_new_from_stream_at_scale_async, vFEpiiippp)
++GOM(gdk_pixbuf_new_from_stream_at_scale_async, vFEpiiippp)
+ GO(gdk_pixbuf_new_from_stream_finish, pFpp)
+ GO(gdk_pixbuf_new_from_xpm_data, pFp)
+ GO(gdk_pixbuf_new_subpixbuf, pFpiiii)
+--- a/src/wrapped/wrappedgio2.c
++++ b/src/wrapped/wrappedgio2.c
+@@ -28,6 +28,9 @@
+ 
+ typedef size_t(*LFv_t)(void);
+ typedef void(*vFppp_t)(void*, void*, void*);
++typedef void(*vFp_t)(void*);
++typedef int32_t(*iFppi_t)(void*, void*, int32_t);
++typedef void*(*pFpipp_t)(void*, int32_t, void*, void*);
+ 
+ typedef struct my_GActionEntry_s
+ {
+@@ -46,6 +49,14 @@
+  GO(g_dbus_interface_skeleton_get_type, LFv_t)      \
+  GO(g_initable_get_type, LFv_t)                     \
+  GO(g_async_initable_get_type, LFv_t)               \
++ GO(g_menu_item_get_attribute_value, pFppp_t)       \
++ GO(g_menu_item_set_attribute_value, vFppp_t)       \
++ GO(g_menu_item_set_action_and_target_value, vFppp_t)   \
++ GO(g_menu_model_get_item_attribute_value, pFpipp_t)    \
++ GO(g_variant_check_format_string, iFppi_t)         \
++ GO(g_variant_get_va, vFpppp_t)                     \
++ GO(g_variant_new_va, pFppp_t)                      \
++ GO(g_variant_unref, vFp_t)                         \
+ 
+ #include "wrappedgio2types.h"
+ 
+@@ -835,4 +846,52 @@
+     my->g_file_enumerator_close_async(enumerator, io_priority, cancellable, findGAsyncReadyCallbackFct(callback), data);
+ }
+ 
++EXPORT void my_g_file_read_async(x64emu_t* emu, void* file, int priority, void* cancellable, void* f, void* data)
++{
++    (void)emu;
++    my->g_file_read_async(file, priority, cancellable, findGAsyncReadyCallbackFct(f), data);
++}
++
++// those are only small helpers of glib, over the function that takes or gives the variant
++static int variant_get(x64emu_t* emu, void* value, void* fmt, uint64_t* V, int pos)
++{
++    if(!value)
++        return 0;
++    int ret = my->g_variant_check_format_string(value, fmt, 1);
++    if(ret) {
++        CREATE_VALIST_FROM_VAARG(V, emu->scratch, pos);
++        my->g_variant_get_va(value, fmt, NULL, &VARARGS);
++    }
++    my->g_variant_unref(value);
++    return ret;
++}
++
++static void* variant_new(x64emu_t* emu, void* fmt, uint64_t* V, int pos)
++{
++    if(!fmt)
++        return NULL;
++    CREATE_VALIST_FROM_VAARG(V, emu->scratch, pos);
++    return my->g_variant_new_va(fmt, NULL, &VARARGS);
++}
++
++EXPORT int my_g_menu_item_get_attribute(x64emu_t* emu, void* item, void* attribute, void* fmt, uint64_t* V)
++{
++    return variant_get(emu, my->g_menu_item_get_attribute_value(item, attribute, NULL), fmt, V, 3);
++}
++
++EXPORT int my_g_menu_model_get_item_attribute(x64emu_t* emu, void* model, int index, void* attribute, void* fmt, uint64_t* V)
++{
++    return variant_get(emu, my->g_menu_model_get_item_attribute_value(model, index, attribute, NULL), fmt, V, 4);
++}
++
++EXPORT void my_g_menu_item_set_attribute(x64emu_t* emu, void* item, void* attribute, void* fmt, uint64_t* V)
++{
++    my->g_menu_item_set_attribute_value(item, attribute, variant_new(emu, fmt, V, 3));
++}
++
++EXPORT void my_g_menu_item_set_action_and_target(x64emu_t* emu, void* item, void* action, void* fmt, uint64_t* V)
++{
++    my->g_menu_item_set_action_and_target_value(item, action, variant_new(emu, fmt, V, 3));
++}
++
+ #include "wrappedlib_init.h"
+--- a/src/wrapped/wrappedgio2_private.h
++++ b/src/wrapped/wrappedgio2_private.h
+@@ -848,7 +848,7 @@
+ GO(g_file_query_settable_attributes, pFppp)
+ GO(g_file_query_writable_namespaces, pFppp)
+ GO(g_file_read, pFppp)
+-//GOM(g_file_read_async, vFEpippp)
++GOM(g_file_read_async, vFEpippp)
+ GO(g_file_read_finish, pFppp)
+ GO(g_file_replace, pFppiupp)
+ //GOM(g_file_replace_async, vFEppiuippp)
+@@ -1043,7 +1043,7 @@
+ GO(g_menu_insert_item, vFpip)
+ GO(g_menu_insert_section, vFpipp)
+ GO(g_menu_insert_submenu, vFpipp)
+-//GOM(g_menu_item_get_attribute, iFEpppV)
++GOM(g_menu_item_get_attribute, iFEpppV)
+ GO(g_menu_item_get_attribute_value, pFppp)
+ GO(g_menu_item_get_link, pFpp)
+ GO(g_menu_item_get_type, LFv)
+@@ -1051,9 +1051,9 @@
+ GO(g_menu_item_new_from_model, pFpi)
+ GO(g_menu_item_new_section, pFpp)
+ GO(g_menu_item_new_submenu, pFpp)
+-//GOM(g_menu_item_set_action_and_target, vFEpppV)
++GOM(g_menu_item_set_action_and_target, vFEpppV)
+ GO(g_menu_item_set_action_and_target_value, vFppp)
+-//GOM(g_menu_item_set_attribute, vFEpppV)
++GOM(g_menu_item_set_attribute, vFEpppV)
+ GO(g_menu_item_set_attribute_value, vFppp)
+ GO(g_menu_item_set_detailed_action, vFpp)
+ GO(g_menu_item_set_icon, vFpp)
+@@ -1066,7 +1066,7 @@
+ GO(g_menu_link_iter_get_type, LFv)
+ GO(g_menu_link_iter_get_value, pFp)
+ GO(g_menu_link_iter_next, iFp)
+-//GOM(g_menu_model_get_item_attribute, iFEpippV)
++GOM(g_menu_model_get_item_attribute, iFEpippV)
+ GO(g_menu_model_get_item_attribute_value, pFpipp)
+ GO(g_menu_model_get_item_link, pFpip)
+ GO(g_menu_model_get_n_items, iFp)
+--- a/src/wrapped/wrappedglib2.c
++++ b/src/wrapped/wrappedglib2.c
+@@ -37,7 +37,9 @@
+     GO(g_assertion_message_cmpnum, vFppippDpDC_t)
+ #endif
+ 
++typedef void* (*pFpL_t)(void*, size_t);
+ #define ADDED_FUNCTIONS() \
++    GO(g_strndup, pFpL_t)                       \
+     GO(g_build_filenamev, pFp_t)                \
+     GO(g_variant_get_va, vFpppp_t)              \
+     GO(g_build_pathv, pFpp_t)                   \
+@@ -953,6 +955,19 @@
+     return my->g_variant_new_parsed_va(fmt, &VARARGS);
+ }
+ 
++ssize_t my_readlink(x64emu_t* emu, void* path, void* buf, size_t sz);   // in wrappedlibc.c
++EXPORT void* my_g_file_read_link(x64emu_t* emu, void* path, void* error)
++{
++    // /proc/self/exe is the program, not box64. Flutter finds its files with this
++    char target[4096];
++    ssize_t size;
++    if(path && !strncmp(path, "/proc/", 6) && (size = my_readlink(emu, path, target, sizeof(target)-1))>0) {
++        target[size] = '\0';
++        return my->g_strndup(target, size);
++    }
++    return my->g_file_read_link(path, error);
++}
++
+ EXPORT void my_g_variant_get(x64emu_t* emu, void* value, void* fmt, uint64_t* V)
+ {
+     CREATE_VALIST_FROM_VAARG(V, emu->scratch, 2);
+--- a/src/wrapped/wrappedglib2_private.h
++++ b/src/wrapped/wrappedglib2_private.h
+@@ -368,7 +368,7 @@
+ GO(g_filename_to_uri, pFppp)
+ GO(g_filename_to_utf8, pFplppp)
+ GO(g_file_open_tmp, iFppp)
+-GO(g_file_read_link, pFpp)
++GOM(g_file_read_link, pFEpp)
+ GO(g_file_set_contents, iFpplp)
+ GO(g_file_test, iFpu)
+ GO(g_find_program_in_path, pFp)
+@@ -1329,6 +1329,7 @@
+ GO(g_time_zone_get_offset, iFpi)
+ GO(g_time_zone_is_dst, iFpi)
+ GO(g_time_zone_new, pFp)
++GO(g_time_zone_new_identifier, pFp)
+ GO(g_time_zone_new_local, pFv)
+ GO(g_time_zone_new_utc, pFv)
+ GO(g_time_zone_ref, pFp)
+--- a/src/wrapped/wrappedxkbcommon_private.h
++++ b/src/wrapped/wrappedxkbcommon_private.h
+@@ -71,6 +71,7 @@
+ GO(xkb_keysym_to_lower, uFu)
+ GO(xkb_keysym_to_upper, uFu)
+ GO(xkb_keysym_to_utf32, uFu)
++GO(xkb_utf32_to_keysym, uFu)
+ GO(xkb_keysym_to_utf8, iFupL)
+ GO(xkb_state_get_keymap, pFp)
+ GO(xkb_state_key_get_consumed_mods, uFpu)

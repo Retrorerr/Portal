@@ -69,7 +69,8 @@ application built with the same toolkit.
 | Java 21 Swing | Window creation and animation tested; default XRender presentation batching remains a performance limitation |
 | OpenGL and Vulkan | Wayland EGL, Xwayland GLX, and Vulkan enumeration plus cube swapchain rendering on both Wayland and Xwayland, using Adreno 830 |
 | VA hardware decoding | H.264, HEVC, VP9 profile 0 and AV1 profile 0; owned 8-bit 1920×1080 clips, 60 frames per decode, exact software-reference pixels and active Qualcomm Android decoder components |
-| x86-64 Linux | Box64 console fixture, including spaced and Unicode arguments |
+| x86-64 Linux | Console programs in C, C++, Go, Rust and Node.js, started directly, from scripts and from other programs, with spaced and Unicode arguments; windows of Obsidian (Electron), LocalSend (Flutter), Audacity 4 and KeePassXC (Qt 6), on Adreno 840 |
+| 32-bit x86 Linux | Console programs in C and C++ started directly and from other programs; no desktop application yet |
 | Windows x86-64 | ARM64 Proton/FEX console fixture with a file receipt from inside the Windows process; separate disposable prefix |
 | Native type 2 AppImage | FUSE-free extraction, repeated cached launch, AppImage environment and Unicode arguments |
 | Flatpak freedesktop 25.08 | Installed user/system fixture, native Wayland, Adreno GL, correct pixel readback, Vulkan hardware enumeration and denied access to an external file canary |

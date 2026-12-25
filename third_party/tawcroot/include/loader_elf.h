@@ -94,6 +94,8 @@ typedef struct {
 /* e_machine — only the two we support */
 #define TAWC_EM_X86_64   62
 #define TAWC_EM_AARCH64  183
+/* Never loaded, only passed on (foreign_elf.c). */
+#define TAWC_EM_386        3
 
 /* The machine this build runs guests for. The parser stays arch-
  * agnostic (unit tests parse both machines on one host); every RUN

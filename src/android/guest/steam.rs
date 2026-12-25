@@ -4,15 +4,17 @@
 use super::{
     assets::GuestAssets,
     optional_apps::{desktop_user, log_tail, root, Progress, PUBLISH_INTERVAL},
-    payload::{compressed_payload, CompressedPayload, GuestPayload},
 };
 use crate::{
     android::runtime::guest::GuestRuntime,
-    core::{guest_file, optional_apps::*, runtime::ProcessSpec},
+    core::{
+        guest_file,
+        optional_apps::{parse_bootstrap_progress, STEAM_MARKER_REL, STEAM_ROOT_HOME_REL},
+        runtime::ProcessSpec,
+    },
 };
 use std::{
     fs,
-    io::Read,
     path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -41,13 +43,6 @@ const STEAM_BOX64_TOOL_VDF: &str =
 const STEAM_BOX64_MANIFEST_VDF: &str =
     include_str!("../../../assets/steam/compat-box64/toolmanifest.vdf");
 const STEAM_BOX64_SCRIPT: &str = include_str!("../../../assets/steam/compat-box64/portal-box64.sh");
-/// 22 MB raw: stored xz-compressed (build.rs `COMPRESSED_PAYLOADS`).
-const STEAM_BOX64_BIN: CompressedPayload = compressed_payload!("guest-arm64/portal-box64");
-/// The x86-64 C++ runtime libraries games link against. Arch Linux ARM
-/// packages none of them.
-const STEAM_BOX64_LIBS: CompressedPayload =
-    compressed_payload!("guest-arm64/portal-box64-libs.tar");
-const STEAM_BOX64_LICENSE: &[u8] = include_bytes!("../../../patches/box64/LICENSE");
 const STEAM_COMPAT_MAPPER: &str = include_str!("../../../assets/steam/portal-steam-compat.py");
 /// Source: `assets/guest-arm64/portal-lsof.c`. Steam checks its websocket
 /// peers with `lsof -i`, which needs /proc/net/tcp; Android denies it.
@@ -60,7 +55,7 @@ const STEAM_TOUCHDRAG: &[u8] =
 /// first launch of Linux games installed while the client was open.
 const STEAM_NATIVE: &[u8] = include_bytes!("../../../assets/guest-arm64/portal-steam-native.so");
 /// Source: `assets/guest-arm64/portal-execmod.c`. Lets Wine make relocated DLL
-/// pages executable without SELinux execmod; the Proton tool preloads it.
+/// pages executable without `SELinux` execmod; the Proton tool preloads it.
 const STEAM_EXECMOD: &[u8] = include_bytes!("../../../assets/guest-arm64/portal-execmod.so");
 /// Source: `assets/guest-arm64/portal-appindicator.c`. Steam's tray icon needs
 /// the GTK2 libappindicator.so.1 Debian dropped; the launcher links this in.
@@ -75,10 +70,6 @@ const STEAM_DISTRO_DESKTOP_REL: &str = "usr/share/applications/steam.desktop";
 const STEAM_ICON_REL: &str = "usr/share/icons/hicolor/256x256/apps/steam.png";
 const STEAM_COMPAT_DIR_REL: &str = "usr/share/steam/compatibilitytools.d/portal-proton-arm64";
 const STEAM_BOX64_DIR_REL: &str = "usr/share/steam/compatibilitytools.d/portal-box64";
-/// Where Box64 looks for x86-64 libraries of its own, after the game's.
-const STEAM_BOX64_LIB_DIR_REL: &str = "usr/lib/box64-x86_64-linux-gnu";
-/// In that folder: which `STEAM_BOX64_LIBS` Portal put there.
-const STEAM_BOX64_LIBS_STAMP: &str = ".portal-stamp";
 const STEAM_ICON_THEME_REL: &str = "usr/share/icons/hicolor";
 const STEAM_COMPAT_MAPPER_REL: &str = "usr/local/lib/portal/steam/portal-steam-compat.py";
 const PORTAL_LSOF_REL: &str = "usr/sbin/lsof";
@@ -185,7 +176,7 @@ pub(super) fn remove_if_portal_managed(path: &Path) {
 /// The package manager rebuilds the icon theme's cache during the install,
 /// before Portal adds this icon, and toolkits trust a cache that is newer than
 /// the theme's folder. A newer folder makes them look at the files again.
-fn write_steam_icon(assets: &GuestAssets) {
+fn write_steam_icon(assets: &GuestAssets<'_>) {
     assets.file(STEAM_ICON_REL, STEAM_ICON, 0o644);
     let theme = assets.join(STEAM_ICON_THEME_REL);
     let modified = |path: &Path| fs::metadata(path).and_then(|meta| meta.modified()).ok();
@@ -199,34 +190,7 @@ fn write_steam_icon(assets: &GuestAssets) {
     }
 }
 
-/// Unpack the x86-64 C++ runtime libraries into Box64's own library folder.
-fn sync_box64_libraries(fs_root: &Path) -> anyhow::Result<()> {
-    let folder = fs_root.join(STEAM_BOX64_LIB_DIR_REL);
-    let stamp = folder.join(STEAM_BOX64_LIBS_STAMP);
-    let fingerprint = STEAM_BOX64_LIBS.fingerprint();
-    if fs::read_to_string(&stamp).is_ok_and(|current| current == fingerprint) {
-        return Ok(());
-    }
-    let mut unpacked = Vec::new();
-    STEAM_BOX64_LIBS.write_to(&mut unpacked)?;
-    for entry in tar::Archive::new(unpacked.as_slice()).entries()? {
-        let mut entry = entry?;
-        if !entry.header().entry_type().is_file() {
-            continue;
-        }
-        let path = entry.path()?.into_owned();
-        let Some(name) = path.file_name() else {
-            continue;
-        };
-        let mut library = Vec::new();
-        entry.read_to_end(&mut library)?;
-        guest_file::replace_if_changed(&folder.join(name), &library, 0o755)?;
-    }
-    guest_file::replace_if_changed(&stamp, fingerprint.as_bytes(), 0o644)?;
-    Ok(())
-}
-
-fn sync_steam_files(assets: &GuestAssets) {
+fn sync_steam_files(assets: &GuestAssets<'_>) {
     assets.script(STEAM_LAUNCHER_REL, STEAM_LAUNCHER);
     assets.script(STEAM_BOOTSTRAP_REL, STEAM_BOOTSTRAP);
     if assets.join(STEAM_DISTRO_DESKTOP_REL).is_file() {
@@ -254,11 +218,6 @@ fn sync_steam_files(assets: &GuestAssets) {
     assets.text(box64.join("compatibilitytool.vdf"), STEAM_BOX64_TOOL_VDF);
     assets.text(box64.join("toolmanifest.vdf"), STEAM_BOX64_MANIFEST_VDF);
     assets.script(box64.join("portal-box64"), STEAM_BOX64_SCRIPT);
-    assets.payload(box64.join("box64"), &STEAM_BOX64_BIN, 0o755);
-    assets.file(box64.join("BOX64-LICENSE"), STEAM_BOX64_LICENSE, 0o644);
-    if let Err(error) = sync_box64_libraries(assets) {
-        log::warn!("optional-apps: could not unpack Box64's libraries: {error:#}");
-    }
     assets.script(STEAM_COMPAT_MAPPER_REL, STEAM_COMPAT_MAPPER);
     if usr_sbin_is_separate_dir(assets) {
         assets.binary(PORTAL_LSOF_REL, PORTAL_LSOF);
@@ -328,8 +287,4 @@ pub fn sync_steam_integration(fs_root: &Path) {
     }
     let _ = fs::remove_dir_all(fs_root.join(STEAM_COMPAT_DIR_REL));
     let _ = fs::remove_dir_all(fs_root.join(STEAM_BOX64_DIR_REL));
-    let libraries = fs_root.join(STEAM_BOX64_LIB_DIR_REL);
-    if libraries.join(STEAM_BOX64_LIBS_STAMP).is_file() {
-        let _ = fs::remove_dir_all(libraries);
-    }
 }

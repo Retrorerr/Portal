@@ -65,7 +65,7 @@ class PortableAppTests(unittest.TestCase):
             path = Path(tmp) / 'app'
             self.image(path, 3)
             with patch.object(runner.platform, 'machine', return_value='aarch64'), patch.object(runner.shutil, 'which', return_value=None):
-                with self.assertRaisesRegex(runner.Unsupported, '32-bit x86.*FEX'):
+                with self.assertRaisesRegex(runner.Unsupported, '32-bit x86.*Box64 is missing'):
                     runner.translator(path)
                 jar = Path(tmp) / 'app.jar'
                 jar.touch()
@@ -117,7 +117,7 @@ class PortableAppTests(unittest.TestCase):
             self.assertEqual(command, ['/usr/bin/box64', str(wine), '/app.exe', 'a b'])
             self.assertEqual(actual, env)
 
-    def test_x86_binary_falls_back_to_portal_bundled_box64(self):
+    def test_x86_binaries_run_on_portals_box64(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = Path(tmp) / 'game'
             self.image(app, 62)
@@ -125,9 +125,16 @@ class PortableAppTests(unittest.TestCase):
             bundled.write_text('#!/bin/sh\nexit 0\n')
             bundled.chmod(0o755)
             with patch.object(runner, 'PORTAL_BOX64', bundled), \
-                    patch.object(runner.shutil, 'which', return_value=None), \
+                    patch.object(runner.shutil, 'which', side_effect=lambda name: f'/usr/bin/{name}'), \
                     patch.object(runner.platform, 'machine', return_value='aarch64'):
                 self.assertEqual(runner.translator(app), [str(bundled)])
+                self.image(app, 3)
+                self.assertEqual(runner.translator(app), [str(bundled)])
+                # A distribution's build may not run 32-bit programs.
+                bundled.unlink()
+                self.assertEqual(runner.translator(app), ['/usr/bin/FEXInterpreter'])
+                self.image(app, 62)
+                self.assertEqual(runner.translator(app), ['/usr/bin/box64'])
 
 
 if __name__ == '__main__':

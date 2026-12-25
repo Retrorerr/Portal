@@ -18,7 +18,7 @@ class Unsupported(RuntimeError):
 
 
 PROTON_TOOL = Path('/usr/share/steam/compatibilitytools.d/portal-proton-arm64/portal-proton')
-PORTAL_BOX64 = Path('/usr/share/steam/compatibilitytools.d/portal-box64/box64')
+PORTAL_BOX64 = Path('/usr/local/lib/portal/box64/box64')
 
 
 def steam_libraries(environment):
@@ -79,19 +79,18 @@ def translator(path, machine=None):
     native = {'aarch64': 183, 'arm64': 183, 'x86_64': 62}.get(platform.machine().lower())
     if machine is None or machine == native:
         return []
-    if machine == 62:
-        box64 = shutil.which('box64')
-        if not box64 and PORTAL_BOX64.is_file() and os.access(PORTAL_BOX64, os.X_OK):
-            box64 = str(PORTAL_BOX64)
+    if machine in (3, 62):
+        # The one a plain launch of the program gets (tawcroot's foreign_elf.c).
+        if PORTAL_BOX64.is_file() and os.access(PORTAL_BOX64, os.X_OK):
+            return [str(PORTAL_BOX64)]
+        box64 = shutil.which('box64') if machine == 62 else None
         if box64:
             return [box64]
-    if machine in (3, 62):
         fex = shutil.which('FEXInterpreter')
         if fex:
             return [fex]
         name = '32-bit x86' if machine == 3 else 'x86-64'
-        raise Unsupported(f'{name} Linux application: install ' +
-                          ('FEX and configure its x86 RootFS.' if machine == 3 else 'Box64 (or Steam via Portal), or FEX with an x86 RootFS.'))
+        raise Unsupported(f'{name} Linux application: Portal\'s Box64 is missing. Restart this workspace to restore it.')
     raise Unsupported(f'ELF machine {machine} is not supported by the installed runtimes on {platform.machine()}.')
 
 

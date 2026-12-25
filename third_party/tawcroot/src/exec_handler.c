@@ -113,9 +113,6 @@ static long classify_loadable(int fd, int depth, size_t *title_extra,
 		 * without one installed it stays the kernel's ENOEXEC. */
 		interp = tawcroot_foreign_elf_interp(fd);
 		if (!interp) return classify_elf(fd, img);
-		long ifd = tawcroot_open_in_view(interp);
-		if (ifd < 0) return classify_elf(fd, img);
-		tawc_close((int)ifd);
 	} else {
 		/* Shebang: parse the line, open the interpreter through the
 		 * view, require it executable, and recurse. */

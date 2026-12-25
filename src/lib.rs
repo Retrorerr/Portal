@@ -6,6 +6,8 @@ pub mod core {
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub mod background_memory;
     pub mod battery;
+    #[cfg(unix)]
+    pub mod box64;
     pub mod clipboard_broker;
     pub mod clipboard_policy;
     pub mod clipboard_sync;
@@ -104,6 +106,7 @@ mod android {
         pub mod arch_modules;
         pub mod arch_shell_switch;
         pub mod assets;
+        pub mod box64;
         pub mod debian;
         pub mod desktop_account;
         pub mod first_look;

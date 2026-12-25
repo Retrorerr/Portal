@@ -11,9 +11,9 @@
 # with Valve's FEX tool beneath it, which cannot start here. Before the
 # client starts, this adds a per-game compatibility mapping (the same entry
 # "Force the use of a specific compatibility tool" writes) for every installed
-# game whose own binary is x86 Linux: Box64 for a 64-bit one. Box64 cannot run
-# a 32-bit one, so Proton gets it and Steam fetches the Windows version. A
-# mapping the user chose is never changed.
+# game whose own binary is x86 Linux: Box64 for a 64-bit one. Its 32-bit
+# support is young, so Proton gets a 32-bit one and Steam fetches the Windows
+# version. A mapping the user chose is never changed.
 import glob
 import os
 import re

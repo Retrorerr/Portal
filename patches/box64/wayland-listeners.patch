@@ -1,20 +1,18 @@
 --- a/src/wrapped/wrappedwaylandclient.c
 +++ b/src/wrapped/wrappedwaylandclient.c
-@@ -22,7 +22,12 @@
+@@ -22,7 +22,10 @@
  const char* waylandclientName = "libwayland-client.so.0";
  #define LIBNAME waylandclient
  
 -#define ADDED_FUNCTIONS() \
 +#define ADDED_FUNCTIONS()                       \
-+    GO(wl_proxy_add_dispatcher, iFpppp_t)       \
 +    GO(wl_proxy_get_user_data, pFp_t)
 +
-+typedef int32_t (*iFpppp_t)(void*, void*, void*, void*);
 +typedef void* (*pFp_t)(void*);
  
  #include "generated/wrappedwaylandclienttypes.h"
  
-@@ -74,6 +79,60 @@
+@@ -97,6 +100,60 @@
      return NULL;
  }
  
@@ -75,7 +73,7 @@
  // wl_registry_listener ...
  typedef struct my_wl_registry_listener_s {
      uintptr_t   global; //vFppupu
-@@ -1528,6 +1587,8 @@
+@@ -1777,6 +1834,8 @@
      return my->wl_proxy_add_listener(proxy, l, data);
  }
  

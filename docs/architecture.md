@@ -39,6 +39,8 @@ The launch worker refreshes Portal-owned assets and prepares the active desktop 
 
 A launch owns its workspace, its cancellation signal and its maintenance thread. Before switching, Portal checks for package work and requests [Plasma logout](https://github.com/KDE/plasma-workspace/blob/Plasma/6.3/startkde/plasma-shutdown/shutdown.cpp) on the running session bus. Applications can present save prompts. The host waits for the tracked launch to exit successfully before changing the active workspace. Surface loss alone leaves this session running.
 
+Android offers no `binfmt_misc`, so tawcroot does its job for x86: `execve` of an x86-64 or i386 program starts Box64 with the program's path in front of its arguments (`foreign_elf.c`). Each launch keeps Portal's Box64 current in `/usr/local/lib/portal/box64` (`core/box64.rs`), beside the x86 libraries that have no ARM counterpart. Box64 calls the workspace's own ARM libraries where it knows them. For any other library a program is linked to and that is missing, it runs `fetch-library`, which takes it from a Debian package listed with its SHA-256 in the APK and stores it in the user's home folder.
+
 A setup error keeps its cause: `core/setup_failure.rs` turns the error itself, and only failing that its text, into the advice the setup screen shows. Being offline is waited out; a full disk is reported with the space needed.
 
 ## Code layout

@@ -1,0 +1,49 @@
+--- a/src/custommem.c
++++ b/src/custommem.c
+@@ -3543,6 +3543,10 @@
+ #endif
+     if(!inited)
+         return;
++    // with box32, malloc gives memory from here to everyone, so the host's libc and the libraries
++    // it loaded still use it while they exit
++    if(box64_is32bits)
++        return;
+     inited = 0;
+ #ifdef DYNAREC
+     if(BOX64ENV(dynarec)) {
+--- a/src/emu/entrypoint.c
++++ b/src/emu/entrypoint.c
+@@ -148,7 +148,7 @@
+     DynaRun(emu);
+ 
+     emu->quit = 1; // finished!
+-    return 0;
++    return (int)GetEAX(emu);    // the exit status
+ }
+ #endif
+ #endif
+--- a/src/tools/box32stack.c
++++ b/src/tools/box32stack.c
+@@ -77,12 +77,16 @@
+     // push some AuxVector stuffs
+     PushString32(emu, "i686");
+     uintptr_t p_i686 = from_ptr(R_ESP);
+-    uintptr_t p_random = real_getauxval(25);
+-    if(!p_random) {
+-        for (int i=0; i<4; ++i)
+-            Push32_32(emu, random());
+-        p_random = from_ptr(R_ESP);
+-    }
++    // the 16 random bytes of the host are above 4GB, so give a copy
++    uint32_t random_bytes[4];
++    uintptr_t host_random = real_getauxval(25);
++    if(host_random)
++        memcpy(random_bytes, (void*)host_random, sizeof(random_bytes));
++    else for (int i=0; i<4; ++i)
++        random_bytes[i] = random();
++    for (int i=3; i>=0; --i)
++        Push32_32(emu, random_bytes[i]);
++    uintptr_t p_random = from_ptr(R_ESP);
+     // align
+     tmp = (R_ESP)&~(emu->context->stackalign-1);
+     memset((void*)tmp, 0, from_ptr(R_ESP)-tmp);

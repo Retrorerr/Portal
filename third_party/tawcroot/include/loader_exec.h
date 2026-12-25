@@ -50,11 +50,10 @@ extern "C" {
 long tawcroot_shebang_read(int fd, char *line, size_t cap,
                            const char **interp, const char **arg);
 
-/* binfmt_misc emulation: Debian's box64 package registers itself for
- * x86-64 ELFs, but Android gives us no binfmt_misc, so an x86-64 program
- * started from a script (or any execve) would ENOEXEC. Returns the
- * interpreter path when `fd` is an x86-64 ET_EXEC/ET_DYN ELF on an
- * aarch64 host, else NULL. The exec then proceeds like a shebang with no
+/* Stands in for binfmt_misc, which Android does not give us. Returns the
+ * Box64 to run `fd` with when it is an x86-64 or 32-bit x86 ET_EXEC/ET_DYN
+ * ELF, the host is aarch64 and there is one, else NULL: the exec then ends in
+ * the kernel's ENOEXEC. It otherwise proceeds like a shebang with no
  * argument: argv = [interp, path, argv[1..]] (binfmt_misc without P). */
 const char *tawcroot_foreign_elf_interp(int fd);
 
