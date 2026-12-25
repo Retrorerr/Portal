@@ -1,6 +1,7 @@
 //! Builds tawcroot for the host and runs programs under it.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -159,14 +160,20 @@ fn denied_devices_are_there_but_closed() {
     // The one place below /dev where a test may create files.
     let devices = tempfile::tempdir_in("/dev/shm").unwrap();
     std::fs::write(devices.path().join("denied-node"), "").unwrap();
-    for folder in ["denied-folder", "sandbox"] {
-        std::fs::create_dir(devices.path().join(folder)).unwrap();
+    for folder in ["denied-folder", "sandbox", "locked/inside"] {
+        std::fs::create_dir_all(devices.path().join(folder)).unwrap();
     }
+    let locked = devices.path().join("locked");
+    let set_mode = |mode| {
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set_mode(0o000);
     let run = Command::new(&tawcroot)
         .args(["-r", "/", "--"])
         .arg(&program)
         .arg(devices.path())
         .output()
         .unwrap();
+    set_mode(0o755);
     assert_ok(&run);
 }

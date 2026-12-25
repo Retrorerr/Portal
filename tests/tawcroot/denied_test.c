@@ -1,5 +1,6 @@
 /* Devices Android refuses to describe look like root's: there, but closed.
- * argv[1] holds denied-node, denied-folder and an empty sandbox/. */
+ * argv[1] holds denied-node, denied-folder, an empty sandbox/ and locked/,
+ * a folder of the user's own with something in it and no permissions. */
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
@@ -59,6 +60,22 @@ static void lists_empty(const char *path)
 	closedir(dir);
 }
 
+/* Never empty: a user is refused, root sees what is there. */
+static void locked(const char *path)
+{
+	int entries = 0;
+	errno = 0;
+	DIR *dir = opendir(path);
+	if (!dir) {
+		int refused = errno == EACCES;
+		CHECK(refused);
+		return;
+	}
+	while (readdir(dir)) entries++;
+	closedir(dir);
+	CHECK(entries == 3);
+}
+
 int main(int argc, char **argv)
 {
 	struct stat st;
@@ -76,9 +93,11 @@ int main(int argc, char **argv)
 	CHECK(stat("missing", &st) == -1 && errno == ENOENT);
 	CHECK(access("missing", F_OK) == -1 && errno == ENOENT);
 	lists_empty(folder);
+	locked("locked");
 
 	/* bubblewrap's --dev-bind-try. */
-	if (mkdir("sandbox/folder", 0755)) return 2;
+	if (mkdir("sandbox/folder", 0755) || mkdir("sandbox/locked", 0755))
+		return 2;
 	int file = open("sandbox/node", O_CREAT | O_WRONLY, 0644);
 	if (file < 0) return 2;
 	close(file);
@@ -87,6 +106,8 @@ int main(int argc, char **argv)
 	described("sandbox/node", S_IFCHR);
 	described("sandbox/folder", S_IFDIR);
 	lists_empty("sandbox/folder");
+	CHECK(mount("locked", "sandbox/locked", NULL, MS_BIND | MS_REC, NULL) == 0);
+	locked("sandbox/locked");
 
 	if (failures) return 1;
 	puts("ok");

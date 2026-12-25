@@ -572,7 +572,7 @@ static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	/* SELinux lets an app search host directories such as /dev but
 	 * not read them. A read-only directory open serves as a dirfd
 	 * (bubblewrap's mount point walk, *at calls, fchdir); an O_PATH
-	 * fd does all that, and listing it answers EACCES as before. */
+	 * fd does all that, and it lists as empty. */
 	int path_fallback = 0;
 	if (fd == TAWC_EACCES && (flags & O_DIRECTORY) &&
 	    (flags & O_ACCMODE) == O_RDONLY && !(flags & (O_CREAT | O_PATH))) {
@@ -589,6 +589,17 @@ static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
 		path_fallback = fd >= 0 && !(flags & O_PATH);
 		if (fd >= 0 && !(flags & O_CLOEXEC))
 			TAWC_RAW(TAWC_SYS_fcntl, fd, F_SETFD, 0, 0, 0, 0);
+	}
+	/* The app's own directory is closed by its mode, not by Android:
+	 * that is the guest's to hear about, or it would miss what's inside
+	 * (guest root then gets in through rescue.h). */
+	if (path_fallback) {
+		struct stat own;
+		if (TAWC_RAW(TAWC_SYS_fstat, fd, (long)&own, 0, 0, 0, 0) == 0 &&
+		    own.st_uid == tawcroot_owner_host_uid()) {
+			tawc_close((int)fd);
+			return TAWC_EACCES;
+		}
 	}
 
 	/* Reactive O_NOFOLLOW: the kernel just ELOOPed a leaf symlink; if
