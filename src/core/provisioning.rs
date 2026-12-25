@@ -619,23 +619,11 @@ impl RuntimeArtifact {
 
         let staging = base.join("runtime-B.staging");
 
-        // A previous attempt may have crashed between extraction validation
-        // and the IMAGE_READY marker write, or between `rename(root,
-        // previous)` and `rename(staging, root)`. An exact image validation is
-        // sufficient to recreate the disposable staging marker; promote a
-        // fully validated image without downloading or extracting again.
-        let staging_ready = if self.is_staged_image(&staging) {
-            true
-        } else if self.validate_image(&staging).is_ok() {
-            write_atomic(
-                &staging.join(IMAGE_READY_MARKER),
-                self.identity().as_bytes(),
-            )?;
-            true
-        } else {
-            false
-        };
-        if staging_ready {
+        // A previous attempt may have crashed between sealing the image and
+        // `rename(staging, root)`. Only the marker proves the image: unpacking
+        // overlaps the download, so an unmarked tree can look complete while
+        // its last files are missing and its checksum was never checked.
+        if self.is_staged_image(&staging) {
             Self::emit(
                 &report,
                 ProvisioningPhase::Promoting,
@@ -1250,9 +1238,8 @@ impl RuntimeArtifact {
             if seg_offset > 0 {
                 request = request.header(reqwest::header::RANGE, format!("bytes={seg_offset}-"));
             }
-            let mut response = request.send()?;
-            let status = response.status();
-            anyhow::ensure!(status.is_success(), "Runtime download HTTP {status}");
+            // As a reqwest error, a server's brief 5xx is waited out too.
+            let mut response = request.send()?.error_for_status()?;
             let ranged_end =
                 download_response_end(&response, seg_offset, segment.compressed_bytes)?;
             let resume = ranged_end.is_some();

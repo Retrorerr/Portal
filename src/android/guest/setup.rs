@@ -1902,6 +1902,10 @@ pub fn retry_install() -> bool {
         };
         registration
     };
+    if crate::core::provisioning::RuntimeArtifact::is_installed(&rootfs()) {
+        retry_committed_runtime(registration);
+        return true;
+    }
     let record = match load_persisted_install_plan() {
         Ok(Some(record)) => record,
         Ok(None) => {
@@ -1938,6 +1942,35 @@ pub fn retry_install() -> bool {
         }
     };
     start_installation_worker(registration, plan)
+}
+
+/// The install is finished, but preparing it for this launch failed (the
+/// graphics driver of a new app version needs a connection, for example).
+/// Its plan is complete, so only that preparation runs again.
+fn retry_committed_runtime(registration: SetupRegistration) {
+    set_registration(
+        registration.clone(),
+        InstallOperationState::Running,
+        ProvisioningSnapshot::update(
+            ProvisioningPhase::Configuring,
+            70,
+            "Checking the existing Portal installation…",
+        ),
+    );
+    thread::spawn(move || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            prepare_committed_runtime(&registration)
+        }))
+        .unwrap_or_else(|payload| Err(setup_panic(0, "setup-coordinator", payload.as_ref())));
+        if let Err(failure) = result {
+            publish_failure(&registration, &failure);
+            return;
+        }
+        set_operation_complete(&registration);
+        if let Some(on_complete) = registration.completion_callback() {
+            on_complete();
+        }
+    });
 }
 
 /// Re-publish the process-lifetime snapshot after an Activity/Compose

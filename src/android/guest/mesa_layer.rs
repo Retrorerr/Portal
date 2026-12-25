@@ -366,10 +366,8 @@ fn download_archive(
     let mut response = client
         .get(&pin.url)
         .send()
+        .and_then(reqwest::blocking::Response::error_for_status)
         .map_err(|e| anyhow::Error::new(e).context("download failed"))?;
-    if !response.status().is_success() {
-        anyhow::bail!("download HTTP {}", response.status());
-    }
     let mut hasher = Sha256::new();
     let mut bytes: u64 = 0;
     let mut out = fs::File::create(archive_path)?;
@@ -655,6 +653,13 @@ fn restore_fallback(base: &Path, deny: Option<&str>) {
     let _ = fs::remove_file(base.join(TRIAL_FILE));
 }
 
+/// Keep the installed layer: the parked one and the trial record go.
+fn end_trial(base: &Path) {
+    let _ = fs::remove_dir_all(base.join(FALLBACK_DIR));
+    let _ = fs::remove_file(base.join(FALLBACK_PIN_FILE));
+    let _ = fs::remove_file(base.join(TRIAL_FILE));
+}
+
 /// Before a hardware session starts: count the launches of a refreshed
 /// layer that has not drawn a desktop, and put the previous layer back once
 /// it has had [`MAX_TRIAL_LAUNCHES`]. Also undoes a refresh that stopped
@@ -665,6 +670,11 @@ pub fn trial_before_launch() {
         return;
     };
     if active_pin().version != trial.version {
+        if is_provisioned() {
+            // A new app version brought its own driver, newer than the trial.
+            end_trial(&base);
+            return;
+        }
         log::warn!(
             "mesa KGSL layer: an interrupted refresh to {} is undone",
             trial.version
@@ -706,9 +716,7 @@ pub fn trial_after_desktop_ready() {
     if active_pin().version != trial.version || !is_provisioned() {
         return;
     }
-    let _ = fs::remove_dir_all(base.join(FALLBACK_DIR));
-    let _ = fs::remove_file(base.join(FALLBACK_PIN_FILE));
-    let _ = fs::remove_file(base.join(TRIAL_FILE));
+    end_trial(&base);
     log::info!(
         "mesa KGSL layer {} drew a desktop; refresh confirmed",
         trial.version

@@ -571,26 +571,23 @@ fn crashed_rename_promotes_ready_staging_without_redownload() {
     assert!(!staging.exists());
 }
 
+/// Unpacking overlaps the download, so a stopped download can leave a tree
+/// that passes the layout check without its last files.
 #[test]
-fn fully_validated_staging_without_image_marker_is_recovered_without_redownload() {
+fn staging_without_image_marker_is_unpacked_again() {
     let temp = tempfile::tempdir().unwrap();
     let (artifact, archive) = fixture(temp.path(), "validated-staging-v1");
     let staging = temp.path().join("runtime-B.staging");
     artifact.extract(&archive, &staging, &|_| {}).unwrap();
     fs::remove_file(staging.join(IMAGE_READY_MARKER)).unwrap();
+    fs::write(staging.join("leftover"), "").unwrap();
+    fs::copy(&archive, temp.path().join("portal-runtime.tar.xz")).unwrap();
 
-    artifact
-        .provision(temp.path(), |snapshot| {
-            let message = snapshot.message;
-            assert!(
-                !message.to_ascii_lowercase().contains("download"),
-                "validated staging must not download: {message}"
-            );
-        })
-        .unwrap();
+    artifact.provision(temp.path(), |_| {}).unwrap();
 
     let root = temp.path().join("runtime-B");
     assert!(artifact.is_image_ready(&root));
+    assert!(!root.join("leftover").exists());
     assert!(!staging.exists());
 }
 
@@ -712,7 +709,6 @@ fn source_routes_only_release_image_and_preserves_session_handoff() {
     assert!(provisioning.contains("UNKNOWN_RUNTIME_PREFIX"));
     assert!(provisioning.contains("PRESERVED_LEGACY_RUNTIME_PREFIX"));
     assert!(!provisioning.contains("is_known_valid_runtime"));
-    assert!(provisioning.contains("self.validate_image(&staging).is_ok()"));
     assert!(run.contains("build_committed_wayland_backend"));
     assert!(run.contains("enter_committed_install_runtime_error"));
     assert!(run.contains("pending_runtime_error_page"));
