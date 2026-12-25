@@ -4,6 +4,11 @@
 //! the platform-independent policy directly. This keeps CI useful even when an ARM64 device is
 //! not attached.
 
+#![expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "looks for source text"
+)]
+
 #[path = "../src/core/android_input.rs"]
 #[allow(dead_code)]
 mod android_input;
@@ -62,7 +67,7 @@ fn optional_libreoffice_has_a_wayland_backend_and_guest_proc_version() {
     let guest = include_str!("../src/android/runtime/guest.rs");
     assert!(ANDROID_SETUP_SOURCE.contains("proc/.version"));
     assert!(
-        guest.contains("{}/proc/.version\", rootfs_str),\n                Some(\"/proc/version\")")
+        guest.contains("{rootfs_str}/proc/.version\"),\n                Some(\"/proc/version\")")
     );
     // The package list lives in the optional-app allowlist; installs use it verbatim.
     assert!(include_str!("../src/core/install_plan.rs")
@@ -495,7 +500,7 @@ fn mesa_kgsl_layer_is_pinned_and_matches_session_binds() {
     // silently stops engaging.
     for pin in [
         "mesa-for-android-container_27.0.0-20261227_debian_trixie_arm64.tar.gz",
-        "14854886",
+        "14_854_886",
         "5f4f2f1fdb23982aa3c3bd24e54aefd3de807fea5bdd0ce00fb49700d4c4639a",
         "libgallium-",
         "libgbm.so.1",
@@ -713,7 +718,7 @@ fn xwayland_variant_selection_policy() {
         assert!(KWIN_WRAPPER_SOURCE.contains(pinned));
         assert!(XWAYLAND_PORTAL_SHA256SUMS_SOURCE.contains(pinned));
     }
-    assert!(ANLAND_ENV_SOURCE.contains(".unwrap_or(XwaylandVariant::Portal)"));
+    assert!(ANLAND_ENV_SOURCE.contains(".map_or(XwaylandVariant::Portal,"));
     // 2c. Borderless fullscreen games: the KWin script is synced every launch.
     assert!(ANDROID_SETUP_SOURCE.contains("usr/share/kwin/scripts/portal-borderless-fullscreen"));
     // 3. files/xwayland-variant reaches the guest as an explicit env var.

@@ -10,7 +10,7 @@ const TOUCHSCREEN: u32 = 0x1002;
 const MOUSE: u32 = 0x2002;
 const STYLUS: u32 = 0x4002;
 const TOUCHPAD: u32 = 0x0010_0008;
-/// Samsung DeX reports a desktop mouse as mouse and touchscreen at once.
+/// Samsung `DeX` reports a desktop mouse as mouse and touchscreen at once.
 const DEX_MOUSE: u32 = MOUSE | TOUCHSCREEN;
 
 const UNKNOWN: u32 = 0;

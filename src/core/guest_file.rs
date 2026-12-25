@@ -67,7 +67,7 @@ pub fn replace_link(link: &Path, target: &Path) -> io::Result<()> {
         .map_err(|error| error.error)
 }
 
-/// Forget the mode a system made under PRoot recorded for a file, which would
+/// Forget the mode a system made under `PRoot` recorded for a file, which would
 /// outrank the mode it was just given: a script could stay unusable.
 pub fn clear_fake_root_record(path: &Path) {
     if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {

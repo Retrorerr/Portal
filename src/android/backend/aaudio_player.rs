@@ -1,7 +1,7 @@
-//! The Android output stream, played on behalf of the PipeWire sink.
+//! The Android output stream, played on behalf of the `PipeWire` sink.
 //!
 //! The sink process drives the guest's audio graph; this thread, in the app's
-//! own process, owns the AAudio stream and plays what the sink sends over
+//! own process, owns the `AAudio` stream and plays what the sink sends over
 //! `core::audio_link`. Android attributes a stream to the process that opened
 //! it, so opening it here is what lets per-app volume panels, playback
 //! capture and effect apps see Portal like any other media app.
@@ -28,7 +28,7 @@ macro_rules! note {
     };
 }
 
-/// One blocking AAudio write, and how many may pass without a frame
+/// One blocking `AAudio` write, and how many may pass without a frame
 /// accepted (3 s) before the stream counts as dead.
 const WRITE_SLICE_NS: i64 = 100_000_000;
 const WRITE_STALLED_SLICES: u32 = 30;
@@ -40,12 +40,12 @@ const MEDIA_BUFFER_CAPACITY_MS: u32 = 200;
 const MEDIA_RESIZE_XRUNS: i32 = 3;
 const MEDIA_RESIZE_WINDOW: Duration = Duration::from_secs(3);
 
-/// Set by AAudio's error callback (route change, Bluetooth, headphones): the
+/// Set by `AAudio`'s error callback (route change, Bluetooth, headphones): the
 /// player thread reopens the stream.
 static DISCONNECTED: AtomicBool = AtomicBool::new(false);
 
 /// Which Android output the stream asks for.
-#[derive(Debug, PartialEq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Output {
     /// The ordinary media path, with the device's effects and tuning.
     Media,
@@ -56,11 +56,13 @@ pub enum Output {
 // -- AAudio, loaded at runtime (Portal still installs on Android 5) ----------
 
 mod aaudio {
-    use super::*;
+    use super::{c_char, c_void, CStr, Library, OnceLock};
 
     pub type Res = i32;
-    pub enum Builder {}
-    pub enum Stream {}
+    #[repr(C)]
+    pub struct Builder([u8; 0]);
+    #[repr(C)]
+    pub struct Stream([u8; 0]);
 
     pub const OK: Res = 0;
     pub const ERROR_TIMEOUT: Res = -885;
@@ -121,13 +123,13 @@ mod aaudio {
     }
 
     impl Api {
-        fn load() -> Result<Api, String> {
+        fn load() -> Result<Self, String> {
             // SAFETY: libaaudio.so is the platform's library, and every
             // symbol is given the signature its NDK header declares.
             unsafe {
                 let lib = Library::new("libaaudio.so")
                     .map_err(|e| format!("failed to dlopen libaaudio.so: {e}"))?;
-                Ok(Api {
+                Ok(Self {
                     result_text: sym(&lib, b"AAudio_convertResultToText\0")?,
                     create_builder: sym(&lib, b"AAudio_createStreamBuilder\0")?,
                     builder_delete: sym(&lib, b"AAudioStreamBuilder_delete\0")?,
@@ -165,9 +167,9 @@ mod aaudio {
             }
         }
 
-        pub fn get() -> Result<&'static Api, String> {
+        pub fn get() -> Result<&'static Self, String> {
             static API: OnceLock<Result<Api, String>> = OnceLock::new();
-            API.get_or_init(Api::load).as_ref().map_err(Clone::clone)
+            API.get_or_init(Self::load).as_ref().map_err(Clone::clone)
         }
 
         pub fn text(&self, res: Res) -> String {
@@ -209,18 +211,13 @@ struct Player {
 
 impl Player {
     /// Open a stream without starting it, so Android sees nothing playing.
-    fn open(
-        output: Output,
-        rate: u32,
-        channels: u32,
-        larger_buffer: bool,
-    ) -> Result<Player, String> {
+    fn open(output: Output, rate: u32, channels: u32, larger_buffer: bool) -> Result<Self, String> {
         let api = aaudio::Api::get()?;
         // SAFETY: the builder and stream pointers come from AAudio and are
         // used as its API describes; the builder is deleted exactly once.
         unsafe {
             let mut builder: *mut aaudio::Builder = std::ptr::null_mut();
-            if (api.create_builder)(&mut builder) != aaudio::OK {
+            if (api.create_builder)(&raw mut builder) != aaudio::OK {
                 return Err("AAudio_createStreamBuilder failed".into());
             }
 
@@ -260,7 +257,7 @@ impl Player {
             }
 
             let mut stream: *mut aaudio::Stream = std::ptr::null_mut();
-            let res = (api.open_stream)(builder, &mut stream);
+            let res = (api.open_stream)(builder, &raw mut stream);
             (api.builder_delete)(builder);
             if res != aaudio::OK {
                 return Err(format!(
@@ -269,7 +266,7 @@ impl Player {
                 ));
             }
 
-            let mut player = Player {
+            let mut player = Self {
                 api,
                 stream,
                 output,
@@ -399,7 +396,7 @@ impl Player {
     fn reopen(&mut self) -> Result<(), String> {
         let started = self.started;
         self.close();
-        let mut fresh = Player::open(self.output, self.rate, self.channels, false)?;
+        let mut fresh = Self::open(self.output, self.rate, self.channels, false)?;
         if started {
             fresh
                 .start(self.quantum)
@@ -412,7 +409,7 @@ impl Player {
     }
 
     /// Time from a frame being written to it leaving the speaker. None
-    /// until AAudio reports a timestamp for the running stream.
+    /// until `AAudio` reports a timestamp for the running stream.
     fn latency_ns(&self) -> Option<i64> {
         let (mut position, mut presented_ns) = (0i64, 0i64);
         // SAFETY: the stream is open and both out-pointers are valid.
@@ -420,8 +417,8 @@ impl Player {
             if (self.api.timestamp)(
                 self.stream,
                 aaudio::CLOCK_MONOTONIC,
-                &mut position,
-                &mut presented_ns,
+                &raw mut position,
+                &raw mut presented_ns,
             ) != aaudio::OK
             {
                 return None;
@@ -433,9 +430,9 @@ impl Player {
             tv_nsec: 0,
         };
         // SAFETY: `now` is a valid timespec to fill.
-        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut now) };
         let now_ns = now.tv_sec * 1_000_000_000 + now.tv_nsec;
-        let rate = self.rate as i64;
+        let rate = i64::from(self.rate);
         let presented_now = position + (now_ns - presented_ns).max(0) * rate / 1_000_000_000;
         Some((written - presented_now).max(0) * 1_000_000_000 / rate)
     }
@@ -477,7 +474,7 @@ impl Player {
         // deep-buffer routes expose only three bursts and need more room
         // when the writer repeatedly falls behind.
         self.tried_larger_buffer = true;
-        let mut larger = match Player::open(self.output, self.rate, self.channels, true) {
+        let mut larger = match Self::open(self.output, self.rate, self.channels, true) {
             Ok(player) => player,
             Err(error) => {
                 note!("could not open larger AAudio media buffer: {error}");

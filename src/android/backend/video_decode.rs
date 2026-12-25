@@ -1,12 +1,12 @@
-//! Experimental hardware video decoding for the guest (VA-API over MediaCodec).
+//! Experimental hardware video decoding for the guest (VA-API over `MediaCodec`).
 //!
-//! The SoC's V4L2 decoder nodes (`/dev/video32`/`33` on SM8750) are
+//! The `SoC`'s V4L2 decoder nodes (`/dev/video32`/`33` on SM8750) are
 //! `system:camera 0660`, so an app can't drive the hardware decoder directly.
-//! MediaCodec is the only path: `libportal_va_daemon.so` (termux-va, see
+//! `MediaCodec` is the only path: `libportal_va_daemon.so` (termux-va, see
 //! `third_party/termux-va`) runs in the app context and decodes for guest
 //! clients over a Unix socket in the guest's `/tmp`, handing frames back
 //! through a shared-memory slot pool. On the guest side, VA-API clients
-//! (FFmpeg, mpv, Firefox's RDD process) load the `termuxva` driver, Mesa's
+//! (`FFmpeg`, mpv, Firefox's RDD process) load the `termuxva` driver, Mesa's
 //! VA frontend with the termux-va bridge.
 //!
 //! The graphics driver brings it (`patches/mesa`). Layers from before the
@@ -169,7 +169,7 @@ static SERVED_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 fn follow_workspace() {
     let served = SERVED_DIR
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
     let pid = DAEMON_PID.load(Ordering::Acquire);
     if pid > 0 && served.is_some_and(|dir| dir != socket_dir()) {
@@ -209,10 +209,10 @@ pub fn install_for_setup() {
 }
 
 fn install_layer() -> anyhow::Result<()> {
-    static INSTALLING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static INSTALLING: Mutex<()> = Mutex::new(());
     let _guard = INSTALLING
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if layer_installed() {
         return Ok(());
     }
@@ -351,7 +351,7 @@ fn spawn_daemon() {
                 Ok(mut child) => {
                     *SERVED_DIR
                         .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(dir.clone());
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(dir);
                     DAEMON_PID.store(child.id() as i32, Ordering::Release);
                     if let Some(stderr) = child.stderr.take() {
                         thread::spawn(move || forward_daemon_log(stderr));

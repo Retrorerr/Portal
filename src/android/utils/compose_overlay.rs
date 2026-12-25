@@ -1,7 +1,7 @@
 //! Rust side of the Kotlin + Jetpack Compose fullscreen setup overlay.
 //!
 //! The overlay is a `ComposeView` in a fullscreen sibling `FrameLayout` added
-//! to GameActivity's own root (directly above the native
+//! to `GameActivity`'s own root (directly above the native
 //! `InputEnabledSurfaceView`). Same window, same Activity: no `PopupWindow`,
 //! no second window. The winit event loop is never recreated and the native
 //! surface underneath is never touched: the overlay is a veil over the native
@@ -10,7 +10,7 @@
 //! hierarchy remains until Compose confirms a committed reveal has finished.
 //!
 //! Lifecycle/SavedState/ViewModel ownership comes from the real
-//! AppCompatActivity owners, so Compose follows the Activity lifecycle
+//! `AppCompatActivity` owners, so Compose follows the Activity lifecycle
 //! automatically; there is no manual owner and no host resume/suspend
 //! forwarding. Input needs no custom routing: the overlay is the topmost
 //! View while visible and normal Android hit-testing applies.
@@ -71,8 +71,7 @@ fn state() -> OverlayState {
     overlay_state()
         .lock()
         .ok()
-        .map(|state| *state)
-        .unwrap_or(OverlayState::Hidden)
+        .map_or(OverlayState::Hidden, |state| *state)
 }
 
 fn set_state(next: OverlayState) {
@@ -106,8 +105,8 @@ pub fn suppress_soft_keyboard() -> bool {
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_SessionControls_nativeUtilityKeyboard(
-    _env: JNIEnv,
-    _class: JObject,
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
     active: jni::sys::jboolean,
 ) {
     let active = active != 0 && UTILITY_INPUT.load(Ordering::Acquire) && is_hidden();
@@ -132,8 +131,8 @@ fn release_desktop_input_for_controls() {
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_SessionControls_nativeUtilityInput(
-    _env: JNIEnv,
-    _class: JObject,
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
     open: jni::sys::jboolean,
 ) -> jni::sys::jboolean {
     let open = open != 0;
@@ -155,8 +154,8 @@ pub extern "system" fn Java_app_polarbear_SessionControls_nativeUtilityInput(
 /// interactive throughout, so the touch that focused a text field is not released under it.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_SessionControls_nativeUtilityKeyboardInput(
-    _env: JNIEnv,
-    _class: JObject,
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
 ) -> jni::sys::jboolean {
     if !DESKTOP_READY.load(Ordering::Acquire) || !is_hidden() {
         return 0;
@@ -203,7 +202,7 @@ static ANLAND_REPAIR_RECOVERY_REQUESTED: AtomicBool = AtomicBool::new(false);
 static REVEAL_COMMITTED: AtomicBool = AtomicBool::new(false);
 
 fn activity_object(android_app: &AndroidApp) -> JObject<'static> {
-    unsafe { JObject::from_raw(android_app.activity_as_ptr() as *mut _jobject) }
+    unsafe { JObject::from_raw(android_app.activity_as_ptr().cast::<_jobject>()) }
 }
 
 /// Cached activity handle from the last overlay show, so readiness paths that
@@ -223,7 +222,7 @@ fn cached_app() -> &'static Mutex<Option<AndroidApp>> {
 /// `Activity.getClassLoader().loadClass()` uses the APK loader instead.
 fn overlay_class<'local>(
     env: &mut JNIEnv<'local>,
-    activity: &JObject,
+    activity: &JObject<'_>,
 ) -> jni::errors::Result<JClass<'local>> {
     let loader = env
         .call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
@@ -240,7 +239,7 @@ fn overlay_class<'local>(
     Ok(JClass::from(class))
 }
 
-fn clear_exception(env: &mut JNIEnv<'_>, context: &str) {
+fn clear_exception(env: &JNIEnv<'_>, context: &str) {
     if env.exception_check().unwrap_or(false) {
         log::error!("Compose overlay {context} raised a Java exception");
         let _ = env.exception_describe();
@@ -284,7 +283,7 @@ pub fn publish_install_state(
     let phase = snapshot.phase.label().to_owned();
     let message = snapshot.message.clone();
     let error = snapshot.error.clone();
-    let progress = snapshot.progress as i32;
+    let progress = i32::from(snapshot.progress);
     let complete = snapshot.phase == crate::core::provisioning::ProvisioningPhase::Complete;
     super::ndk::run_in_jvm(
         move |env, app| {
@@ -352,7 +351,7 @@ pub fn publish_anland_repair_state(
     let status = status.code();
     let message = snapshot.message.clone();
     let error = snapshot.error.clone();
-    let progress = snapshot.progress as i32;
+    let progress = i32::from(snapshot.progress);
     super::ndk::run_in_jvm(
         move |env, app| {
             let activity = activity_object(app);
@@ -441,8 +440,8 @@ pub fn show_compose_return(android_app: &AndroidApp) {
 /// Recall controls only over an authoritative, already-presented desktop.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_SessionControls_nativeOpen(
-    _env: JNIEnv,
-    _class: JObject,
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
 ) -> jni::sys::jboolean {
     if !DESKTOP_READY.load(Ordering::Acquire) || !is_hidden() {
         return 0;
@@ -462,8 +461,8 @@ pub extern "system" fn Java_app_polarbear_SessionControls_nativeOpen(
 /// Unlike a recall this comes before the desktop has a frame to show.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_DesktopSleep_nativeShowVeil(
-    _env: JNIEnv,
-    _class: JObject,
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
 ) -> jni::sys::jboolean {
     let app = cached_app().lock().ok().and_then(|app| app.clone());
     let Some(app) = app.filter(|_| is_hidden()) else {
@@ -476,8 +475,8 @@ pub extern "system" fn Java_app_polarbear_DesktopSleep_nativeShowVeil(
 /// MB of apps that sleep.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_DesktopSleep_nativeAsleep(
-    _env: JNIEnv,
-    _class: JObject,
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
 ) -> jni::sys::jlong {
     #[cfg(target_arch = "aarch64")]
     let asleep = super::hibernate::asleep();
@@ -488,8 +487,8 @@ pub extern "system" fn Java_app_polarbear_DesktopSleep_nativeAsleep(
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_DesktopSleep_nativeProtectDesktop(
-    _env: JNIEnv,
-    _class: JObject,
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
 ) {
     #[cfg(target_arch = "aarch64")]
     super::hibernate::protect_desktop();
@@ -499,8 +498,8 @@ pub extern "system" fn Java_app_polarbear_DesktopSleep_nativeProtectDesktop(
 /// `look` now.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_DesktopSleep_nativeMemory(
-    env: JNIEnv,
-    _class: JObject,
+    env: JNIEnv<'_>,
+    _class: JObject<'_>,
     look: jni::sys::jboolean,
 ) -> jni::sys::jlongArray {
     #[cfg(target_arch = "aarch64")]
@@ -536,8 +535,8 @@ pub extern "system" fn Java_app_polarbear_DesktopSleep_nativeMemory(
 /// lower; 0 once there is nothing to wait for.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_DesktopSleep_nativeWaking(
-    _env: JNIEnv,
-    _class: JObject,
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
 ) -> jni::sys::jlong {
     #[cfg(target_arch = "aarch64")]
     let waking = super::hibernate::waking();
@@ -549,7 +548,11 @@ pub extern "system" fn Java_app_polarbear_DesktopSleep_nativeWaking(
 }
 
 fn show_compose_overlay_with(android_app: &AndroidApp, method: &str) {
-    if state() != OverlayState::Hidden {
+    if state() == OverlayState::Hidden {
+        SHOW_REQUESTED.store(true, Ordering::Release);
+        REVEAL_COMMITTED.store(false, Ordering::Release);
+        set_state(OverlayState::Showing);
+    } else {
         // Re-show during Dismissing (e.g. a runtime failure inside the fade)
         // cancels teardown on the Kotlin side; Showing/Visible need nothing.
         if state() == OverlayState::Dismissing {
@@ -558,10 +561,6 @@ fn show_compose_overlay_with(android_app: &AndroidApp, method: &str) {
         } else {
             return;
         }
-    } else {
-        SHOW_REQUESTED.store(true, Ordering::Release);
-        REVEAL_COMMITTED.store(false, Ordering::Release);
-        set_state(OverlayState::Showing);
     }
     if let Ok(mut cached) = cached_app().lock() {
         *cached = Some(android_app.clone());
@@ -618,7 +617,7 @@ pub fn publish_system_update_state(
     snapshot: &crate::android::guest::system_updates::UpdateSnapshot,
 ) {
     let status = snapshot.status.code();
-    let progress = snapshot.progress as i32;
+    let progress = i32::from(snapshot.progress);
     let message = snapshot.message.clone();
     let total = snapshot.updates.len() as i32;
     let security = snapshot
@@ -706,7 +705,7 @@ pub fn request_app_install(android_app: &AndroidApp, apk: &std::path::Path) -> b
                     "(Ljava/lang/String;)Z",
                     &[JValue::Object(&path)],
                 )
-                .and_then(|value| value.z())
+                .and_then(jni::objects::JValueGen::z)
             {
                 Ok(started) => started,
                 Err(error) => {
@@ -975,7 +974,7 @@ pub fn dismiss_for_runtime_recovery(android_app: &AndroidApp) {
 }
 
 /// Latch the authoritative native readiness proof: Portal produced and
-/// presented a valid KWin desktop frame (generation-safe readiness plus the
+/// presented a valid `KWin` desktop frame (generation-safe readiness plus the
 /// Android present proof). This only publishes state to Compose. It never
 /// translates, fades, dismisses, or removes the overlay.
 pub fn notify_desktop_ready(android_app: &AndroidApp) {
@@ -1016,8 +1015,8 @@ pub fn notify_desktop_ready_cached() {
 /// `Dismissing` here; native startup is already running and is not touched.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeOnRevealCommitted(
-    _env: JNIEnv,
-    _class: JObject,
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
 ) {
     if REVEAL_COMMITTED.swap(true, Ordering::AcqRel) {
         return;
@@ -1033,8 +1032,8 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeOnRevealCommitted
 /// overlay. Only this transitions `Showing` to `Visible`.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeOnOverlayShown(
-    _env: JNIEnv,
-    _class: JObject,
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
 ) {
     if state() == OverlayState::Showing {
         set_state(OverlayState::Visible);
@@ -1055,14 +1054,14 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeOnOverlayShown(
 /// fallback paths, and wakes the loop so it proceeds immediately.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeOnOverlayShowFailed(
-    mut env: JNIEnv,
-    _class: JObject,
-    reason: jni::objects::JString,
+    mut env: JNIEnv<'_>,
+    _class: JObject<'_>,
+    reason: JString<'_>,
 ) {
-    let reason = env
-        .get_string(&reason)
-        .map(|reason| reason.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "unknown".to_string());
+    let reason = env.get_string(&reason).map_or_else(
+        |_| "unknown".to_string(),
+        |reason| reason.to_string_lossy().into_owned(),
+    );
     on_overlay_show_failed(&reason);
 }
 
@@ -1071,37 +1070,29 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeOnOverlayShowFail
 /// the UI thread and cannot create a duplicate operation.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeBeginInstall(
-    mut env: JNIEnv,
-    _class: JObject,
-    plan_json: JString,
+    mut env: JNIEnv<'_>,
+    _class: JObject<'_>,
+    plan_json: JString<'_>,
 ) -> jni::sys::jboolean {
     let plan_json = match env.get_string(&plan_json) {
         Ok(value) => value.to_string_lossy().into_owned(),
         Err(error) => {
             log::error!("Could not read proposed install plan from Compose: {error}");
-            clear_exception(&mut env, "read native install plan");
+            clear_exception(&env, "read native install plan");
             return 0;
         }
     };
-    if crate::android::guest::setup::begin_install(&plan_json) {
-        1
-    } else {
-        0
-    }
+    u8::from(crate::android::guest::setup::begin_install(&plan_json))
 }
 
 /// JNI bridge for retrying the same app-private accepted plan. No current UI
 /// selections or display metrics cross this retry edge.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeRetryInstall(
-    _env: JNIEnv,
-    _class: JObject,
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
 ) -> jni::sys::jboolean {
-    if crate::android::guest::setup::retry_install() {
-        1
-    } else {
-        0
-    }
+    u8::from(crate::android::guest::setup::retry_install())
 }
 
 /// JNI bridge for the Return screen's Update action. The native coordinator
@@ -1110,8 +1101,8 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeRetryInstall(
 /// permission, so everything else still updates.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeBeginSystemUpdate(
-    _env: JNIEnv,
-    _class: JObject,
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
     include_app: jni::sys::jboolean,
 ) -> jni::sys::jboolean {
     if crate::android::workspace_switch::in_progress() {
@@ -1127,15 +1118,14 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeBeginSystemUpdate
 /// 0 installed, 1 cancelled, 2 needs permission, 3 failed.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeOnAppInstallResult(
-    mut env: JNIEnv,
-    _class: JObject,
+    mut env: JNIEnv<'_>,
+    _class: JObject<'_>,
     code: jni::sys::jint,
-    message: JString,
+    message: JString<'_>,
 ) {
     let message = env
         .get_string(&message)
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|value| value.to_string_lossy().into_owned());
     crate::android::app_update::report_install_result(code, message);
 }
 
@@ -1144,15 +1134,15 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeOnAppInstallResul
 /// with this device's availability.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeOptionalAppCatalog(
-    mut env: JNIEnv,
-    _class: JObject,
+    env: JNIEnv<'_>,
+    _class: JObject<'_>,
 ) -> jni::sys::jstring {
     let catalog = crate::android::guest::optional_apps::catalog();
     match env.new_string(catalog) {
         Ok(value) => value.into_raw(),
         Err(error) => {
             log::error!("Could not allocate the optional app catalog: {error}");
-            clear_exception(&mut env, "allocate optional app catalog");
+            clear_exception(&env, "allocate optional app catalog");
             std::ptr::null_mut()
         }
     }
@@ -1162,16 +1152,16 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeOptionalAppCatalo
 /// ID crosses; the native worker owns all guest work.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeRequestOptionalApp(
-    mut env: JNIEnv,
-    _class: JObject,
-    app_id: JString,
+    mut env: JNIEnv<'_>,
+    _class: JObject<'_>,
+    app_id: JString<'_>,
     install: jni::sys::jboolean,
 ) -> jni::sys::jboolean {
     let app_id = match env.get_string(&app_id) {
         Ok(value) => value.to_string_lossy().into_owned(),
         Err(error) => {
             log::error!("Could not read the requested optional app: {error}");
-            clear_exception(&mut env, "read optional app id");
+            clear_exception(&env, "read optional app id");
             return 0;
         }
     };
@@ -1186,14 +1176,10 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeRequestOptionalAp
 /// never performs Debian or graphics filesystem work on the Android UI thread.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeRepairEnableAnland(
-    _env: JNIEnv,
-    _class: JObject,
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
 ) -> jni::sys::jboolean {
-    if crate::android::guest::anland_repair::repair_enable_anland() {
-        1
-    } else {
-        0
-    }
+    u8::from(crate::android::guest::anland_repair::repair_enable_anland())
 }
 
 /// JNI: Export diagnostics from the setup screen, as the recovery screen
@@ -1201,8 +1187,8 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeRepairEnableAnlan
 /// `ComposeOverlay.onDiagnosticsExportResult`.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeExportDiagnostics(
-    _env: JNIEnv,
-    _class: JObject,
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
 ) -> jni::sys::jboolean {
     let Some(app) = cached_app().lock().ok().and_then(|app| app.clone()) else {
         log::warn!("Setup screen: diagnostics export requested before an activity attached");
@@ -1253,14 +1239,10 @@ fn publish_diagnostics_export_result(android_app: &AndroidApp, ok: bool, message
 /// winit event-loop thread.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeRequestAnlandRepairRecovery(
-    _env: JNIEnv,
-    _class: JObject,
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
 ) -> jni::sys::jboolean {
-    if request_anland_repair_recovery() {
-        1
-    } else {
-        0
-    }
+    u8::from(request_anland_repair_recovery())
 }
 
 fn on_overlay_show_failed(reason: &str) {
@@ -1281,8 +1263,8 @@ fn on_overlay_show_failed(reason: &str) {
 /// This is the only transition to `Hidden` after a dismissal started.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeOnOverlayRemoved(
-    _env: JNIEnv,
-    _class: JObject,
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
 ) {
     set_state(OverlayState::Hidden);
     REVEAL_COMMITTED.store(false, Ordering::Release);
@@ -1295,8 +1277,8 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeOnOverlayRemoved(
 /// "bottom,top"; the veil watches them before it calls the desktop ready.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativePanelEdges(
-    env: JNIEnv,
-    _class: JObject,
+    env: JNIEnv<'_>,
+    _class: JObject<'_>,
 ) -> jni::sys::jstring {
     let rootfs = crate::core::config::rootfs();
     let username = crate::core::desktop_account::active_desktop_user(&rootfs);

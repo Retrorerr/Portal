@@ -8,7 +8,7 @@
 //!
 //! This module contains no Android or Wayland code.  That makes the framing,
 //! base64 codec, and loop-suppression policy testable on the host before the
-//! lifecycle owner wires the broker into the NativeActivity.
+//! lifecycle owner wires the broker into the `NativeActivity`.
 
 use std::fmt;
 use std::io::{self, BufRead, Write};
@@ -55,9 +55,9 @@ impl AuthToken {
         // Do not return early on a length mismatch.  The loop always scans the
         // fixed-size token and folds the length into the result.
         let mut difference = candidate.len() ^ TOKEN_BYTES;
-        for index in 0..TOKEN_BYTES {
+        for (index, byte) in self.0.iter().enumerate() {
             let value = candidate.get(index).copied().unwrap_or_default();
-            difference |= (self.0[index] ^ value) as usize;
+            difference |= usize::from(byte ^ value);
         }
         difference == 0
     }
@@ -326,7 +326,10 @@ pub fn read_request<R: BufRead>(reader: &mut R) -> Result<ClientRequest, CodecEr
     let line = std::str::from_utf8(&line).map_err(|_| CodecError::InvalidUtf8)?;
     let fields: Vec<&str> = line.split_ascii_whitespace().collect();
     if fields.first().copied() != Some(PROTOCOL_PREFIX) {
-        return if fields.first().map(|value| value.starts_with("LDCL/")) == Some(true) {
+        return if fields
+            .first()
+            .is_some_and(|value| value.starts_with("LDCL/"))
+        {
             Err(CodecError::UnsupportedVersion)
         } else {
             Err(CodecError::InvalidHeader)
@@ -377,13 +380,18 @@ pub fn write_all<W: Write>(writer: &mut W, frame: &[u8]) -> io::Result<()> {
     writer.write_all(frame)
 }
 
-/// Suppresses guest observations caused by applying a host update to KWin.
+/// Suppresses guest observations caused by applying a host update to `KWin`.
 /// Replacing a live `wl-copy` owner can briefly expose a clear selection
 /// before the new value, and a clipboard manager (Klipper) may restore the
 /// value it held before. Both are ignored while the host echo is pending, so
 /// neither is sent back to Android as a user copy.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct HostEchoSuppressor {
+    /// The host value whose echo is awaited; `Some(None)` is a clear.
+    #[expect(
+        clippy::option_option,
+        reason = "a cleared clipboard differs from nothing awaited"
+    )]
     pending: Option<Option<String>>,
     previous: Option<String>,
 }

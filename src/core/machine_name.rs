@@ -59,7 +59,7 @@ fn clear_renamed_locks(home: &Path, name: &str) {
         profiles = profiles
             .iter()
             .filter_map(|folder| fs::read_dir(folder).ok())
-            .flat_map(|entries| entries.flatten())
+            .flat_map(Iterator::flatten)
             .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
             .map(|entry| entry.path())
             .collect();

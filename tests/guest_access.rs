@@ -976,22 +976,23 @@ fn chromium_browsers_get_webgpu_once_and_keep_the_users_choice() {
     assert_eq!(read(root, &format!("{chromium}/Local State")), browser);
 }
 
+#[cfg(unix)]
 #[test]
 fn sync_reads_a_gshadow_only_root_could_read_and_keeps_its_mode() {
     use std::os::unix::fs::PermissionsExt;
 
     let root = std::env::temp_dir().join(format!("portal-gshadow-{}", std::process::id()));
     let etc = root.join("etc");
-    std::fs::create_dir_all(&etc).unwrap();
+    fs::create_dir_all(&etc).unwrap();
     let gshadow = etc.join("gshadow");
-    std::fs::write(&gshadow, "sudo:*::\n").unwrap();
-    std::fs::set_permissions(&gshadow, std::fs::Permissions::from_mode(0o000)).unwrap();
+    fs::write(&gshadow, "sudo:*::\n").unwrap();
+    fs::set_permissions(&gshadow, fs::Permissions::from_mode(0o000)).unwrap();
 
     let report = localdesktop::core::guest_sudo::sync_sudo_access(&root);
     assert!(!report.failed.iter().any(|(step, _)| *step == "gshadow"));
-    let mode = std::fs::metadata(&gshadow).unwrap().permissions().mode() & 0o777;
+    let mode = fs::metadata(&gshadow).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o000);
 
-    std::fs::set_permissions(&gshadow, std::fs::Permissions::from_mode(0o600)).unwrap();
-    std::fs::remove_dir_all(&root).unwrap();
+    fs::set_permissions(&gshadow, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::remove_dir_all(&root).unwrap();
 }

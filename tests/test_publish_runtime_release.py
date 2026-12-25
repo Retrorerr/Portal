@@ -230,12 +230,10 @@ class PublishFlowTests(unittest.TestCase):
 
     def test_rust_manifest_tolerates_provenance_field(self):
         src = (REPO_ROOT / "src/core/provisioning.rs").read_text()
-        # Backwards compatibility: no deny_unknown_fields on the manifest
-        # model, and the new provenance field is optional with a default.
+        # The app does not read source_commit, so its manifest model must
+        # not refuse fields it does not know.
         runtime_struct = src.split("struct RuntimeArtifact")[1].split("}")[0]
         self.assertNotIn("deny_unknown_fields)]", runtime_struct)
-        self.assertIn("source_commit", src)
-        self.assertIn("#[serde(default)]", src)
 
 
 if __name__ == "__main__":

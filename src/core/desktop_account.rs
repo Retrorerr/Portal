@@ -7,7 +7,7 @@
 //! `/var/lib/localdesktop/desktop-user` inside the workspace rootfs, and
 //! `/home/<login>` moves with it.
 //!
-//! Renaming the user in Plasma's Users page goes through AccountsService,
+//! Renaming the user in Plasma's Users page goes through `AccountsService`,
 //! which runs `usermod --login` without updating Portal or moving home. That
 //! exact mismatched shape is recognised and restored to Portal's configured
 //! login without touching any files.

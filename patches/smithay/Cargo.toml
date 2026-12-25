@@ -12,6 +12,10 @@ keywords = ["wayland", "compositor", "graphics", "server"]
 categories = ["gui"]
 rust-version = "1.80.1"
 
+# Portal builds a few of the features; the code of the others reads these.
+[lints.rust]
+dead_code = "allow"
+
 [package.metadata.docs.rs]
 features = ["test_all_features", "libseat/docs_rs"]
 rustdoc-args = ["--cfg", "docsrs"]

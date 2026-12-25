@@ -1,7 +1,7 @@
 //! Android game controllers as guest evdev pads.
 //!
 //! Android gives apps neither `/dev/input` nor `/dev/uinput`. Portal
-//! exposes a raw pty for discovery and writes Linux input_event records
+//! exposes a raw pty for discovery and writes Linux `input_event` records
 //! to its master. tawcroot requests a separate pty for each open of a pad,
 //! so every reader gets the same events as it would from real evdev.
 //! Both engines answer evdev ioctls for ptys registered in `fake-input/desc`.
@@ -82,47 +82,47 @@ fn clear_stale() {
     }
 }
 
-fn open_pty() -> std::io::Result<(File, File, u32)> {
+fn open_pty() -> io::Result<(File, File, u32)> {
     unsafe {
         // Non-blocking: a pad nobody reads must never stall Android's
         // input thread (see `flush`).
         let master =
             libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC | libc::O_NONBLOCK);
         if master < 0 {
-            return Err(std::io::Error::last_os_error());
+            return Err(io::Error::last_os_error());
         }
         let master = File::from_raw_fd(master);
         if libc::grantpt(master.as_raw_fd()) != 0 || libc::unlockpt(master.as_raw_fd()) != 0 {
-            return Err(std::io::Error::last_os_error());
+            return Err(io::Error::last_os_error());
         }
         let mut name = [0 as libc::c_char; 64];
         if libc::ptsname_r(master.as_raw_fd(), name.as_mut_ptr(), name.len()) != 0 {
-            return Err(std::io::Error::last_os_error());
+            return Err(io::Error::last_os_error());
         }
         let path = CStr::from_ptr(name.as_ptr()).to_string_lossy().into_owned();
         let pts = path
             .strip_prefix("/dev/pts/")
             .and_then(|number| number.parse::<u32>().ok())
-            .ok_or_else(|| std::io::Error::other(format!("unexpected pty {path}")))?;
+            .ok_or_else(|| io::Error::other(format!("unexpected pty {path}")))?;
         let slave = OpenOptions::new()
             .read(true)
             .write(true)
             .custom_flags(libc::O_NOCTTY | libc::O_CLOEXEC)
             .open(&path)?;
         let mut termios: libc::termios = std::mem::zeroed();
-        if libc::tcgetattr(slave.as_raw_fd(), &mut termios) != 0 {
-            return Err(std::io::Error::last_os_error());
+        if libc::tcgetattr(slave.as_raw_fd(), &raw mut termios) != 0 {
+            return Err(io::Error::last_os_error());
         }
-        libc::cfmakeraw(&mut termios);
-        if libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &termios) != 0 {
-            return Err(std::io::Error::last_os_error());
+        libc::cfmakeraw(&raw mut termios);
+        if libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &raw const termios) != 0 {
+            return Err(io::Error::last_os_error());
         }
         Ok((master, slave, pts))
     }
 }
 
 fn free_slot(hub: &Hub) -> usize {
-    (0..)
+    (0..=hub.pads.len())
         .find(|slot| hub.pads.values().all(|pad| pad.slot != *slot))
         .unwrap_or(0)
 }
@@ -279,7 +279,7 @@ fn encode_frame(events: &[gamepad::EvdevEvent]) -> Vec<u8> {
         tv_sec: 0,
         tv_nsec: 0,
     };
-    unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut now) };
+    unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &raw mut now) };
     gamepad::encode_events(events, now.tv_sec, now.tv_nsec / 1000)
 }
 
@@ -327,7 +327,7 @@ fn write_frame(stream: &PadStream, bytes: &[u8]) -> bool {
     loop {
         match (&*stream.master).write(bytes) {
             Ok(count) => return count == bytes.len(),
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(_) => return false,
         }
     }
@@ -350,7 +350,7 @@ fn spawn_reader(device_id: i32, stream: &PadStream, dedicated: bool) -> io::Resu
                     events: libc::POLLIN,
                     revents: 0,
                 };
-                let ready = unsafe { libc::poll(&mut poll, 1, 500) };
+                let ready = unsafe { libc::poll(&raw mut poll, 1, 500) };
                 if dedicated && poll.revents & (libc::POLLHUP | libc::POLLERR) != 0 {
                     break;
                 }
@@ -406,7 +406,7 @@ fn vibrate(device_id: i32, rumble: Rumble) {
     let Ok(mut env) = vm.attach_current_thread_permanently() else {
         return;
     };
-    let class: &JClass = class.as_obj().into();
+    let class: &JClass<'_> = class.as_obj().into();
     if env
         .call_static_method(
             class,
@@ -425,7 +425,7 @@ fn vibrate(device_id: i32, rumble: Rumble) {
     }
 }
 
-fn remember_bridge(env: &mut JNIEnv, class: &JClass) {
+fn remember_bridge(env: &JNIEnv<'_>, class: &JClass<'_>) {
     if BRIDGE.get().is_some() {
         return;
     }
@@ -457,13 +457,13 @@ fn note_activity(hub: &Hub) {
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_GamepadBridge_nativeKey(
-    mut env: JNIEnv,
-    class: JClass,
+    env: JNIEnv<'_>,
+    class: JClass<'_>,
     device_id: jint,
     key_code: jint,
     down: jboolean,
 ) -> jboolean {
-    remember_bridge(&mut env, &class);
+    remember_bridge(&env, &class);
     u8::from(with_pad(device_id, |state| {
         state.apply_key(key_code, down != 0)
     }))
@@ -471,12 +471,12 @@ pub extern "system" fn Java_app_polarbear_GamepadBridge_nativeKey(
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_GamepadBridge_nativeAxes(
-    mut env: JNIEnv,
-    class: JClass,
+    env: JNIEnv<'_>,
+    class: JClass<'_>,
     device_id: jint,
-    axes: JFloatArray,
+    axes: JFloatArray<'_>,
 ) {
-    remember_bridge(&mut env, &class);
+    remember_bridge(&env, &class);
     let mut values = [0f32; 10];
     if env.get_float_array_region(&axes, 0, &mut values).is_err() {
         let _ = env.exception_clear();
@@ -491,12 +491,12 @@ pub extern "system" fn Java_app_polarbear_GamepadBridge_nativeAxes(
 /// The on-screen controller sends its whole state at once.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_GamepadBridge_nativeTouchPad(
-    mut env: JNIEnv,
-    class: JClass,
+    env: JNIEnv<'_>,
+    class: JClass<'_>,
     buttons: jint,
-    axes: JFloatArray,
+    axes: JFloatArray<'_>,
 ) {
-    remember_bridge(&mut env, &class);
+    remember_bridge(&env, &class);
     let mut values = [0f32; 10];
     if env.get_float_array_region(&axes, 0, &mut values).is_err() {
         let _ = env.exception_clear();
@@ -513,8 +513,8 @@ pub extern "system" fn Java_app_polarbear_GamepadBridge_nativeTouchPad(
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_GamepadBridge_nativeRemoved(
-    _env: JNIEnv,
-    _class: JClass,
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
     device_id: jint,
 ) {
     if let Ok(mut hub) = hub().lock() {

@@ -12,6 +12,10 @@ use winit::{
     platform::android::{activity::AndroidApp, EventLoopBuilderExtAndroid},
 };
 
+#[expect(
+    clippy::no_mangle_with_rust_abi,
+    reason = "android-activity declares it with the Rust ABI"
+)]
 #[no_mangle]
 fn android_main(android_app: AndroidApp) {
     // Android starts apps at umask 077. Most of what this process writes is
@@ -85,7 +89,7 @@ fn android_main(android_app: AndroidApp) {
     // Each new kind of pointer event is recorded once, so a report shows how
     // a device this app has never met presents its mouse or touchpad.
     winit::platform::android::set_pointer_shape_observer(|shape| {
-        crate::android::diagnostics::host_event(
+        diagnostics::host_event(
             "pointer-shape",
             &format!(
                 "device={} source={:#x} tool={} action={} buttons={:#x} class={}",

@@ -1,6 +1,6 @@
 //! Stand-ins for the `/proc` files Android's app sandbox denies.
 //!
-//! SELinux keeps apps from reading `/proc/stat`, `/proc/uptime`,
+//! `SELinux` keeps apps from reading `/proc/stat`, `/proc/uptime`,
 //! `/proc/loadavg`, `/proc/vmstat`, `/proc/version` and several
 //! `/proc/sys` limits. Ordinary Linux tools need them: `ps aux`
 //! printed only a header and "Unable to get system boot time", `uptime`,
@@ -40,7 +40,7 @@ pub const FILES: [(&str, &str); 14] = [
 /// `/proc/filesystems` as a distribution kernel lists it. Android denies
 /// the real file, which libmount (`mount -t auto`), btop's physical-disk
 /// filter and libselinux read. selinuxfs is not listed: the guest has no
-/// SELinux policy of its own.
+/// `SELinux` policy of its own.
 pub const FILESYSTEMS: &str = "nodev\tsysfs\n\
 nodev\ttmpfs\n\
 nodev\tbdev\n\
@@ -133,7 +133,7 @@ pub struct NetworkRoute {
 
 /// Linux's legacy route files use little-endian hex for IPv4 addresses
 /// and network-order hex for IPv6 addresses.
-pub fn render_network_routes(routes: &[NetworkRoute]) -> (String, String) {
+pub fn render_network_routes(routes: &[NetworkRoute]) -> [String; 2] {
     let mut v4 = String::from(
         "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n",
     );
@@ -181,7 +181,7 @@ pub fn render_network_routes(routes: &[NetworkRoute]) -> (String, String) {
             _ => {}
         }
     }
-    (v4, v6)
+    [v4, v6]
 }
 
 /// Fixed `/proc/sys` limits, with the values of a stock arm64 kernel.
@@ -193,7 +193,7 @@ pub const SYSCTLS: [(&str, &str); 5] = [
     ("max_user_namespaces", "15000\n"),
 ];
 
-/// Highest capability on Android's 5.x/6.x kernels (CAP_CHECKPOINT_RESTORE).
+/// Highest capability on Android's 5.x/6.x kernels (`CAP_CHECKPOINT_RESTORE`).
 pub const CAP_LAST_CAP: &str = "40\n";
 
 /// The counters `/proc/vmstat` readers (psutil's swap stats, `vmstat`) need.
@@ -384,7 +384,7 @@ pub struct HostCpuAccount {
 }
 
 impl HostCpuAccount {
-    /// Fold in the online CPUs' totals read at `now` (CLOCK_MONOTONIC
+    /// Fold in the online CPUs' totals read at `now` (`CLOCK_MONOTONIC`
     /// seconds; cpuidle residency excludes suspend like that clock does).
     pub fn update(&mut self, now: f64, samples: &[IdleSample]) {
         for core in &mut self.cores {
@@ -496,11 +496,12 @@ pub fn render_uptime(
 ) -> String {
     let total = uptime_secs * cpus.max(1) as f64;
     let busy = account.busy_ticks() as f64 / ticks_per_sec.max(1) as f64;
-    let idle = match host.is_empty() {
-        true => (total - busy).max(0.0),
-        false => host.cores.iter().map(|core| core.idle).sum(),
+    let idle = if host.is_empty() {
+        (total - busy).max(0.0)
+    } else {
+        host.cores.iter().map(|core| core.idle).sum()
     };
-    format!("{:.2} {:.2}\n", uptime_secs, idle)
+    format!("{uptime_secs:.2} {idle:.2}\n")
 }
 
 /// `/proc/stat` with an aggregate line, one line per CPU and the boot time.
@@ -751,7 +752,7 @@ pub fn render_sys_net_statistic(name: &str, counters: NetworkCounters) -> String
     format!("{value}\n")
 }
 
-/// Human-readable SoC name from Android `Build` fields for `/proc/cpuinfo`.
+/// Human-readable `SoC` name from Android `Build` fields for `/proc/cpuinfo`.
 pub fn format_soc_name(manufacturer: &str, model: &str, hardware: &str) -> Option<String> {
     fn clean(s: &str) -> Option<&str> {
         let t = s.trim();
@@ -922,7 +923,7 @@ mod tests {
 
     #[test]
     fn renders_default_and_link_routes_in_linux_format() {
-        let (v4, v6) = render_network_routes(&[
+        let [v4, v6] = render_network_routes(&[
             NetworkRoute {
                 interface: "wlan0".into(),
                 destination: "0.0.0.0".parse().unwrap(),
@@ -959,9 +960,9 @@ mod tests {
 
     #[test]
     fn an_offline_network_has_no_routes() {
-        let (v4, v6) = render_network_routes(&[]);
+        let [v4, v6] = render_network_routes(&[]);
         assert_eq!(v4.lines().count(), 1);
-        assert!(v6.is_empty());
+        assert_eq!(v6, "");
     }
 
     #[test]
@@ -1091,7 +1092,7 @@ mod tests {
         assert!(!host_stat(&host).contains("\ncpu1 "));
         host.update(110.0, &[idle(0, 69_000_000, 32), idle(1, 90_900_000, 9)]);
         let back = gains(&mut host, &["cpu1"], |host| {
-            host.update(111.0, &[idle(0, 69_000_000, 33), idle(1, 91_400_000, 10)])
+            host.update(111.0, &[idle(0, 69_000_000, 33), idle(1, 91_400_000, 10)]);
         });
         assert_eq!(back, [(50, 50)]);
     }
@@ -1122,7 +1123,7 @@ mod tests {
             host.update(12.0, &silent);
             host.presume(12.0, &guest);
             gains(&mut host, &["cpu0", "cpu1"], |host| {
-                host.update(13.0, &silent)
+                host.update(13.0, &silent);
             })
         };
         // cpu0 slept; cpu1 ran guest threads part of the time and Android's

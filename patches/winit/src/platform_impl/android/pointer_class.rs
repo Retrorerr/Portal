@@ -40,7 +40,7 @@ impl PointerClass {
     }
 }
 
-/// A source is a bit set, so a device can report several at once: Samsung DeX
+/// A source is a bit set, so a device can report several at once: Samsung `DeX`
 /// sends a desktop mouse as `SOURCE_MOUSE | SOURCE_TOUCHSCREEN` (0x3002). The
 /// mouse bits or a mouse tool can therefore identify a mouse even on a
 /// combined source.
@@ -71,7 +71,9 @@ pub struct PointerButtons<Device, Button> {
 
 impl<Device, Button> Default for PointerButtons<Device, Button> {
     fn default() -> Self {
-        Self { held: HashMap::new() }
+        Self {
+            held: HashMap::new(),
+        }
     }
 }
 
@@ -88,7 +90,9 @@ impl<Device: Copy + Eq + Hash, Button: Copy + Eq + Hash> PointerButtons<Device, 
     }
 
     pub fn release(&mut self, device: Device, button: Button) -> bool {
-        let Some(devices) = self.held.get_mut(&button) else { return false };
+        let Some(devices) = self.held.get_mut(&button) else {
+            return false;
+        };
         if !devices.remove(&device) || !devices.is_empty() {
             return false;
         }

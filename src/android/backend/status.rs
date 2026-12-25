@@ -4,13 +4,21 @@
 //! screen (`recovery_screen`), whose buttons call native code directly over JNI.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use winit::platform::android::activity::AndroidApp;
 
 /// Actions which the event loop consumes on behalf of the recovery screen.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecoveryAction {
     /// Clear the Plasma failure and restart the session.
     RetryPlasma,
+}
+
+impl RecoveryAction {
+    /// Take the pending request for this action, if there is one.
+    pub fn take(self) -> bool {
+        match self {
+            Self::RetryPlasma => RETRY_PLASMA_REQUESTED.swap(false, Ordering::AcqRel),
+        }
+    }
 }
 
 /// Retry Plasma, set by the recovery screen's button and taken by the event loop. A flag rather
@@ -50,7 +58,7 @@ impl StatusBackend {
     }
 
     /// A backend for an actionable runtime error screen.
-    pub fn runtime_error(_android_app: AndroidApp, reason: impl Into<String>) -> Self {
+    pub fn runtime_error(reason: impl Into<String>) -> Self {
         Self {
             error: ErrorVariant::Runtime(reason.into()),
         }
@@ -58,23 +66,16 @@ impl StatusBackend {
 
     /// A first-run preference failure still belongs to setup, so it is shown by the installer
     /// with Retry Setup and never claims a completed desktop.
-    pub fn setup_error(_android_app: AndroidApp, reason: impl Into<String>) -> Self {
+    pub fn setup_error(reason: impl Into<String>) -> Self {
         Self {
             error: ErrorVariant::Setup(reason.into()),
         }
     }
 
     /// A backend for a device, or Android user profile, that cannot run the guest.
-    pub fn unsupported(_android_app: AndroidApp, reason: impl Into<String>) -> Self {
+    pub fn unsupported(reason: impl Into<String>) -> Self {
         Self {
             error: ErrorVariant::Unsupported(reason.into()),
-        }
-    }
-
-    /// Take a pending recovery action of the requested kind.
-    pub fn take_action(&self, action: RecoveryAction) -> bool {
-        match action {
-            RecoveryAction::RetryPlasma => RETRY_PLASMA_REQUESTED.swap(false, Ordering::AcqRel),
         }
     }
 }

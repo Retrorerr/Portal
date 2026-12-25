@@ -1,9 +1,9 @@
 //! Rust side of the Compose recovery screen (`app.polarbear.RecoveryScreen`).
 //!
 //! Shown when Plasma fails after installation, or when the device or Android user profile cannot
-//! run the guest. It is its own sibling View above the native SurfaceView in the same window, as
+//! run the guest. It is its own sibling View above the native `SurfaceView` in the same window, as
 //! the setup overlay is, and independent of that overlay's veil state machine. Its buttons call
-//! the JNI entry points below directly; there is no WebView, localhost socket or token.
+//! the JNI entry points below directly; there is no `WebView`, localhost socket or token.
 
 use crate::android::backend::status::{request_action, RecoveryAction};
 use jni::{
@@ -33,14 +33,14 @@ fn app_slot() -> &'static Mutex<Option<AndroidApp>> {
 }
 
 fn activity_object(android_app: &AndroidApp) -> JObject<'static> {
-    unsafe { JObject::from_raw(android_app.activity_as_ptr() as *mut _jobject) }
+    unsafe { JObject::from_raw(android_app.activity_as_ptr().cast::<_jobject>()) }
 }
 
 /// Resolve the screen class through the Activity's class loader: the attached event-loop
 /// thread only sees the system loader through plain `FindClass`.
 fn recovery_class<'local>(
     env: &mut JNIEnv<'local>,
-    activity: &JObject,
+    activity: &JObject<'_>,
 ) -> jni::errors::Result<JClass<'local>> {
     let loader = env
         .call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
@@ -132,8 +132,8 @@ pub fn hide(android_app: &AndroidApp) {
 /// JNI: the user tapped Retry Plasma. The event loop performs the retry.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_RecoveryScreen_nativeRetryPlasma(
-    _env: JNIEnv,
-    _class: JObject,
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
 ) {
     log::info!("Recovery screen: Retry Plasma requested");
     request_action(RecoveryAction::RetryPlasma);
@@ -143,8 +143,8 @@ pub extern "system" fn Java_app_polarbear_RecoveryScreen_nativeRetryPlasma(
 /// Android share sheet, and reports the outcome back to the screen.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_RecoveryScreen_nativeExportDiagnostics(
-    _env: JNIEnv,
-    _class: JObject,
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
 ) {
     let Some(app) = app_slot().lock().ok().and_then(|app| app.clone()) else {
         log::warn!("Recovery screen: diagnostics export requested before an activity attached");
@@ -154,7 +154,11 @@ pub extern "system" fn Java_app_polarbear_RecoveryScreen_nativeExportDiagnostics
     let started = crate::android::diagnostics::export_and_share_in_background(
         app.clone(),
         move |ok, message| {
-            call_static(&result_app, "onExportResult", CallArgs::ExportResult { ok, message });
+            call_static(
+                &result_app,
+                "onExportResult",
+                CallArgs::ExportResult { ok, message },
+            );
         },
     );
     if !started {

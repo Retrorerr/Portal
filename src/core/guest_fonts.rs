@@ -58,7 +58,7 @@ fn rules() -> String {
     let append = |families: &[&str]| {
         let families: String = families
             .iter()
-            .map(|family| format!("<string>{family}</string>"))
+            .flat_map(|family| ["<string>", family, "</string>"])
             .collect();
         format!("<edit name=\"family\" mode=\"append\" binding=\"strong\">{families}</edit>\n")
     };

@@ -6,7 +6,10 @@ use super::{
     assets::GuestAssets,
     optional_apps::{root, run_pacman_lines, SetupAppsProgress},
 };
-use crate::core::arch_shell::{self, *};
+use crate::core::arch_shell::{
+    self, parse_pacman_package_count, parse_pacman_step_progress,
+    parse_pacman_total_download_bytes, shell_setup_step, ArchDesktopShell,
+};
 use anyhow::Context;
 use std::{
     fs,
@@ -108,7 +111,6 @@ fn install_arch_packages(
         let finished = Arc::clone(&finished);
         let report = report.clone();
         let label_owned = label.to_owned();
-        let cache_dir = cache_dir.clone();
         thread::spawn(move || {
             let mut last_mb = u64::MAX;
             while !finished.load(Ordering::Relaxed) {
@@ -250,9 +252,9 @@ fn pacman_cache_bytes(cache_dir: &Path) -> u64 {
         return 0;
     };
     entries
-        .filter_map(|e| e.ok())
+        .filter_map(Result::ok)
         .filter_map(|e| e.metadata().ok())
-        .filter(|m| m.is_file())
+        .filter(fs::Metadata::is_file)
         .map(|m| m.len())
         .sum()
 }

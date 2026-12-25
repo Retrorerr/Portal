@@ -154,7 +154,7 @@ pub type SystemReady<'a> = &'a dyn Fn(&Path) -> bool;
 /// rootfs is there at all: it is the install Portal had before workspaces
 /// (legacy markers included), and its own launch path repairs it rather than
 /// offering a fresh install. Once deleted, it needs setup like any other.
-pub fn is_set_up(app_files: &Path, id: &str, system_ready: SystemReady) -> bool {
+pub fn is_set_up(app_files: &Path, id: &str, system_ready: SystemReady<'_>) -> bool {
     let rootfs = workspace_rootfs(app_files, id);
     if id == MAIN_ID {
         fs::symlink_metadata(rootfs).is_ok()
@@ -231,7 +231,7 @@ impl MaintenanceOwner {
 
 const SESSION_FILE: &str = "desktop-session.json";
 
-/// Plasma's shutdown hook acknowledges this launch before KWin teardown.
+/// Plasma's shutdown hook acknowledges this launch before `KWin` teardown.
 /// A request on its own, even followed by a zero exit, is not approval.
 pub fn logout_confirmed(rootfs: &Path, id: &str) -> bool {
     let runtime = rootfs.join("run/user/1000");
@@ -304,7 +304,7 @@ pub const ARCH_CAELESTIA_SETUP_FILE: &str = "arch-setup-caelestia-v1";
 /// Noctalia Shell (`noctalia`) before the desktop opens.
 pub const ARCH_NOCTALIA_SETUP_FILE: &str = "arch-setup-noctalia-v1";
 /// One-shot opt-in marker set during Arch setup to build and enable
-/// NextKde (`KOS` desktop shell + KWin glass effects) before the desktop opens.
+/// `NextKde` (`KOS` desktop shell + `KWin` glass effects) before the desktop opens.
 pub const ARCH_NEXTKDE_SETUP_FILE: &str = "arch-setup-nextkde-v1";
 /// Install the minimal Hyprland desktop during Arch setup.
 pub const ARCH_VANILLA_SETUP_FILE: &str = "arch-setup-vanilla-v1";
@@ -312,7 +312,7 @@ pub const ARCH_CONSOLE_SETUP_FILE: &str = "arch-setup-console-v1";
 pub const ARCH_CAELESTIA_HYPR_SETUP_FILE: &str = "arch-setup-caelestia-hypr-v1";
 pub const ARCH_APPS_SETUP_FILE: &str = "arch-setup-apps-v1";
 /// One-shot opt-in marker set during Arch setup to install and enable
-/// Dux / DankMaterialShell (`dux-shell` on Hyprland) before the desktop opens.
+/// Dux / `DankMaterialShell` (`dux-shell` on Hyprland) before the desktop opens.
 pub const ARCH_DMS_SETUP_FILE: &str = "arch-setup-dms-v1";
 /// One-shot opt-in marker set during Arch setup to install and enable
 /// End-4 Illogical Impulse (`ii` Quickshell on Hyprland) before the desktop opens.
@@ -568,7 +568,7 @@ impl Registry {
         app_files: &Path,
         id: &str,
         distro: crate::core::distro::GuestDistro,
-        system_ready: SystemReady,
+        system_ready: SystemReady<'_>,
     ) -> Result<Workspace, WorkspaceError> {
         if is_set_up(app_files, id, system_ready) {
             return Err(WorkspaceError::AlreadySetUp);
@@ -604,7 +604,7 @@ impl Registry {
 
     pub fn set_active(&mut self, id: &str, now_unix: u64) -> Result<(), WorkspaceError> {
         self.get_mut(id)?.last_used_unix = now_unix;
-        self.active = id.to_owned();
+        id.clone_into(&mut self.active);
         Ok(())
     }
 
@@ -615,7 +615,7 @@ impl Registry {
         &self,
         app_files: &Path,
         id: &str,
-        system_ready: SystemReady,
+        system_ready: SystemReady<'_>,
     ) -> Result<Workspace, WorkspaceError> {
         let target = self
             .get(id)
@@ -661,7 +661,7 @@ impl Registry {
         app_files: &Path,
         id: &str,
         now_unix: u64,
-        system_ready: SystemReady,
+        system_ready: SystemReady<'_>,
     ) -> Result<Workspace, WorkspaceError> {
         let target = self
             .get(id)
@@ -682,7 +682,11 @@ impl Registry {
     /// given up: the most recently used workspace that is set up. `None`
     /// when the running workspace is set up, or when no other one is (its
     /// installer is then the only way on).
-    pub fn setup_return(&self, app_files: &Path, system_ready: SystemReady) -> Option<&Workspace> {
+    pub fn setup_return(
+        &self,
+        app_files: &Path,
+        system_ready: SystemReady<'_>,
+    ) -> Option<&Workspace> {
         if is_set_up(app_files, &self.active, system_ready) {
             return None;
         }
@@ -700,7 +704,7 @@ impl Registry {
     pub fn after_deleting_active(
         &self,
         app_files: &Path,
-        system_ready: SystemReady,
+        system_ready: SystemReady<'_>,
     ) -> Option<&Workspace> {
         let others = || {
             self.workspaces
@@ -738,14 +742,14 @@ impl Registry {
     pub fn abandon_setup(
         &mut self,
         app_files: &Path,
-        system_ready: SystemReady,
+        system_ready: SystemReady<'_>,
     ) -> Result<(Workspace, Workspace), WorkspaceError> {
         let id = self.active.clone();
         let back = self
             .setup_return(app_files, system_ready)
             .ok_or(WorkspaceError::AlreadySetUp)?
             .clone();
-        self.active = back.id.clone();
+        self.active.clone_from(&back.id);
         self.open_next = Some(back.id.clone());
         let removed = self.remove(&id)?;
         Ok((removed, back))
@@ -753,7 +757,7 @@ impl Registry {
 
     /// What the veil's Workspaces card and the installer show, in the order
     /// the workspaces were made, so no card moves when another one opens.
-    pub fn listing_json(&self, app_files: &Path, system_ready: SystemReady) -> String {
+    pub fn listing_json(&self, app_files: &Path, system_ready: SystemReady<'_>) -> String {
         let workspaces = &self.workspaces;
         let active_distro = self.active().distro;
         serde_json::json!({
@@ -868,7 +872,7 @@ static ACTIVE_DISTRO: RwLock<crate::core::distro::GuestDistro> =
 pub fn active_dir(app_files: &Path) -> PathBuf {
     ACTIVE_DIR
         .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
         .unwrap_or_else(|| app_files.to_path_buf())
 }
@@ -878,14 +882,14 @@ pub fn active_dir(app_files: &Path) -> PathBuf {
 pub fn set_active_dir(dir: PathBuf) {
     *ACTIVE_DIR
         .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(dir);
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(dir);
 }
 
 /// The distribution of the workspace this process runs.
 pub fn active_distro() -> crate::core::distro::GuestDistro {
     *ACTIVE_DISTRO
         .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Points this process at one workspace's distribution. Only call it while no
@@ -893,7 +897,7 @@ pub fn active_distro() -> crate::core::distro::GuestDistro {
 pub fn set_active_distro(distro: crate::core::distro::GuestDistro) {
     *ACTIVE_DISTRO
         .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = distro;
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = distro;
 }
 
 /// Serialises registry edits within this process: the veil and the switch
@@ -908,7 +912,7 @@ pub fn edit<T>(
 ) -> anyhow::Result<(Registry, T)> {
     let _guard = EDIT_LOCK
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut registry = Registry::read(app_files)?;
     let value = change(&mut registry)?;
     registry.save(app_files)?;
@@ -921,7 +925,7 @@ pub fn switch_to(
     app_files: &Path,
     id: &str,
     now_unix: u64,
-    system_ready: SystemReady,
+    system_ready: SystemReady<'_>,
 ) -> anyhow::Result<Workspace> {
     let (_, target) = edit(app_files, |registry| {
         let target = registry.switch_target(app_files, id, system_ready)?;
@@ -1006,7 +1010,7 @@ pub fn set_distro(
     app_files: &Path,
     id: &str,
     distro: crate::core::distro::GuestDistro,
-    system_ready: SystemReady,
+    system_ready: SystemReady<'_>,
 ) -> anyhow::Result<Workspace> {
     let (_, workspace) = edit(app_files, |registry| {
         registry.set_distro(app_files, id, distro, system_ready)
@@ -1019,7 +1023,7 @@ pub fn request_setup(
     app_files: &Path,
     id: &str,
     now_unix: u64,
-    system_ready: SystemReady,
+    system_ready: SystemReady<'_>,
 ) -> anyhow::Result<Workspace> {
     let (_, workspace) = edit(app_files, |registry| {
         registry.request_setup(app_files, id, now_unix, system_ready)
@@ -1031,7 +1035,7 @@ pub fn request_setup(
 /// Returns the workspace the next launch opens. The registry is saved
 /// before anything is deleted, so an interrupted delete leaves only an
 /// unlisted folder, which no new workspace reuses.
-pub fn abandon_setup(app_files: &Path, system_ready: SystemReady) -> anyhow::Result<Workspace> {
+pub fn abandon_setup(app_files: &Path, system_ready: SystemReady<'_>) -> anyhow::Result<Workspace> {
     let (_, (removed, back)) = edit(app_files, |registry| {
         registry.abandon_setup(app_files, system_ready)
     })?;
@@ -1078,7 +1082,7 @@ pub fn delete_running(
     id: &str,
     expected: Option<&str>,
     now_unix: u64,
-    system_ready: SystemReady,
+    system_ready: SystemReady<'_>,
 ) -> anyhow::Result<AfterDelete> {
     let (_, after) = edit(app_files, |registry| {
         if registry.active != id {
@@ -1098,7 +1102,7 @@ pub fn delete_running(
                 AfterDelete::Switched(next)
             }
             Some(next) => {
-                registry.active = next.id.clone();
+                registry.active.clone_from(&next.id);
                 registry.open_next = Some(next.id.clone());
                 registry.remove(id)?;
                 AfterDelete::Restart(next)
@@ -1126,7 +1130,7 @@ pub fn delete_files(app_files: &Path, id: &str) -> anyhow::Result<()> {
     anyhow::ensure!(is_valid_id(id), "refusing to delete workspace {id:?}");
     let _guard = DELETE_LOCK
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if id == MAIN_ID {
         return delete_main_files(app_files);
     }
@@ -1146,7 +1150,7 @@ pub fn delete_files(app_files: &Path, id: &str) -> anyhow::Result<()> {
 pub fn finish_deletes(app_files: &Path) -> usize {
     let _guard = DELETE_LOCK
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Ok(entries) = fs::read_dir(app_files.join(WORKSPACES_DIR)) else {
         return 0;
     };
@@ -1161,7 +1165,10 @@ pub fn finish_deletes(app_files: &Path) -> usize {
         .filter(|entry| match remove_tree(&entry.path()) {
             Ok(()) => true,
             Err(error) => {
-                log::warn!("Could not finish deleting {:?}: {error}", entry.path());
+                log::warn!(
+                    "Could not finish deleting {}: {error}",
+                    entry.path().display()
+                );
                 false
             }
         })

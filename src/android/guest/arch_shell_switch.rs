@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     android::{diagnostics, utils::compose_overlay},
-    core::arch_shell::*,
+    core::arch_shell::{active_arch_shell, ArchDesktopShell},
 };
 use std::{
     sync::{Arc, Mutex, OnceLock},
@@ -32,7 +32,7 @@ fn arch_shell_state() -> &'static Mutex<ArchShellSwitchState> {
 
 /// Whether an on-the-fly Arch desktop shell switch/install is running.
 pub fn shell_switch_busy() -> bool {
-    arch_shell_state().lock().map(|st| st.busy).unwrap_or(false)
+    arch_shell_state().lock().is_ok_and(|st| st.busy)
 }
 
 /// JSON snapshot of Arch desktop shell availability, active/installed shells,
@@ -56,17 +56,17 @@ pub fn arch_shell_state_json() -> String {
     } else {
         vec!["plasma"]
     };
-    let (switching, progress, message, error) = arch_shell_state()
-        .lock()
-        .map(|st| {
-            (
-                st.target.map(ArchDesktopShell::id),
-                st.progress,
-                st.message.clone(),
-                st.error.clone(),
-            )
-        })
-        .unwrap_or((None, 0, String::new(), None));
+    let (switching, progress, message, error) =
+        arch_shell_state()
+            .lock()
+            .map_or((None, 0, String::new(), None), |st| {
+                (
+                    st.target.map(ArchDesktopShell::id),
+                    st.progress,
+                    st.message.clone(),
+                    st.error.clone(),
+                )
+            });
     serde_json::json!({
         "available": available,
         "active": active.id(),
@@ -181,7 +181,7 @@ pub fn request_arch_shell_switch(shell_id: &str) -> bool {
 
 fn run_arch_shell_switch(target: ArchDesktopShell) {
     let outcome = std::panic::catch_unwind(|| -> anyhow::Result<()> {
-        let _apt = crate::android::guest::system_updates::apt_lock();
+        let apt = crate::android::guest::system_updates::apt_lock();
         let fs_root = root();
         GuestAssets::install(
             &fs_root,
@@ -204,7 +204,7 @@ fn run_arch_shell_switch(target: ArchDesktopShell) {
             update_arch_shell_progress(35, format!("Configuring {}…", target.display_name()));
             run_shell_setup(target, |_, _| {})?;
         }
-        drop(_apt);
+        drop(apt);
         update_arch_shell_progress(92, format!("Restarting into {}…", target.display_name()));
         crate::android::workspace_switch::restart_active_workspace_for_shell(target.display_name())
             .map_err(|reason| anyhow::anyhow!("{reason}"))?;
@@ -260,8 +260,8 @@ pub(super) fn note_arch_shell_fallback(wanted: ArchDesktopShell, used: ArchDeskt
 /// JNI: current Arch desktop shell state as JSON for the Veil Shell card.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeArchShellState(
-    env: jni::JNIEnv,
-    _class: jni::objects::JObject,
+    env: jni::JNIEnv<'_>,
+    _class: jni::objects::JObject<'_>,
 ) -> jni::sys::jstring {
     match env.new_string(arch_shell_state_json()) {
         Ok(value) => value.into_raw(),
@@ -277,9 +277,9 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeArchShellState(
 /// desktop shell on the fly, restarting the guest session behind the veil.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSwitchArchShell(
-    mut env: jni::JNIEnv,
-    _class: jni::objects::JObject,
-    shell_id: jni::objects::JString,
+    mut env: jni::JNIEnv<'_>,
+    _class: jni::objects::JObject<'_>,
+    shell_id: jni::objects::JString<'_>,
 ) -> jni::sys::jboolean {
     let Ok(id) = env.get_string(&shell_id) else {
         let _ = env.exception_clear();

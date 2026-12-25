@@ -1,6 +1,6 @@
-//! Minimal unstable text-input-v2 server for KWin's nested Wayland backend.
+//! Minimal unstable text-input-v2 server for `KWin`'s nested Wayland backend.
 //!
-//! KWin exposes text-input-v3 to applications inside the guest, but its Qt
+//! `KWin` exposes text-input-v3 to applications inside the guest, but its Qt
 //! Wayland platform client talks to the Android-facing compositor with the KDE
 //! text-input-v2 protocol.  Smithay intentionally implements only v3, so this
 //! small adapter owns the outer v2 endpoint and forwards activation/commits to
@@ -54,10 +54,7 @@ impl Dispatch<ZwpTextInputManagerV2, ()> for State {
     ) {
         match request {
             zwp_text_input_manager_v2::Request::GetTextInput { id, seat } => {
-                log::info!(
-                    "Portal text-input-v2: GetTextInput requested seat={:?}",
-                    seat
-                );
+                log::info!("Portal text-input-v2: GetTextInput requested seat={seat:?}");
                 let input = data_init.init(id, TextInputData { seat });
                 state.text_inputs.push(input.clone());
                 if let Some(surface) = state.keyboard_focus_surface.clone() {
@@ -94,19 +91,13 @@ impl Dispatch<ZwpTextInputV2, TextInputData> for State {
     ) {
         match request {
             zwp_text_input_v2::Request::Enable { surface } => {
-                log::info!(
-                    "Portal text-input-v2: Enable requested for surface {:?}",
-                    surface
-                );
+                log::info!("Portal text-input-v2: Enable requested for surface {surface:?}");
                 state.active_text_input = Some(input.clone());
                 state.keyboard_focus_surface = Some(surface);
                 crate::android::ime::set_wayland_text_input_active(true);
             }
             zwp_text_input_v2::Request::Disable { surface } => {
-                log::info!(
-                    "Portal text-input-v2: Disable requested for surface {:?}",
-                    surface
-                );
+                log::info!("Portal text-input-v2: Disable requested for surface {surface:?}");
                 if state.active_text_input.as_ref() == Some(input) {
                     state.active_text_input = None;
                     crate::android::ime::set_wayland_text_input_active(false);
@@ -171,7 +162,7 @@ impl State {
         }
     }
 
-    pub fn commit_android_text(&mut self, text: &str) -> bool {
+    pub fn commit_android_text(&self, text: &str) -> bool {
         if self.direct_console {
             return self.direct_inputs.commit_text(text);
         }

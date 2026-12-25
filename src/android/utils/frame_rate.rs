@@ -1,14 +1,14 @@
 //! Narrowly scoped high-refresh-rate hint for Portal's `ANativeWindow`.
 //!
-//! Physical profiling on the OnePlus Pad 3 shows Portal is subject to
-//! OxygenOS's unrecognized-app ceiling (60 Hz touch-active, 50 Hz VRR idle)
+//! Physical profiling on the `OnePlus` Pad 3 shows Portal is subject to
+//! `OxygenOS`'s unrecognized-app ceiling (60 Hz touch-active, 50 Hz VRR idle)
 //! while the panel supports up to 144 Hz. Portal previously made no frame-rate
 //! request at all.
 //!
 //! This module issues a supported per-window preference:
 //! `ANativeWindow_setFrameRate[WithChangeStrategy](<preferred> Hz, AT_LEAST,
 //! ONLY_IF_SEAMLESS)`, where `<preferred>` is resolved from
-//! `Display.getSupportedModes()` (144 Hz on the OnePlus Pad 3, otherwise the
+//! `Display.getSupportedModes()` (144 Hz on the `OnePlus` Pad 3, otherwise the
 //! device's own maximum). The vote follows presentation demand
 //! (`display_mode_request`): it is withdrawn while the desktop is idle,
 //! because Android 16 honours `AT_LEAST` strictly and a permanent vote pins
@@ -36,7 +36,7 @@ use winit::platform::android::activity::AndroidApp;
 pub const DESIRED_FRAME_RATE_HZ: f32 = 144.0;
 
 /// Resolve the preferred frame-rate hint in Hz from the display modes Android
-/// reports (144.0 on the OnePlus Pad 3, otherwise the device maximum).
+/// reports (144.0 on the `OnePlus` Pad 3, otherwise the device maximum).
 /// Always finite and positive; falls back to [`DESIRED_FRAME_RATE_HZ`].
 pub fn preferred_frame_rate_hz(android_app: &AndroidApp) -> f32 {
     let millihz = crate::android::utils::ndk::preferred_high_refresh_millihz(android_app);
@@ -68,8 +68,8 @@ const CHANGE_ONLY_IF_SEAMLESS: i8 = 0;
 /// [`DESIRED_FRAME_RATE_HZ`].
 ///
 /// Logs the numeric `status` return (0 = success, `-EINVAL` = invalid window /
-/// rate / compatibility) plus which entry point was used, so OxygenOS policy
-/// decisions can be correlated with `dumpsys display` / SurfaceFlinger
+/// rate / compatibility) plus which entry point was used, so `OxygenOS` policy
+/// decisions can be correlated with `dumpsys display` / `SurfaceFlinger`
 /// evidence. Never panics, never modifies global state.
 pub fn ensure_high_refresh_rate_hz(android_app: &AndroidApp, rate_hz: f32) {
     set_frame_rate_hz(android_app, rate_hz, false);
@@ -77,7 +77,7 @@ pub fn ensure_high_refresh_rate_hz(android_app: &AndroidApp, rate_hz: f32) {
 
 /// Vote for content that plays at its own rate (video, an animation nobody
 /// drives): `FIXED_SOURCE` asks for a mode the rate divides evenly, where an
-/// `AT_LEAST` vote for 120 Hz lets SurfaceFlinger pick 144 Hz, on which a
+/// `AT_LEAST` vote for 120 Hz lets `SurfaceFlinger` pick 144 Hz, on which a
 /// 60 fps stream alternates two and three refreshes per frame.
 pub fn ensure_content_frame_rate_hz(android_app: &AndroidApp, rate_hz: f32) {
     set_frame_rate_hz(android_app, rate_hz, true);
@@ -120,6 +120,15 @@ fn set_frame_rate_hz(android_app: &AndroidApp, rate_hz: f32, fixed_source: bool)
             return;
         }
 
+        // A device that refuses the strict vote gets the ordinary one.
+        let vote = |set: &dyn Fn(i8) -> i32| match set(compatibility) {
+            0 => (0, compatibility_name),
+            _ if compatibility == COMPATIBILITY_AT_LEAST => {
+                (set(COMPATIBILITY_DEFAULT), "default-fallback")
+            }
+            status => (status, compatibility_name),
+        };
+
         // Prefer the API-31 entry point so the seamless strategy is explicit.
         let with_strategy_name =
             std::ffi::CString::new("ANativeWindow_setFrameRateWithChangeStrategy")
@@ -129,17 +138,9 @@ fn set_frame_rate_hz(android_app: &AndroidApp, rate_hz: f32, fixed_source: bool)
             type WithStrategyFn =
                 unsafe extern "system" fn(*mut std::ffi::c_void, f32, i8, i8) -> i32;
             let func: WithStrategyFn = std::mem::transmute(with_strategy_addr);
-            let mut status = func(raw_window, rate_hz, compatibility, CHANGE_ONLY_IF_SEAMLESS);
-            let mut applied_compatibility = compatibility_name;
-            if status != 0 && compatibility == COMPATIBILITY_AT_LEAST {
-                status = func(
-                    raw_window,
-                    rate_hz,
-                    COMPATIBILITY_DEFAULT,
-                    CHANGE_ONLY_IF_SEAMLESS,
-                );
-                applied_compatibility = "default-fallback";
-            }
+            let (status, applied_compatibility) = vote(&|compatibility| {
+                func(raw_window, rate_hz, compatibility, CHANGE_ONLY_IF_SEAMLESS)
+            });
             log::info!(
                 "frame-rate: ANativeWindow_setFrameRateWithChangeStrategy({rate_hz}Hz, compat={applied_compatibility}, seamless) status={status}"
             );
@@ -155,29 +156,25 @@ fn set_frame_rate_hz(android_app: &AndroidApp, rate_hz: f32, fixed_source: bool)
         // call with ONLY_IF_SEAMLESS.
         let legacy_name = std::ffi::CString::new("ANativeWindow_setFrameRate").expect("static str");
         let legacy_addr = libc::dlsym(handle, legacy_name.as_ptr());
-        if !legacy_addr.is_null() {
-            type SetFrameRateFn = unsafe extern "system" fn(*mut std::ffi::c_void, f32, i8) -> i32;
-            let func: SetFrameRateFn = std::mem::transmute(legacy_addr);
-            let mut status = func(raw_window, rate_hz, compatibility);
-            let mut applied_compatibility = compatibility_name;
-            if status != 0 && compatibility == COMPATIBILITY_AT_LEAST {
-                status = func(raw_window, rate_hz, COMPATIBILITY_DEFAULT);
-                applied_compatibility = "default-fallback";
-            }
-            log::info!(
-                "frame-rate: ANativeWindow_setFrameRate({rate_hz}Hz, compat={applied_compatibility}) status={status}"
-            );
-            crate::android::diagnostics::host_event(
-                "frame-rate",
-                &format!("api=setFrameRate rate_hz={rate_hz} compat={applied_compatibility} status={status}"),
-            );
-        } else {
+        if legacy_addr.is_null() {
             log::warn!(
                 "frame-rate: neither ANativeWindow_setFrameRate symbol found (requires API 30+); {rate_hz} Hz hint unavailable"
             );
             crate::android::diagnostics::host_event(
                 "frame-rate",
                 "api=unavailable requires_api=30 status=missing-symbol",
+            );
+        } else {
+            type SetFrameRateFn = unsafe extern "system" fn(*mut std::ffi::c_void, f32, i8) -> i32;
+            let func: SetFrameRateFn = std::mem::transmute(legacy_addr);
+            let (status, applied_compatibility) =
+                vote(&|compatibility| func(raw_window, rate_hz, compatibility));
+            log::info!(
+                "frame-rate: ANativeWindow_setFrameRate({rate_hz}Hz, compat={applied_compatibility}) status={status}"
+            );
+            crate::android::diagnostics::host_event(
+                "frame-rate",
+                &format!("api=setFrameRate rate_hz={rate_hz} compat={applied_compatibility} status={status}"),
             );
         }
         libc::dlclose(handle);

@@ -15,7 +15,7 @@ pub const MAX_PENDING_BYTES: usize = 256 * 1024;
 /// Maximum size of one commit, measured in UTF-8 bytes.
 pub const MAX_COMMIT_BYTES: usize = 64 * 1024;
 
-/// 4000 Base64 bytes plus a focus token, command and newline fit PIPE_BUF.
+/// 4000 Base64 bytes plus a focus token, command and newline fit `PIPE_BUF`.
 pub fn commit_chunks(mut text: &str) -> impl Iterator<Item = &str> {
     std::iter::from_fn(move || {
         if text.is_empty() {
@@ -192,16 +192,16 @@ impl TapDetector {
     }
 }
 
-/// evdev keys the guest IBus engine may ask the host to type.
+/// evdev keys the guest `IBus` engine may ask the host to type.
 pub const IME_KEY_BACKSPACE: u32 = 14;
 pub const IME_KEY_ENTER: u32 = 28;
 /// Most taps one engine key request may ask for.
 pub const MAX_IME_KEY_TAPS: usize = 64;
 
-/// Parse the IBus engine's `KEY:<evdev code>:<count>` events-FIFO line. Commit text, deletes
-/// and Return reach X11 clients by different routes: Chromium/CEF (Steam) ignore IBus's
-/// forwarded keys and DeleteSurroundingText, so the engine commits text itself and asks the
-/// host to type BackSpace and Return as real keys. Only those two keys are accepted, so a
+/// Parse the `IBus` engine's `KEY:<evdev code>:<count>` events-FIFO line. Commit text, deletes
+/// and Return reach X11 clients by different routes: Chromium/CEF (Steam) ignore `IBus`'s
+/// forwarded keys and `DeleteSurroundingText`, so the engine commits text itself and asks the
+/// host to type `BackSpace` and Return as real keys. Only those two keys are accepted, so a
 /// guest process writing to the FIFO cannot type anything else.
 pub fn parse_ime_key_request(line: &str) -> Option<(u32, usize)> {
     let rest = line.trim().strip_prefix("KEY:")?;

@@ -4,7 +4,7 @@
 //! The check reads the release feed and picks the fixed-name `Portal.apk`
 //! (see `core::update_sources::app_update`). The APK is downloaded into the
 //! app's files, verified against the SHA-256 GitHub recorded at upload, and
-//! handed to Android's PackageInstaller by `AppUpdateInstaller.kt`, which
+//! handed to Android's `PackageInstaller` by `AppUpdateInstaller.kt`, which
 //! also confirms the package name, a higher version code and a signing
 //! certificate shared with the installed app before Android's own checks.
 //! Android shows its confirmation and replaces the app; Portal's process
@@ -17,7 +17,8 @@
 use crate::core::{
     config::{APP_FILES_ROOT, VERSION},
     update_sources::{
-        app_update, parse_semver, AppRelease, GithubRelease, UpdatePolicy, APP_DOWNLOAD_PREFIX, APP_RELEASE_API,
+        app_update, parse_semver, AppRelease, GithubRelease, UpdatePolicy, APP_DOWNLOAD_PREFIX,
+        APP_RELEASE_API,
     },
 };
 use std::{
@@ -28,7 +29,7 @@ use std::{
 };
 
 /// How long the user has to answer Android's install confirmation.
-const INSTALL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const INSTALL_TIMEOUT: Duration = Duration::from_mins(15);
 
 fn updates_dir() -> PathBuf {
     Path::new(APP_FILES_ROOT).join("updates")
@@ -42,7 +43,9 @@ fn feed() -> Option<(String, String)> {
     let url = fs::read_to_string(Path::new(APP_FILES_ROOT).join("app-update-feed")).ok()?;
     let url = url.trim().to_owned();
     let scheme_end = url.find("://")? + 3;
-    let origin_end = url[scheme_end..].find('/').map_or(url.len(), |at| scheme_end + at);
+    let origin_end = url[scheme_end..]
+        .find('/')
+        .map_or(url.len(), |at| scheme_end + at);
     let prefix = format!("{}/", &url[..origin_end]);
     (url.starts_with("http://") || url.starts_with("https://")).then_some((url, prefix))
 }
@@ -78,7 +81,8 @@ pub fn is_downloaded(release: &AppRelease) -> bool {
 /// The background pre-download and a user's update share one file.
 fn download_lock() -> MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Remove downloads of any release other than `keep`.
@@ -101,7 +105,11 @@ fn discard_stale_locked(keep: Option<&AppRelease>) {
         let kept = keep.as_ref().is_some_and(|(apk, profile)| {
             path == *apk
                 || path == *profile
-                || name == format!("{}.part", apk.file_name().unwrap_or_default().to_string_lossy())
+                || name
+                    == format!(
+                        "{}.part",
+                        apk.file_name().unwrap_or_default().to_string_lossy()
+                    )
         });
         if !kept {
             let _ = fs::remove_file(&path);
@@ -142,7 +150,12 @@ pub fn download(
     let _download = download_lock();
     discard_stale_locked(Some(release));
     let path = apk_path(release);
-    crate::android::update_net::download_verified(&release.download, &path, offline_budget, progress)?;
+    crate::android::update_net::download_verified(
+        &release.download,
+        &path,
+        offline_budget,
+        progress,
+    )?;
     let profile = profile_path(release);
     let fetched = release.profile.as_ref().map(|download| {
         crate::android::update_net::download_verified(download, &profile, Duration::ZERO, |_, _| {})
@@ -204,7 +217,8 @@ pub fn install(apk: &Path) -> InstallOutcome {
     if let Ok(mut slot) = lock.lock() {
         *slot = None;
     }
-    let android_app = crate::android::utils::application_context::get_application_context().android_app;
+    let android_app =
+        crate::android::utils::application_context::get_application_context().android_app;
     if !crate::android::utils::compose_overlay::request_app_install(&android_app, apk) {
         return InstallOutcome::Failed("Portal could not start Android's installer".to_owned());
     }
@@ -212,7 +226,9 @@ pub fn install(apk: &Path) -> InstallOutcome {
         return InstallOutcome::Failed("the install result was lost".to_owned());
     };
     match ready.wait_timeout_while(slot, INSTALL_TIMEOUT, |slot| slot.is_none()) {
-        Ok((mut slot, timeout)) if !timeout.timed_out() => slot.take().unwrap_or(InstallOutcome::Cancelled),
+        Ok((mut slot, timeout)) if !timeout.timed_out() => {
+            slot.take().unwrap_or(InstallOutcome::Cancelled)
+        }
         _ => InstallOutcome::Cancelled,
     }
 }

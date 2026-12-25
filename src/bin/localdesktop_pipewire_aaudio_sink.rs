@@ -1,8 +1,8 @@
-//! Portal PipeWire standalone-client AAudio sink.
+//! Portal `PipeWire` standalone-client `AAudio` sink.
 //!
-//! A normal PipeWire client process, not a PipeWire/SPA plugin. It registers
+//! A normal `PipeWire` client process, not a PipeWire/SPA plugin. It registers
 //! the `Audio/Sink` node that drives the guest's audio graph and hands what
-//! the graph delivers to the app, which plays it on one Android AAudio
+//! the graph delivers to the app, which plays it on one Android `AAudio`
 //! stream (`src/android/backend/aaudio_player.rs`). The stream lives in the
 //! app's process so that Android counts it as the app's; the two talk over
 //! the socket this process is started with as its standard input
@@ -21,7 +21,7 @@
 //! shared with a phone could not tell that the tablet has stopped playing.
 //!
 //! Android-only, and behind the `pipewire-sink` feature because it needs an
-//! Android PipeWire sysroot the normal APK build does not. Build it with
+//! Android `PipeWire` sysroot the normal APK build does not. Build it with
 //! `scripts/build-pipewire-aaudio-sink.sh`, which cross-compiles it and installs
 //! the result as `assets/libs/arm64-v8a/liblocaldesktop_pipewire_aaudio_sink.so`.
 //! `src/android/backend/pipewire_standalone_aaudio.rs` supervises it at runtime.
@@ -93,9 +93,9 @@ struct Gate {
 
 #[cfg(any(target_os = "android", test))]
 impl Gate {
-    fn new(rate: u32) -> Gate {
-        Gate {
-            hold_frames: rate as u64 * SILENCE_HOLD_MS / 1000,
+    fn new(rate: u32) -> Self {
+        Self {
+            hold_frames: u64::from(rate) * SILENCE_HOLD_MS / 1000,
             silent_frames: 0,
             playing: false,
         }
@@ -168,7 +168,7 @@ fn parse_args(argv: &[String]) -> Result<Parsed, String> {
         };
 
         match argv[i].as_str() {
-            "--node-name" => args.node_name = raw.clone(),
+            "--node-name" => args.node_name.clone_from(raw),
             "--rate" => args.rate = number()?,
             "--channels" => args.channels = number()?,
             other => return Err(format!("unknown argument {other}")),
@@ -185,7 +185,7 @@ fn parse_args(argv: &[String]) -> Result<Parsed, String> {
 
 #[cfg(target_os = "android")]
 mod android {
-    use super::*;
+    use super::{audio_link, is_audible, Args, Gate, Step};
 
     use std::ffi::c_void;
     use std::io::Cursor;
@@ -234,7 +234,9 @@ mod android {
 
     impl Shared {
         fn lock(&self) -> MutexGuard<'_, Cycle> {
-            self.cycle.lock().unwrap_or_else(|e| e.into_inner())
+            self.cycle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
         }
 
         fn update(&self, change: impl FnOnce(&mut Cycle)) {
@@ -243,7 +245,7 @@ mod android {
         }
 
         fn frame_bytes(&self) -> u32 {
-            (std::mem::size_of::<f32>() * self.channels) as u32
+            (size_of::<f32>() * self.channels) as u32
         }
     }
 
@@ -286,7 +288,7 @@ mod android {
                 // silence. Keep cycles most of a quantum apart; the rest is
                 // room to catch up after a late one.
                 let beat =
-                    Duration::from_nanos(quantum as u64 * 1_000_000_000 / shared.rate as u64);
+                    Duration::from_nanos(quantum as u64 * 1_000_000_000 / u64::from(shared.rate));
                 let earliest = cycle_started + beat * 15 / 16;
                 std::thread::sleep(earliest.saturating_duration_since(Instant::now()));
             }
@@ -295,7 +297,10 @@ mod android {
                 let mut cycle = shared.lock();
                 // Nothing to drive and nothing playing: sleep.
                 while !cycle.quit && !cycle.streaming && !gate.playing {
-                    cycle = shared.wake.wait(cycle).unwrap_or_else(|e| e.into_inner());
+                    cycle = shared
+                        .wake
+                        .wait(cycle)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                 }
                 if cycle.quit {
                     return Ok(());
@@ -310,7 +315,7 @@ mod android {
                         .wait_timeout_while(shared.lock(), LOST_CYCLE, |cycle| {
                             !cycle.done && !cycle.quit && cycle.streaming
                         })
-                        .unwrap_or_else(|e| e.into_inner());
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if cycle.quit {
                         return Ok(());
                     }
@@ -361,8 +366,9 @@ mod android {
                 Step::Idle => {
                     // No Android stream to pace the graph: the clock does.
                     let now = Instant::now();
-                    let length =
-                        Duration::from_nanos(quantum as u64 * 1_000_000_000 / shared.rate as u64);
+                    let length = Duration::from_nanos(
+                        quantum as u64 * 1_000_000_000 / u64::from(shared.rate),
+                    );
                     let due = idle_due.map_or(now, |due| {
                         due.max(now.checked_sub(LOST_CYCLE).unwrap_or(now))
                     }) + length;
@@ -478,7 +484,7 @@ mod android {
                 ),
                 prop(
                     spa::sys::SPA_PARAM_META_size,
-                    spa::pod::Value::Int(std::mem::size_of::<spa::sys::spa_meta_header>() as i32),
+                    spa::pod::Value::Int(size_of::<spa::sys::spa_meta_header>() as i32),
                 ),
             ],
         }))
@@ -558,9 +564,13 @@ mod android {
             let offset = offset.min(bytes.len());
             let frames = size.min(bytes.len() - offset) / frame_bytes;
             // MAP_BUFFERS memory holds F32 interleaved samples.
+            #[expect(
+                clippy::cast_ptr_alignment,
+                reason = "PipeWire maps buffers aligned for their samples"
+            )]
             let samples = unsafe {
                 std::slice::from_raw_parts(
-                    bytes[offset..].as_ptr() as *const f32,
+                    bytes[offset..].as_ptr().cast::<f32>(),
                     frames * shared.channels,
                 )
             };
@@ -637,7 +647,7 @@ mod android {
                 stream.as_raw_ptr(),
                 hook,
                 events,
-                shared as *const Shared as *mut c_void,
+                std::ptr::from_ref::<Shared>(shared) as *mut c_void,
             );
         }
 
@@ -767,7 +777,7 @@ mod tests {
     use super::*;
 
     fn args(argv: &[&str]) -> Args {
-        let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+        let argv: Vec<String> = argv.iter().map(ToString::to_string).collect();
         match parse_args(&argv) {
             Ok(Parsed::Run(args)) => args,
             _ => panic!("expected parsed args"),

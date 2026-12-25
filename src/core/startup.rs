@@ -4,7 +4,7 @@
 //! host must observe the Wayland client, surface/configure exchange, committed
 //! buffer and a successfully presented Android frame before allowing the UI to
 //! leave its starting state.  Events are accepted only in order and every new
-//! KWin connection starts a new generation, so stale evidence cannot satisfy
+//! `KWin` connection starts a new generation, so stale evidence cannot satisfy
 //! a later session.
 
 use std::collections::VecDeque;
@@ -32,7 +32,7 @@ struct PresentationWait {
 }
 
 /// One queue per EGL surface. Tag every eligible swap, so losing the first
-/// frame cannot orphan readiness or attribute an unrelated swap to KWin.
+/// frame cannot orphan readiness or attribute an unrelated swap to `KWin`.
 #[derive(Debug, Default)]
 pub struct FrameTimestamps {
     frames: VecDeque<PendingFrame>,
@@ -53,7 +53,7 @@ pub struct KwinPresentation {
 }
 
 impl FrameTimestamps {
-    /// Only a successfully swapped, rendered KWin output with Wayland
+    /// Only a successfully swapped, rendered `KWin` output with Wayland
     /// feedback may supply a generation. Other frames are metrics only.
     pub fn submitted(
         &mut self,
@@ -138,16 +138,16 @@ impl FrameTimestamps {
     }
 }
 
-/// The title prefix emitted by KWin's nested Wayland output backend.
+/// The title prefix emitted by `KWin`'s nested Wayland output backend.
 ///
-/// KWin 6.7 creates the output xdg-toplevel with a title beginning with this
+/// `KWin` 6.7 creates the output xdg-toplevel with a title beginning with this
 /// string.  A compositor cannot otherwise identify a peer from Wayland
 /// protocol objects alone, so the Android backend uses this prefix together
 /// with the owning client and surface object ids.  The trailing space avoids
 /// accepting similarly named recovery applications.
 pub const KWIN_WAYLAND_TITLE_PREFIX: &str = "KDE Wayland Compositor ";
 
-/// Return whether an xdg-toplevel title identifies KWin's nested output.
+/// Return whether an xdg-toplevel title identifies `KWin`'s nested output.
 pub fn is_kwin_wayland_title(title: &str) -> bool {
     title.starts_with(KWIN_WAYLAND_TITLE_PREFIX)
 }
@@ -168,7 +168,7 @@ pub enum Stage {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StartupReadiness {
     stage: Stage,
-    /// Monotonic attempt id.  It changes whenever a newly identified KWin
+    /// Monotonic attempt id.  It changes whenever a newly identified `KWin`
     /// client/surface is observed, so callbacks from an earlier connection
     /// cannot complete a later attempt.
     generation: u64,

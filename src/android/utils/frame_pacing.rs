@@ -67,7 +67,7 @@ impl FrameTimelineStats {
             let average_late_us = if self.late_submissions == 0 {
                 0
             } else {
-                (self.lateness_ns / self.late_submissions as u128 / 1_000) as u64
+                (self.lateness_ns / u128::from(self.late_submissions) / 1_000) as u64
             };
             log::info!(
                 "frame.timeline callback_hz={:.2} callbacks={} submissions={} late={} avg_late_us={}",
@@ -87,7 +87,7 @@ pub fn monotonic_time_ns() -> i64 {
         tv_sec: 0,
         tv_nsec: 0,
     };
-    let result = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut value) };
+    let result = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut value) };
     if result == 0 {
         value
             .tv_sec
@@ -287,8 +287,8 @@ extern "C" fn choreographer_vsync_callback(data: *const FrameCallbackData, state
 }
 
 /// Give a frame-producing thread the priority Android gives a foreground
-/// app's UI thread and RenderThread, after guest/audio workers have been
-/// spawned so they keep normal scheduling. THREAD_PRIORITY_DISPLAY (-4) put
+/// app's UI thread and `RenderThread`, after guest/audio workers have been
+/// spawned so they keep normal scheduling. `THREAD_PRIORITY_DISPLAY` (-4) put
 /// the vsync and select threads below Portal's own idle helpers (-10), and a
 /// busy guest (nice 0) then delayed selects by milliseconds. These threads
 /// use little CPU, so they cannot starve the system. Failure is harmless and

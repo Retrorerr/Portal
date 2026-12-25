@@ -13,13 +13,17 @@ const PLASMA: f64 = 2.25;
 const BUFFER_SCALE: i32 = 3;
 const DENSITY_DPI: i32 = 420;
 
-/// Simulated KWin buffer commit for `host` (integer `buffer_scale` path).
+/// Simulated `KWin` buffer commit for `host` (integer `buffer_scale` path).
 /// Uses floor to mimic Smithay's integer `Size<i32, Logical>` truncation
 /// (worst-case rounding, e.g. 3392/3=1130.66→1130).
 fn simulated_buffer_commit(host: (i32, i32)) -> (f64, f64) {
     (
-        (host.0 as f64 / BUFFER_SCALE as f64).floor().max(1.0),
-        (host.1 as f64 / BUFFER_SCALE as f64).floor().max(1.0),
+        (f64::from(host.0) / f64::from(BUFFER_SCALE))
+            .floor()
+            .max(1.0),
+        (f64::from(host.1) / f64::from(BUFFER_SCALE))
+            .floor()
+            .max(1.0),
     )
 }
 
@@ -67,16 +71,16 @@ fn assert_snapshot_invariants(
     );
     // Viewport never exceeds host (FIT, never stretch/crop beyond host).
     assert!(
-        snap.viewport_size.0 <= snap.host.0 as f64 + 1e-6
-            && snap.viewport_size.1 <= snap.host.1 as f64 + 1e-6,
+        snap.viewport_size.0 <= f64::from(snap.host.0) + 1e-6
+            && snap.viewport_size.1 <= f64::from(snap.host.1) + 1e-6,
         "{context}: viewport {:?} exceeds host {:?}",
         snap.viewport_size,
         snap.host
     );
     // Centered.
     let (ex, ey) = (
-        (snap.host.0 as f64 - snap.viewport_size.0) / 2.0,
-        (snap.host.1 as f64 - snap.viewport_size.1) / 2.0,
+        (f64::from(snap.host.0) - snap.viewport_size.0) / 2.0,
+        (f64::from(snap.host.1) - snap.viewport_size.1) / 2.0,
     );
     assert!(
         (snap.viewport_origin.0 - ex.max(0.0)).abs() < 1e-6
@@ -114,7 +118,7 @@ fn assert_pointer_mapping(state: &AuthoritativeDisplayState, context: &str) {
     ];
     for (px, py) in interior {
         // Clamp test points inside host for tiny viewports.
-        if px < 0.0 || py < 0.0 || px > snap.host.0 as f64 || py > snap.host.1 as f64 {
+        if px < 0.0 || py < 0.0 || px > f64::from(snap.host.0) || py > f64::from(snap.host.1) {
             continue;
         }
         let Some((lx, ly)) = snap.physical_to_logical(px, py) else {
@@ -130,7 +134,7 @@ fn assert_pointer_mapping(state: &AuthoritativeDisplayState, context: &str) {
         );
     }
     // Border (letterbox/pillarbox) input must be rejected, never edge-clamped.
-    let (hw, hh) = (snap.host.0 as f64, snap.host.1 as f64);
+    let (hw, hh) = (f64::from(snap.host.0), f64::from(snap.host.1));
     let mut border_points = Vec::new();
     if snap.viewport_size.1 < hw.min(hh) && snap.viewport_origin.1 > 2.5 {
         // Top letterbox exists (more than rounding): sample its middle.
@@ -191,8 +195,8 @@ fn adversarial_fullscreen_popup_sequence_with_delayed_commits() {
                 !state.presentation_snapshot().converged || {
                     // Tiny rounding fullscreen (≤2.5px) may still report converged.
                     let s = state.presentation_snapshot();
-                    (s.viewport_size.0 - s.host.0 as f64).abs() <= 2.5
-                        && (s.viewport_size.1 - s.host.1 as f64).abs() <= 2.5
+                    (s.viewport_size.0 - f64::from(s.host.0)).abs() <= 2.5
+                        && (s.viewport_size.1 - f64::from(s.host.1)).abs() <= 2.5
                 }
             );
         }
@@ -200,20 +204,21 @@ fn adversarial_fullscreen_popup_sequence_with_delayed_commits() {
         // Transitional frame: FIT old committed inside new host.
         let snap = state.presentation_snapshot();
         if let Some(committed) = prev_committed {
-            let expected_scale = (window.0 as f64 / committed.0).min(window.1 as f64 / committed.1);
+            let expected_scale =
+                (f64::from(window.0) / committed.0).min(f64::from(window.1) / committed.1);
             assert!(
                 (snap.uniform_scale - expected_scale).abs() < 1e-9,
                 "{context}: uniform {} vs FIT {expected_scale}",
                 snap.uniform_scale
             );
             // Downscaling must work (old 1130-wide frame into narrow popups).
-            if committed.0 > window.0 as f64 || committed.1 > window.1 as f64 {
+            if committed.0 > f64::from(window.0) || committed.1 > f64::from(window.1) {
                 assert!(
                     snap.uniform_scale < 1.0 || {
                         // Same-size-ish hosts may stay ≥1; only assert <1 when
                         // the limiting axis truly requires downscale.
-                        let sx = window.0 as f64 / committed.0;
-                        let sy = window.1 as f64 / committed.1;
+                        let sx = f64::from(window.0) / committed.0;
+                        let sy = f64::from(window.1) / committed.1;
                         sx.min(sy) >= 1.0
                     },
                     "{context}: expected downscale, got {}",
@@ -238,8 +243,8 @@ fn adversarial_fullscreen_popup_sequence_with_delayed_commits() {
         assert_eq!(
             (gw, gh),
             (
-                (window.0 as f64 / PLASMA).round(),
-                (window.1 as f64 / PLASMA).round()
+                (f64::from(window.0) / PLASMA).round(),
+                (f64::from(window.1) / PLASMA).round()
             ),
             "{context}: guest must be host/plasma after converge"
         );
@@ -372,7 +377,10 @@ fn plasma_scale_stable_across_resizes_no_cumulative_scaling() {
         assert_eq!(state.logical_geometry(), expected_guest);
         let commit = simulated_buffer_commit((w, h));
         state.note_kwin_commit(None, Some(commit), Some(BUFFER_SCALE));
-        expected_guest = ((w as f64 / PLASMA).round(), (h as f64 / PLASMA).round());
+        expected_guest = (
+            (f64::from(w) / PLASMA).round(),
+            (f64::from(h) / PLASMA).round(),
+        );
         assert_eq!(state.logical_geometry(), expected_guest);
         assert!((state.effective_kwin_scale() - PLASMA).abs() < 1e-9);
     }
@@ -396,7 +404,7 @@ impl DeterministicRng {
         x ^= x << 25;
         x ^= x >> 27;
         self.0 = x;
-        x.wrapping_mul(0x2545F4914F6CDD1D)
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
     fn range(&mut self, lo: i32, hi: i32) -> i32 {
         lo + (self.next_u64() % (hi - lo + 1) as u64) as i32
@@ -428,7 +436,10 @@ fn randomized_property_resize_storms_preserve_invariants() {
             // snapshot converged (within rounding tolerance).
             assert_eq!(
                 state.logical_geometry(),
-                ((w as f64 / PLASMA).round(), (h as f64 / PLASMA).round()),
+                (
+                    (f64::from(w) / PLASMA).round(),
+                    (f64::from(h) / PLASMA).round()
+                ),
                 "{context}: guest must converge"
             );
             assert_snapshot_invariants(&state, &format!("converged {context}"), PLASMA);
@@ -450,8 +461,8 @@ fn randomized_property_resize_storms_preserve_invariants() {
 
 fn guest_for(host: (i32, i32)) -> (f64, f64) {
     (
-        (host.0 as f64 / PLASMA).round(),
-        (host.1 as f64 / PLASMA).round(),
+        (f64::from(host.0) / PLASMA).round(),
+        (f64::from(host.1) / PLASMA).round(),
     )
 }
 
@@ -668,7 +679,10 @@ fn surface_commits_carry_authoritative_logical_across_scale_change() {
         "old frame keeps old logical across scale change"
     );
     // The genuine new commit then pairs atomically with the new scale.
-    let new_guest = ((h.0 as f64 / 2.0).round(), (h.1 as f64 / 2.0).round());
+    let new_guest = (
+        (f64::from(h.0) / 2.0).round(),
+        (f64::from(h.1) / 2.0).round(),
+    );
     assert!(t.note_kwin_commit(None, Some(buffer), Some(BUFFER_SCALE)));
     assert_eq!(t.logical_geometry(), new_guest);
 }
@@ -765,7 +779,10 @@ fn scale_ack_without_commit_keeps_old_frame_ownership() {
     }
     // The genuine same-size commit then pairs atomically with the new scale:
     // same entry, same texture, new logical.
-    let new_guest = ((a.0 as f64 / 2.0).round(), (a.1 as f64 / 2.0).round());
+    let new_guest = (
+        (f64::from(a.0) / 2.0).round(),
+        (f64::from(a.1) / 2.0).round(),
+    );
     assert!(s.note_kwin_commit(None, Some(committed), Some(BUFFER_SCALE)));
     let snap = s.presentation_snapshot();
     assert_eq!(snap.rendered_generation, new_gen);

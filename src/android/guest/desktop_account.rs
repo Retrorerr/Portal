@@ -42,7 +42,7 @@ fn rename_state() -> &'static Mutex<RenameState> {
 
 /// Whether a Linux username rename is currently running.
 pub fn rename_busy() -> bool {
-    rename_state().lock().map(|st| st.busy).unwrap_or(false)
+    rename_state().lock().is_ok_and(|st| st.busy)
 }
 
 /// Current snapshot for the Workspace Settings UI state JSON.
@@ -58,18 +58,18 @@ pub struct UserAccountSnapshot {
 pub fn ui_snapshot() -> UserAccountSnapshot {
     let fs_root = rootfs();
     let account = read_current_account(&fs_root);
-    let (busy, target, progress, message, error) = rename_state()
-        .lock()
-        .map(|st| {
-            (
-                st.busy,
-                st.target.clone(),
-                st.progress,
-                st.message.clone(),
-                st.error.clone(),
-            )
-        })
-        .unwrap_or((false, None, 0, String::new(), None));
+    let (busy, target, progress, message, error) =
+        rename_state()
+            .lock()
+            .map_or((false, None, 0, String::new(), None), |st| {
+                (
+                    st.busy,
+                    st.target.clone(),
+                    st.progress,
+                    st.message.clone(),
+                    st.error.clone(),
+                )
+            });
     UserAccountSnapshot {
         account,
         busy,
@@ -141,19 +141,13 @@ pub fn request_rename_user(raw_name: &str) -> bool {
             return false;
         }
     };
-    let passwd = match read_database(&fs_root.join("etc/passwd")) {
-        Some(text) => text,
-        None => {
-            set_refusal("Portal couldn't read /etc/passwd for this workspace.");
-            return false;
-        }
+    let Some(passwd) = read_database(&fs_root.join("etc/passwd")) else {
+        set_refusal("Portal couldn't read /etc/passwd for this workspace.");
+        return false;
     };
-    let group = match read_database(&fs_root.join("etc/group")) {
-        Some(text) => text,
-        None => {
-            set_refusal("Portal couldn't read /etc/group for this workspace.");
-            return false;
-        }
+    let Some(group) = read_database(&fs_root.join("etc/group")) else {
+        set_refusal("Portal couldn't read /etc/group for this workspace.");
+        return false;
     };
     if let Err(reason) = check_username_available(&passwd, &group, &validated.login) {
         set_refusal(reason);
@@ -201,7 +195,7 @@ pub fn request_rename_user(raw_name: &str) -> bool {
         st.busy = true;
         st.target = Some(validated.login.clone());
         st.progress = 8;
-        st.message = "Stopping desktop session…".to_owned();
+        "Stopping desktop session…".clone_into(&mut st.message);
         st.error = None;
     }
     super::arch_aur::publish_workspace_settings_state();
@@ -352,7 +346,7 @@ fn run_rename_worker(current: DesktopAccount, old_group: String, validated: Vali
     let intent = RenameIntent {
         old_login: current.login.clone(),
         old_display_name: current.display_name.clone(),
-        old_home: current.home.clone(),
+        old_home: current.home,
         old_group,
         new_login: validated.login.clone(),
         new_display_name: validated.display_name.clone(),
@@ -565,9 +559,9 @@ fn read_database(path: &Path) -> Option<String> {
 /// and restart the desktop session cleanly behind the veil.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeRenameDesktopUser(
-    mut env: jni::JNIEnv,
-    _class: jni::objects::JObject,
-    username: jni::objects::JString,
+    mut env: jni::JNIEnv<'_>,
+    _class: jni::objects::JObject<'_>,
+    username: jni::objects::JString<'_>,
 ) -> jni::sys::jboolean {
     let Ok(name) = env.get_string(&username) else {
         let _ = env.exception_clear();

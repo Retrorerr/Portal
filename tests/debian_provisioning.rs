@@ -767,7 +767,7 @@ fn production_runtime_artifact_matches_manifest_and_archive_verification() {
         artifact.sha256,
         "b0ba73390d9b7eb47effb13464b7cdd8f804ba163e6e7654730387f1e7e9d655"
     );
-    assert_eq!(artifact.compressed_bytes, 893333978);
+    assert_eq!(artifact.compressed_bytes, 893_333_978);
     assert!(artifact.url.starts_with("https://github.com/Retrorerr/Portal/releases/download/runtime-debian13-arm64-2026.12.09.1/"));
     let archive_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("target/portal-debian13-arm64-2026.12.09.1.tar.zst");
@@ -893,7 +893,7 @@ fn multipart_zstd_runtime_resumes_across_parts_and_handles_non_ranged_fallback()
                 );
                 return;
             };
-            let attempt = hits.map(|h| h.fetch_add(1, Ordering::Relaxed)).unwrap_or(0);
+            let attempt = hits.map_or(0, |h| h.fetch_add(1, Ordering::Relaxed));
             if hits.is_some() && attempt == 0 {
                 let _ = write!(
                     stream,

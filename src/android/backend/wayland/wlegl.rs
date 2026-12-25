@@ -1,6 +1,6 @@
-//! Implementation of the android_wlegl protocol and buffer management.
+//! Implementation of the `android_wlegl` protocol and buffer management.
 
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::fd::{OwnedFd, RawFd};
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -205,15 +205,12 @@ pub fn handle_wlegl_request<D>(
             usage,
             native_handle,
         } => {
-            let handle_data = match native_handle.data::<WleglHandleData>() {
-                Some(d) => d,
-                None => {
-                    resource.post_error(
-                        android_wlegl::Error::BadHandle,
-                        "native_handle has invalid user data",
-                    );
-                    return;
-                }
+            let Some(handle_data) = native_handle.data::<WleglHandleData>() else {
+                resource.post_error(
+                    android_wlegl::Error::BadHandle,
+                    "native_handle has invalid user data",
+                );
+                return;
             };
 
             let mut inner = handle_data.inner.lock().unwrap();
@@ -247,14 +244,18 @@ pub fn handle_wlegl_request<D>(
                 return;
             }
 
-            let raw_fds: Vec<RawFd> = inner.fds.iter().map(|f| f.as_raw_fd()).collect();
+            let raw_fds: Vec<RawFd> = inner
+                .fds
+                .iter()
+                .map(std::os::fd::AsRawFd::as_raw_fd)
+                .collect();
             let ints = inner.ints.clone();
 
             let w_u = width as u32;
             let h_u = height as u32;
             let stride_u = stride as u32;
             let fmt_u = format as u32;
-            let usage_u64 = (usage as u32) as u64;
+            let usage_u64 = u64::from(usage as u32);
 
             let ahb = unsafe {
                 tawc_wlegl_import(

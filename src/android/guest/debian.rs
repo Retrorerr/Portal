@@ -38,14 +38,14 @@ const DESKTOP_SERVICE_PACKAGES: &[&str] = &[
 /// own wrapper). Earlier Portal builds diverted on behalf of `firefox` to
 /// `/usr/bin/firefox.debian-esr` instead, which made ESR's preinst fail on
 /// every ESR upgrade; that layout is moved over.
-const FIREFOX_ESR_DIVERSION: &str = r#"if dpkg-divert --list /usr/bin/firefox | grep -q ' by firefox$'; then
+const FIREFOX_ESR_DIVERSION: &str = r"if dpkg-divert --list /usr/bin/firefox | grep -q ' by firefox$'; then
         mv -f /usr/bin/firefox /usr/bin/firefox.real &&
         dpkg-divert --package firefox --no-rename --remove /usr/bin/firefox &&
         mv -f /usr/bin/firefox.debian-esr /usr/bin/firefox
     fi &&
     if dpkg -s firefox-esr >/dev/null 2>&1 && ! dpkg-divert --list /usr/bin/firefox | grep -q .; then
         dpkg-divert --package firefox-esr --no-rename --divert /usr/bin/firefox.real --add /usr/bin/firefox
-    fi"#;
+    fi";
 
 /// Mozilla's Firefox from packages.mozilla.org, the browser Portal defaults
 /// to (see `guest_browser::BROWSER_DESKTOP_IDS`); the image's Debian
@@ -72,7 +72,7 @@ const MOZILLA_FIREFOX_INSTALL: &str = r#"curl --fail --location --retry 2 --prot
 /// Everyday tools the runtime image lacks, installed once.
 ///
 /// `pipewire-alsa` routes ALSA-only programs (some games, Java and Wine
-/// builds, `aplay`) to Portal's PipeWire; without it they find no default
+/// builds, `aplay`) to Portal's `PipeWire`; without it they find no default
 /// sound device. `python3-tk` is what Python courses' turtle and GUI
 /// exercises import. The rest are what terminal tutorials and scripts take
 /// for granted. Not fatal: offline, the desktop starts and a later launch
@@ -238,9 +238,7 @@ fn repair_base_files_runtime_links(fs_root: &Path) -> bool {
             complete = false;
             continue;
         }
-        let empty = fs::read_dir(&path)
-            .map(|mut entries| entries.next().is_none())
-            .unwrap_or(false);
+        let empty = fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_none());
         if !empty {
             log::error!(
                 "Refusing to replace non-empty guest directory {}",
@@ -434,7 +432,7 @@ fn migrate_multiarch_dpkg_info(fs_root: &Path) -> bool {
         return false;
     }
     if let Err(error) = fs::rename(&temporary, &marker) {
-        log::error!("Cannot commit dpkg metadata migration marker: {}", error);
+        log::error!("Cannot commit dpkg metadata migration marker: {error}");
         let _ = fs::remove_file(&temporary);
         return false;
     }
@@ -556,7 +554,7 @@ pub(super) fn ensure_desktop_services(root: &Path, stop: Arc<Signal>) -> anyhow:
             // An interrupted run is finished by the next one's `dpkg --configure`.
             ProcessSpec::new(command)
                 .with_env("DEBIAN_FRONTEND", "noninteractive")
-                .with_time_limit(std::time::Duration::from_secs(1800)),
+                .with_time_limit(std::time::Duration::from_mins(30)),
             None,
             Some(stop),
         );
@@ -600,8 +598,8 @@ pub(super) fn dpkg_work_pending(root: &Path) -> bool {
 }
 
 /// The image leaves out packages other installed packages depend on
-/// (systemd, udev, libglib2.0-data; see EXCLUDE_PACKAGES in
-/// scripts/build_debian_rootfs.py), so apt refuses every install until its
+/// (systemd, udev, libglib2.0-data; see `EXCLUDE_PACKAGES` in
+/// `scripts/build_debian_rootfs.py`), so apt refuses every install until its
 /// dependencies are repaired. First setup used to do that while installing
 /// xdg-desktop-portal; with those packages in the image, a setup without
 /// optional apps runs no apt at all, and the extras, Mozilla's Firefox and
@@ -645,7 +643,7 @@ pub(super) fn repair_package_dependencies(root: &Path, current: &dyn Fn() -> boo
 /// Plasma's battery and brightness widgets. Debian ships them in
 /// `powerdevil`, which plasma-workspace only recommends, so images built
 /// without recommends lack them and the tray never shows the battery that
-/// `portal-upower` publishes. Only the widgets are wanted: the PowerDevil
+/// `portal-upower` publishes. Only the widgets are wanted: the `PowerDevil`
 /// daemon stays off (its autostart entry is hidden in the desktop user's
 /// config). Installed once; a later removal is respected. Not fatal:
 /// offline, a later launch retries. Blocks its caller, like
@@ -804,7 +802,7 @@ pub(super) fn sync_firefox_esr_diversion(root: &Path) -> bool {
 }
 
 /// apt in the guest waits for a busy dpkg lock instead of failing at once:
-/// Portal's background installs (IBus, extras, Firefox, deferred apps) and
+/// Portal's background installs (`IBus`, extras, Firefox, deferred apps) and
 /// the user's own apt can then overlap safely.
 pub(super) fn ensure_apt_lock_wait(root: &Path) {
     let path = root.join("etc/apt/apt.conf.d/50portal-lock-wait");
@@ -918,7 +916,7 @@ fn install_mozilla_firefox_package(root: &Path, current: &dyn Fn() -> bool) {
     }
 }
 
-/// Repair the complete IBus bridge on older/partial images. Fresh images
+/// Repair the complete `IBus` bridge on older/partial images. Fresh images
 /// include these dependencies. Check actual components rather than the old
 /// completion marker or daemon alone, so a missing binding/client plugin is
 /// repaired on the next launch too. Blocks its caller, a setup stage's thread

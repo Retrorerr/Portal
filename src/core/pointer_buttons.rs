@@ -123,7 +123,7 @@ pub fn resolve_touch_lift(
     match (end, in_guest) {
         (GuestTouchEnd::Tap, true) => TouchLiftAction::ClickLeft,
         (GuestTouchEnd::LongPress, true) => TouchLiftAction::ClickRight,
-        (GuestTouchEnd::Tap, false) | (GuestTouchEnd::LongPress, false) => TouchLiftAction::Ignore,
-        (GuestTouchEnd::Scroll, _) | (GuestTouchEnd::Drag, _) => TouchLiftAction::Ignore,
+        (GuestTouchEnd::Tap | GuestTouchEnd::LongPress, false) => TouchLiftAction::Ignore,
+        (GuestTouchEnd::Scroll | GuestTouchEnd::Drag, _) => TouchLiftAction::Ignore,
     }
 }

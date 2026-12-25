@@ -4,16 +4,16 @@
 //!
 //! Whether the layer key is held comes from Android's meta state on each key
 //! event, never from tracking the layer key's own presses. Android may keep a
-//! modifier's release to itself (OxygenOS takes Search for its app drawer) or
+//! modifier's release to itself (`OxygenOS` takes Search for its app drawer) or
 //! deliver it on another input route, and a tracked "held" flag then stayed on
 //! and turned digits into F keys until something reset it. Android computes the
 //! meta state from the keyboard itself, before any of that filtering.
 //!
 //! The Alt keys are offered because every keyboard has them, and Right Ctrl
 //! because desktop shortcuts never tell it from Left Ctrl. Some keyboards
-//! cannot report a number key while both Alts are held (the OnePlus Pad 3
+//! cannot report a number key while both Alts are held (the `OnePlus` Pad 3
 //! keyboard sends only 5, 6 and minus), so Alt+F keys need a Right Ctrl layer
-//! there. Search is missing from many keyboards (and OxygenOS takes
+//! there. Search is missing from many keyboards (and `OxygenOS` takes
 //! Search+key chords before apps and accessibility services see them); Caps
 //! Lock has no held state in Android.
 

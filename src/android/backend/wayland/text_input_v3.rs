@@ -89,7 +89,7 @@ impl GlobalDispatch<ZwpTextInputManagerV3, ()> for State {
         _: &DisplayHandle,
         _: &Client,
         resource: New<ZwpTextInputManagerV3>,
-        _: &(),
+        (): &(),
         init: &mut DataInit<'_, Self>,
     ) {
         init.init(resource, ());
@@ -102,7 +102,7 @@ impl Dispatch<ZwpTextInputManagerV3, ()> for State {
         _: &Client,
         _: &ZwpTextInputManagerV3,
         request: zwp_text_input_manager_v3::Request,
-        _: &(),
+        (): &(),
         _: &DisplayHandle,
         init: &mut DataInit<'_, Self>,
     ) {
@@ -130,7 +130,7 @@ impl Dispatch<ZwpTextInputV3, ()> for State {
         _: &Client,
         input: &ZwpTextInputV3,
         request: zwp_text_input_v3::Request,
-        _: &(),
+        (): &(),
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
@@ -165,7 +165,7 @@ impl Dispatch<ZwpTextInputV3, ()> for State {
         }
     }
 
-    fn destroyed(state: &mut Self, _: ClientId, input: &ZwpTextInputV3, _: &()) {
+    fn destroyed(state: &mut Self, _: ClientId, input: &ZwpTextInputV3, (): &()) {
         let inputs = &mut state.direct_inputs;
         if inputs.active.as_ref() == Some(input) {
             inputs.deactivate();

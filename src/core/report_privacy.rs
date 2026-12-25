@@ -33,7 +33,7 @@ fn patterns() -> &'static Patterns {
         ipv6: Regex::new(r"(?i)\b[23][0-9a-f]{3}:[0-9a-f:.]+").unwrap(),
         quoted_paths: ['"', '\''].map(|quote| {
             let base = r#"(?:file://)?(?:/storage/(?:emulated/\d+|[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4})|/sdcard|/home/[^/\s"']+|/root)"#;
-            Regex::new(&format!(r#"{quote}({base})/([^{quote}./\r\n][^{quote}\r\n]*){quote}"#))
+            Regex::new(&format!(r"{quote}({base})/([^{quote}./\r\n][^{quote}\r\n]*){quote}"))
                 .unwrap()
         }),
         shared_storage: Regex::new(
@@ -109,7 +109,7 @@ fn is_address(text: &str, start: usize, end: usize) -> bool {
     let mut after = text[end..].chars();
     match after.next() {
         Some(c) if c.is_alphanumeric() || matches!(c, '_' | '-') => false,
-        Some('.') => !after.next().is_some_and(|c| c.is_alphanumeric()),
+        Some('.') => !after.next().is_some_and(char::is_alphanumeric),
         _ => true,
     }
 }
@@ -189,9 +189,9 @@ pub fn scrub(text: &str) -> String {
     let text = patterns.text_input_context.replace_all(text, "$1 <text>");
     let text = patterns
         .url
-        .replace_all(&text, |caps: &Captures| scrub_url(&caps[0]));
+        .replace_all(&text, |caps: &Captures<'_>| scrub_url(&caps[0]));
     let text = patterns.email.replace_all(&text, "<email>");
-    let text = patterns.ipv6.replace_all(&text, |caps: &Captures| {
+    let text = patterns.ipv6.replace_all(&text, |caps: &Captures<'_>| {
         let candidate = &caps[0];
         let address = candidate.trim_end_matches('.');
         if address.parse::<Ipv6Addr>().is_ok() {
@@ -207,7 +207,7 @@ pub fn scrub(text: &str) -> String {
     });
     let text = patterns.mac.replace_all(&text, "<mac>");
     let quads = text.clone();
-    let text = patterns.ipv4.replace_all(&text, |caps: &Captures| {
+    let text = patterns.ipv4.replace_all(&text, |caps: &Captures<'_>| {
         let found = caps.get(0).expect("group 0 always exists");
         if is_address(&quads, found.start(), found.end()) {
             "<ip>".to_owned()

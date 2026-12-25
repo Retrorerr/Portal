@@ -144,11 +144,11 @@ impl AbsolutePositionEvent<WinitInput> for WinitMouseMovedEvent {
     }
 
     fn x_transformed(&self, width: i32) -> f64 {
-        normalized_coordinate(self.position.x) * width.max(0) as f64
+        normalized_coordinate(self.position.x) * f64::from(width.max(0))
     }
 
     fn y_transformed(&self, height: i32) -> f64 {
-        normalized_coordinate(self.position.y) * height.max(0) as f64
+        normalized_coordinate(self.position.y) * f64::from(height.max(0))
     }
 }
 
@@ -220,16 +220,16 @@ impl PointerAxisEvent<WinitInput> for WinitMouseWheelEvent {
         match (axis, self.delta) {
             (Axis::Horizontal, MouseScrollDelta::PixelDelta(delta)) => Some(-delta.x),
             (Axis::Vertical, MouseScrollDelta::PixelDelta(delta)) => Some(-delta.y),
-            (Axis::Horizontal, MouseScrollDelta::LineDelta(x, _)) => Some(-x as f64 * 15.0),
-            (Axis::Vertical, MouseScrollDelta::LineDelta(_, y)) => Some(-y as f64 * 15.0),
+            (Axis::Horizontal, MouseScrollDelta::LineDelta(x, _)) => Some(f64::from(-x) * 15.0),
+            (Axis::Vertical, MouseScrollDelta::LineDelta(_, y)) => Some(f64::from(-y) * 15.0),
         }
     }
 
     // TODO: Use high-res scroll where backend supports it
     fn amount_v120(&self, axis: Axis) -> Option<f64> {
         match (axis, self.delta) {
-            (Axis::Horizontal, MouseScrollDelta::LineDelta(x, _)) => Some(-x as f64 * 120.),
-            (Axis::Vertical, MouseScrollDelta::LineDelta(_, y)) => Some(-y as f64 * 120.),
+            (Axis::Horizontal, MouseScrollDelta::LineDelta(x, _)) => Some(f64::from(-x) * 120.),
+            (Axis::Vertical, MouseScrollDelta::LineDelta(_, y)) => Some(f64::from(-y) * 120.),
             (_, MouseScrollDelta::PixelDelta(_)) => None,
         }
     }
@@ -269,9 +269,9 @@ impl PointerButtonEvent<WinitInput> for WinitMouseInputEvent {
             WinitMouseButton::Back => crate::core::android_input::BUTTON_BACK_EVDEV,
             WinitMouseButton::Other(b) => {
                 if self.is_x11 {
-                    xorg_mouse_to_libinput(b as u32)
+                    xorg_mouse_to_libinput(u32::from(b))
                 } else {
-                    b as u32
+                    u32::from(b)
                 }
             }
         }
@@ -324,11 +324,11 @@ impl AbsolutePositionEvent<WinitInput> for WinitTouchStartedEvent {
     }
 
     fn x_transformed(&self, width: i32) -> f64 {
-        normalized_coordinate(self.position.x) * width.max(0) as f64
+        normalized_coordinate(self.position.x) * f64::from(width.max(0))
     }
 
     fn y_transformed(&self, height: i32) -> f64 {
-        normalized_coordinate(self.position.y) * height.max(0) as f64
+        normalized_coordinate(self.position.y) * f64::from(height.max(0))
     }
 }
 
@@ -370,11 +370,11 @@ impl AbsolutePositionEvent<WinitInput> for WinitTouchMovedEvent {
     }
 
     fn x_transformed(&self, width: i32) -> f64 {
-        normalized_coordinate(self.position.x) * width.max(0) as f64
+        normalized_coordinate(self.position.x) * f64::from(width.max(0))
     }
 
     fn y_transformed(&self, height: i32) -> f64 {
-        normalized_coordinate(self.position.y) * height.max(0) as f64
+        normalized_coordinate(self.position.y) * f64::from(height.max(0))
     }
 }
 

@@ -72,11 +72,11 @@ pub fn property(name: &std::ffi::CStr) -> Option<String> {
 /// A higher-order function to run a provided JNI function within the JVM context.
 pub fn run_in_jvm<F, T>(jni_function: F, android_app: AndroidApp) -> T
 where
-    F: FnOnce(&mut JNIEnv, &AndroidApp) -> T,
+    F: FnOnce(&mut JNIEnv<'_>, &AndroidApp) -> T,
 {
     // Set up JNI and gather the JavaVM
     let vm =
-        unsafe { JavaVM::from_raw(android_app.vm_as_ptr() as *mut *const JNIInvokeInterface_) }
+        unsafe { JavaVM::from_raw(android_app.vm_as_ptr().cast::<*const JNIInvokeInterface_>()) }
             .expect("Failed to get JavaVM");
 
     let mut env = vm.attach_current_thread().expect("Failed to attach thread");
@@ -111,11 +111,11 @@ where
     res
 }
 
-/// The user ended the Plasma session: PortalActivity leaves the task and ends the process.
+/// The user ended the Plasma session: `PortalActivity` leaves the task and ends the process.
 pub fn close_after_logout(android_app: &AndroidApp) {
     run_in_jvm(
         |env, app| {
-            let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as *mut _jobject) };
+            let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast::<_jobject>()) };
             if let Err(error) = env.call_method(activity, "closeAfterLogout", "()V", &[]) {
                 log::error!("Failed to close Portal after logout: {error}");
             }
@@ -129,12 +129,12 @@ pub fn close_after_logout(android_app: &AndroidApp) {
 pub fn set_desktop_session_active(android_app: &AndroidApp, owner: i64, active: bool) {
     run_in_jvm(
         |env, app| {
-            let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as *mut _jobject) };
+            let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast::<_jobject>()) };
             if let Err(error) = env.call_method(
                 activity,
                 "setDesktopSessionActive",
                 "(JZ)V",
-                &[JValue::Long(owner), JValue::Bool(active as u8)],
+                &[JValue::Long(owner), JValue::Bool(u8::from(active))],
             ) {
                 log::error!("Failed to update desktop foreground service: {error}");
             }
@@ -143,11 +143,11 @@ pub fn set_desktop_session_active(android_app: &AndroidApp, owner: i64, active: 
     );
 }
 
-/// Ask PortalActivity to replace its native surface (see `recycleNativeSurface`).
+/// Ask `PortalActivity` to replace its native surface (see `recycleNativeSurface`).
 pub fn recycle_native_surface(android_app: &AndroidApp) -> bool {
     run_in_jvm(
         |env, app| {
-            let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as *mut _jobject) };
+            let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast::<_jobject>()) };
             if let Err(error) = env.call_method(activity, "recycleNativeSurface", "()V", &[]) {
                 log::error!("Failed to recycle the native surface: {error}");
                 return false;
@@ -162,11 +162,11 @@ pub fn recycle_native_surface(android_app: &AndroidApp) -> bool {
 /// there (the activity itself stays on the phone), otherwise the activity's.
 fn desktop_display<'local>(
     env: &mut JNIEnv<'local>,
-    activity: &JObject,
+    activity: &JObject<'_>,
 ) -> Option<JObject<'local>> {
     match env
         .call_method(activity, "desktopDisplay", "()Landroid/view/Display;", &[])
-        .and_then(|value| value.l())
+        .and_then(jni::objects::JValueGen::l)
     {
         Ok(display) if !display.is_null() => return Some(display),
         Ok(_) => {}
@@ -181,7 +181,7 @@ fn desktop_display<'local>(
             "()Landroid/view/WindowManager;",
             &[],
         )
-        .and_then(|value| value.l())
+        .and_then(jni::objects::JValueGen::l)
         .ok()?;
     #[allow(deprecated)]
     env.call_method(
@@ -190,16 +190,16 @@ fn desktop_display<'local>(
         "()Landroid/view/Display;",
         &[],
     )
-    .and_then(|value| value.l())
+    .and_then(jni::objects::JValueGen::l)
     .ok()
 }
 
 pub fn desktop_profile_key(android_app: &AndroidApp) -> i64 {
     run_in_jvm(
         |env, app| {
-            let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as *mut _jobject) };
+            let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast::<_jobject>()) };
             env.call_method(&activity, "desktopProfileKey", "()J", &[])
-                .and_then(|value| value.j())
+                .and_then(jni::objects::JValueGen::j)
                 .unwrap_or_else(|_| {
                     let _ = env.exception_clear();
                     0
@@ -213,10 +213,10 @@ pub fn desktop_profile_key(android_app: &AndroidApp) -> i64 {
 pub fn desktop_is_external(android_app: &AndroidApp) -> bool {
     run_in_jvm(
         |env, app| {
-            let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as *mut _jobject) };
+            let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast::<_jobject>()) };
             let display = desktop_display(env, &activity)?;
             env.call_method(display, "getDisplayId", "()I", &[])
-                .and_then(|value| value.i())
+                .and_then(jni::objects::JValueGen::i)
                 .ok()
         },
         android_app.clone(),
@@ -228,15 +228,15 @@ pub fn desktop_is_external(android_app: &AndroidApp) -> bool {
 ///
 /// This is the legacy `Display.getRefreshRate()` reading. New code should prefer
 /// [`active_refresh_millihz`], which consults the active `Display.Mode` first so
-/// VRR switches (50/60/90/120/144 Hz on the OnePlus Pad 3) are observed instead
+/// VRR switches (50/60/90/120/144 Hz on the `OnePlus` Pad 3) are observed instead
 /// of a stale startup snapshot.
 pub fn refresh_rate_millihz(android_app: &AndroidApp) -> i32 {
     run_in_jvm(
         |env, app| {
-            let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as *mut _jobject) };
+            let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast::<_jobject>()) };
             let display = desktop_display(env, &activity)?;
             env.call_method(display, "getRefreshRate", "()F", &[])
-                .and_then(|value| value.f())
+                .and_then(jni::objects::JValueGen::f)
                 .ok()
         },
         android_app.clone(),
@@ -252,35 +252,30 @@ pub fn refresh_rate_millihz(android_app: &AndroidApp) -> i32 {
 /// but the `Mode` path names the exact active mode (id + physical size) and is
 /// the documented way to observe refresh switches. Falls back to
 /// `getRefreshRate()` on API < 23 or on any JNI failure. Never panics; returns
-/// 60_000 on total failure so callers preserve last valid instead.
+/// `60_000` on total failure so callers preserve last valid instead.
 pub fn active_refresh_millihz(android_app: &AndroidApp) -> i32 {
     run_in_jvm(
         |env, app| {
-            let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as *mut _jobject) };
+            let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast::<_jobject>()) };
             let display = desktop_display(env, &activity)?;
             // Prefer the active Mode (API 23+): exact mode refresh, not a snapshot.
-            if let Ok(mode) = env
+            let mode = env
                 .call_method(&display, "getMode", "()Landroid/view/Display$Mode;", &[])
-                .and_then(|value| value.l())
-            {
-                if !mode.is_null() {
-                    if let Ok(hz) = env
-                        .call_method(&mode, "getRefreshRate", "()F", &[])
-                        .and_then(|value| value.f())
-                    {
-                        if hz.is_finite() && hz > 0.0 {
-                            return Some(hz);
-                        }
-                    }
-                    let _ = env.exception_clear();
-                } else {
-                    let _ = env.exception_clear();
-                }
-            } else {
-                let _ = env.exception_clear();
+                .and_then(jni::objects::JValueGen::l)
+                .ok()
+                .filter(|mode| !mode.is_null());
+            let mode_hz = mode.and_then(|mode| {
+                env.call_method(&mode, "getRefreshRate", "()F", &[])
+                    .and_then(jni::objects::JValueGen::f)
+                    .ok()
+                    .filter(|hz| hz.is_finite() && *hz > 0.0)
+            });
+            if mode_hz.is_some() {
+                return mode_hz;
             }
+            let _ = env.exception_clear();
             env.call_method(&display, "getRefreshRate", "()F", &[])
-                .and_then(|value| value.f())
+                .and_then(jni::objects::JValueGen::f)
                 .ok()
         },
         android_app.clone(),
@@ -303,11 +298,11 @@ pub fn active_refresh_millihz(android_app: &AndroidApp) -> i32 {
 pub fn supported_refresh_rates_millihz(android_app: &AndroidApp) -> Vec<i32> {
     run_in_jvm(
         |env, app| {
-            let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as *mut _jobject) };
+            let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast::<_jobject>()) };
             let display = desktop_display(env, &activity)?;
             let active_size = match env
                 .call_method(&display, "getMode", "()Landroid/view/Display$Mode;", &[])
-                .and_then(|value| value.l())
+                .and_then(jni::objects::JValueGen::l)
             {
                 Ok(mode) if !mode.is_null() => mode_physical_size(env, &mode),
                 _ => {
@@ -322,7 +317,7 @@ pub fn supported_refresh_rates_millihz(android_app: &AndroidApp) -> Vec<i32> {
                     "()[Landroid/view/Display$Mode;",
                     &[],
                 )
-                .and_then(|value| value.l())
+                .and_then(jni::objects::JValueGen::l)
                 .ok()?;
             if modes.is_null() {
                 let _ = env.exception_clear();
@@ -349,7 +344,7 @@ pub fn supported_refresh_rates_millihz(android_app: &AndroidApp) -> Vec<i32> {
                 }
                 let hz: f32 = env
                     .call_method(&mode_obj, "getRefreshRate", "()F", &[])
-                    .and_then(|v| v.f())
+                    .and_then(jni::objects::JValueGen::f)
                     .unwrap_or(0.0);
                 let _ = env.exception_clear();
                 if hz.is_finite() && hz > 0.0 {
@@ -367,11 +362,11 @@ pub fn supported_refresh_rates_millihz(android_app: &AndroidApp) -> Vec<i32> {
 }
 
 /// A `Display.Mode`'s physical size; `None` (exception cleared) when unreadable.
-fn mode_physical_size(env: &mut JNIEnv, mode: &JObject) -> Option<(i32, i32)> {
+fn mode_physical_size(env: &mut JNIEnv<'_>, mode: &JObject<'_>) -> Option<(i32, i32)> {
     let mut read = |name: &str| {
         let value = env
             .call_method(mode, name, "()I", &[])
-            .and_then(|value| value.i());
+            .and_then(jni::objects::JValueGen::i);
         if value.is_err() {
             let _ = env.exception_clear();
         }
@@ -386,7 +381,7 @@ fn mode_physical_size(env: &mut JNIEnv, mode: &JObject) -> Option<(i32, i32)> {
 pub fn user_peak_refresh_millihz(android_app: &AndroidApp) -> Option<i32> {
     run_in_jvm(
         |env, app| {
-            let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as *mut _jobject) };
+            let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast::<_jobject>()) };
             let resolver = env
                 .call_method(
                     activity,
@@ -394,7 +389,7 @@ pub fn user_peak_refresh_millihz(android_app: &AndroidApp) -> Option<i32> {
                     "()Landroid/content/ContentResolver;",
                     &[],
                 )
-                .and_then(|value| value.l())
+                .and_then(jni::objects::JValueGen::l)
                 .ok()?;
             let key = env.new_string("peak_refresh_rate").ok()?;
             let peak = env
@@ -408,7 +403,7 @@ pub fn user_peak_refresh_millihz(android_app: &AndroidApp) -> Option<i32> {
                         JValue::Float(f32::INFINITY),
                     ],
                 )
-                .and_then(|value| value.f());
+                .and_then(jni::objects::JValueGen::f);
             let _ = env.exception_clear();
             let peak = peak.ok()?;
             (peak.is_finite() && peak > 0.0).then(|| (peak * 1000.0).round() as i32)
@@ -442,77 +437,71 @@ pub fn preferred_high_refresh_millihz(android_app: &AndroidApp) -> i32 {
 /// Log the active display mode plus the supported modes once per resume.
 ///
 /// This is the on-device counterpart to `adb shell dumpsys display` /
-/// SurfaceFlinger evidence: it shows which mode is active after the frame-rate
+/// `SurfaceFlinger` evidence: it shows which mode is active after the frame-rate
 /// hint and which refresh rates the panel reports as supported. Best-effort;
 /// never fails the caller.
 pub fn log_display_modes(android_app: &AndroidApp) {
     let peak_millihz = user_peak_refresh_millihz(android_app);
     run_in_jvm(
         move |env, app| {
-            let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as *mut _jobject) };
-            let window_manager = match env
+            let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast::<_jobject>()) };
+            let Ok(window_manager) = env
                 .call_method(
                     activity,
                     "getWindowManager",
                     "()Landroid/view/WindowManager;",
                     &[],
                 )
-                .and_then(|value| value.l())
-            {
-                Ok(wm) => wm,
-                Err(_) => {
-                    let _ = env.exception_clear();
-                    return;
-                }
+                .and_then(jni::objects::JValueGen::l)
+            else {
+                let _ = env.exception_clear();
+                return;
             };
             #[allow(deprecated)]
-            let display = match env
+            let Ok(display) = env
                 .call_method(
                     window_manager,
                     "getDefaultDisplay",
                     "()Landroid/view/Display;",
                     &[],
                 )
-                .and_then(|value| value.l())
-            {
-                Ok(d) => d,
-                Err(_) => {
-                    let _ = env.exception_clear();
-                    return;
-                }
+                .and_then(jni::objects::JValueGen::l)
+            else {
+                let _ = env.exception_clear();
+                return;
             };
             let active_hz: f32 = env
                 .call_method(&display, "getRefreshRate", "()F", &[])
-                .and_then(|v| v.f())
+                .and_then(jni::objects::JValueGen::f)
                 .unwrap_or(0.0);
             let _ = env.exception_clear();
             // Active mode details (API 23+): mode id + physical size + refresh.
             let mut mode_detail = String::from("unavailable");
             if let Ok(mode) = env
                 .call_method(&display, "getMode", "()Landroid/view/Display$Mode;", &[])
-                .and_then(|v| v.l())
+                .and_then(jni::objects::JValueGen::l)
             {
-                if !mode.is_null() {
+                if mode.is_null() {
+                    let _ = env.exception_clear();
+                } else {
                     let hz = env
                         .call_method(&mode, "getRefreshRate", "()F", &[])
-                        .and_then(|v| v.f())
+                        .and_then(jni::objects::JValueGen::f)
                         .unwrap_or(0.0);
                     let w = env
                         .call_method(&mode, "getPhysicalWidth", "()I", &[])
-                        .and_then(|v| v.i())
+                        .and_then(jni::objects::JValueGen::i)
                         .unwrap_or(0);
                     let h = env
                         .call_method(&mode, "getPhysicalHeight", "()I", &[])
-                        .and_then(|v| v.i())
+                        .and_then(jni::objects::JValueGen::i)
                         .unwrap_or(0);
                     let id = env
                         .call_method(&mode, "getModeId", "()I", &[])
-                        .and_then(|v| v.i())
+                        .and_then(jni::objects::JValueGen::i)
                         .unwrap_or(-1);
                     let _ = env.exception_clear();
                     mode_detail = format!("id={id} {w}x{h}@{hz:.2}Hz");
-                } else {
-                    let _ = env.exception_clear();
                 }
             } else {
                 let _ = env.exception_clear();
@@ -528,12 +517,13 @@ pub fn log_display_modes(android_app: &AndroidApp) {
                     "()[Landroid/view/Display$Mode;",
                     &[],
                 )
-                .and_then(|v| v.l())
+                .and_then(jni::objects::JValueGen::l)
             {
-                if !modes_obj.is_null() {
+                if modes_obj.is_null() {
+                    let _ = env.exception_clear();
+                } else {
                     let modes_array = JObjectArray::from(modes_obj);
                     if let Ok(len) = env.get_array_length(&modes_array) {
-                        let _ = env.exception_clear();
                         let mut parts = Vec::new();
                         for i in 0..len {
                             let Ok(mode_obj) = env.get_object_array_element(&modes_array, i) else {
@@ -546,15 +536,15 @@ pub fn log_display_modes(android_app: &AndroidApp) {
                             }
                             let hz = env
                                 .call_method(&mode_obj, "getRefreshRate", "()F", &[])
-                                .and_then(|v| v.f())
+                                .and_then(jni::objects::JValueGen::f)
                                 .unwrap_or(0.0);
                             let w = env
                                 .call_method(&mode_obj, "getPhysicalWidth", "()I", &[])
-                                .and_then(|v| v.i())
+                                .and_then(jni::objects::JValueGen::i)
                                 .unwrap_or(0);
                             let h = env
                                 .call_method(&mode_obj, "getPhysicalHeight", "()I", &[])
-                                .and_then(|v| v.i())
+                                .and_then(jni::objects::JValueGen::i)
                                 .unwrap_or(0);
                             let _ = env.exception_clear();
                             if hz.is_finite() && hz > 0.0 && w > 0 && h > 0 {
@@ -562,16 +552,14 @@ pub fn log_display_modes(android_app: &AndroidApp) {
                                 supported_rates.push((hz * 1000.0).round() as i32);
                             }
                         }
-                        if !parts.is_empty() {
-                            supported_detail = parts.join(",");
-                        } else {
+                        if parts.is_empty() {
                             supported_detail = String::from("empty");
+                        } else {
+                            supported_detail = parts.join(",");
                         }
                     } else {
                         let _ = env.exception_clear();
                     }
-                } else {
-                    let _ = env.exception_clear();
                 }
             } else {
                 let _ = env.exception_clear();
@@ -604,11 +592,11 @@ pub fn log_display_modes(android_app: &AndroidApp) {
 pub fn density_dpi(android_app: &AndroidApp) -> i32 {
     run_in_jvm(
         |env, app| {
-            let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as *mut _jobject) };
+            let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast::<_jobject>()) };
             // A monitor's density while Portal presents the desktop there.
             match env
                 .call_method(&activity, "desktopDensityDpi", "()I", &[])
-                .and_then(|it| it.i())
+                .and_then(jni::objects::JValueGen::i)
             {
                 Ok(dpi) if dpi > 0 => return Some(dpi),
                 Ok(_) => {}
@@ -623,7 +611,7 @@ pub fn density_dpi(android_app: &AndroidApp) -> i32 {
                     "()Landroid/content/res/Resources;",
                     &[],
                 )
-                .and_then(|it| it.l())
+                .and_then(jni::objects::JValueGen::l)
                 .ok()?;
             let metrics = env
                 .call_method(
@@ -632,10 +620,10 @@ pub fn density_dpi(android_app: &AndroidApp) -> i32 {
                     "()Landroid/util/DisplayMetrics;",
                     &[],
                 )
-                .and_then(|it| it.l())
+                .and_then(jni::objects::JValueGen::l)
                 .ok()?;
             env.get_field(&metrics, "densityDpi", "I")
-                .and_then(|it| it.i())
+                .and_then(jni::objects::JValueGen::i)
                 .ok()
         },
         android_app.clone(),
@@ -653,7 +641,7 @@ pub fn scale_factor(android_app: &AndroidApp) -> f64 {
 pub fn touch_slop_px(android_app: &AndroidApp) -> f64 {
     run_in_jvm(
         |env, app| {
-            let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as *mut _jobject) };
+            let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast::<_jobject>()) };
             let config = env
                 .call_static_method(
                     "android/view/ViewConfiguration",
@@ -661,16 +649,15 @@ pub fn touch_slop_px(android_app: &AndroidApp) -> f64 {
                     "(Landroid/content/Context;)Landroid/view/ViewConfiguration;",
                     &[JValue::Object(&activity)],
                 )
-                .and_then(|it| it.l())
+                .and_then(jni::objects::JValueGen::l)
                 .ok()?;
             env.call_method(config, "getScaledTouchSlop", "()I", &[])
-                .and_then(|it| it.i())
+                .and_then(jni::objects::JValueGen::i)
                 .ok()
         },
         android_app.clone(),
     )
-    .map(|slop| slop as f64)
-    .unwrap_or(24.0)
+    .map_or(24.0, f64::from)
 }
 
 /// How long a finger must stay put to count as a long press
@@ -685,13 +672,12 @@ pub fn long_press_timeout_ms(android_app: &AndroidApp) -> u64 {
                 "()I",
                 &[],
             )
-            .and_then(|it| it.i())
+            .and_then(jni::objects::JValueGen::i)
             .ok()
         },
         android_app.clone(),
     )
-    .map(|timeout| timeout.max(0) as u64)
-    .unwrap_or(500)
+    .map_or(500, |timeout| timeout.max(0) as u64)
 }
 
 /// Whether Android treats the active network as metered (mobile data, a
@@ -700,7 +686,7 @@ pub fn long_press_timeout_ms(android_app: &AndroidApp) -> u64 {
 pub fn is_active_network_metered(android_app: &AndroidApp) -> bool {
     run_in_jvm(
         |env, app| {
-            let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as *mut _jobject) };
+            let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast::<_jobject>()) };
             let Ok(service_name) = env.new_string("connectivity") else {
                 return true;
             };
@@ -711,7 +697,7 @@ pub fn is_active_network_metered(android_app: &AndroidApp) -> bool {
                     "(Ljava/lang/String;)Ljava/lang/Object;",
                     &[JValue::Object(&service_name)],
                 )
-                .and_then(|value| value.l())
+                .and_then(jni::objects::JValueGen::l)
             else {
                 return true;
             };
@@ -719,7 +705,7 @@ pub fn is_active_network_metered(android_app: &AndroidApp) -> bool {
                 return true;
             }
             env.call_method(&manager, "isActiveNetworkMetered", "()Z", &[])
-                .and_then(|value| value.z())
+                .and_then(jni::objects::JValueGen::z)
                 .unwrap_or(true)
         },
         android_app.clone(),
@@ -736,7 +722,7 @@ pub fn network_traffic_counters(
             let mut call_long = |method: &str| -> Option<i64> {
                 let res = env
                     .call_static_method("android/net/TrafficStats", method, "()J", &[])
-                    .and_then(|value| value.j());
+                    .and_then(jni::objects::JValueGen::j);
                 if res.is_err() {
                     let _ = env.exception_clear();
                 }

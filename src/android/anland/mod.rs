@@ -12,13 +12,13 @@
 //! `anland` selects this path, while an explicit QPainter/Smithay value keeps
 //! the known-good fallback. A missing flag is initialized by the native setup
 //! owner: fresh/image-only installs select Anland, while a completed legacy
-//! or older v1 Portal marker without this flag stays on QPainter compatibility
+//! or older v1 Portal marker without this flag stays on `QPainter` compatibility
 //! and is recorded explicitly. There is deliberately **no silent renderer
 //! migration** after a choice exists.
 //!
 //! Anland needs Qualcomm's KGSL GPU device. On any other GPU (Mali and
-//! PowerVR Pixels, for example) the stored choice is left alone but resolves
-//! to QPainter, so an install that already chose Anland still boots.
+//! `PowerVR` Pixels, for example) the stored choice is left alone but resolves
+//! to `QPainter`, so an install that already chose Anland still boots.
 //!
 //! Upstream reference: `third_party/anland/` (protocol, broker/consumer
 //! design, hidden window ABI) + `docs/anland-*.md` as added.
@@ -42,7 +42,7 @@ pub use consumer::{
 use std::ffi::c_void;
 use std::sync::Arc;
 
-/// Renderer selection. `Smithay` is the preserved QPainter fallback.
+/// Renderer selection. `Smithay` is the preserved `QPainter` fallback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RendererKind {
     Smithay,
@@ -76,8 +76,8 @@ fn without_kgsl(kind: RendererKind) -> RendererKind {
     kind
 }
 
-/// A distribution whose KWin has no QPainter compositor (Arch) never starts
-/// a desktop on the QPainter renderer, so a stored QPainter choice (inherited
+/// A distribution whose `KWin` has no `QPainter` compositor (Arch) never starts
+/// a desktop on the `QPainter` renderer, so a stored `QPainter` choice (inherited
 /// from Main, malformed, or a legacy default) resolves to Anland wherever
 /// Anland can run. The stored choice is left as it is, as with
 /// [`without_kgsl`].
@@ -107,7 +107,7 @@ pub fn mode_flag_path() -> std::path::PathBuf {
 
 /// Workspaces used to share Main's flag. One without a flag of its own keeps
 /// that shared choice: a missing flag on a completed runtime would otherwise
-/// read as the legacy QPainter fallback and silently change its renderer.
+/// read as the legacy `QPainter` fallback and silently change its renderer.
 fn inherit_shared_renderer_mode() {
     let path = mode_flag_path();
     let shared = std::path::Path::new(crate::core::config::APP_FILES_ROOT)
@@ -126,7 +126,7 @@ fn inherit_shared_renderer_mode() {
 
 /// Resolve the active renderer. Missing state defaults to Anland only for
 /// fresh/uninitialised state; a completed Portal runtime without the flag
-/// keeps the historical QPainter compatibility path. Installation setup calls
+/// keeps the historical `QPainter` compatibility path. Installation setup calls
 /// [`ensure_renderer_mode`] to make that choice durable before the completion
 /// marker is committed.
 pub fn active_renderer() -> RendererKind {
@@ -171,7 +171,7 @@ pub fn ensure_renderer_mode() -> anyhow::Result<RendererKind> {
 }
 
 /// Explicit repair action: select Anland even when an existing Portal install
-/// previously chose (or implicitly fell back to) QPainter. Normal startup
+/// previously chose (or implicitly fell back to) `QPainter`. Normal startup
 /// must continue through [`ensure_renderer_mode`]; only the user-requested
 /// graphics repair, and first setup undoing its own compatibility retry,
 /// may intentionally change an existing choice.
@@ -189,7 +189,7 @@ pub fn force_anland_renderer() -> anyhow::Result<RendererKind> {
 }
 
 /// First setup only: the accelerated first session failed on this device,
-/// so setup retries it on the QPainter renderer, which needs nothing from
+/// so setup retries it on the `QPainter` renderer, which needs nothing from
 /// the GPU stack. The Return screen offers the Anland repair afterwards.
 pub fn select_compatibility_renderer() -> anyhow::Result<()> {
     let selection = crate::core::renderer_policy::set_renderer_mode(
@@ -224,11 +224,11 @@ pub fn guest_socket_path() -> &'static str {
 /// This mirrors the upstream `anland-termux` session recipe
 /// (`MESA_LOADER_DRIVER_OVERRIDE=kgsl TURNIP_KMD=kgsl GALLIUM_DRIVER=freedreno
 /// FD_FORCE_KGSL=1 XWAYLAND_FORCE_KGSL_SURFACELESS=1`). `EGL_PLATFORM` is
-/// deliberately NOT set (it forces QtQuick software fallback with
-/// OffscreenQuickView texture failures).
+/// deliberately NOT set (it forces `QtQuick` software fallback with
+/// `OffscreenQuickView` texture failures).
 ///
 /// The hardware path needs three guest-side pieces beyond these variables:
-/// the lfdevs KWin stack (runtime overlay), the `mesa-kgsl-layer` overlay
+/// the lfdevs `KWin` stack (runtime overlay), the `mesa-kgsl-layer` overlay
 /// (lfdevs Mesa 26.3 with the kgsl winsys; stock Mesa has no kgsl winsys at
 /// all), and the `drmshim.so` preload, which presents the (sandbox-denied)
 /// render node backed by the real /dev/kgsl-3d0 and answers the DRM version
@@ -236,11 +236,11 @@ pub fn guest_socket_path() -> &'static str {
 /// here: the accelerated configuration is the default.
 ///
 /// Emergency software fallback: if `<guest>/var/lib/localdesktop/kwin-glmode`
-/// contains `sw`, the KWin wrapper forces surfaceless software rendering
+/// contains `sw`, the `KWin` wrapper forces surfaceless software rendering
 /// instead (see `software_gl_fallback_requested`). That mode is explicitly
 /// labelled everywhere (bare-frame READY evidence, relaxed first-frame
 /// watchdog) and must never silently become the default.
-/// - `XWAYLAND_FORCE_KGSL_SURFACELESS=1`: the `-91` XWayland's KGSL glamor
+/// - `XWAYLAND_FORCE_KGSL_SURFACELESS=1`: the `-91` `XWayland`'s KGSL glamor
 ///   backend instead of GBM (which cannot work without a render node).
 ///   Proven: `Xwayland glamor: using KGSL surfaceless EGL backend`.
 /// - `MOZ_ENABLE_WAYLAND=1`: native Wayland backend for Firefox and
@@ -442,7 +442,7 @@ pub fn validate_launch_contract() -> anyhow::Result<()> {
 }
 
 /// Guest flag selecting the emergency software-GL fallback (`sw`) instead of
-/// the default hardware-accelerated path. Read by the KWin wrapper (which
+/// the default hardware-accelerated path. Read by the `KWin` wrapper (which
 /// forces the surfaceless environment) and mirrored host-side so readiness
 /// and watchdog policy match the actual renderer. Absent (or anything else)
 /// means hardware: genuine fenced evidence is required as usual.
@@ -456,11 +456,10 @@ pub fn kwin_glmode_flag_path() -> std::path::PathBuf {
 /// labels bare frames honestly and allows a long cold first-frame budget.
 pub fn software_gl_fallback_requested() -> bool {
     std::fs::read_to_string(kwin_glmode_flag_path())
-        .map(|s| s.trim().eq_ignore_ascii_case("sw"))
-        .unwrap_or(false)
+        .is_ok_and(|s| s.trim().eq_ignore_ascii_case("sw"))
 }
 
-/// XWayland build selection. `Portal` (default) serves the pinned -91 build
+/// `XWayland` build selection. `Portal` (default) serves the pinned -91 build
 /// with Portal 0006 (no window-buffer leak in the KGSL frame-callback
 /// recovery) from `/usr/local/lib/portal-xwayland-default`; `Stock` is the untouched `/usr/bin/Xwayland`, which the wrapper also uses
 /// whenever a staged build fails its SHA gate.
@@ -474,8 +473,8 @@ impl XwaylandVariant {
     /// Value passed to the guest as `LOCALDESKTOP_XWAYLAND_VARIANT`.
     pub fn as_env(self) -> &'static str {
         match self {
-            XwaylandVariant::Portal => "portal",
-            XwaylandVariant::Stock => "stock",
+            Self::Portal => "portal",
+            Self::Stock => "stock",
         }
     }
 }
@@ -490,19 +489,18 @@ pub fn parse_xwayland_variant(raw: &str) -> XwaylandVariant {
     }
 }
 
-/// App-private flag file selecting the XWayland variant (content `stock`;
+/// App-private flag file selecting the `XWayland` variant (content `stock`;
 /// absent or anything else means the Portal build).
 pub fn xwayland_variant_flag_path() -> std::path::PathBuf {
     std::path::Path::new(crate::core::config::APP_FILES_ROOT).join("xwayland-variant")
 }
 
-/// Resolve the active XWayland variant, logging the decision. The guest
-/// session receives it as `LOCALDESKTOP_XWAYLAND_VARIANT`; the KWin wrapper
+/// Resolve the active `XWayland` variant, logging the decision. The guest
+/// session receives it as `LOCALDESKTOP_XWAYLAND_VARIANT`; the `KWin` wrapper
 /// enforces stock-on-any-doubt (missing/corrupt/wrong-SHA staging).
 pub fn xwayland_variant() -> XwaylandVariant {
     let variant = std::fs::read_to_string(xwayland_variant_flag_path())
-        .map(|s| parse_xwayland_variant(&s))
-        .unwrap_or(XwaylandVariant::Portal);
+        .map_or(XwaylandVariant::Portal, |s| parse_xwayland_variant(&s));
     log::info!(
         "anland.xwayland={} (write 'stock' to xwayland-variant to switch; wrapper SHA-gates staging)",
         variant.as_env()
@@ -595,7 +593,7 @@ pub fn session_binds() -> Vec<crate::core::runtime::BindMount> {
 /// `/dev/video0..3` for the Portal cameras.
 ///
 /// Apps find cameras by opening these names; the session's portal-v4l2.so
-/// preload hands the opens to PipeWire's V4L2 emulation, which maps
+/// preload hands the opens to `PipeWire`'s V4L2 emulation, which maps
 /// `/dev/videoN` to the N-th camera node. The emulation `realpath()`s the
 /// name first, so it must be a real file and not a symlink: `/dev/null` is
 /// bound over each one, which also answers "not a camera" (ENOTTY) to apps
@@ -650,7 +648,7 @@ fn fake_pci_binds(files: &std::path::Path) -> Vec<crate::core::runtime::BindMoun
 /// The app sandbox denies `/dev/dri`, so anything enumerating DRM nodes
 /// through libdrm finds nothing: Chromium/Electron (which bundle libdrm)
 /// then drop to software compositing and WebGL readback. The tree is built
-/// from the kgsl node's real device number, because KWin advertises that
+/// from the kgsl node's real device number, because `KWin` advertises that
 /// number as its dmabuf main device and clients resolve it through
 /// `/sys/dev/char/<major>:<minor>/device/drm`. Skipped when the device is
 /// absent so a phone without KGSL is left exactly as before.

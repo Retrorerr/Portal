@@ -13,7 +13,7 @@ pub fn density_scale_factor(density_dpi: i32) -> f64 {
     if density_dpi <= 0 {
         return 1.0;
     }
-    (density_dpi as f64 / BASELINE_DPI).clamp(1.0, 8.0)
+    (f64::from(density_dpi) / BASELINE_DPI).clamp(1.0, 8.0)
 }
 
 /// Return one display refresh period in nanoseconds from Wayland's millihertz unit.
@@ -26,7 +26,7 @@ pub fn refresh_period_nanos(refresh_millihz: i32) -> u64 {
     (1_000_000_000_000u64 / refresh).max(1)
 }
 
-/// Stable nominal refresh advertised to nested KWin via `wl_output` (millihertz).
+/// Stable nominal refresh advertised to nested `KWin` via `wl_output` (millihertz).
 ///
 /// Fallback when Android's supported-mode list is unavailable. The live path
 /// resolves the nominal target with [`select_preferred_refresh_millihz`] over
@@ -35,8 +35,8 @@ pub fn refresh_period_nanos(refresh_millihz: i32) -> u64 {
 /// own maximum.
 ///
 /// This is intentionally NOT the instantaneous Android physical/VRR scanout
-/// rate (which legitimately varies between 50/60/90/120/144 Hz on the OnePlus
-/// Pad 3). KWin's virtual output must see a stable intended mode so cold-start
+/// rate (which legitimately varies between 50/60/90/120/144 Hz on the `OnePlus`
+/// Pad 3). `KWin`'s virtual output must see a stable intended mode so cold-start
 /// fullscreen boots at the preferred rate without requiring a popup transition
 /// to re-sample Android while it happens to be at that rate. The live physical
 /// rate is tracked separately for diagnostics/pacing and never rewrites this
@@ -66,7 +66,7 @@ pub fn select_preferred_refresh_millihz(supported_millihz: &[i32]) -> i32 {
 /// peak-refresh setting (`Settings.System.peak_refresh_rate`, millihertz).
 ///
 /// Android never scans out above the user's peak, so advertising a faster
-/// mode only misleads KWin: its RenderLoop paces and predicts presentation
+/// mode only misleads `KWin`: its `RenderLoop` paces and predicts presentation
 /// against the advertised period, and Plasma's display settings report it.
 /// A missing/invalid peak (unreadable setting, `Infinity`) keeps the plain
 /// [`select_preferred_refresh_millihz`] result. A peak below every supported
@@ -90,8 +90,8 @@ pub fn select_preferred_refresh_with_peak_millihz(
 /// Hysteresis for host refresh-change detection (millihertz).
 ///
 /// Fractional modes (e.g. 59.94 Hz vs 60 Hz differ by ~60 millihertz) must not
-/// flap the Wayland output. Real OnePlus Pad 3 steps (50/60/90/120/144 Hz) differ
-/// by >= 10_000 millihertz, so 500 cleanly separates noise from real switches.
+/// flap the Wayland output. Real `OnePlus` Pad 3 steps (50/60/90/120/144 Hz) differ
+/// by >= `10_000` millihertz, so 500 cleanly separates noise from real switches.
 pub const REFRESH_CHANGE_THRESHOLD_MILLIHZ: i32 = 500;
 
 /// Whether a millihertz refresh value is usable for Wayland output timing.
@@ -135,7 +135,7 @@ pub fn clamp_physical_coordinate(coord: f64, max_bound: i32) -> f64 {
     if !coord.is_finite() {
         return 0.0;
     }
-    let max = (max_bound.max(0)) as f64;
+    let max = f64::from(max_bound.max(0));
     coord.clamp(0.0, max)
 }
 

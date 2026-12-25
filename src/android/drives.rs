@@ -45,9 +45,9 @@ pub fn binds(rootfs: &Path) -> impl Iterator<Item = (&'static str, &'static str)
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_RemovableDrives_nativeDrivesChanged(
-    mut env: JNIEnv,
-    _class: JClass,
-    drives: JString,
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    drives: JString<'_>,
 ) {
     let Ok(drives) = env.get_string(&drives).map(String::from) else {
         return;

@@ -3,9 +3,8 @@
 
 use localdesktop::core::pacman_updates::{
     broken_local_entries, entry_package_name, held_summary, installed_versions,
-    is_download_failure, is_file_conflict, lock_is_held, parse_desc, parse_plan, pending_from_plan,
-    plan_failure, plan_updates_keyring, plan_violations, PacmanProgress, PlannedPackage,
-    PLATFORM_PACKAGES,
+    is_download_failure, is_file_conflict, parse_desc, parse_plan, pending_from_plan, plan_failure,
+    plan_updates_keyring, plan_violations, PacmanProgress, PlannedPackage, PLATFORM_PACKAGES,
 };
 use std::{collections::HashMap, fs};
 
@@ -220,8 +219,11 @@ fn only_failed_downloads_are_worth_another_run() {
     ));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_lock_is_held_only_while_a_process_has_it_open() {
+    use localdesktop::core::pacman_updates::lock_is_held;
+
     let dir = tempfile::tempdir().unwrap();
     let lock = dir.path().join("db.lck");
     assert!(!lock_is_held(&lock));

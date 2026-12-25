@@ -139,7 +139,7 @@ fn centralize_keyboard(
                 backend.key_counter = backend.key_counter.saturating_sub(1);
             }
         }
-    };
+    }
 
     let event = InputEvent::Keyboard {
         event: WinitKeyboardInputEvent {
@@ -166,7 +166,7 @@ pub fn centralize(
     backend: &mut WaylandBackend,
     keyboard_scancode: Option<u32>,
 ) -> CentralizedEvent {
-    let time = backend.clock.now().as_millis() as u64;
+    let time = u64::from(backend.clock.now().as_millis());
     match event {
         WindowEvent::Resized(size) => {
             let (w, h): (i32, i32) = size.into();
@@ -618,8 +618,8 @@ fn relative_position(
         .authoritative_display_state
         .physical_size;
     RelativePosition::new(
-        location.x / host_w.max(1) as f64,
-        location.y / host_h.max(1) as f64,
+        location.x / f64::from(host_w.max(1)),
+        location.y / f64::from(host_h.max(1)),
     )
 }
 
@@ -644,14 +644,11 @@ fn physical_to_logical_position(
 
 /// Whether the finger has moved far enough from where it landed to stop being a tap.
 fn travelled_past_slop(backend: &WaylandBackend, location: PhysicalPosition<f64>) -> bool {
-    backend
-        .touch_down_position
-        .map(|start| {
-            let dx = location.x - start.x;
-            let dy = location.y - start.y;
-            dx * dx + dy * dy > backend.touch_slop_px * backend.touch_slop_px
-        })
-        .unwrap_or(false)
+    backend.touch_down_position.is_some_and(|start| {
+        let dx = location.x - start.x;
+        let dy = location.y - start.y;
+        dx * dx + dy * dy > backend.touch_slop_px * backend.touch_slop_px
+    })
 }
 
 fn centroid(

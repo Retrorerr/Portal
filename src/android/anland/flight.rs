@@ -1,15 +1,15 @@
 //! Anland's frame flight recorder: the last few thousand presentation
 //! decisions, always kept in memory and written out on request.
 //!
-//! The guest KWin keeps the matching ring (KWin patch 0014): its commits,
+//! The guest `KWin` keeps the matching ring (`KWin` patch 0014): its commits,
 //! the output buffer each frame was rendered into, and whether a client's
 //! buffer was still being rendered when a frame began. Both rings stamp
-//! events with CLOCK_MONOTONIC, so a snapshot lines up what KWin rendered
-//! into which buffer with what this side queued to SurfaceFlinger.
+//! events with `CLOCK_MONOTONIC`, so a snapshot lines up what `KWin` rendered
+//! into which buffer with what this side queued to `SurfaceFlinger`.
 //!
 //! A snapshot is taken when the user opens Report, before every diagnostics
 //! export, when `<files>/gfx-snapshot` appears (adb: `run-as app.polarbear
-//! touch files/gfx-snapshot`), and when KWin writes its ring by itself.
+//! touch files/gfx-snapshot`), and when `KWin` writes its ring by itself.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -21,10 +21,10 @@ use super::sys;
 
 const RING: usize = 4096;
 const KEEP_DUMPS: usize = 6;
-/// A KWin dump that follows our own snapshot within this long is the one we
+/// A `KWin` dump that follows our own snapshot within this long is the one we
 /// asked for: our ring is already on disk.
 const DEDUPE_NS: u64 = 5_000_000_000;
-/// Guest paths (relative to the rootfs) shared with KWin patch 0014.
+/// Guest paths (relative to the rootfs) shared with `KWin` patch 0014.
 const GUEST_REQUEST: &str = "tmp/portal-gfx-dump";
 const GUEST_DONE: &str = "tmp/portal-gfx-dumped";
 const HOST_REQUEST: &str = "gfx-snapshot";
@@ -32,17 +32,17 @@ const HOST_REQUEST: &str = "gfx-snapshot";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Kind {
-    /// The consumer asked KWin to render into output buffer `idx`.
+    /// The consumer asked `KWin` to render into output buffer `idx`.
     Select = 1,
-    /// KWin rendered it and the buffer was queued to SurfaceFlinger:
+    /// `KWin` rendered it and the buffer was queued to `SurfaceFlinger`:
     /// a = select->render done (us), b = on time for its vsync, c = expected
     /// present relative to queue (us).
     Queued,
-    /// KWin had nothing new: the buffer went back unpresented.
+    /// `KWin` had nothing new: the buffer went back unpresented.
     Skipped,
     /// The buffer went back without being presented: a = reason
     /// (1 stale surface generation, 2 producer generation mismatch,
-    /// 3 render fence lost, 4 window gone, 5 slot KWin does not know).
+    /// 3 render fence lost, 4 window gone, 5 slot `KWin` does not know).
     Cancelled,
     /// queueBuffer failed: a = status.
     QueueFailed,
@@ -55,13 +55,13 @@ pub enum Kind {
 impl Kind {
     fn name(self) -> &'static str {
         match self {
-            Kind::Select => "select",
-            Kind::Queued => "queued",
-            Kind::Skipped => "skipped",
-            Kind::Cancelled => "CANCELLED",
-            Kind::QueueFailed => "QUEUE-FAILED",
-            Kind::Deferred => "deferred",
-            Kind::Drained => "drained",
+            Self::Select => "select",
+            Self::Queued => "queued",
+            Self::Skipped => "skipped",
+            Self::Cancelled => "CANCELLED",
+            Self::QueueFailed => "QUEUE-FAILED",
+            Self::Deferred => "deferred",
+            Self::Drained => "drained",
         }
     }
 }
@@ -86,7 +86,7 @@ static RING_STATE: Mutex<Ring> = Mutex::new(Ring {
     total: 0,
 });
 static LAST_DUMP_NS: AtomicU64 = AtomicU64::new(0);
-/// A snapshot is waiting for KWin's file: the render thread leaves it alone.
+/// A snapshot is waiting for `KWin`'s file: the render thread leaves it alone.
 static WAITING: AtomicBool = AtomicBool::new(false);
 
 /// Record one event (render thread; a short uncontended lock).
@@ -196,17 +196,17 @@ fn prune(dir: &Path) {
     }
 }
 
-/// Ask KWin for its ring and write ours. Returns at once; KWin answers
+/// Ask `KWin` for its ring and write ours. Returns at once; `KWin` answers
 /// within a second (it checks for the request once a second).
 pub fn snapshot(reason: &str) {
     let _ = fs::write(guest_path(GUEST_REQUEST), reason);
     dump(reason);
 }
 
-/// Like [`snapshot`], then wait up to `wait_ms` for KWin's file, so an
+/// Like [`snapshot`], then wait up to `wait_ms` for `KWin`'s file, so an
 /// archive built right after holds both rings.
 /// Does nothing when Anland never presented a frame in this process (no
-/// desktop session, or the QPainter renderer).
+/// desktop session, or the `QPainter` renderer).
 pub fn snapshot_and_wait(reason: &str, wait_ms: u64) {
     if RING_STATE.lock().unwrap().total == 0 {
         return;
@@ -232,7 +232,7 @@ pub fn snapshot_and_wait(reason: &str, wait_ms: u64) {
 }
 
 /// Render thread, about once a second: act on a snapshot request from adb,
-/// and add our ring when KWin wrote its own (it does that by itself when a
+/// and add our ring when `KWin` wrote its own (it does that by itself when a
 /// frame began while a client buffer was still being rendered).
 pub fn poll_triggers() {
     let request = host_request_path();

@@ -38,7 +38,7 @@ const DESKTOP_FILES: [(&str, &str, u32); 2] = [
     ),
 ];
 
-/// KWin only drives Portal's input method (the Android keyboard bridge) while its virtual
+/// `KWin` only drives Portal's input method (the Android keyboard bridge) while its virtual
 /// keyboard is enabled. Plasma's Virtual Keyboard tray toggle turns that off in kwinrc for
 /// good, after which no guest Wayland text field opens the Android keyboard again; Portal
 /// has no other on-screen keyboard to offer, so a session never starts with it off.
@@ -171,8 +171,8 @@ pub(super) fn render_kv_lines(lines: &[KvLine]) -> String {
                 value,
                 prefix,
                 delimiter,
-            } => out.push(format!("{}{}{} {}", prefix, key, delimiter, value)),
-            KvLine::Other(raw) => out.push(raw.to_string()),
+            } => out.push(format!("{prefix}{key}{delimiter} {value}")),
+            KvLine::Other(raw) => out.push(raw.clone()),
         }
     }
     let mut content = out.join("\n");
@@ -188,7 +188,7 @@ pub(super) fn chroot_home_dir(fs_root: &Path, username: &str) -> PathBuf {
     }
 }
 
-/// Update one KConfig key while preserving unrelated groups, comments and
+/// Update one `KConfig` key while preserving unrelated groups, comments and
 /// user preferences. Plasma's classic-session switch is an upgrade-sensitive
 /// setting, so unlike an initial default it must be repaired on every setup.
 fn upsert_kconfig_value(path: &Path, group: &str, key: &str, value: &str) -> std::io::Result<()> {
@@ -224,8 +224,7 @@ fn kconfig_with_value(content: &str, group: &str, key: &str, value: &str) -> Str
             let trimmed = line.trim();
             trimmed.starts_with('[') && trimmed.ends_with(']')
         })
-        .map(|(index, _)| index)
-        .unwrap_or(lines.len());
+        .map_or(lines.len(), |(index, _)| index);
     let mut key_index = None;
     for (index, line) in lines
         .iter()
@@ -418,7 +417,7 @@ pub(super) fn sync_initial_plasma_defaults(fs_root: &Path) -> anyhow::Result<()>
 /// extracted Debian `Profile 1.profile`.  After this migration the user's
 /// selected profile is authoritative; later launches never rewrite `konsolerc`
 /// or any profile launch keys.
-fn migrate_konsole_profile(assets: &GuestAssets, home_dir: &Path, guest_home: &str) {
+fn migrate_konsole_profile(assets: &GuestAssets<'_>, home_dir: &Path, guest_home: &str) {
     let config_dir = home_dir.join(".config");
     let config_path = config_dir.join("konsolerc");
     let profile_dir = home_dir.join(".local/share/konsole");

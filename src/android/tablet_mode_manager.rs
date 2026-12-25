@@ -1,4 +1,4 @@
-//! Dynamic KWin tablet mode manager.
+//! Dynamic `KWin` tablet mode manager.
 //!
 //! Controls `[Input] TabletMode = on | off` in the desktop user's `kwinrc` to match the presence
 //! of external keyboard/pointer hardware on Android.

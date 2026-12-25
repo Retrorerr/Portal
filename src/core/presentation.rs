@@ -10,7 +10,7 @@
 //! 2. KWin/Plasma desktop UI scale (e.g. 2.25) — user-configured, stable
 //!    across resizes, read from `kwinoutputconfig.json`, never derived from
 //!    stale presentation state.
-//! 3. Temporary presentation scale used to FIT a committed KWin frame inside
+//! 3. Temporary presentation scale used to FIT a committed `KWin` frame inside
 //!    the current Android window — uniform, aspect-preserving, allows <1 for
 //!    downscaling, centered with temporary letterboxing. Never stretches.
 
@@ -35,8 +35,8 @@ pub fn uniform_fit_scale(host: (i32, i32), guest: (f64, f64)) -> Option<f64> {
     if !is_valid_host_size(host.0, host.1) || !is_valid_surface_size(guest.0, guest.1) {
         return None;
     }
-    let sx = host.0 as f64 / guest.0;
-    let sy = host.1 as f64 / guest.1;
+    let sx = f64::from(host.0) / guest.0;
+    let sy = f64::from(host.1) / guest.1;
     if !sx.is_finite() || !sy.is_finite() || sx <= 0.0 || sy <= 0.0 {
         return None;
     }
@@ -65,8 +65,8 @@ pub fn fit_viewport(host: (i32, i32), guest: (f64, f64)) -> Option<FitViewport> 
     }
     // FIT guarantees vw <= host_w and vh <= host_h (within float rounding).
     // Clamp tiny overshoots caused by rounding so origin never goes negative.
-    let host_w = host.0 as f64;
-    let host_h = host.1 as f64;
+    let host_w = f64::from(host.0);
+    let host_h = f64::from(host.1);
     let vw = vw.min(host_w);
     let vh = vh.min(host_h);
     let ox = ((host_w - vw) / 2.0).max(0.0);
@@ -90,12 +90,12 @@ pub struct PresentationSnapshot {
     pub generation: u64,
     /// Current Android host target geometry (physical pixels, always >0).
     pub host: (i32, i32),
-    /// KWin logical desktop geometry for the committed frame
-    /// (e.g. round(host_converged / plasma_scale)). Stable across
+    /// `KWin` logical desktop geometry for the committed frame
+    /// (e.g. `round(host_converged` / `plasma_scale`)). Stable across
     /// transitional resizes — still describes the OLD desktop until the
-    /// matching KWin commit arrives.
+    /// matching `KWin` commit arrives.
     pub guest_logical: (f64, f64),
-    /// Latest valid committed KWin surface geometry (surface-local logical).
+    /// Latest valid committed `KWin` surface geometry (surface-local logical).
     pub committed: Option<(f64, f64)>,
     /// User-configured Plasma UI scale. Stable across resizes.
     pub plasma_scale: f64,
@@ -112,17 +112,17 @@ pub struct PresentationSnapshot {
     pub rendered_generation: u64,
     /// Host size the rendered frame was produced for.
     pub rendered_host: (i32, i32),
-    /// Newest geometry requested from KWin (authoritative future target;
+    /// Newest geometry requested from `KWin` (authoritative future target;
     /// never moved backward by stale commits).
     pub requested: (i32, i32),
     /// Generation of `requested`.
     pub requested_generation: u64,
-    /// Last xdg configure serial acked by KWin (0 = none yet).
+    /// Last xdg configure serial acked by `KWin` (0 = none yet).
     pub acked_serial: u32,
 }
 
 impl PresentationSnapshot {
-    /// Android physical → KWin logical. Returns `None` for touches/clicks in
+    /// Android physical → `KWin` logical. Returns `None` for touches/clicks in
     /// transitional letterbox borders — they must NOT be clamped into edge
     /// clicks on Plasma.
     pub fn physical_to_logical(&self, px: f64, py: f64) -> Option<(f64, f64)> {
@@ -170,7 +170,7 @@ impl PresentationSnapshot {
     }
 
     /// Convert an origin-free Android display-pixel vector (for example the
-    /// API 34 touchpad scroll-distance axes) into KWin logical units. Unlike
+    /// API 34 touchpad scroll-distance axes) into `KWin` logical units. Unlike
     /// touch displacement this must not perform viewport hit testing because
     /// the vector has no screen position.
     pub fn physical_vector_to_logical(&self, dx: f64, dy: f64) -> Option<(f64, f64)> {
@@ -189,7 +189,7 @@ impl PresentationSnapshot {
         ))
     }
 
-    /// KWin logical → Android physical (for cursor placement). Clamps to keep
+    /// `KWin` logical → Android physical (for cursor placement). Clamps to keep
     /// the cursor visible; inner points map exactly (round-trip <1px with
     /// `physical_to_logical`).
     pub fn logical_to_physical(&self, lx: f64, ly: f64) -> Option<(f64, f64)> {

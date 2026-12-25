@@ -45,7 +45,7 @@ fn jni_error(context: &str, error: impl fmt::Display) -> ClipboardError {
 fn activity(android_app: &AndroidApp) -> JObject<'static> {
     // AndroidApp owns the NativeActivity reference for the process.  The JNI local reference is
     // used only during the attached call and is not retained by this module.
-    unsafe { JObject::from_raw(android_app.activity_as_ptr() as *mut _) }
+    unsafe { JObject::from_raw(android_app.activity_as_ptr().cast()) }
 }
 
 fn clipboard_manager<'local>(
@@ -76,11 +76,11 @@ fn clipboard_owner() -> String {
 }
 
 fn clip_allowed(
-    env: &mut JNIEnv,
-    activity: &JObject,
+    env: &mut JNIEnv<'_>,
+    activity: &JObject<'_>,
     owner: &str,
     outgoing: bool,
-    clip: &JObject,
+    clip: &JObject<'_>,
 ) -> Result<bool, ClipboardError> {
     let owner = env
         .new_string(owner)
@@ -95,12 +95,12 @@ fn clip_allowed(
             JValue::Object(clip),
         ],
     )
-    .and_then(|v| v.z())
+    .and_then(jni::objects::JValueGen::z)
     .map_err(|e| jni_error("clipboard permission", e))
 }
 
-fn read_text_inner<'local>(
-    env: &mut JNIEnv<'local>,
+fn read_text_inner(
+    env: &mut JNIEnv<'_>,
     android_app: &AndroidApp,
     owner: &str,
 ) -> Result<Option<String>, ClipboardError> {
@@ -138,7 +138,7 @@ fn read_text_inner<'local>(
             "()Landroid/content/ClipDescription;",
             &[],
         )
-        .and_then(|v| v.l())
+        .and_then(jni::objects::JValueGen::l)
         .map_err(|e| jni_error("read clip description", e))?;
     let mime = env
         .new_string("text/plain")
@@ -150,7 +150,7 @@ fn read_text_inner<'local>(
             "(Ljava/lang/String;)Z",
             &[JValue::Object(&mime)],
         )
-        .and_then(|v| v.z())
+        .and_then(jni::objects::JValueGen::z)
         .map_err(|e| jni_error("read clipboard MIME type", e))?;
     let extras = env
         .call_method(
@@ -159,7 +159,7 @@ fn read_text_inner<'local>(
             "()Landroid/os/PersistableBundle;",
             &[],
         )
-        .and_then(|v| v.l())
+        .and_then(jni::objects::JValueGen::l)
         .map_err(|e| jni_error("read clipboard flags", e))?;
     let key = env
         .new_string("android.content.extra.IS_SENSITIVE")
@@ -174,7 +174,7 @@ fn read_text_inner<'local>(
                     "(Ljava/lang/String;)Z",
                     &[JValue::Object(&key)],
                 )
-                .and_then(|v| v.z())
+                .and_then(jni::objects::JValueGen::z)
                 .map_err(|e| jni_error("read clipboard sensitivity", e))?)
     {
         return Err(ClipboardError(
@@ -231,10 +231,7 @@ fn read_text_inner<'local>(
         return Ok(None);
     }
     if validate_clip_text(&text).is_none() {
-        log::warn!(
-            "Ignoring Android clipboard selection larger than {} bytes",
-            MAX_CLIPBOARD_BYTES
-        );
+        log::warn!("Ignoring Android clipboard selection larger than {MAX_CLIPBOARD_BYTES} bytes");
         // An error, not `None`: `None` means "cleared" and would wipe the
         // guest clipboard; an oversized clip is just not synced.
         return Err(ClipboardError(format!(
@@ -244,8 +241,8 @@ fn read_text_inner<'local>(
     Ok(Some(text))
 }
 
-fn write_text_inner<'local>(
-    env: &mut JNIEnv<'local>,
+fn write_text_inner(
+    env: &mut JNIEnv<'_>,
     android_app: &AndroidApp,
     text: &str,
     owner: &str,
@@ -371,7 +368,7 @@ impl ClipboardBridge {
         });
         let broker = clipboard_broker::start(Arc::clone(&stop), on_guest_change);
         spawn_android_poller(
-            android_app.clone(),
+            android_app,
             sync,
             Arc::clone(&stop),
             Arc::clone(&resync.signal),
@@ -391,7 +388,7 @@ impl ClipboardBridge {
     }
 
     /// Inject the authenticated broker variables into the next Plasma
-    /// launch. The guest helper uses these to reach KWin's inner server.
+    /// launch. The guest helper uses these to reach `KWin`'s inner server.
     pub fn broker_environment() -> Vec<(String, String)> {
         clipboard_broker::launch_environment()
     }
@@ -416,8 +413,7 @@ impl ClipboardBridge {
         self.resync
             .sync
             .lock()
-            .map(|mut tracker| tracker.drain_pending())
-            .unwrap_or_default()
+            .map_or_default(|mut tracker| tracker.drain_pending())
     }
 
     /// Request an immediate resync after Activity resume / focus regain.
@@ -433,8 +429,8 @@ impl ClipboardBridge {
 /// Android's `OnPrimaryClipChangedListener` fired (`ClipboardWatch.kt`).
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ClipboardWatch_nativeClipChanged(
-    _env: JNIEnv,
-    _class: JObject,
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
 ) {
     if let Some(resync) = ACTIVE_RESYNC.lock().ok().and_then(|active| active.clone()) {
         log::debug!("clipdiag resync reason=clip-changed");
@@ -445,8 +441,8 @@ pub extern "system" fn Java_app_polarbear_ClipboardWatch_nativeClipChanged(
 /// A copied picture replaced the text on both sides (`ClipboardPictures.kt`).
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ClipboardWatch_nativePictureCopied(
-    _env: JNIEnv,
-    _class: JObject,
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
 ) {
     let resync = ACTIVE_RESYNC.lock().ok().and_then(|active| active.clone());
     if let Some(mut tracker) = resync.as_ref().and_then(|resync| resync.sync.lock().ok()) {
@@ -526,7 +522,9 @@ fn spawn_android_poller(
         // being retried; `None` sleeps until the next signal.
         let mut retry: Option<usize> = None;
         loop {
-            if !first_read {
+            if first_read {
+                first_read = false;
+            } else {
                 let (lock, cvar) = &*resync_signal;
                 let Ok(mut requested) = lock.lock() else {
                     break;
@@ -556,8 +554,6 @@ fn spawn_android_poller(
                     retry = None;
                 }
                 *requested = false;
-            } else {
-                first_read = false;
             }
             if stop.load(Ordering::Acquire) {
                 break;
@@ -572,13 +568,11 @@ fn spawn_android_poller(
                     Err(())
                 }
             };
-            let (queued, pending_len, retry_denied) = sync
-                .lock()
-                .map(|mut tracker| {
+            let (queued, pending_len, retry_denied) =
+                sync.lock().map_or((false, 0, false), |mut tracker| {
                     let queued = tracker.observe_poll(observed);
                     (queued, tracker.pending_len(), tracker.needs_resync())
-                })
-                .unwrap_or((false, 0, false));
+                });
             retry = if retry_denied {
                 Some(retry.map_or(0, |attempt| attempt + 1))
             } else {

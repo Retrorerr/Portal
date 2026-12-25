@@ -1,5 +1,5 @@
 //! Hands Android's active network to the guest, where `portal-network`
-//! (`assets/portal-network.py`) publishes it as NetworkManager.
+//! (`assets/portal-network.py`) publishes it as `NetworkManager`.
 
 use jni::{
     objects::{JClass, JString},
@@ -24,9 +24,9 @@ pub fn sync(rootfs: &Path) {
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_AndroidNetwork_nativeNetworkChanged(
-    mut env: JNIEnv,
-    _class: JClass,
-    reading: JString,
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    reading: JString<'_>,
 ) {
     let Ok(reading) = env.get_string(&reading).map(String::from) else {
         return;

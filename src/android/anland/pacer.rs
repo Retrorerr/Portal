@@ -1,10 +1,10 @@
 //! Which vsync a frame lands on, judged from when it was queued, when its GPU
-//! work finished and when SurfaceFlinger released its buffers.
+//! work finished and when `SurfaceFlinger` released its buffers.
 
-/// Whether SurfaceFlinger holds a frame more than it shows, judged from the
+/// Whether `SurfaceFlinger` holds a frame more than it shows, judged from the
 /// buffer a frame start just dequeued at a display tick.
 ///
-/// SurfaceFlinger shows a layer's frames in order, one per vsync. It takes a
+/// `SurfaceFlinger` shows a layer's frames in order, one per vsync. It takes a
 /// frame whose GPU work is still running only when no other layer updates in
 /// the same commit; otherwise the frame waits a vsync, and every later frame
 /// of the gesture queues behind it. Nothing at queue time tells the two
@@ -17,7 +17,7 @@ pub fn backlogged(release_age_ns: Option<u64>, period_ns: u64) -> bool {
     release_age_ns.is_some_and(|age| age < period_ns / 2)
 }
 
-/// SurfaceFlinger needs a frame a little before its latch time: the buffer
+/// `SurfaceFlinger` needs a frame a little before its latch time: the buffer
 /// reaches it in a binder transaction.
 const LATCH_MARGIN_NS: u64 = 300_000;
 /// Minimum lead time HWC/SurfaceFlinger needs between GPU completion and
@@ -67,11 +67,11 @@ struct TrackedFrame {
     release_estimate_ns: Option<u64>,
 }
 
-/// Keeps the render loop to one frame per SurfaceFlinger presentation slot,
+/// Keeps the render loop to one frame per `SurfaceFlinger` presentation slot,
 /// accounting for both CPU queue submission AND actual GPU completion and
 /// release-based display estimates.
 ///
-/// SurfaceFlinger shows a layer's frames in order, one per vsync. A frame
+/// `SurfaceFlinger` shows a layer's frames in order, one per vsync. A frame
 /// only lands on a presentation slot when both its `queueBuffer` submission
 /// meets the latch deadline AND its GPU render fence finishes in time for
 /// SurfaceFlinger/HWC to scan it out. Relying on `queueBuffer` alone misses
@@ -181,7 +181,7 @@ impl LatchPacer {
 
         let latest_for_gpu = if has_present {
             let target_present = next_latch.saturating_add(present_offset_ns);
-            let gpu_margin = self.gpu_present_margin_ns(present_offset_ns, period_ns);
+            let gpu_margin = Self::gpu_present_margin_ns(present_offset_ns, period_ns);
             let gpu_budget = self
                 .estimated_work_ns()
                 .saturating_add(gpu_margin)
@@ -220,7 +220,7 @@ impl LatchPacer {
         }
     }
 
-    fn gpu_present_margin_ns(&self, present_offset_ns: u64, period_ns: u64) -> u64 {
+    fn gpu_present_margin_ns(present_offset_ns: u64, period_ns: u64) -> u64 {
         // When Choreographer reports a multi-vsync app->present pipeline
         // (`present_offset_ns > period_ns`, e.g. 10.35 ms at 144 Hz where
         // period is 6.94 ms), SurfaceFlinger latches a vsync early while GPU
@@ -240,7 +240,6 @@ impl LatchPacer {
     /// frame submitted at `queued_ns` with GPU completion at `gpu_done_ns` can
     /// make.
     fn target_present_slot(
-        &self,
         queued_ns: u64,
         gpu_done_ns: u64,
         deadline_ns: u64,
@@ -253,7 +252,7 @@ impl LatchPacer {
         let from_submit = latch_ns.saturating_add(present_offset_ns);
         let effective_gpu_ns = gpu_done_ns.max(queued_ns);
         let from_gpu = if has_present {
-            let gpu_margin = self.gpu_present_margin_ns(present_offset_ns, period_ns);
+            let gpu_margin = Self::gpu_present_margin_ns(present_offset_ns, period_ns);
             slot_after(effective_gpu_ns, gpu_margin, anchor_ns, period_ns)?
         } else {
             latch_after(effective_gpu_ns, deadline_ns, period_ns)?
@@ -310,8 +309,7 @@ impl LatchPacer {
                 let gpu_ns = frame
                     .gpu_done_ns
                     .unwrap_or_else(|| frame.queued_ns.saturating_add(est_tail));
-                let own = self
-                    .target_present_slot(frame.queued_ns, gpu_ns, f_dl, f_ep, period_ns)
+                let own = Self::target_present_slot(frame.queued_ns, gpu_ns, f_dl, f_ep, period_ns)
                     .unwrap_or(frame.present_slot_ns);
                 match prev_slot {
                     Some(prev) if prev != 0 => {
@@ -349,7 +347,7 @@ impl LatchPacer {
         };
         let est_submit = now_ns.saturating_add(self.estimated_cpu_frame_ns());
         let est_gpu = now_ns.saturating_add(self.estimated_frame_ns());
-        self.target_present_slot(
+        Self::target_present_slot(
             est_submit,
             est_gpu,
             deadline_ns,
@@ -369,13 +367,13 @@ impl LatchPacer {
         period_ns: u64,
     ) -> bool {
         let Some(earliest) =
-            self.target_present_slot(now_ns, now_ns, deadline_ns, expected_present_ns, period_ns)
+            Self::target_present_slot(now_ns, now_ns, deadline_ns, expected_present_ns, period_ns)
         else {
             return false;
         };
         let est_submit = now_ns.saturating_add(self.estimated_cpu_work_ns());
         let est_gpu = now_ns.saturating_add(self.estimated_work_ns());
-        self.target_present_slot(
+        Self::target_present_slot(
             est_submit,
             est_gpu,
             deadline_ns,
@@ -384,7 +382,7 @@ impl LatchPacer {
         ) == Some(earliest)
     }
 
-    /// Record a frame queued to SurfaceFlinger. When `has_gpu_fence` is true,
+    /// Record a frame queued to `SurfaceFlinger`. When `has_gpu_fence` is true,
     /// GPU completion is estimated from recent GPU tails until
     /// [`Self::frame_gpu_completed`] reports the actual fence timestamp; when
     /// false (software/synchronous), GPU completion equals `queued_ns`.
@@ -415,19 +413,17 @@ impl LatchPacer {
         } else {
             queued_ns
         };
-        let slot = self
-            .target_present_slot(
-                queued_ns,
-                est_gpu_ns,
-                deadline_ns,
-                expected_present_ns,
-                period_ns,
-            )
-            .map(|own| {
-                self.last_present_on_timeline(deadline_ns, expected_present_ns, period_ns)
-                    .map_or(own, |occupied| own.max(occupied.saturating_add(period_ns)))
-            })
-            .unwrap_or(0);
+        let slot = Self::target_present_slot(
+            queued_ns,
+            est_gpu_ns,
+            deadline_ns,
+            expected_present_ns,
+            period_ns,
+        )
+        .map_or(0, |own| {
+            self.last_present_on_timeline(deadline_ns, expected_present_ns, period_ns)
+                .map_or(own, |occupied| own.max(occupied.saturating_add(period_ns)))
+        });
         if slot != 0 {
             self.last_present_ns = slot;
         }
@@ -531,7 +527,7 @@ impl LatchPacer {
             expected_present_ns
         };
         let Some(lower_slot) =
-            self.target_present_slot(frame.queued_ns, now_ns, f_dl, f_ep, period_ns)
+            Self::target_present_slot(frame.queued_ns, now_ns, f_dl, f_ep, period_ns)
         else {
             return;
         };
@@ -817,9 +813,8 @@ mod tests {
         // Subsequent frames speed back up (GPU finishes at +4.5 ms). Once the
         // slow GPU bucket rolls out, pacer drains one start so latency drops.
         let mut t = tick + period;
-        let mut seq = 2u64;
         let mut drained_at = None;
-        for frame in 1..40 {
+        for (seq, frame) in (2u64..).zip(1..40) {
             let dl = t + 4_500_000;
             let ep = t + 2 * period;
             if pacer.should_defer_for_timeline(t, dl, ep, period) {
@@ -828,7 +823,6 @@ mod tests {
             }
             pacer.frame_queued_timed(seq, t, t, t + 2_000_000, true, dl, ep, period);
             pacer.frame_gpu_completed(seq, t + 4_500_000, dl, ep, period);
-            seq += 1;
             t += period;
         }
         let drained_at = drained_at.expect("slow GPU backlog was never drained");
@@ -996,7 +990,7 @@ mod tests {
             if i >= 1 {
                 // The previous frame's release fence reports its present.
                 let mut present = t(i - 1) + 13_735_000;
-                if i - 1 >= 10 {
+                if i > 10 {
                     present += period;
                     slipped = true;
                 }

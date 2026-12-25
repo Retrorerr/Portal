@@ -1,4 +1,4 @@
-//! The link between the PipeWire sink process and the Android stream.
+//! The link between the `PipeWire` sink process and the Android stream.
 //!
 //! The sink is a helper process, but the Android stream has to belong to the
 //! app's own process: Android lists what is playing by process, and a helper
@@ -22,7 +22,7 @@ const OP_STOP: u32 = 2;
 pub const MAX_SAMPLES: usize = 8192 * 8;
 pub const LATENCY_UNKNOWN: i64 = -1;
 
-#[derive(Debug, PartialEq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Request {
     /// Play the samples, starting the stream if it is stopped.
     Play,
@@ -32,14 +32,12 @@ pub enum Request {
 
 fn sample_bytes(samples: &[f32]) -> &[u8] {
     // SAFETY: any f32 is four initialised bytes, and u8 has no alignment.
-    unsafe { std::slice::from_raw_parts(samples.as_ptr().cast(), std::mem::size_of_val(samples)) }
+    unsafe { std::slice::from_raw_parts(samples.as_ptr().cast(), size_of_val(samples)) }
 }
 
 fn sample_bytes_mut(samples: &mut [f32]) -> &mut [u8] {
     // SAFETY: as above, and every bit pattern is a valid f32.
-    unsafe {
-        std::slice::from_raw_parts_mut(samples.as_mut_ptr().cast(), std::mem::size_of_val(samples))
-    }
+    unsafe { std::slice::from_raw_parts_mut(samples.as_mut_ptr().cast(), size_of_val(samples)) }
 }
 
 fn send_header(link: &mut impl Write, op: u32, samples: usize) -> io::Result<()> {

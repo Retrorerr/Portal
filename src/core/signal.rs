@@ -72,7 +72,7 @@ pub fn wait(signals: &[&Signal], descriptors: &[RawFd], timeout: Option<Duration
             fd,
             events: libc::POLLIN,
             revents: 0,
-        })
+        });
     };
     for signal in signals {
         match &signal.event {
@@ -80,7 +80,9 @@ pub fn wait(signals: &[&Signal], descriptors: &[RawFd], timeout: Option<Duration
             None => timeout = Some(timeout.map_or(WITHOUT_EVENT, |time| time.min(WITHOUT_EVENT))),
         }
     }
-    descriptors.iter().for_each(|&fd| watch(fd));
+    for &fd in descriptors {
+        watch(fd);
+    }
     // Rounded up: a wait that ends just short of its time would run again.
     let milliseconds = timeout.map_or(-1, |time| {
         i32::try_from(time.as_micros().div_ceil(1000)).unwrap_or(i32::MAX)

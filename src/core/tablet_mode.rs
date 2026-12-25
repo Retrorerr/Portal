@@ -1,24 +1,24 @@
-//! KWin tablet mode: the `[Input] TabletMode` entry Portal writes to the desktop user's `kwinrc`.
+//! `KWin` tablet mode: the `[Input] TabletMode` entry Portal writes to the desktop user's `kwinrc`.
 //!
 //! Under Portal's nested Wayland architecture:
-//! Android InputDevice -> Portal / winit / Smithay -> Wayland -> nested KWin
+//! Android `InputDevice` -> Portal / winit / Smithay -> Wayland -> nested `KWin`
 //!
-//! KWin's built-in automatic tablet mode detector relies on physical Linux `LibInput::Device`
-//! hardware. In nested mode, KWin never receives physical libinput events, so setting
+//! `KWin`'s built-in automatic tablet mode detector relies on physical Linux `LibInput::Device`
+//! hardware. In nested mode, `KWin` never receives physical libinput events, so setting
 //! `[Input] TabletMode=auto` leaves Plasma permanently in desktop mode even when keyboard
 //! and touchpad accessories are disconnected.
 //!
 //! Portal bridges this gap by listening to Android's authoritative `InputManager` device hotplug
 //! events and setting `[Input] TabletMode = on | off` in the desktop user's `kwinrc`. In a live
-//! session the IME bridge applies it with `kwriteconfig6 --notify`: KWin's `KConfigWatcher`
+//! session the IME bridge applies it with `kwriteconfig6 --notify`: `KWin`'s `KConfigWatcher`
 //! acts on that D-Bus notification (not on file changes), recalculates `effectiveTabletMode()`,
-//! and triggers tablet mode adaptions in both KWin and Plasma.
+//! and triggers tablet mode adaptions in both `KWin` and Plasma.
 
 /// Update or insert `TabletMode=<mode>` under `[Input]` in a `kwinrc` configuration string.
 ///
 /// Ensures clean, idempotent updates without clobbering existing configuration entries.
 pub fn update_kwinrc_tablet_mode(existing: &str, tablet_mode: &str) -> String {
-    let mut lines: Vec<String> = existing.lines().map(|s| s.to_string()).collect();
+    let mut lines: Vec<String> = existing.lines().map(ToString::to_string).collect();
     let mut in_input_group = false;
     let mut found_tablet_mode = false;
     let mut input_group_line_idx = None;
@@ -47,7 +47,7 @@ pub fn update_kwinrc_tablet_mode(existing: &str, tablet_mode: &str) -> String {
             lines.insert(idx + 1, format!("TabletMode={tablet_mode}"));
         } else {
             // [Input] group does not exist, append it
-            if !lines.is_empty() && !lines.last().map(|s| s.is_empty()).unwrap_or(false) {
+            if !lines.is_empty() && !lines.last().is_some_and(String::is_empty) {
                 lines.push(String::new());
             }
             lines.push("[Input]".to_string());

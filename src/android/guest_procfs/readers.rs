@@ -53,7 +53,7 @@ impl Readers {
             Ok(n) => {
                 let mut offset = 0;
                 while offset < n {
-                    let size = std::mem::size_of::<libc::inotify_event>();
+                    let size = size_of::<libc::inotify_event>();
                     if n - offset < size {
                         return Err(io::ErrorKind::InvalidData.into());
                     }

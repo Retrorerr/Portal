@@ -2,12 +2,12 @@
 //!
 //! Stock Debian Mesa has no kgsl winsys at all (its freedreno winsys
 //! backends are `[drm]` only), so without this layer no GBM device can ever
-//! be created in the sandbox and KWin's Anland backend exits. The layer
+//! be created in the sandbox and `KWin`'s Anland backend exits. The layer
 //! (lfdevs Mesa 26.3 with the kgsl winsys, plus Portal's patches) is overlaid onto the guest by
 //! `session_binds`, which skips absent files — so this provisioning is what
 //! makes hardware sessions possible. Downloaded once (marker-gated),
 //! verified (size + SHA-256, fail closed), subset-extracted with symlinks
-//! preserved. QPainter sessions never pay for it (gated on the renderer
+//! preserved. `QPainter` sessions never pay for it (gated on the renderer
 //! flag); a failed download retries on a later launch and the session
 //! fails closed at GBM setup with a diagnosable kwin log.
 //!
@@ -55,7 +55,7 @@ use std::{
 /// byte is hard-pinned; any mismatch fails closed and retries later.
 pub const LAYER_VERSION: &str = "27.0.0-20261227";
 pub const LAYER_URL: &str = "https://github.com/Retrorerr/Portal/releases/download/mesa-27.0.0-devel-portal-20261227/mesa-for-android-container_27.0.0-20261227_debian_trixie_arm64.tar.gz";
-pub const LAYER_COMPRESSED_BYTES: u64 = 14854886;
+pub const LAYER_COMPRESSED_BYTES: u64 = 14_854_886;
 pub const LAYER_SHA256: &str = "5f4f2f1fdb23982aa3c3bd24e54aefd3de807fea5bdd0ce00fb49700d4c4639a";
 /// A refreshed pin (JSON [`LayerPin`]); absent means the built-in one.
 const PIN_FILE: &str = "mesa-kgsl-layer.pin";
@@ -115,7 +115,11 @@ fn read_pin(path: &Path) -> Option<LayerPin> {
 pub fn active_pin() -> LayerPin {
     let builtin = builtin_pin();
     match read_pin(&files_root().join(PIN_FILE)) {
-        Some(pin) if compare_mesa_versions(&pin.version, &builtin.version) == Some(Ordering::Greater) => pin,
+        Some(pin)
+            if compare_mesa_versions(&pin.version, &builtin.version) == Some(Ordering::Greater) =>
+        {
+            pin
+        }
         _ => builtin,
     }
 }
@@ -129,7 +133,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Archive members to extract, relative to the tarball root (`./` stripped).
 /// Mirrors `session_binds` exactly: the DRI drivers (kgsl), the GBM backend,
 /// EGL/GLX/GBM libraries including SONAME links (the loader resolves
-/// DT_NEEDED by SONAME — real-name files alone would silently lose to
+/// `DT_NEEDED` by SONAME — real-name files alone would silently lose to
 /// stock), the freedreno Vulkan ICD reference, and drirc defaults. The
 /// versioned gallium core (`libgallium-<mesa>.so`) is matched by [`wanted`].
 pub const LAYER_WANTED: &[&str] = &[
@@ -195,7 +199,7 @@ fn wanted(archive_path: &str) -> bool {
 /// Cheap when already provisioned. Reports `checking / downloading /
 /// verifying / extracting / promoting` through `report`. Blocking for the
 /// calling thread: run it inside a spawned setup stage, never inline on
-/// the Plasma launch path. QPainter callers must not reach here at all.
+/// the Plasma launch path. `QPainter` callers must not reach here at all.
 pub fn provision_with_progress(report: impl Fn(String)) -> anyhow::Result<()> {
     if is_provisioned() {
         return Ok(());
@@ -255,7 +259,9 @@ fn provision_inner(report: &impl Fn(String)) -> anyhow::Result<()> {
             Ok(()) => return Ok(()),
             Err(e) => e,
         };
-        if e.downcast_ref::<crate::core::provisioning::WaitingForNetwork>().is_some() {
+        if e.downcast_ref::<crate::core::provisioning::WaitingForNetwork>()
+            .is_some()
+        {
             offline_waits += 1;
             log::warn!("mesa KGSL layer download lost its connection: {e:#}; waiting to resume");
             report("Waiting for an internet connection…".to_string());
@@ -280,7 +286,8 @@ fn provision_attempt(base: &Path, pin: &LayerPin, report: &impl Fn(String)) -> a
         report("Mesa layer download already verified, reusing…".to_string());
     } else {
         report("Downloading graphics drivers…".to_string());
-        download_archive(&paths.archive, pin, |_, _| {}).map_err(crate::core::provisioning::tag_network_error)?;
+        download_archive(&paths.archive, pin, |_, _| {})
+            .map_err(crate::core::provisioning::tag_network_error)?;
     }
 
     report("Verifying Mesa layer SHA-256…".to_string());
@@ -387,7 +394,7 @@ fn download_archive(
             log::info!(
                 "mesa KGSL layer downloading: {bytes}/{} bytes ({:.1} MiB, {}s)",
                 pin.size,
-                bytes as f64 / 1048576.0,
+                bytes as f64 / 1_048_576.0,
                 start.elapsed().as_secs()
             );
             last_report = Instant::now();
@@ -452,7 +459,10 @@ fn read_trial(base: &Path) -> Option<Trial> {
 }
 
 fn write_trial(base: &Path, trial: &Trial) -> anyhow::Result<()> {
-    write_atomic(&base.join(TRIAL_FILE), serde_json::to_string(trial)?.as_bytes())
+    write_atomic(
+        &base.join(TRIAL_FILE),
+        serde_json::to_string(trial)?.as_bytes(),
+    )
 }
 
 /// Make `pin` the active one: the built-in pin is the absence of a file.
@@ -470,15 +480,13 @@ fn store_pin(base: &Path, pin: &LayerPin) -> anyhow::Result<()> {
 
 /// Versions that failed to draw a desktop here; the updater skips them.
 pub fn denied_versions() -> Vec<String> {
-    fs::read_to_string(files_root().join(DENIED_FILE))
-        .map(|text| {
-            text.lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default()
+    fs::read_to_string(files_root().join(DENIED_FILE)).map_or_default(|text| {
+        text.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect()
+    })
 }
 
 /// Whether a refreshed layer is still waiting for its first desktop frame.
@@ -528,7 +536,7 @@ pub fn apply_refresh(
             progress(
                 (done * 80 / total.max(1)) as u16,
                 "Downloading the graphics driver…".to_owned(),
-            )
+            );
         })
         .map_err(crate::core::provisioning::tag_network_error);
         let Err(error) = result else { break };

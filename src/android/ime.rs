@@ -1,6 +1,6 @@
-//! Software-keyboard bridge for the Android NativeActivity.
+//! Software-keyboard bridge for the Android `NativeActivity`.
 //!
-//! Winit's NativeActivity backend does not expose an Android `InputConnection`, so simply
+//! Winit's `NativeActivity` backend does not expose an Android `InputConnection`, so simply
 //! requesting a redraw cannot make the on-screen keyboard appear. `SoftKeyboardBridge` owns a
 //! tiny editor view on Android's UI thread and forwards committed text to this queue. The winit
 //! event loop drains the queue and translates the supported ASCII subset into physical key
@@ -58,7 +58,7 @@ pub fn register_event_loop_proxy(proxy: EventLoopProxy<AppUserEvent>) {
     }
 }
 
-/// Start authoritative Android InputManager monitoring. This is event-driven:
+/// Start authoritative Android `InputManager` monitoring. This is event-driven:
 /// pogo/USB/Bluetooth keyboard hotplug wakes the existing winit loop.
 pub fn start_hardware_keyboard_monitor(android_app: &AndroidApp) -> Result<(), String> {
     call_bridge(android_app, "startHardwareKeyboardMonitor")
@@ -148,7 +148,9 @@ static FOCUS: Mutex<Focus> = Mutex::new(Focus {
 });
 
 fn focus() -> Focus {
-    *FOCUS.lock().unwrap_or_else(|e| e.into_inner())
+    *FOCUS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 pub fn is_ime_context_active() -> bool {
@@ -194,7 +196,7 @@ fn writer_loop(root: std::path::PathBuf, rx: std::sync::mpsc::Receiver<Message>)
         while matches!(msg.edit, Edit::Preedit(_)) {
             match rx.try_recv() {
                 Ok(next) if matches!(next.edit, Edit::Preedit(_)) && next.focus == msg.focus => {
-                    msg = next
+                    msg = next;
                 }
                 other => {
                     pending = other.ok();
@@ -268,7 +270,13 @@ fn write_fifo(file: &mut std::fs::File, bytes: &[u8], target: Focus) -> bool {
                     events: libc::POLLOUT,
                     revents: 0,
                 };
-                unsafe { libc::poll(&mut poll, 1, left.as_millis().clamp(1, 10) as libc::c_int) };
+                unsafe {
+                    libc::poll(
+                        &raw mut poll,
+                        1,
+                        left.as_millis().clamp(1, 10) as libc::c_int,
+                    )
+                };
             }
             Err(_) => return false,
         }
@@ -288,7 +296,9 @@ pub fn handle_fifo_line(line: &str) {
     let Some(token) = parts.next().and_then(|s| s.parse::<u64>().ok()) else {
         return;
     };
-    let mut target = FOCUS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut target = FOCUS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let previous = *target;
     match command {
         "ACTIVATE" if token > target.token => {
@@ -299,10 +309,10 @@ pub fn handle_fifo_line(line: &str) {
             }
         }
         "DEACTIVATE" if target.source == source && target.token == token => {
-            *target = Focus::default()
+            *target = Focus::default();
         }
         "PRIVATE" if target.source == source && target.token == token => {
-            target.private = parts.next() == Some("1")
+            target.private = parts.next() == Some("1");
         }
         "REQUEST" if source == SOURCE_IBUS && target.source == source && target.token == token => {
             drop(target);
@@ -374,7 +384,9 @@ pub fn start_ime_fifo_listener(rootfs_path: &std::path::Path) {
     // A new guest session starts with no focused field. Bridges of the previous one that died
     // with a field focused never sent DEACTIVATE, and a stale flag would route commits into
     // channels nobody reads instead of the key fallback.
-    *FOCUS.lock().unwrap_or_else(|e| e.into_inner()) = Focus::default();
+    *FOCUS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Focus::default();
     invalidate_fallback();
     let app = crate::android::utils::application_context::get_application_context().android_app;
     let _ = call_bridge(&app, "ordinaryField");
@@ -414,7 +426,9 @@ pub fn start_ime_fifo_listener(rootfs_path: &std::path::Path) {
 
         let (tx, rx) = std::sync::mpsc::sync_channel(256);
         let root = rootfs_path.join("tmp");
-        *WRITER.lock().unwrap_or_else(|e| e.into_inner()) = std::thread::Builder::new()
+        *WRITER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = std::thread::Builder::new()
             .name("portal-ime-write".into())
             .spawn(move || writer_loop(root, rx))
             .ok()
@@ -422,7 +436,7 @@ pub fn start_ime_fifo_listener(rootfs_path: &std::path::Path) {
 
         let previous = EVENTS_FIFO
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .replace(events_fifo_path.clone());
         if !FIFO_LISTENER_STARTED.swap(true, Ordering::SeqCst) {
             std::thread::Builder::new()
@@ -452,7 +466,7 @@ pub fn start_ime_fifo_listener(rootfs_path: &std::path::Path) {
 fn current_events_fifo() -> Option<std::path::PathBuf> {
     EVENTS_FIFO
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
 }
 
@@ -518,12 +532,12 @@ fn log_proxy_error(error: EventLoopClosed<AppUserEvent>) {
 }
 
 fn activity(android_app: &AndroidApp) -> JObject<'static> {
-    unsafe { JObject::from_raw(android_app.activity_as_ptr() as *mut _) }
+    unsafe { JObject::from_raw(android_app.activity_as_ptr().cast()) }
 }
 
 /// Resolve an application class through the Activity's class loader.
 ///
-/// JNI calls made from a thread attached by the NativeActivity glue use the
+/// JNI calls made from a thread attached by the `NativeActivity` glue use the
 /// bootstrap/native loader for string-based `call_static_method` lookups. That
 /// loader cannot see classes packed in the app's classes.dex, so resolving the
 /// bridge by its dotted name through `Activity.getClassLoader()` is required on
@@ -534,7 +548,7 @@ fn bridge_class<'local>(
 ) -> Result<JClass<'local>, String> {
     let loader = env
         .call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])
-        .and_then(|value| value.l())
+        .and_then(jni::objects::JValueGen::l)
         .map_err(|error| format!("Activity.getClassLoader: {error}"))?;
     if loader.is_null() {
         return Err("Activity.getClassLoader returned null".to_string());
@@ -550,7 +564,7 @@ fn bridge_class<'local>(
             "(Ljava/lang/String;)Ljava/lang/Class;",
             &[(&class_name).into()],
         )
-        .and_then(|value| value.l())
+        .and_then(jni::objects::JValueGen::l)
         .map_err(|error| format!("ClassLoader.loadClass(SoftKeyboardBridge): {error}"))?;
     if class.is_null() {
         return Err("ClassLoader.loadClass returned null for SoftKeyboardBridge".to_string());
@@ -558,7 +572,7 @@ fn bridge_class<'local>(
     Ok(JClass::from(class))
 }
 
-fn clear_bridge_exception(env: &mut JNIEnv<'_>, context: &str) {
+fn clear_bridge_exception(env: &JNIEnv<'_>, context: &str) {
     if env.exception_check().unwrap_or(false) {
         log::error!("SoftKeyboardBridge {context} raised a Java exception");
         let _ = env.exception_describe();
@@ -659,7 +673,7 @@ pub fn note_cursor(x: f64, y: f64) {
 }
 
 pub fn note_mouse_button(android_app: &AndroidApp, pressed: bool) {
-    let (x, y) = CURSOR.lock().map(|cursor| *cursor).unwrap_or_default();
+    let (x, y) = CURSOR.lock().map_or_default(|cursor| *cursor);
     note_pointer(android_app, MOUSE_POINTER, Some(pressed), x, y);
 }
 
@@ -686,14 +700,18 @@ pub fn reset() {
 }
 
 fn invalidate_fallback() {
-    let mut queue = commits().lock().unwrap_or_else(|e| e.into_inner());
+    let mut queue = commits()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     FIELD_GENERATION.fetch_add(1, Ordering::AcqRel);
     queue.clear();
 }
 
 /// Drain committed text from Android's input connection.
 pub fn drain_commits() -> (u64, Vec<String>) {
-    let mut queue = commits().lock().unwrap_or_else(|e| e.into_inner());
+    let mut queue = commits()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     (FIELD_GENERATION.load(Ordering::Acquire), queue.drain())
 }
 
@@ -711,16 +729,15 @@ fn enqueue_commit(text: String, generation: u64) -> bool {
 /// JNI callback used by `SoftKeyboardBridge`.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_SoftKeyboardBridge_nativeOnTextCommit(
-    mut env: JNIEnv,
-    _bridge: JObject,
-    text: JString,
+    mut env: JNIEnv<'_>,
+    _bridge: JObject<'_>,
+    text: JString<'_>,
 ) {
-    let text = match env.get_string(&text) {
-        Ok(text) => text.to_string_lossy().into_owned(),
-        Err(_) => {
-            log::warn!("Failed to decode software-keyboard commit");
-            return;
-        }
+    let text = if let Ok(text) = env.get_string(&text) {
+        text.to_string_lossy().into_owned()
+    } else {
+        log::warn!("Failed to decode software-keyboard commit");
+        return;
     };
     dispatch_committed_text(text);
 }
@@ -737,9 +754,9 @@ fn send_preedit(text: &str) {
 /// JNI callback used by `SoftKeyboardBridge` for the word the IME is composing.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_SoftKeyboardBridge_nativeOnPreedit(
-    mut env: JNIEnv,
-    _bridge: JObject,
-    text: JString,
+    mut env: JNIEnv<'_>,
+    _bridge: JObject<'_>,
+    text: JString<'_>,
 ) {
     match env.get_string(&text) {
         Ok(text) => send_preedit(&text.to_string_lossy()),
@@ -751,8 +768,8 @@ pub extern "system" fn Java_app_polarbear_SoftKeyboardBridge_nativeOnPreedit(
 /// guest field kept focus, e.g. the keyboard was hidden).
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_SoftKeyboardBridge_nativeOnPreeditFlush(
-    _env: JNIEnv,
-    _bridge: JObject,
+    _env: JNIEnv<'_>,
+    _bridge: JObject<'_>,
 ) {
     let target = focus();
     if target.source != 0 {
@@ -764,29 +781,29 @@ pub extern "system" fn Java_app_polarbear_SoftKeyboardBridge_nativeOnPreeditFlus
 /// commits fall back to synthesized keys, so the composing word must be typed live instead.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_SoftKeyboardBridge_nativeIsPreeditSupported(
-    _env: JNIEnv,
-    _bridge: JObject,
+    _env: JNIEnv<'_>,
+    _bridge: JObject<'_>,
 ) -> jni::sys::jboolean {
-    is_ime_context_active() as jni::sys::jboolean
+    jni::sys::jboolean::from(is_ime_context_active())
 }
 
 /// JNI query: should the soft keyboard be up (a guest field focused, no usable hardware
 /// keyboard)? Read again by the delayed re-show after a tap.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_SoftKeyboardBridge_nativeWantsSoftKeyboard(
-    _env: JNIEnv,
-    _bridge: JObject,
+    _env: JNIEnv<'_>,
+    _bridge: JObject<'_>,
 ) -> jni::sys::jboolean {
-    wants_soft_keyboard() as jni::sys::jboolean
+    jni::sys::jboolean::from(wants_soft_keyboard())
 }
 
 /// The utility tab follows guest text focus independently of Android IME visibility.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_SessionControls_nativeTextInputActive(
-    _env: JNIEnv,
-    _controls: JObject,
+    _env: JNIEnv<'_>,
+    _controls: JObject<'_>,
 ) -> jni::sys::jboolean {
-    is_wayland_text_input_active() as jni::sys::jboolean
+    jni::sys::jboolean::from(is_wayland_text_input_active())
 }
 
 /// JNI query for Portal's own keyboard when it stands in for Android's: a guest field is
@@ -794,18 +811,18 @@ pub extern "system" fn Java_app_polarbear_SessionControls_nativeTextInputActive(
 /// it, since that keyboard is one of them.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_SessionControls_nativeKeyboardWanted(
-    _env: JNIEnv,
-    _controls: JObject,
+    _env: JNIEnv<'_>,
+    _controls: JObject<'_>,
 ) -> jni::sys::jboolean {
-    (is_wayland_text_input_active() && !is_hardware_keyboard_present()) as jni::sys::jboolean
+    jni::sys::jboolean::from(is_wayland_text_input_active() && !is_hardware_keyboard_present())
 }
 
-/// JNI callback from Android's InputDeviceListener. Device classification is
-/// performed with InputDevice source/type flags, never device names.
+/// JNI callback from Android's `InputDeviceListener`. Device classification is
+/// performed with `InputDevice` source/type flags, never device names.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_SoftKeyboardBridge_nativeOnInputDevicesChanged(
-    _env: JNIEnv,
-    _bridge: JObject,
+    _env: JNIEnv<'_>,
+    _bridge: JObject<'_>,
     has_physical_keyboard: jni::sys::jboolean,
     has_desktop_input: jni::sys::jboolean,
 ) {

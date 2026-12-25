@@ -19,7 +19,7 @@
 //!   instead of waiting for its interval). If the value is unchanged, no
 //!   event is queued.
 //! - The pending queue must be drained and flushed to Wayland *before* later
-//!   keyboard/paste input is forwarded, otherwise Ctrl+V reaches KWin with a
+//!   keyboard/paste input is forwarded, otherwise Ctrl+V reaches `KWin` with a
 //!   stale selection.
 
 use std::collections::VecDeque;
@@ -47,6 +47,11 @@ const MAX_PENDING_ECHOES: usize = 8;
 /// write (Android holds one value, so older writes were superseded).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ExternalClipboardSync {
+    /// The value last observed; `Some(None)` is an empty clipboard.
+    #[expect(
+        clippy::option_option,
+        reason = "an empty clipboard differs from one never observed"
+    )]
     last_seen: Option<Option<String>>,
     pending_echoes: VecDeque<Option<String>>,
     resync_requested: bool,

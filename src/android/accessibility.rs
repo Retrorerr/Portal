@@ -67,7 +67,7 @@ struct AccessibilityBridgeState {
     function_keys: FunctionKeys,
     virtual_keys: HashSet<u32>,
     /// GPU (Anland) sessions take keys straight from the service's binder
-    /// thread; KWin is fed by the session, not by Smithay's keyboard.
+    /// thread; `KWin` is fed by the session, not by Smithay's keyboard.
     anland_keys: Option<AnlandKeySink>,
     service_connected: bool,
     pending_events: VecDeque<AccessibilityKeyEvent>,
@@ -146,7 +146,7 @@ pub fn set_window_focused(focused: bool) {
 }
 
 /// Send edges as ordered events, rather than a queue drained by any wake.
-fn queue_virtual_key(bridge: &mut AccessibilityBridgeState, scancode: u32, down: bool) {
+fn queue_virtual_key(bridge: &AccessibilityBridgeState, scancode: u32, down: bool) {
     if let Some(proxy) = bridge.proxy.as_ref() {
         let _ = proxy.send_event(AppUserEvent::DesktopKey { scancode, down });
     }
@@ -156,14 +156,14 @@ pub fn release_virtual_keys() {
     let mut bridge = bridge().lock().expect("virtual keyboard bridge");
     let keys: Vec<_> = bridge.virtual_keys.drain().collect();
     for code in keys {
-        queue_virtual_key(&mut bridge, code, false);
+        queue_virtual_key(&bridge, code, false);
     }
 }
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_SessionControls_nativeDesktopKey(
-    _env: JNIEnv,
-    _class: JObject,
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
     code: jint,
     down: jboolean,
 ) {
@@ -186,7 +186,7 @@ pub extern "system" fn Java_app_polarbear_SessionControls_nativeDesktopKey(
     } else if !bridge.virtual_keys.remove(&code) {
         return;
     }
-    queue_virtual_key(&mut bridge, code, down);
+    queue_virtual_key(&bridge, code, down);
 }
 
 /// Release service-owned keys before Compose takes keyboard focus.
@@ -211,7 +211,7 @@ pub fn release_service_keys() {
     }
 }
 
-/// Tap an evdev key `count` times for the guest IME: the IBus engine asks for the BackSpace
+/// Tap an evdev key `count` times for the guest IME: the `IBus` engine asks for the `BackSpace`
 /// and Return presses that X11 clients only accept as real keys. False while no desktop
 /// session takes keys.
 pub fn tap_ime_key(scancode: u32, count: usize) -> bool {
@@ -318,19 +318,12 @@ fn enqueue_key_event(
         EVDEV_KEY_ESC
     } else if scan_code > 0 {
         scan_code as u32
+    } else if let Some(scancode) = android_keycode_to_scancode(key_code.max(0) as u32) {
+        log::debug!("Accessibility keycode {key_code} had no scan code; using evdev {scancode}");
+        scancode
     } else {
-        match android_keycode_to_scancode(key_code.max(0) as u32) {
-            Some(scancode) => {
-                log::debug!(
-                    "Accessibility keycode {key_code} had no scan code; using evdev {scancode}"
-                );
-                scancode
-            }
-            None => {
-                log::debug!("Dropping accessibility keycode {key_code} with no scan-code mapping");
-                return false;
-            }
-        }
+        log::debug!("Dropping accessibility keycode {key_code} with no scan-code mapping");
+        return false;
     };
 
     let mut bridge = bridge()
@@ -387,8 +380,8 @@ fn enqueue_key_event(
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_KeyboardAccessibilityService_nativeSetServiceConnected(
-    _env: JNIEnv,
-    _service: JObject,
+    _env: JNIEnv<'_>,
+    _service: JObject<'_>,
     connected: jboolean,
 ) {
     set_service_connected(connected == JNI_TRUE);
@@ -396,8 +389,8 @@ pub extern "system" fn Java_app_polarbear_KeyboardAccessibilityService_nativeSet
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_KeyboardAccessibilityService_nativeOnKeyEvent(
-    _env: JNIEnv,
-    _service: JObject,
+    _env: JNIEnv<'_>,
+    _service: JObject<'_>,
     action: jint,
     key_code: jint,
     scan_code: jint,

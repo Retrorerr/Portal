@@ -6,7 +6,7 @@ pub mod gl_import;
 mod input;
 pub mod keymap;
 pub mod output_state;
-mod pipeline_stats;
+pub mod pipeline_stats;
 pub mod protocol;
 pub mod socket_watcher;
 pub(crate) mod surface_control_cursor;
@@ -20,7 +20,7 @@ pub use output_state::write_guest_output_state;
 pub use compositor::{Compositor, State};
 pub use event_centralizer::{centralize, centralize_injected_keyboard, CentralizedEvent};
 pub use event_handler::{
-    dispatch_wayland, handle, log_presentation_state, poll_anland_convergence,
+    configure_toplevel, dispatch_wayland, handle, log_presentation_state, poll_anland_convergence,
     poll_startup_presentation,
 };
 pub use socket_watcher::WaylandSocketWatcher;
@@ -63,7 +63,7 @@ pub struct WaylandBackend {
     /// This gesture is owned exclusively by the real Wayland touch protocol.
     /// It must never also enter Portal's pointer-emulation fallback.
     pub native_touch_active: bool,
-    /// Prefer native `wl_touch` when KWin has actually bound it. An app-private
+    /// Prefer native `wl_touch` when `KWin` has actually bound it. An app-private
     /// `touch-mode` file containing `pointer` selects the compatibility path.
     pub native_touch_preferred: bool,
     /// What the current gesture has been resolved to.
@@ -85,11 +85,11 @@ pub struct WaylandBackend {
     /// Active high-resolution Wayland axes, tracked separately by semantic source.
     pub finger_scroll_axes: ScrollAxisState,
     pub continuous_scroll_axes: ScrollAxisState,
-    /// Monotonic sequence sent with wp_presentation feedback.
+    /// Monotonic sequence sent with `wp_presentation` feedback.
     pub presentation_sequence: u64,
     /// Stable nominal Android display refresh in Wayland mode units (millihertz).
     /// Resolved once from `Display.getSupportedModes()` (preferred target;
-    /// 144 Hz on the OnePlus Pad 3, otherwise the device maximum):
+    /// 144 Hz on the `OnePlus` Pad 3, otherwise the device maximum):
     /// advertised as the `wl_output` mode and used for presentation-feedback
     /// `Refresh`. Never mirrors transient VRR scanout changes.
     pub refresh_rate_millihz: i32,
@@ -121,7 +121,7 @@ pub struct WaylandBackend {
     /// only, never per-frame or per-commit.
     pub last_plasma_poll_ms: Option<u64>,
     /// Rendered-frame ownership gate: `note_kwin_commit()` runs only for a
-    /// genuinely new KWin frame (first sighting or changed commit counter for
+    /// genuinely new `KWin` frame (first sighting or changed commit counter for
     /// the identified surface). A configure ACK alone must never reattribute
     /// the currently rendered buffer to a newer request.
     pub kwin_commit_gate:
@@ -178,7 +178,7 @@ impl WaylandBackend {
         if self
             .frame_pacer
             .as_ref()
-            .is_some_and(|pacer| pacer.request_redraw())
+            .is_some_and(super::super::utils::frame_pacing::AndroidFramePacer::request_redraw)
         {
             return;
         }
@@ -186,7 +186,7 @@ impl WaylandBackend {
     }
 
     /// Stop only axes that actually received high-resolution values for this
-    /// semantic source. Wayland axis_stop has no value payload; lifecycle is
+    /// semantic source. Wayland `axis_stop` has no value payload; lifecycle is
     /// therefore tracked explicitly instead of inferred from zero deltas.
     pub fn stop_scroll_source(
         &mut self,
@@ -249,7 +249,10 @@ impl WaylandBackend {
 
     /// Let an Android overlay take input without disturbing presentation.
     pub fn release_guest_input(&mut self) {
-        let anland_keys = self.anland.as_ref().map(|session| session.key_sink());
+        let anland_keys = self
+            .anland
+            .as_ref()
+            .map(super::super::anland::consumer::AnlandSession::key_sink);
         for code in self.function_keys.release() {
             if let Some(keys) = &anland_keys {
                 keys.send_key(code, false);

@@ -3,7 +3,7 @@
 //! Bug: Android clipboard polling queued `ClipboardEvent::AndroidChanged`,
 //! but `process_android_clipboard()` ran only from `redraw()`. With
 //! event-driven rendering, external changes never woke the event loop, so
-//! Ctrl+V could reach KWin before the new selection was imported.
+//! Ctrl+V could reach `KWin` before the new selection was imported.
 //!
 //! These host tests drive the platform-independent policy in
 //! `src/core/clipboard_sync.rs` (the same state machine the Android worker
@@ -69,14 +69,14 @@ fn external_copy_then_resume_delivers_before_first_paste() {
     assert!(!sync.has_pending());
 
     // First paste now observes the fresh selection.
-    let pasted = wayland_selection.clone();
+    let pasted = wayland_selection;
     assert_eq!(pasted.as_deref(), Some("new text"));
 }
 
 /// Without the drain-before-input ordering the first paste would be stale.
 ///
 /// This documents the bug being fixed: if input were forwarded before the
-/// queued update is applied, KWin would still see the old selection.
+/// queued update is applied, `KWin` would still see the old selection.
 #[test]
 fn forwarding_input_before_draining_would_paste_stale_text() {
     let mut sync = ExternalClipboardSync::new();

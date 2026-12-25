@@ -35,12 +35,12 @@ fn duplicate(fd: jint) -> std::io::Result<Option<File>> {
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_FileTransfers_nativeRun(
-    mut env: JNIEnv,
-    class: JClass,
-    request: JString,
+    mut env: JNIEnv<'_>,
+    class: JClass<'_>,
+    request: JString<'_>,
     input_fd: jint,
     output_fd: jint,
-    job: JString,
+    job: JString<'_>,
 ) -> jni::sys::jstring {
     let response = (|| -> Result<Value, String> {
         let request: String = env.get_string(&request).map_err(|e| e.to_string())?.into();
@@ -108,7 +108,7 @@ pub extern "system" fn Java_app_polarbear_FileTransfers_nativeRun(
                 let Ok(job) = env.new_string(&job) else {
                     return;
                 };
-                let class: &JClass = class.as_obj().into();
+                let class: &JClass<'_> = class.as_obj().into();
                 let _ = env.call_static_method(
                     class,
                     "onNativeProgress",
@@ -167,15 +167,14 @@ pub extern "system" fn Java_app_polarbear_FileTransfers_nativeRun(
     })()
     .unwrap_or_else(|error| json!({"ok": false, "error": error}));
     env.new_string(response.to_string())
-        .map(|s| s.into_raw())
-        .unwrap_or(std::ptr::null_mut())
+        .map_or(std::ptr::null_mut(), JString::into_raw)
 }
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_FileTransfers_nativeCancel(
-    mut env: JNIEnv,
-    _class: JClass,
-    job: JString,
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    job: JString<'_>,
 ) {
     if let Ok(job) = env.get_string(&job) {
         if let Ok(mut jobs) = jobs().lock() {
@@ -188,9 +187,9 @@ pub extern "system" fn Java_app_polarbear_FileTransfers_nativeCancel(
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_FileTransfers_nativeForget(
-    mut env: JNIEnv,
-    _class: JClass,
-    job: JString,
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    job: JString<'_>,
 ) {
     if let Ok(job) = env.get_string(&job) {
         if let Ok(mut jobs) = jobs().lock() {

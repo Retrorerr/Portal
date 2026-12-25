@@ -116,9 +116,7 @@ pub fn identity_content(version: &str, sha256: &str) -> String {
 
 /// True when the marker file exists with the exact expected content.
 pub fn is_marker_valid(marker_path: &Path, version: &str, sha256: &str) -> bool {
-    fs::read_to_string(marker_path)
-        .map(|s| s == marker_content(version, sha256))
-        .unwrap_or(false)
+    fs::read_to_string(marker_path).is_ok_and(|s| s == marker_content(version, sha256))
 }
 
 /// Structural validation. Cheap: existence + file-type + symlink shape +
@@ -184,9 +182,7 @@ pub fn validate_structure(layer: &Path) -> anyhow::Result<()> {
         let path = layer.join(rel);
         anyhow::ensure!(
             path.is_dir()
-                && !fs::symlink_metadata(&path)
-                    .map(|m| m.file_type().is_symlink())
-                    .unwrap_or(true),
+                && !fs::symlink_metadata(&path).map_or(true, |m| m.file_type().is_symlink()),
             "mesa layer missing required directory {rel}"
         );
     }
@@ -271,7 +267,7 @@ pub fn gallium_library(layer: &Path) -> anyhow::Result<String> {
 
 /// Date of the first driver that draws into, and samples from, dma-bufs with
 /// Qualcomm's framebuffer compression (UBWC). See `patches/mesa/series/0016`.
-pub const COMPRESSED_BUFFERS_SINCE: u32 = 20261225;
+pub const COMPRESSED_BUFFERS_SINCE: u32 = 20_261_225;
 
 /// The newest Portal driver in a library directory which can share compressed
 /// buffers, by the date in its gallium core's name
@@ -404,7 +400,7 @@ pub fn try_migrate_legacy_identity(
 fn normalize_lexically(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for comp in path.components() {
-        use std::path::Component::*;
+        use std::path::Component::{CurDir, ParentDir};
         match comp {
             CurDir => {}
             ParentDir => {
@@ -637,7 +633,7 @@ pub fn promote_with_validator(
     // half-replaced tree.
     match remove_file_synced(&paths.marker) {
         Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => anyhow::bail!("mesa promotion: cannot invalidate marker: {e}"),
     }
     sync_dir_best_effort(base);

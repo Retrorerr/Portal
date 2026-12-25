@@ -3,8 +3,8 @@
 //! The renderer flag is app-private state, not an accidental side effect of
 //! Mesa provisioning. A missing flag on fresh/image-only state is initialized
 //! to Anland; a completed Portal marker without a flag is kept on the old
-//! QPainter compatibility path. Legacy two-line markers are migrated with an
-//! explicit QPainter value so older installations retain their behavior.
+//! `QPainter` compatibility path. Legacy two-line markers are migrated with an
+//! explicit `QPainter` value so older installations retain their behavior.
 //! Once a value exists it is never silently rewritten.
 
 use crate::core::provisioning::RuntimeClassification;
@@ -44,7 +44,7 @@ impl ParsedRendererMode {
 }
 
 /// Parse only documented renderer values. Malformed/unknown values retain the
-/// safe historical QPainter path and are never rewritten, so a recovery/debug
+/// safe historical `QPainter` path and are never rewritten, so a recovery/debug
 /// choice cannot be silently changed by a later launch.
 pub fn parse_renderer_mode(raw: &str) -> ParsedRendererMode {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -97,7 +97,7 @@ pub fn resolve_renderer_mode(
 
 /// Ensure a renderer choice is durable and then return the exact choice that
 /// startup must use. A completed legacy/modern marker gets an explicit
-/// QPainter compatibility value when the flag is absent; fresh/image-only
+/// `QPainter` compatibility value when the flag is absent; fresh/image-only
 /// state gets Anland. Existing valid or malformed files are preserved.
 pub fn ensure_renderer_mode(
     path: &Path,
@@ -111,7 +111,7 @@ pub fn ensure_renderer_mode(
 /// Explicitly replace the durable renderer choice.
 ///
 /// Normal startup must use [`ensure_renderer_mode`] so a missing flag on an
-/// older completed installation keeps its historical QPainter behavior. An
+/// older completed installation keeps its historical `QPainter` behavior. An
 /// explicit repair/migration action is the one caller allowed to override
 /// that compatibility policy. It still uses the same atomic writer and
 /// read-after-write validation, so a crash can leave either the old choice or
@@ -172,7 +172,7 @@ mod tests {
     use std::fs;
     use tempfile::tempdir;
 
-    fn mode_path(dir: &std::path::Path) -> std::path::PathBuf {
+    fn mode_path(dir: &Path) -> std::path::PathBuf {
         dir.join(RENDERER_MODE_FILE)
     }
 

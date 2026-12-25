@@ -121,10 +121,9 @@ pub fn is_busy() -> bool {
 
 /// Whether an app is being installed or removed, or waits for it.
 pub(super) fn queue_busy() -> bool {
-    coordinator()
-        .lock()
-        .map(|coordinator| coordinator.worker || !coordinator.queue.is_empty())
-        .unwrap_or(true)
+    coordinator().lock().map_or(true, |coordinator| {
+        coordinator.worker || !coordinator.queue.is_empty()
+    })
 }
 
 /// What this device offers, for the catalog's availability column.
@@ -151,8 +150,7 @@ fn installed_now(fs_root: &Path) -> HashSet<OptionalApp> {
     let distro = crate::core::config::active_distro();
     let installed = if distro.supports_apt_updates() {
         fs::read_to_string(fs_root.join("var/lib/dpkg/status"))
-            .map(|status| installed_packages(&status))
-            .unwrap_or_default()
+            .map_or_default(|status| installed_packages(&status))
     } else {
         installed_pacman_packages(&fs_root.join("var/lib/pacman/local"))
     };
@@ -321,7 +319,7 @@ fn run_queue() {
                 Action::Remove => AppState::Removing,
             };
             entry.progress = 1;
-            entry.message = "Preparing…".to_owned();
+            "Preparing…".clone_into(&mut entry.message);
         });
         // The update checker and the system updater use apt too.
         let _apt = crate::android::guest::system_updates::apt_lock();
@@ -363,9 +361,14 @@ fn entry_progress(app: OptionalApp) -> Progress {
 }
 
 pub(super) fn log_tail(bytes: &[u8]) -> String {
+    last_lines(bytes, 4)
+}
+
+/// The last `count` lines of a command's output, on one line.
+pub(super) fn last_lines(bytes: &[u8], count: usize) -> String {
     let text = String::from_utf8_lossy(bytes);
-    let tail: Vec<&str> = text.lines().rev().take(4).collect();
-    tail.into_iter().rev().collect::<Vec<_>>().join(" | ")
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(count)..].join(" | ")
 }
 
 /// Run guest shell as root with apt status on fd 3 reported through
@@ -484,7 +487,7 @@ fn run_pacman_lines_once(
             .ok(),
     ));
     let last_lines = Arc::new(Mutex::new(VecDeque::<String>::with_capacity(6)));
-    let cb_log = log_file.clone();
+    let cb_log = log_file;
     let cb_tail = last_lines.clone();
     let shell = format!("echo \"== Portal optional apps $(date -Is) ==\"; {{ {command} ; }} 2>&1");
     let output = GuestRuntime::active().execute(
@@ -509,8 +512,7 @@ fn run_pacman_lines_once(
         let tail = last_lines
             .lock()
             .ok()
-            .map(|lines| lines.iter().cloned().collect::<Vec<_>>().join(" | "))
-            .unwrap_or_default();
+            .map_or_default(|lines| lines.iter().cloned().collect::<Vec<_>>().join(" | "));
         anyhow::bail!(
             "the installer exited with status {:?} {tail}; see {OPTIONAL_APPS_LOG}",
             output.status.code()
@@ -708,7 +710,7 @@ pub type SetupAppsProgress = Arc<dyn Fn(f32, String) + Send + Sync>;
 struct SetupAppsCursor {
     app: Option<usize>,
     /// Within the current app, 0..1, never moving backwards: one app may run
-    /// apt more than once (Claude's repository, ChatGPT's .deb).
+    /// apt more than once (Claude's repository, `ChatGPT`'s .deb).
     within: f32,
     installing: bool,
     published: Instant,

@@ -24,7 +24,7 @@ fn transform(scale: f64) -> CoordinateTransform {
     .unwrap()
 }
 
-/// The pixel size KWin gives an output of `logical` size at `scale`.
+/// The pixel size `KWin` gives an output of `logical` size at `scale`.
 fn kwin_output_pixels(logical: (i32, i32), scale: f64) -> (i32, i32) {
     let pixels = |length: i32| (f64::from(length) * scale).round() as i32;
     (pixels(logical.0), pixels(logical.1))
@@ -72,7 +72,7 @@ fn inverse_maps_logical_cursor_through_same_offset_and_scale() {
 fn authoritative_display_state_configure_size_invariant_under_observed_size() {
     use localdesktop::core::coordinate_transform::AuthoritativeDisplayState;
 
-    let mut state = AuthoritativeDisplayState::new(3392, 2400, 420, 120000);
+    let mut state = AuthoritativeDisplayState::new(3392, 2400, 420, 120_000);
     // Baseline density scale is 420/160 = 2.625
     // configure_size() derives logical dimensions: (round(3392/2.625), round(2400/2.625)) = (1292, 914)
     assert_eq!(state.configure_size(), (1292, 914));
@@ -97,7 +97,7 @@ fn authoritative_display_state_configure_size_invariant_under_observed_size() {
 fn reduced_internal_resolution_upscales_to_the_native_viewport() {
     use localdesktop::core::coordinate_transform::AuthoritativeDisplayState;
 
-    let mut state = AuthoritativeDisplayState::new(3392, 2400, 320, 144000);
+    let mut state = AuthoritativeDisplayState::new(3392, 2400, 320, 144_000);
     state.update_kwin_scale(2.0);
     assert!(state.update_render_scale(0.8));
     assert_eq!(state.configure_size(), (1357, 960));
@@ -137,12 +137,12 @@ fn configured_desktop_resolution_is_native_without_changing_kde_scale() {
     assert_eq!(DESKTOP_RENDER_LINEAR_SCALE, 1.0);
     for (width, height) in [(3392, 2400), (2400, 3392), (1600, 1000)] {
         for scale in [1.0, 1.5, 2.0, 2.25] {
-            let mut state = AuthoritativeDisplayState::new(width, height, 320, 144000);
+            let mut state = AuthoritativeDisplayState::new(width, height, 320, 144_000);
             state.update_kwin_scale(scale);
             state.update_render_scale(DESKTOP_RENDER_LINEAR_SCALE);
             let pixels = kwin_output_pixels(state.configure_size(), scale);
-            assert!((pixels.0 as f64 - width as f64).abs() <= scale);
-            assert!((pixels.1 as f64 - height as f64).abs() <= scale);
+            assert!((f64::from(pixels.0) - f64::from(width)).abs() <= scale);
+            assert!((f64::from(pixels.1) - f64::from(height)).abs() <= scale);
         }
     }
 }
@@ -180,7 +180,7 @@ fn logical_configure_rounding_policy_invariants() {
 fn unattributed_commit_invalidates_frame_ownership() {
     use localdesktop::core::coordinate_transform::AuthoritativeDisplayState;
 
-    let mut state = AuthoritativeDisplayState::new(3392, 2400, 320, 120000); // 320 dpi = 2.0x
+    let mut state = AuthoritativeDisplayState::new(3392, 2400, 320, 120_000); // 320 dpi = 2.0x
     state.update_kwin_scale(2.0);
     // Commit valid frame for current target (logical 1696x1200)
     assert!(state.note_kwin_commit(Some((1696.0, 1200.0)), None, Some(2)));
@@ -200,7 +200,7 @@ fn unattributed_commit_invalidates_frame_ownership() {
 fn authoritative_display_state_pointer_and_cursor_bijection() {
     use localdesktop::core::coordinate_transform::AuthoritativeDisplayState;
 
-    let mut state = AuthoritativeDisplayState::new(3392, 2400, 420, 120000);
+    let mut state = AuthoritativeDisplayState::new(3392, 2400, 420, 120_000);
     // Plasma UI scale is authoritative (never derived from stale presentation).
     state.update_kwin_scale(2.0);
     // KWin commits buffer_scale 2 → logical 1696x1200, converging the desktop.
@@ -245,7 +245,7 @@ fn authoritative_display_state_pointer_and_cursor_bijection() {
 fn fractional_225_scale_pointer_alignment_and_decoupling() {
     use localdesktop::core::coordinate_transform::AuthoritativeDisplayState;
 
-    let mut state = AuthoritativeDisplayState::new(3392, 2400, 420, 120000);
+    let mut state = AuthoritativeDisplayState::new(3392, 2400, 420, 120_000);
     // KWin configured with scale 2.25
     state.update_kwin_scale(2.25);
     // Because Wayland core buffer_scale is an integer, KWin commits buffer_scale 3,
@@ -326,6 +326,6 @@ fn parse_kwin_scale_from_json_test() {
     let sample_2x = r#"[{"name":"outputs","data":[{"scale":2}]}]"#;
     assert_eq!(parse_kwin_scale_from_json(sample_2x), Some(2.0));
 
-    let invalid = r#"[]"#;
+    let invalid = r"[]";
     assert_eq!(parse_kwin_scale_from_json(invalid), None);
 }

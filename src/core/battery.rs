@@ -1,4 +1,4 @@
-//! The Android battery as the guest's UPower service reads it.
+//! The Android battery as the guest's `UPower` service reads it.
 //!
 //! Android denies apps `/sys/class/power_supply`, so the guest cannot see
 //! the battery itself. Portal writes each `ACTION_BATTERY_CHANGED` reading
@@ -51,7 +51,7 @@ pub fn normalize_current_ua(raw: i32, reports_microamps: bool) -> Option<i32> {
 }
 
 /// Magnitude in amperes of a microamp current reading. Status supplies
-/// direction, so only the magnitude is used for UPower's unsigned EnergyRate.
+/// direction, so only the magnitude is used for `UPower`'s unsigned `EnergyRate`.
 pub fn current_amperes(ua: i32) -> Option<f64> {
     match ua {
         i32::MIN | 0 => None,
@@ -59,7 +59,7 @@ pub fn current_amperes(ua: i32) -> Option<f64> {
     }
 }
 
-/// UPower's `State` values.
+/// `UPower`'s `State` values.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ChargeState {
     Unknown = 0,
@@ -80,15 +80,15 @@ pub struct BatteryReading {
     pub voltage: Option<f64>,
     pub technology: Option<String>,
     pub time_to_full_secs: Option<i64>,
-    /// Power into or out of the battery, in watts, unsigned like UPower's
+    /// Power into or out of the battery, in watts, unsigned like `UPower`'s
     /// `EnergyRate`.
     pub power_watts: Option<f64>,
     pub counters: BatteryCounters,
 }
 
 /// Keep the two signed current properties distinct even when the average
-/// supplies the fallback for UPower. Never infer full capacity from percent.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// supplies the fallback for `UPower`. Never infer full capacity from percent.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BatteryCounters {
     pub current_ua: Option<i32>,
     pub average_ua: Option<i32>,
@@ -251,7 +251,7 @@ impl BatteryReading {
         text
     }
 
-    /// Linux power_supply attributes. None removes a now-unavailable sensor
+    /// Linux `power_supply` attributes. None removes a now-unavailable sensor
     /// from Portal's generated tree. Units here follow the kernel ABI.
     pub fn supply_files(&self) -> Vec<(&'static str, Option<String>)> {
         let c = &self.counters;
@@ -333,7 +333,7 @@ mod tests {
             current_amperes(-8000),
         )
         .unwrap();
-        reading.counters = BatteryCounters::new(-8000, -7000, 450000, 1_800_000_000, 123, 2);
+        reading.counters = BatteryCounters::new(-8000, -7000, 450_000, 1_800_000_000, 123, 2);
         let files: std::collections::HashMap<_, _> = reading.supply_files().into_iter().collect();
         for (key, value) in [
             ("capacity", "42"),
@@ -368,10 +368,10 @@ mod tests {
             4000,
             None,
             -1,
-            current_amperes(200000),
+            current_amperes(200_000),
         )
         .unwrap();
-        reading.counters = BatteryCounters::new(i32::MIN, 200000, i32::MIN, i64::MIN, -1, 1);
+        reading.counters = BatteryCounters::new(i32::MIN, 200_000, i32::MIN, i64::MIN, -1, 1);
         let files: std::collections::HashMap<_, _> = reading.supply_files().into_iter().collect();
         for key in [
             "temp",

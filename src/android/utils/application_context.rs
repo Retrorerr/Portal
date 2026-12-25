@@ -33,19 +33,19 @@ impl std::fmt::Debug for ApplicationContext {
                 "permission_all_files_access",
                 &self.permission_all_files_access,
             )
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
 impl ApplicationContext {
     pub fn build(android_app: &AndroidApp) {
-        let vm = unsafe { JavaVM::from_raw(android_app.vm_as_ptr() as *mut _) }
+        let vm = unsafe { JavaVM::from_raw(android_app.vm_as_ptr().cast()) }
             .expect("Failed to get JavaVM");
         let mut env = vm
             .attach_current_thread()
             .expect("Failed to attach current thread");
 
-        let activity = unsafe { JObject::from_raw(android_app.activity_as_ptr() as *mut _) };
+        let activity = unsafe { JObject::from_raw(android_app.activity_as_ptr().cast()) };
 
         let cache_dir = Self::get_path(&mut env, &activity, "getCacheDir");
         let data_dir = Self::get_path(&mut env, &activity, "getFilesDir");
@@ -74,7 +74,7 @@ impl ApplicationContext {
             let mut context = APPLICATION_CONTEXT
                 .write()
                 .expect("Failed to write application context");
-            *context = Some(ApplicationContext {
+            *context = Some(Self {
                 cache_dir,
                 data_dir,
                 native_library_dir,
@@ -89,7 +89,7 @@ impl ApplicationContext {
         }
     }
 
-    fn get_path(env: &mut JNIEnv, activity: &JObject, method: &str) -> PathBuf {
+    fn get_path(env: &mut JNIEnv<'_>, activity: &JObject<'_>, method: &str) -> PathBuf {
         let path_obj = env
             .call_method(activity, method, "()Ljava/io/File;", &[])
             .expect("Failed to call method")
@@ -107,7 +107,7 @@ impl ApplicationContext {
         PathBuf::from(path)
     }
 
-    fn get_native_library_dir(env: &mut JNIEnv, activity: &JObject) -> PathBuf {
+    fn get_native_library_dir(env: &mut JNIEnv<'_>, activity: &JObject<'_>) -> PathBuf {
         let app_info = env
             .call_method(
                 activity,
@@ -141,7 +141,7 @@ impl ApplicationContext {
                     "()Z",
                     &[],
                 )
-                .and_then(|value| value.z())
+                .and_then(jni::objects::JValueGen::z)
                 .unwrap_or(false)
             },
             android_app.clone(),
@@ -153,7 +153,7 @@ impl ApplicationContext {
         run_in_jvm(
             |env, app| {
                 (|| -> jni::errors::Result<_> {
-                    let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as *mut _) };
+                    let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
                     let service_name = env.new_string("connectivity")?;
                     let cm = env
                         .call_method(
@@ -273,10 +273,10 @@ impl ApplicationContext {
 }
 
 fn link_values<T>(
-    env: &mut JNIEnv,
-    properties: &JObject,
+    env: &mut JNIEnv<'_>,
+    properties: &JObject<'_>,
     method: &str,
-    mut read: impl FnMut(&mut JNIEnv, &JObject) -> jni::errors::Result<Option<T>>,
+    mut read: impl FnMut(&mut JNIEnv<'_>, &JObject<'_>) -> jni::errors::Result<Option<T>>,
 ) -> jni::errors::Result<Vec<T>> {
     let list = env
         .call_method(properties, method, "()Ljava/util/List;", &[])?
@@ -296,8 +296,8 @@ fn link_values<T>(
 }
 
 fn read_string(
-    env: &mut JNIEnv,
-    object: &JObject,
+    env: &mut JNIEnv<'_>,
+    object: &JObject<'_>,
     method: &str,
 ) -> jni::errors::Result<Option<String>> {
     let string = env
@@ -309,7 +309,10 @@ fn read_string(
     Ok(Some(env.get_string(&JString::from(string))?.into()))
 }
 
-fn inet_address(env: &mut JNIEnv, address: &JObject) -> jni::errors::Result<Option<IpAddr>> {
+fn inet_address(
+    env: &mut JNIEnv<'_>,
+    address: &JObject<'_>,
+) -> jni::errors::Result<Option<IpAddr>> {
     if address.is_null() {
         return Ok(None);
     }
@@ -318,8 +321,8 @@ fn inet_address(env: &mut JNIEnv, address: &JObject) -> jni::errors::Result<Opti
 }
 
 fn read_route(
-    env: &mut JNIEnv,
-    route: &JObject,
+    env: &mut JNIEnv<'_>,
+    route: &JObject<'_>,
     typed_routes: bool,
 ) -> jni::errors::Result<Option<NetworkRoute>> {
     const RTN_UNICAST: i32 = 1;

@@ -1,6 +1,7 @@
 use super::{
     bind::bind_socket, gl_import::AhbTextureImporter,
-    protocol::android_wlegl::server::android_wlegl::AndroidWlegl, wlegl::WleglGlobalData,
+    protocol::android_wlegl::server::android_wlegl::AndroidWlegl, text_input_v3::TextInputs,
+    wlegl::WleglGlobalData,
 };
 use crate::android::clipboard::ClipboardBridge;
 use crate::core::startup::{is_kwin_wayland_title, Stage, StartupReadiness};
@@ -76,7 +77,7 @@ pub struct State {
     pub shm_state: ShmState,
     pub data_device_state: DataDeviceState,
     pub seat_state: SeatState<Self>,
-    /// Outer text-input-v2 resources used by nested KWin to bridge guest
+    /// Outer text-input-v2 resources used by nested `KWin` to bridge guest
     /// text-input-v3 clients to Android's system IME.
     pub text_inputs:
         Vec<wayland_protocols_plasma::text_input::v2::server::zwp_text_input_v2::ZwpTextInputV2>,
@@ -84,13 +85,13 @@ pub struct State {
         Option<wayland_protocols_plasma::text_input::v2::server::zwp_text_input_v2::ZwpTextInputV2>,
     pub keyboard_focus_surface: Option<WlSurface>,
     pub text_input_serial: u32,
-    pub(super) direct_inputs: super::text_input_v3::TextInputs,
+    pub(super) direct_inputs: TextInputs,
     pub size: Size<i32, Logical>,
     pub output: Option<Output>,
     pub cursor_image: CursorImageStatus,
-    /// Readiness evidence for the currently identified KWin output surface.
+    /// Readiness evidence for the currently identified `KWin` output surface.
     pub readiness: StartupReadiness,
-    /// The one KWin nested output surface whose lifecycle is allowed to
+    /// The one `KWin` nested output surface whose lifecycle is allowed to
     /// satisfy readiness. Recovery clients are deliberately not interchangeable
     /// with this object, even if they also create xdg-toplevels.
     pub kwin_surface: Option<WlSurface>,
@@ -103,16 +104,16 @@ pub struct State {
     pub clipboard_bridge: Option<ClipboardBridge>,
     /// Single authoritative display state for physical dimensions, configure size, and presentation.
     pub authoritative_display_state: crate::core::coordinate_transform::AuthoritativeDisplayState,
-    /// Dynamic display scaling factor for KWin's nested output surface (scale_x, scale_y).
+    /// Dynamic display scaling factor for `KWin`'s nested output surface (`scale_x`, `scale_y`).
     pub kwin_surface_scale: (f64, f64),
-    /// Single source of truth for Android physical, rendered viewport, and KWin logical space.
+    /// Single source of truth for Android physical, rendered viewport, and `KWin` logical space.
     pub coordinate_transform: crate::core::coordinate_transform::CoordinateTransform,
     /// Whether client visual state (buffers, cursor, geometry) has changed since last render.
     pub dirty: bool,
 }
 
 impl State {
-    /// Read the xdg-toplevel title from Smithay's role data. KWin sets this
+    /// Read the xdg-toplevel title from Smithay's role data. `KWin` sets this
     /// before its first no-buffer commit, so the title is available during the
     /// initial dispatch even though the surface is not mapped yet.
     fn toplevel_title(surface: &ToplevelSurface) -> Option<String> {
@@ -124,11 +125,11 @@ impl State {
         })
     }
 
-    /// Observe a toplevel and, only when its title matches KWin's nested output
+    /// Observe a toplevel and, only when its title matches `KWin`'s nested output
     /// identity, make it the surface for a fresh readiness generation.
     ///
     /// Wayland does not provide a trusted process identity to the compositor.
-    /// Pairing KWin's upstream title prefix with the owning `ClientId` and
+    /// Pairing `KWin`'s upstream title prefix with the owning `ClientId` and
     /// `wl_surface` object id keeps unrelated recovery surfaces out of the
     /// readiness path while retaining protocol-visible evidence.
     pub fn observe_kwin_toplevel(&mut self, surface: &ToplevelSurface) -> bool {
@@ -198,7 +199,7 @@ impl State {
         true
     }
 
-    /// Return whether a surface is exactly the identified KWin surface for the
+    /// Return whether a surface is exactly the identified `KWin` surface for the
     /// current client generation.
     pub fn is_known_kwin_surface(&self, surface: &WlSurface) -> bool {
         let Some(known) = self.kwin_surface.as_ref() else {
@@ -247,7 +248,7 @@ impl State {
         advanced
     }
 
-    /// Return the current KWin generation when a rendered frame and feedback
+    /// Return the current `KWin` generation when a rendered frame and feedback
     /// request are ready to be correlated with an EGL frame id.
     pub fn kwin_frame_generation(&self) -> Option<u64> {
         let generation = self.kwin_generation?;
@@ -264,7 +265,7 @@ impl State {
         }
     }
 
-    /// Record that an identified KWin frame has reached the requested proof
+    /// Record that an identified `KWin` frame has reached the requested proof
     /// point. Physical Android display-present timestamps use a stronger
     /// evidence label than the no-timestamp fallback.
     pub fn mark_kwin_frame_presented_with_evidence(
@@ -277,7 +278,7 @@ impl State {
             log::info!(
                 "wayland.readiness stage=android-frame-presented generation={} surface={:?} evidence={} android_present_ns={:?}",
                 generation,
-                self.kwin_surface.as_ref().map(|surface| surface.id()),
+                self.kwin_surface.as_ref().map(Resource::id),
                 evidence,
                 presentation_timestamp_ns,
             );
@@ -286,7 +287,7 @@ impl State {
                 &format!(
                     "stage=android-frame-presented generation={} surface={:?} evidence={} android_present_ns={:?}",
                     generation,
-                    self.kwin_surface.as_ref().map(|surface| surface.id()),
+                    self.kwin_surface.as_ref().map(Resource::id),
                     evidence,
                     presentation_timestamp_ns,
                 ),
@@ -515,7 +516,7 @@ impl PointerConstraintsHandler for State {
 impl FractionalScaleHandler for State {
     fn new_fractional_scale(&mut self, surface: WlSurface) {
         let preferred = self.authoritative_display_state.baseline_density_scale();
-        smithay::wayland::compositor::with_states(&surface, |states| {
+        with_states(&surface, |states| {
             fractional_scale::with_fractional_scale(states, |scale| {
                 scale.set_preferred_scale(preferred);
             });
@@ -571,38 +572,32 @@ delegate_presentation!(State);
 delegate_single_pixel_buffer!(State);
 delegate_viewporter!(State);
 
-impl smithay::reexports::wayland_server::GlobalDispatch<
-    crate::android::backend::wayland::protocol::android_wlegl::server::android_wlegl::AndroidWlegl,
-    crate::android::backend::wayland::wlegl::WleglGlobalData,
-> for State {
+impl smithay::reexports::wayland_server::GlobalDispatch<AndroidWlegl, WleglGlobalData> for State {
     fn bind(
         _state: &mut Self,
         _handle: &smithay::reexports::wayland_server::DisplayHandle,
-        _client: &smithay::reexports::wayland_server::Client,
-        resource: smithay::reexports::wayland_server::New<
-            crate::android::backend::wayland::protocol::android_wlegl::server::android_wlegl::AndroidWlegl,
-        >,
-        global_data: &crate::android::backend::wayland::wlegl::WleglGlobalData,
+        _client: &Client,
+        resource: smithay::reexports::wayland_server::New<AndroidWlegl>,
+        global_data: &WleglGlobalData,
         data_init: &mut smithay::reexports::wayland_server::DataInit<'_, Self>,
     ) {
         data_init.init(resource, global_data.importer);
     }
 }
 
-impl smithay::reexports::wayland_server::Dispatch<
-    crate::android::backend::wayland::protocol::android_wlegl::server::android_wlegl::AndroidWlegl,
-    crate::android::backend::wayland::gl_import::AhbTextureImporter,
-> for State {
+impl smithay::reexports::wayland_server::Dispatch<AndroidWlegl, AhbTextureImporter> for State {
     fn request(
         _state: &mut Self,
-        _client: &smithay::reexports::wayland_server::Client,
-        resource: &crate::android::backend::wayland::protocol::android_wlegl::server::android_wlegl::AndroidWlegl,
+        _client: &Client,
+        resource: &AndroidWlegl,
         request: crate::android::backend::wayland::protocol::android_wlegl::server::android_wlegl::Request,
-        importer: &crate::android::backend::wayland::gl_import::AhbTextureImporter,
+        importer: &AhbTextureImporter,
         _dhandle: &smithay::reexports::wayland_server::DisplayHandle,
         data_init: &mut smithay::reexports::wayland_server::DataInit<'_, Self>,
     ) {
-        crate::android::backend::wayland::wlegl::handle_wlegl_request(resource, request, importer, data_init);
+        crate::android::backend::wayland::wlegl::handle_wlegl_request(
+            resource, request, importer, data_init,
+        );
     }
 }
 
@@ -612,7 +607,7 @@ impl smithay::reexports::wayland_server::Dispatch<
 > for State {
     fn request(
         _state: &mut Self,
-        _client: &smithay::reexports::wayland_server::Client,
+        _client: &Client,
         resource: &crate::android::backend::wayland::protocol::android_wlegl::server::android_wlegl_handle::AndroidWleglHandle,
         request: crate::android::backend::wayland::protocol::android_wlegl::server::android_wlegl_handle::Request,
         data: &crate::android::backend::wayland::wlegl::WleglHandleData,
@@ -625,15 +620,15 @@ impl smithay::reexports::wayland_server::Dispatch<
 
 impl
     smithay::reexports::wayland_server::Dispatch<
-        smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer,
+        wl_buffer::WlBuffer,
         smithay::backend::renderer::ExternalBufferData,
     > for State
 {
     fn request(
         _state: &mut Self,
-        _client: &smithay::reexports::wayland_server::Client,
-        _resource: &smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer,
-        _request: smithay::reexports::wayland_server::protocol::wl_buffer::Request,
+        _client: &Client,
+        _resource: &wl_buffer::WlBuffer,
+        _request: wl_buffer::Request,
         _data: &smithay::backend::renderer::ExternalBufferData,
         _dhandle: &smithay::reexports::wayland_server::DisplayHandle,
         _data_init: &mut smithay::reexports::wayland_server::DataInit<'_, Self>,
@@ -675,7 +670,7 @@ impl IntoCompositorSize for &winit::window::Window {
     }
 }
 
-impl IntoCompositorSize for smithay::utils::Size<i32, smithay::utils::Physical> {
+impl IntoCompositorSize for Size<i32, smithay::utils::Physical> {
     fn into_compositor_size(self) -> Size<i32, Logical> {
         (self.w, self.h).into()
     }
@@ -686,10 +681,7 @@ impl Compositor {
     ///
     /// Supports `(width, height)`, `winit::dpi::PhysicalSize<u32>` (e.g. from `window.inner_size()`),
     /// `&Window`, or `smithay::utils::Size`.
-    pub fn new(
-        size: impl IntoCompositorSize,
-        guest_scale: f64,
-    ) -> Result<Compositor, Box<dyn Error>> {
+    pub fn new(size: impl IntoCompositorSize, guest_scale: f64) -> Result<Self, Box<dyn Error>> {
         let display = Display::new()?;
         let dh = display.handle();
         let size = size.into_compositor_size();
@@ -770,7 +762,7 @@ impl Compositor {
             readiness: StartupReadiness::new(),
             kwin_surface: None,
             direct_console,
-            direct_inputs: Default::default(),
+            direct_inputs: TextInputs::default(),
             kwin_client_id: None,
             kwin_generation: None,
             clipboard_bridge: None,
@@ -780,7 +772,7 @@ impl Compositor {
             dirty: true,
         };
 
-        Ok(Compositor {
+        Ok(Self {
             state,
             listener,
             clients,
@@ -795,7 +787,7 @@ impl Compositor {
         })
     }
 
-    /// Start clipboard polling after the Android NativeActivity and the nested compositor exist.
+    /// Start clipboard polling after the Android `NativeActivity` and the nested compositor exist.
     pub fn enable_android_clipboard(&mut self, android_app: AndroidApp) {
         self.state.clipboard_bridge = Some(ClipboardBridge::new(android_app));
     }
@@ -811,15 +803,14 @@ impl Compositor {
         (listener_fd, display_fd)
     }
 
-    /// Publish completed Android clipboard changes to KWin's inner clipboard
+    /// Publish completed Android clipboard changes to `KWin`'s inner clipboard
     /// broker without doing JNI or FD I/O on the render thread.
-    pub fn process_android_clipboard(&mut self) -> bool {
+    pub fn process_android_clipboard(&self) -> bool {
         let events = self
             .state
             .clipboard_bridge
             .as_ref()
-            .map(ClipboardBridge::drain_events)
-            .unwrap_or_default();
+            .map_or_default(ClipboardBridge::drain_events);
         if events.is_empty() {
             return false;
         }
@@ -842,23 +833,19 @@ impl Compositor {
         }
     }
 
-    /// Keep wl_data_device focus aligned with the identified Plasma/KWin client.
+    /// Keep `wl_data_device` focus aligned with the identified Plasma/KWin client.
     ///
     /// Smithay sends compositor-owned clipboard offers only to this focus
-    /// client. Clearing the focus when KWin is absent also prevents a stale
-    /// client from retaining the selection during a KWin generation change.
+    /// client. Clearing the focus when `KWin` is absent also prevents a stale
+    /// client from retaining the selection during a `KWin` generation change.
     pub fn sync_data_device_focus(&self) {
-        let client = self
-            .state
-            .kwin_surface
-            .as_ref()
-            .and_then(|surface| surface.client());
+        let client = self.state.kwin_surface.as_ref().and_then(Resource::client);
         let dh = self.display.handle();
         set_data_device_focus::<State>(&dh, &self.seat, client);
     }
 
     /// Keep the keyboard and data-device seats focused on the same identified
-    /// KWin surface/client. KeyboardHandle::input drops events when no focus
+    /// `KWin` surface/client. `KeyboardHandle::input` drops events when no focus
     /// is installed, independently of the text-input focus state in `State`.
     pub fn sync_kwin_seat_focus(&mut self) {
         let kwin_surface = self.state.kwin_surface.clone();
@@ -870,9 +857,9 @@ impl Compositor {
     }
 
     /// Re-scan all currently known xdg toplevels after dispatch. This catches
-    /// the common KWin sequence where the title and the first buffer commit are
-    /// delivered in one batch, while still allowing the title_changed and
-    /// ack_configure callbacks to establish the identity earlier.
+    /// the common `KWin` sequence where the title and the first buffer commit are
+    /// delivered in one batch, while still allowing the `title_changed` and
+    /// `ack_configure` callbacks to establish the identity earlier.
     pub fn observe_kwin_surfaces(&mut self) {
         let surfaces = self.state.xdg_shell_state.toplevel_surfaces().to_vec();
         for surface in surfaces {

@@ -1,4 +1,4 @@
-//! Android RECORD_AUDIO / CAMERA for the guest's microphone and cameras.
+//! Android `RECORD_AUDIO` / CAMERA for the guest's microphone and cameras.
 //!
 //! Portal asks only when a Linux app first records or opens a camera: the
 //! capture helper (`localdesktop_pipewire_capture`) reports `demand`, and
@@ -64,7 +64,7 @@ fn ask(kind: CaptureKind) {
     };
     super::ndk::run_in_jvm(
         |env, app| {
-            let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as *mut _jobject) };
+            let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast::<_jobject>()) };
             if let Err(error) = env.call_method(
                 activity,
                 "requestCapturePermission",
@@ -83,8 +83,8 @@ fn ask(kind: CaptureKind) {
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_CapturePermissions_nativeCapturePermission(
-    _env: JNIEnv,
-    _class: JClass,
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
     kind: jint,
     granted: jboolean,
 ) {
@@ -97,8 +97,8 @@ pub extern "system" fn Java_app_polarbear_CapturePermissions_nativeCapturePermis
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_CapturePermissions_nativeDisplayRotation(
-    _env: JNIEnv,
-    _class: JClass,
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
     degrees: jint,
 ) {
     pipewire_standalone_aaudio::set_display_rotation(degrees.rem_euclid(360) as u32);

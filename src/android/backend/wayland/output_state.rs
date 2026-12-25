@@ -1,4 +1,3 @@
-
 /// Persist host window geometry for guest-side scripts: the recovery
 /// session's output mode and `localdesktop-output-scale`, which gives each
 /// screen size (a foldable's cover and inner screens) its own Plasma scale.
@@ -59,7 +58,7 @@ fn write_output_state_file(
 }
 
 /// The enabled output published by kscreen-doctor takes precedence over
-/// historical entries in KWin's config. Cache by workspace, account, file
+/// historical entries in `KWin`'s config. Cache by workspace, account, file
 /// and exact timestamp, even when a switch takes us back in time.
 pub fn read_kwin_output_scale() -> Option<f64> {
     use std::path::PathBuf;

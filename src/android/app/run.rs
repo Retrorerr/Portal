@@ -5,8 +5,8 @@ use crate::android::{
         pipewire_standalone_aaudio,
         status::{ErrorVariant, RecoveryAction, StatusBackend},
         wayland::{
-            bind, centralize, centralize_injected_keyboard, handle, write_guest_output_state,
-            CentralizedEvent, State,
+            bind, centralize, centralize_injected_keyboard, configure_toplevel, handle,
+            write_guest_output_state, CentralizedEvent, State,
         },
     },
     guest::launch::{
@@ -22,9 +22,7 @@ use crate::android::{
 use crate::core::android_input::committed_ascii_to_key_events;
 use crate::core::config;
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
-use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::utils::Transform;
-use smithay::wayland::shell::xdg::ToplevelSurface;
 use std::sync::atomic::{AtomicU64, Ordering};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
@@ -160,19 +158,18 @@ fn configure_output(backend: &mut crate::android::backend::wayland::WaylandBacke
     let configure_size = display_state.configure_size();
     for surface in backend.compositor.state.xdg_shell_state.toplevel_surfaces() {
         output.enter(surface.wl_surface());
-        if let Some(serial) = configure_toplevel(surface, configure_size.0, configure_size.1) {
-            backend
-                .compositor
-                .state
-                .authoritative_display_state
-                .note_configure_sent(serial);
-        }
+        let serial = configure_toplevel(surface, configure_size);
+        backend
+            .compositor
+            .state
+            .authoritative_display_state
+            .note_configure_sent(serial);
     }
 }
 
 /// Bind the current Android surface and start the native Wayland runtime. This is shared by the
 /// normal resume path and the event-triggered setup handoff, so a completed setup never needs to
-/// recreate the NativeActivity or sleep for an arbitrary amount of time.
+/// recreate the `NativeActivity` or sleep for an arbitrary amount of time.
 fn resume_wayland(
     backend: &mut crate::android::backend::wayland::WaylandBackend,
     event_loop: &ActiveEventLoop,
@@ -190,7 +187,8 @@ fn resume_wayland(
                 backend.output_damage_tracker = None;
                 backend.output_damage_signature = None;
                 backend.frame_timeline = None;
-                backend.frame_timeline_stats = Default::default();
+                backend.frame_timeline_stats =
+                    crate::android::utils::frame_pacing::FrameTimelineStats::default();
             }
             Err(error) => {
                 log::error!("Failed to initialize Wayland renderer on resume: {error}");
@@ -254,7 +252,7 @@ fn resume_wayland(
     }
     // Prime the change detector so the first throttled poll compares against
     // the fresh resume snapshot instead of a stale pre-suspend rate.
-    backend.last_refresh_poll_ms = Some(backend.clock.now().as_millis() as u64);
+    backend.last_refresh_poll_ms = Some(u64::from(backend.clock.now().as_millis()));
     accessibility::set_runtime_active(true);
 
     if let Some(winit) = backend.graphic_renderer.as_ref() {
@@ -346,7 +344,7 @@ fn resume_anland(
         backend.frame_rate_requested = true;
         ndk::log_display_modes(android_app);
     }
-    backend.last_refresh_poll_ms = Some(backend.clock.now().as_millis() as u64);
+    backend.last_refresh_poll_ms = Some(u64::from(backend.clock.now().as_millis()));
     let config = crate::android::anland::AnlandConfig {
         width: size.width,
         height: size.height,
@@ -451,19 +449,18 @@ fn resume_anland(
 
 /// Forward raw window input to the Anland producer as fixed-size input
 /// events. Pointer motion carries session-synthesized relative deltas (the
-/// KWin backend emits both absolute and relative motion per event; zeroed
-/// deltas froze the touchpad cursor). Both CursorMoved and AndroidPointerMoved
+/// `KWin` backend emits both absolute and relative motion per event; zeroed
+/// deltas froze the touchpad cursor). Both `CursorMoved` and `AndroidPointerMoved`
 /// (touchpad/mouse hover with raw device identity) feed the same path.
 ///
 /// Motion is hot (60Hz+): logged at info at most once per second so physical
 /// tests stay observable in logcat without flooding it.
 static LAST_MOTION_LOG_NS: AtomicU64 = AtomicU64::new(0);
 
-fn note_motion_logged(x: f64, y: f64, detail: std::fmt::Arguments) {
+fn note_motion_logged(x: f64, y: f64, detail: std::fmt::Arguments<'_>) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_nanos() as u64);
     if now.wrapping_sub(LAST_MOTION_LOG_NS.load(Ordering::Relaxed)) >= 1_000_000_000 {
         LAST_MOTION_LOG_NS.store(now, Ordering::Relaxed);
         log::info!("anland.input motion x={x:.1} y={y:.1} ({detail})");
@@ -475,8 +472,7 @@ static LAST_PROJECTED_DROP_LOG_NS: AtomicU64 = AtomicU64::new(0);
 fn note_projected_drop(reason: &str) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_nanos() as u64);
     if now.wrapping_sub(LAST_PROJECTED_DROP_LOG_NS.load(Ordering::Relaxed)) >= 1_000_000_000 {
         LAST_PROJECTED_DROP_LOG_NS.store(now, Ordering::Relaxed);
         log::warn!("Projected pointer dropped: {reason}");
@@ -495,7 +491,7 @@ fn forward_anland_input(
     };
     // KWin delivers each event with the time Android sampled it, so clients
     // see the real motion cadence instead of the arrival jitter.
-    let _stamp = session.stamp_input(time_ns);
+    let _stamp = crate::android::anland::consumer::InputStamp::new(time_ns);
     match event {
         WindowEvent::Touch(touch) => {
             let action = match touch.phase {
@@ -595,7 +591,7 @@ fn forward_anland_input(
                 MouseButton::Middle => 0x112,
                 MouseButton::Back => crate::core::android_input::BUTTON_BACK_EVDEV,
                 MouseButton::Forward => crate::core::android_input::BUTTON_FORWARD_EVDEV,
-                MouseButton::Other(b) => 0x110 + (*b as u32),
+                MouseButton::Other(b) => 0x110 + u32::from(*b),
             };
             let pressed = *state == ElementState::Pressed;
             log::info!("anland.input button code={code:#x} pressed={pressed}");
@@ -644,17 +640,6 @@ fn forward_anland_input(
     }
 }
 
-fn configure_toplevel(surface: &ToplevelSurface, width: i32, height: i32) -> Option<u32> {
-    surface.with_pending_state(|state| {
-        state.size.replace((width, height).into());
-        state.states.set(xdg_toplevel::State::Activated);
-        state.states.set(xdg_toplevel::State::Fullscreen);
-        state.states.set(xdg_toplevel::State::Maximized);
-    });
-    // Capture the serial so later KWin commits attribute to this request.
-    Some(u32::from(surface.send_configure()))
-}
-
 impl PolarBearApp {
     /// Show the screen for the current non-desktop state in the existing Activity: the Compose
     /// installer for setup and its failures, the Compose recovery screen for runtime failures
@@ -663,7 +648,7 @@ impl PolarBearApp {
     /// Keeping this in one helper matters for runtime failures: replacing the Wayland backend
     /// must immediately surface the actionable screen instead of waiting for Android to emit a
     /// second `resumed` callback. Both screens update in place when already showing.
-    fn show_status(&mut self) {
+    fn show_status(&self) {
         let PolarBearBackend::Status(backend) = &self.backend else {
             return;
         };
@@ -680,10 +665,10 @@ impl PolarBearApp {
                 }
             }
             ErrorVariant::Unsupported(reason) => {
-                recovery_screen::show(&app, RecoveryKind::Unsupported, reason)
+                recovery_screen::show(&app, RecoveryKind::Unsupported, reason);
             }
             ErrorVariant::Runtime(reason) => {
-                recovery_screen::show(&app, RecoveryKind::Runtime, reason)
+                recovery_screen::show(&app, RecoveryKind::Runtime, reason);
             }
         }
     }
@@ -701,7 +686,7 @@ impl PolarBearApp {
 
     /// Replace a failed Wayland session with a local, graphical recovery page.
     ///
-    /// This is deliberately an in-process backend swap. The NativeActivity and its current
+    /// This is deliberately an in-process backend swap. The `NativeActivity` and its current
     /// configuration remain alive, so Android does not briefly expose a blank native surface or
     /// require a fixed-delay activity recreation.
     fn enter_runtime_error(&mut self, reason: impl Into<String>) {
@@ -745,13 +730,11 @@ impl PolarBearApp {
         // The next session must present a fresh frame before the Return veil offers the desktop.
         compose_overlay::notify_desktop_suspended(&android_app);
         log::error!("Switching to graphical runtime error screen: {reason}");
-        crate::core::launch_guard::settled(std::path::Path::new(
-            crate::core::config::APP_FILES_ROOT,
-        ));
+        crate::core::launch_guard::settled(std::path::Path::new(config::APP_FILES_ROOT));
         self.backend = PolarBearBackend::Status(if initial_preferences_setup {
-            StatusBackend::setup_error(android_app, reason)
+            StatusBackend::setup_error(reason)
         } else {
-            StatusBackend::runtime_error(android_app, reason)
+            StatusBackend::runtime_error(reason)
         });
         self.pending_runtime_error_page = false;
         if initial_preferences_setup {
@@ -777,7 +760,7 @@ impl PolarBearApp {
         let retry_runtime = match &self.backend {
             PolarBearBackend::Status(backend) => {
                 matches!(backend.error, ErrorVariant::Runtime(_))
-                    && backend.take_action(RecoveryAction::RetryPlasma)
+                    && RecoveryAction::RetryPlasma.take()
             }
             PolarBearBackend::Wayland(_) => false,
         };
@@ -855,7 +838,6 @@ impl PolarBearApp {
                         "Portal is installed, but Anland graphics repair failed. Tap Try again.",
                     );
                 }
-                true
             }
             crate::android::guest::anland_repair::AnlandRepairResult::Succeeded => {
                 // The old QPainter compositor still owns the guest Wayland
@@ -869,9 +851,9 @@ impl PolarBearApp {
                 if !relaunched {
                     crate::android::guest::anland_repair::cancel_prepared_anland_launch();
                 }
-                true
             }
         }
+        true
     }
 
     /// Restart Plasma after a system update. The worker stopped the session
@@ -886,7 +868,7 @@ impl PolarBearApp {
         };
         if let crate::android::guest::system_updates::UpdateResult::Failed(reason) = &result {
             log::error!("System update did not complete: {reason}");
-            if crate::android::guest::launch::is_running() {
+            if is_running() {
                 // The user cancelled logout. Keep the current surface and process.
                 return true;
             }
@@ -923,12 +905,12 @@ impl PolarBearApp {
             }
             crate::android::workspace_switch::SwitchResult::Failed(reason) => {
                 log::error!("Workspace switch did not complete: {reason}");
-                if crate::android::guest::launch::is_running() || recovering {
+                if is_running() || recovering {
                     crate::android::workspace_switch::publish();
                     return true;
                 }
                 crate::core::workspaces::Registry::load(std::path::Path::new(
-                    crate::core::config::APP_FILES_ROOT,
+                    config::APP_FILES_ROOT,
                 ))
                 .active()
                 .name
@@ -982,10 +964,7 @@ impl PolarBearApp {
         }
         let old_backend = std::mem::replace(
             &mut self.backend,
-            PolarBearBackend::Status(StatusBackend::runtime_error(
-                android_app.clone(),
-                placeholder,
-            )),
+            PolarBearBackend::Status(StatusBackend::runtime_error(placeholder)),
         );
         drop(old_backend);
         let rebuild_started = std::time::Instant::now();
@@ -1036,7 +1015,7 @@ impl PolarBearApp {
     }
 
     /// Start the one provisional Plasma session needed to apply the accepted
-    /// first-run appearance and KScreen output scale.  The persisted plan and
+    /// first-run appearance and `KScreen` output scale.  The persisted plan and
     /// prepared runtime are checked again by the builder; this event is only a
     /// wake after the setup popup has closed, never installation truth.
     fn handle_initial_preferences_handoff(&mut self, event_loop: &ActiveEventLoop) -> bool {
@@ -1058,7 +1037,6 @@ impl PolarBearApp {
         let old_backend = std::mem::replace(
             &mut self.backend,
             PolarBearBackend::Status(StatusBackend::runtime_error(
-                android_app.clone(),
                 "Portal is applying your preferences…",
             )),
         );
@@ -1292,9 +1270,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
         } else {
             false
         };
-        if !resume_failed {
-            self.reattach_attempts = 0;
-        } else {
+        if resume_failed {
             // The surface can go away again while the desktop attaches to it,
             // as when the screen locks right after it woke. The guest is still
             // running, so give it another surface before giving it up.
@@ -1318,10 +1294,12 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
                     "Wayland could not be initialized after the Activity resumed",
                 );
             }
+        } else {
+            self.reattach_attempts = 0;
         }
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, _event: AppUserEvent) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppUserEvent) {
         if self.handle_anland_repair_recovery_request() {
             return;
         }
@@ -1350,7 +1328,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
                 );
                 return;
             }
-            crate::android::utils::ndk::close_after_logout(&self.frontend.android_app);
+            ndk::close_after_logout(&self.frontend.android_app);
             return;
         }
         if let Some(reason) = take_failure() {
@@ -1403,7 +1381,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
             return;
         };
 
-        if let AppUserEvent::ProjectedPointer { pointer, time_ns } = _event {
+        if let AppUserEvent::ProjectedPointer { pointer, time_ns } = event {
             if compose_overlay::input_is_blocked() {
                 note_projected_drop("Portal controls hold input");
                 return;
@@ -1423,7 +1401,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
             return;
         }
 
-        if _event == AppUserEvent::PortalControlsOpened {
+        if event == AppUserEvent::PortalControlsOpened {
             if let Some(session) = backend.anland.as_ref() {
                 session.release_surface_inputs();
             }
@@ -1459,7 +1437,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
             }
         }
 
-        let virtual_key = if let AppUserEvent::DesktopKey { scancode, down } = _event {
+        let virtual_key = if let AppUserEvent::DesktopKey { scancode, down } = event {
             Some(accessibility::AccessibilityKeyEvent {
                 scancode,
                 state: if down {
@@ -1499,7 +1477,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
             deadline_ns,
             expected_present_ns,
             vsync_id,
-        } = _event
+        } = event
         {
             log::debug!(
                 "android.frame_callback time_ns={frame_time_ns} deadline_ns={deadline_ns} expected_present_ns={expected_present_ns} vsync_id={vsync_id}"
@@ -1519,7 +1497,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
             }
         }
 
-        if _event == AppUserEvent::AndroidClipboardChanged {
+        if event == AppUserEvent::AndroidClipboardChanged {
             // Dedicated wake for external clipboard changes. Apply the queued
             // update and flush Wayland immediately so a later Ctrl+V observes
             // the fresh selection. `process_android_clipboard` is non-blocking
@@ -1530,7 +1508,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
             log::info!("clipdiag wake applied={applied}");
         }
 
-        if _event == AppUserEvent::WaylandTraffic {
+        if event == AppUserEvent::WaylandTraffic {
             if let Ok(dirty) = crate::android::backend::wayland::dispatch_wayland(backend) {
                 if dirty || backend.output_dirty {
                     backend.schedule_redraw();
@@ -1543,8 +1521,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
         if let WindowEvent::Focused(focused) = event {
             accessibility::set_window_focused(focused);
         }
-        let mut runtime_failed = false;
-        if let PolarBearBackend::Wayland(backend) = &mut self.backend {
+        let runtime_failed = if let PolarBearBackend::Wayland(backend) = &mut self.backend {
             // Anland GPU mode owns no Smithay renderer; the session on
             // `backend.anland` is the renderer for liveness purposes.
             if backend.graphic_renderer.is_none() && backend.anland.is_none() {
@@ -1650,7 +1627,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
                 }
                 WindowEvent::CursorMoved { position, .. }
                 | WindowEvent::AndroidPointerMoved { position, .. } => {
-                    ime::note_cursor(position.x, position.y)
+                    ime::note_cursor(position.x, position.y);
                 }
                 WindowEvent::Focused(false) => {
                     if let Err(error) = ime::hide(&backend.android_app) {
@@ -1681,8 +1658,10 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
 
             // Handle the centralized events
             handle(event, backend, event_loop);
-            runtime_failed = backend.graphic_renderer.is_none() && backend.anland.is_none();
-        }
+            backend.graphic_renderer.is_none() && backend.anland.is_none()
+        } else {
+            false
+        };
         if runtime_failed {
             self.enter_committed_install_runtime_error(
                 "Portal is installed, but Wayland lost its renderer. Tap Try again.",
@@ -1717,7 +1696,8 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
             backend.output_damage_tracker = None;
             backend.output_damage_signature = None;
             backend.frame_timeline = None;
-            backend.frame_timeline_stats = Default::default();
+            backend.frame_timeline_stats =
+                crate::android::utils::frame_pacing::FrameTimelineStats::default();
             // The ANativeWindow is destroyed on suspend; the preferred-rate hint
             // must be re-issued on the next resume's fresh window.
             backend.frame_rate_requested = false;
@@ -1741,7 +1721,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
             if backend
                 .anland
                 .as_ref()
-                .is_some_and(|session| session.surface_active())
+                .is_some_and(super::super::anland::consumer::AnlandSession::surface_active)
                 && backend.surface_convergence.has_pending()
             {
                 crate::android::backend::wayland::poll_anland_convergence(backend, None);
@@ -1757,7 +1737,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
                 && backend.touch_points.len() == 1
             {
                 if let Some(down_time) = backend.touch_down_time {
-                    let now = backend.clock.now().as_millis() as u64;
+                    let now = u64::from(backend.clock.now().as_millis());
                     let elapsed = now.saturating_sub(down_time);
                     if elapsed >= backend.long_press_timeout_ms {
                         handle(CentralizedEvent::Redraw, backend, event_loop);
@@ -1792,7 +1772,7 @@ fn anland_key(session: &crate::android::anland::AnlandSession, scancode: u32, pr
 /// already receives ordered, field-scoped edits through the IME writer.
 fn inject_committed_text_anland(
     text: &str,
-    backend: &mut crate::android::backend::wayland::WaylandBackend,
+    backend: &crate::android::backend::wayland::WaylandBackend,
 ) {
     let Some(session) = backend.anland.as_ref() else {
         return;
@@ -1839,7 +1819,7 @@ fn inject_committed_text_anland(
 ///
 /// The Smithay compositor receives evdev key events, not arbitrary Unicode strings. The
 /// host-testable policy intentionally handles printable ASCII plus editing/control keys; a
-/// non-ASCII commit is logged and dropped (Anland mode routes those via TEXT_INPUT/paste).
+/// non-ASCII commit is logged and dropped (Anland mode routes those via `TEXT_INPUT/paste`).
 fn inject_committed_text(
     text: &str,
     backend: &mut crate::android::backend::wayland::WaylandBackend,
@@ -1857,7 +1837,7 @@ fn inject_committed_text(
         // press/release would remove their physical modifier on release. Only
         // emit the Shift edge when it is not already held.
         let shift_edge = shift_required && !backend.pressed_keys.contains(&42);
-        let time = backend.clock.now().as_millis() as u64;
+        let time = u64::from(backend.clock.now().as_millis());
         if shift_edge {
             handle(
                 centralize_injected_keyboard(42, ElementState::Pressed, time, backend),
@@ -1865,20 +1845,20 @@ fn inject_committed_text(
                 event_loop,
             );
         }
-        let time = backend.clock.now().as_millis() as u64;
+        let time = u64::from(backend.clock.now().as_millis());
         handle(
             centralize_injected_keyboard(scancode, ElementState::Pressed, time, backend),
             backend,
             event_loop,
         );
-        let time = backend.clock.now().as_millis() as u64;
+        let time = u64::from(backend.clock.now().as_millis());
         handle(
             centralize_injected_keyboard(scancode, ElementState::Released, time, backend),
             backend,
             event_loop,
         );
         if shift_edge {
-            let time = backend.clock.now().as_millis() as u64;
+            let time = u64::from(backend.clock.now().as_millis());
             handle(
                 centralize_injected_keyboard(42, ElementState::Released, time, backend),
                 backend,

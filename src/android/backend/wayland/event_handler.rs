@@ -43,7 +43,7 @@ const BTN_LEFT: u32 = 0x110;
 /// Linux input event code for the right mouse button (`BTN_RIGHT`).
 const BTN_RIGHT: u32 = 0x111;
 
-/// The nested session compositor presents the identified KWin toplevel to Android.
+/// The nested session compositor presents the identified `KWin` toplevel to Android.
 fn get_surface(state: &State) -> Option<ToplevelSurface> {
     state
         .xdg_shell_state
@@ -95,8 +95,8 @@ fn sync_surface_control_cursor(
         return false;
     };
     let position = (
-        (physical_x - hotspot.x as f64 * snapshot.uniform_scale).round() as i32,
-        (physical_y - hotspot.y as f64 * snapshot.uniform_scale).round() as i32,
+        (physical_x - f64::from(hotspot.x) * snapshot.uniform_scale).round() as i32,
+        (physical_y - f64::from(hotspot.y) * snapshot.uniform_scale).round() as i32,
     );
     presenter.update(&surface, position, snapshot.uniform_scale as f32, timeline)
 }
@@ -229,7 +229,7 @@ fn poll_long_press(backend: &mut WaylandBackend) {
     ) else {
         return;
     };
-    let now = backend.clock.now().as_millis() as u64;
+    let now = u64::from(backend.clock.now().as_millis());
     if now.saturating_sub(down_time) < backend.long_press_timeout_ms {
         return;
     }
@@ -268,7 +268,7 @@ fn poll_long_press(backend: &mut WaylandBackend) {
 /// are fed to the convergence machine together with the live
 /// `ANativeWindow` size; only when the two agree on a new size for the
 /// current native-window epoch does exactly one surface rebind run,
-/// affecting presentation buffers, broker ScreenInfo, KWin output (via the
+/// affecting presentation buffers, broker `ScreenInfo`, `KWin` output (via the
 /// producer reconnect) and input mapping together.
 ///
 /// No-op without a live Anland session (Smithay mode, suspended, error
@@ -293,8 +293,7 @@ pub fn poll_anland_convergence(backend: &mut WaylandBackend, winit_size: Option<
     let (w, h) = winit_size.unwrap_or_else(|| {
         session
             .window_inner_size()
-            .map(|(w, h)| (w as i32, h as i32))
-            .unwrap_or((0, 0))
+            .map_or((0, 0), |(w, h)| (w as i32, h as i32))
     });
     let (nw, nh) = session.native_window_size();
     let ConvergenceAction::Rebind { gen, size } = backend.surface_convergence.note_sizes(
@@ -380,11 +379,7 @@ pub fn handle(event: CentralizedEvent, backend: &mut WaylandBackend, event_loop:
                             .keyboard
                             .current_focus()
                             .map(|surface| surface.id()),
-                        compositor
-                            .state
-                            .kwin_surface
-                            .as_ref()
-                            .map(|surface| surface.id()),
+                        compositor.state.kwin_surface.as_ref().map(Resource::id),
                     );
                     let state = &mut compositor.state;
                     let serial = SERIAL_COUNTER.next_serial();
@@ -672,10 +667,10 @@ pub fn handle(event: CentralizedEvent, backend: &mut WaylandBackend, event_loop:
                                 }
                                 match event.source() {
                                     AxisSource::Finger => {
-                                        backend.finger_scroll_axes.horizontal = true
+                                        backend.finger_scroll_axes.horizontal = true;
                                     }
                                     AxisSource::Continuous => {
-                                        backend.continuous_scroll_axes.horizontal = true
+                                        backend.continuous_scroll_axes.horizontal = true;
                                     }
                                     _ => {}
                                 }
@@ -691,10 +686,10 @@ pub fn handle(event: CentralizedEvent, backend: &mut WaylandBackend, event_loop:
                                 }
                                 match event.source() {
                                     AxisSource::Finger => {
-                                        backend.finger_scroll_axes.vertical = true
+                                        backend.finger_scroll_axes.vertical = true;
                                     }
                                     AxisSource::Continuous => {
-                                        backend.continuous_scroll_axes.vertical = true
+                                        backend.continuous_scroll_axes.vertical = true;
                                     }
                                     _ => {}
                                 }
@@ -854,17 +849,15 @@ pub fn handle(event: CentralizedEvent, backend: &mut WaylandBackend, event_loop:
                 if let Some(output) = &backend.compositor.output {
                     output.enter(surface.wl_surface());
                 }
-                let serial =
-                    configure_toplevel(surface, (configure_size.0, configure_size.1).into());
+                let serial = configure_toplevel(surface, configure_size);
                 // Record the serial against the current request so later KWin
                 // commits attribute to their owning configure (ack tie-break).
-                if let Some(serial) = serial {
-                    backend
-                        .compositor
-                        .state
-                        .authoritative_display_state
-                        .note_configure_sent(serial);
-                }
+
+                backend
+                    .compositor
+                    .state
+                    .authoritative_display_state
+                    .note_configure_sent(serial);
             }
             backend.output_dirty = true;
             backend.schedule_redraw();
@@ -880,24 +873,24 @@ pub fn handle(event: CentralizedEvent, backend: &mut WaylandBackend, event_loop:
             poll_anland_convergence(backend, Some((size.w, size.h)));
         }
         CentralizedEvent::Focus(focused) => {
-            if !focused {
-                // A focus change (e.g. a permission dialog) keeps the EGL
-                // surface alive. Its last frame may still be awaiting proof.
-                backend.release_guest_input();
-            } else {
+            if focused {
                 // Android may deny clipboard reads while backgrounded. Resync
                 // explicitly on focus regain (non-blocking, no Binder here);
                 // the worker reads promptly and wakes with the dedicated event.
                 log::info!("clipdiag resync reason=focus-gain");
                 backend.compositor.sync_kwin_seat_focus();
                 backend.compositor.request_android_clipboard_resync();
+            } else {
+                // A focus change (e.g. a permission dialog) keeps the EGL
+                // surface alive. Its last frame may still be awaiting proof.
+                backend.release_guest_input();
             }
         }
-        _ => (),
+        CentralizedEvent::Unsupported => (),
     }
 }
 
-/// Poll on a timer only while waiting for the first KWin presentation.
+/// Poll on a timer only while waiting for the first `KWin` presentation.
 /// An idle desktop has no further damage to trigger redraw, and a poll must
 /// not itself schedule a swap or generate new Wayland feedback.
 pub fn poll_startup_presentation(backend: &mut WaylandBackend) -> Option<std::time::Instant> {
@@ -958,7 +951,7 @@ pub fn log_presentation_state(reason: &str, state: &State) {
         smithay::backend::renderer::utils::with_renderer_surface_state(surface, |renderer| {
             renderer
                 .buffer_dimensions()
-                .map(|size| (size.w as f64, size.h as f64))
+                .map(|size| (f64::from(size.w), f64::from(size.h)))
         })
         .flatten()
     });
@@ -1002,7 +995,7 @@ pub fn log_presentation_state(reason: &str, state: &State) {
 /// `sync_kwin_output_scale` instead of waiting for this sampler.
 fn maybe_poll_plasma_scale(backend: &mut WaylandBackend) {
     const POLL_INTERVAL_MS: u64 = 2000;
-    let now_ms = backend.clock.now().as_millis() as u64;
+    let now_ms = u64::from(backend.clock.now().as_millis());
     if let Some(last) = backend.last_plasma_poll_ms {
         if now_ms.saturating_sub(last) < POLL_INTERVAL_MS {
             return;
@@ -1029,14 +1022,13 @@ fn maybe_poll_plasma_scale(backend: &mut WaylandBackend) {
             .authoritative_display_state
             .configure_size();
         for surface in backend.compositor.state.xdg_shell_state.toplevel_surfaces() {
-            let serial = configure_toplevel(surface, (configure_size.0, configure_size.1).into());
-            if let Some(serial) = serial {
-                backend
-                    .compositor
-                    .state
-                    .authoritative_display_state
-                    .note_configure_sent(serial);
-            }
+            let serial = configure_toplevel(surface, configure_size);
+
+            backend
+                .compositor
+                .state
+                .authoritative_display_state
+                .note_configure_sent(serial);
         }
         backend.output_dirty = true;
         log_presentation_state("plasma-scale", &backend.compositor.state);
@@ -1046,7 +1038,7 @@ fn maybe_poll_plasma_scale(backend: &mut WaylandBackend) {
 /// Sample physical VRR once a second, without changing the nominal Wayland mode.
 fn maybe_poll_refresh_rate(backend: &mut WaylandBackend) {
     const POLL_INTERVAL_MS: u64 = 1000;
-    let now_ms = backend.clock.now().as_millis() as u64;
+    let now_ms = u64::from(backend.clock.now().as_millis());
     if let Some(last) = backend.last_refresh_poll_ms {
         if now_ms.saturating_sub(last) < POLL_INTERVAL_MS {
             return;
@@ -1085,7 +1077,7 @@ fn maybe_poll_refresh_rate(backend: &mut WaylandBackend) {
 
 /// Dispatch incoming Wayland protocol requests, accept new clients, and flush responses.
 ///
-/// Decoupled from `redraw()` so Wayland protocol exchanges (including KWin commits, configure ACKs,
+/// Decoupled from `redraw()` so Wayland protocol exchanges (including `KWin` commits, configure ACKs,
 /// and clipboard synchronization) are never blocked behind Android's `dequeueBuffer` or frame clock.
 /// Returns Ok(true) if any client activity occurred or if visual state was updated.
 pub fn dispatch_wayland(backend: &mut WaylandBackend) -> Result<bool, String> {
@@ -1179,12 +1171,12 @@ pub fn dispatch_wayland(backend: &mut WaylandBackend) -> Result<bool, String> {
             let observed = smithay::backend::renderer::utils::with_renderer_surface_state(
                 surface.wl_surface(),
                 |state| {
-                    let surface_size = state
-                        .surface_size()
-                        .and_then(|s| (s.w > 0 && s.h > 0).then_some((s.w as f64, s.h as f64)));
-                    let buffer_size = state
-                        .buffer_size()
-                        .and_then(|s| (s.w > 0 && s.h > 0).then_some((s.w as f64, s.h as f64)));
+                    let surface_size = state.surface_size().and_then(|s| {
+                        (s.w > 0 && s.h > 0).then_some((f64::from(s.w), f64::from(s.h)))
+                    });
+                    let buffer_size = state.buffer_size().and_then(|s| {
+                        (s.w > 0 && s.h > 0).then_some((f64::from(s.w), f64::from(s.h)))
+                    });
                     let buffer_scale = state.buffer_scale();
                     let commit = state.current_commit();
                     (surface_size, buffer_size, buffer_scale, commit)
@@ -1248,21 +1240,18 @@ pub fn dispatch_wayland(backend: &mut WaylandBackend) -> Result<bool, String> {
                         if let Some(output) = &backend.compositor.output {
                             output.enter(surface.wl_surface());
                         }
-                        if let Some(serial) =
-                            configure_toplevel(surface, (configure_size.0, configure_size.1).into())
-                        {
-                            backend
-                                .compositor
-                                .state
-                                .authoritative_display_state
-                                .note_configure_sent(serial);
-                            backend
-                                .compositor
-                                .state
-                                .authoritative_display_state
-                                .record_configure_repair();
-                            log_presentation_state("configure-repair", &backend.compositor.state);
-                        }
+                        let serial = configure_toplevel(surface, configure_size);
+                        backend
+                            .compositor
+                            .state
+                            .authoritative_display_state
+                            .note_configure_sent(serial);
+                        backend
+                            .compositor
+                            .state
+                            .authoritative_display_state
+                            .record_configure_repair();
+                        log_presentation_state("configure-repair", &backend.compositor.state);
                     }
                 }
             }
@@ -1384,15 +1373,13 @@ fn redraw(backend: &mut WaylandBackend) -> Result<(), String> {
                     if let Some(output) = &backend.compositor.output {
                         output.enter(surface.wl_surface());
                     }
-                    let serial =
-                        configure_toplevel(surface, (configure_size.0, configure_size.1).into());
-                    if let Some(serial) = serial {
-                        backend
-                            .compositor
-                            .state
-                            .authoritative_display_state
-                            .note_configure_sent(serial);
-                    }
+                    let serial = configure_toplevel(surface, configure_size);
+
+                    backend
+                        .compositor
+                        .state
+                        .authoritative_display_state
+                        .note_configure_sent(serial);
                 }
                 log_presentation_state("host-resize-missed", &backend.compositor.state);
             }
@@ -1523,8 +1510,8 @@ fn redraw(backend: &mut WaylandBackend) -> Result<(), String> {
                         Some((px, py)) => (px, py),
                         None => (viewport_origin.0, viewport_origin.1),
                     };
-                let elem_phys_x = pointer_phys_x - (hotspot.x as f64) * snapshot.uniform_scale;
-                let elem_phys_y = pointer_phys_y - (hotspot.y as f64) * snapshot.uniform_scale;
+                let elem_phys_x = pointer_phys_x - f64::from(hotspot.x) * snapshot.uniform_scale;
+                let elem_phys_y = pointer_phys_y - f64::from(hotspot.y) * snapshot.uniform_scale;
                 let location = (elem_phys_x.round() as i32, elem_phys_y.round() as i32);
                 elements.extend(render_elements_from_surface_tree(
                     renderer,
@@ -1556,7 +1543,7 @@ fn redraw(backend: &mut WaylandBackend) -> Result<(), String> {
             output_damage.len(),
             output_damage
                 .iter()
-                .map(|rect| rect.size.w as i64 * rect.size.h as i64)
+                .map(|rect| i64::from(rect.size.w) * i64::from(rect.size.h))
                 .sum::<i64>(),
         );
 
@@ -1589,7 +1576,10 @@ fn redraw(backend: &mut WaylandBackend) -> Result<(), String> {
         .map(|rect| (rect.size.w.max(0) as u64).saturating_mul(rect.size.h.max(0) as u64))
         .sum();
     backend.pipeline_stats.note_render(
-        render_started.elapsed().as_nanos().min(u64::MAX as u128) as u64,
+        render_started
+            .elapsed()
+            .as_nanos()
+            .min(u128::from(u64::MAX)) as u64,
         damage_pixels,
         upload_after.calls.saturating_sub(upload_before.calls),
         upload_after
@@ -1654,7 +1644,7 @@ fn redraw(backend: &mut WaylandBackend) -> Result<(), String> {
             Ok(()) => {
                 backend
                     .pipeline_stats
-                    .note_submit(swap_started.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+                    .note_submit(swap_started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
                 if let Some(timeline) = timeline {
                     backend.frame_timeline_stats.note_submit(timeline);
                 }
@@ -1695,7 +1685,7 @@ fn redraw(backend: &mut WaylandBackend) -> Result<(), String> {
                 // display hardware synchronized or latched this content. Do
                 // not advertise the protocol's hardware/vsync flags until a
                 // real Android frame-timestamp sample is available.
-                smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::empty(),
+                wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::empty(),
             );
         }
         record_protocol_event(&mut frame_trace, FrameEvent::Presented);
@@ -1723,7 +1713,7 @@ fn redraw(backend: &mut WaylandBackend) -> Result<(), String> {
 /// Drain presentation feedback from the same tree that is handed to the renderer.
 ///
 /// A feedback request belongs to the surface on which it was made.  Restricting the drain to
-/// xdg roots strands feedback requested by a subsurface (or by the cursor surface), and KWin's
+/// xdg roots strands feedback requested by a subsurface (or by the cursor surface), and `KWin`'s
 /// output backend expects every committed feedback to receive exactly one presented/discarded
 /// event.  Traversing downward mirrors `render_elements_from_surface_tree` and keeps the two
 /// lifecycles aligned.
@@ -1759,17 +1749,16 @@ fn record_protocol_event(trace: &mut FrameTrace, event: FrameEvent) {
     );
 }
 
-fn configure_toplevel(
-    surface: &ToplevelSurface,
-    size: smithay::utils::Size<i32, smithay::utils::Logical>,
-) -> Option<u32> {
+/// Ask a client to fill the output, and return the configure's serial so later
+/// commits attribute to this request.
+pub fn configure_toplevel(surface: &ToplevelSurface, size: (i32, i32)) -> u32 {
     surface.with_pending_state(|state| {
-        state.size = Some(size);
+        state.size = Some(size.into());
         state.states.set(xdg_toplevel::State::Activated);
         state.states.set(xdg_toplevel::State::Fullscreen);
         state.states.set(xdg_toplevel::State::Maximized);
     });
     // Unconditionally send the configure so KWin re-evaluates its output mode
     // under its current scale, even when dimensions are unchanged.
-    Some(u32::from(surface.send_configure()))
+    u32::from(surface.send_configure())
 }

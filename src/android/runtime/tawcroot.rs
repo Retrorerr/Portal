@@ -1,15 +1,15 @@
 //! tawcroot, the guest engine.
 //!
-//! `libtawcroot.so` (third_party/tawcroot, MIT) runs guest programs with a
+//! `libtawcroot.so` (`third_party/tawcroot`, MIT) runs guest programs with a
 //! seccomp filter whose trapped syscalls are translated by a SIGSYS handler
-//! inside the guest process itself, instead of PRoot's ptrace round trip to
+//! inside the guest process itself, instead of `PRoot`'s ptrace round trip to
 //! a tracer process. Path syscalls cost a few microseconds instead of tens.
 //!
 //! A device whose kernel cannot run it (no seccomp trap or memfd, roughly
 //! pre-Android 8) is unsupported. tawcroot keeps fake-root records in
-//! PRoot's format (`.proot-meta-file.*`) and resolves PRoot's link2symlink
+//! `PRoot`'s format (`.proot-meta-file.*`) and resolves `PRoot`'s link2symlink
 //! pairs (`.proot.l2s`), so runtimes created by older Portal releases under
-//! PRoot keep their ownership and hardlinks.
+//! `PRoot` keep their ownership and hardlinks.
 
 use std::fs;
 use std::io;
@@ -24,7 +24,7 @@ use crate::android::diagnostics;
 use crate::android::utils::application_context::get_application_context;
 use crate::core::config;
 
-/// Left by older releases to force PRoot; removed on first check.
+/// Left by older releases to force `PRoot`; removed on first check.
 const LEGACY_ENGINE_CHOICE_FILE: &str = "guest-engine";
 const ENGINE_BINARY: &str = "libtawcroot.so";
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -59,7 +59,7 @@ pub fn binary() -> PathBuf {
         .join(ENGINE_BINARY)
 }
 
-/// The engine's filter returns SECCOMP_RET_TRAP. When the kernel lists its
+/// The engine's filter returns `SECCOMP_RET_TRAP`. When the kernel lists its
 /// actions and trap is not among them, the engine cannot run.
 fn kernel_supports_trap() -> bool {
     match fs::read_to_string("/proc/sys/kernel/seccomp/actions_avail") {
@@ -104,7 +104,7 @@ fn smoke_exec() -> bool {
                 return status.success();
             }
             Ok(None) if started.elapsed() < SMOKE_TIMEOUT => {
-                thread::sleep(Duration::from_millis(20))
+                thread::sleep(Duration::from_millis(20));
             }
             _ => {
                 let _ = child.kill();
@@ -207,7 +207,7 @@ fn marker_holders(dir: &Path) -> Vec<libc::pid_t> {
         .collect()
 }
 
-/// tawcroot cannot bind `/proc/self/fd/N` sources the way PRoot does for
+/// tawcroot cannot bind `/proc/self/fd/N` sources the way `PRoot` does for
 /// `/dev/std{in,out,err}`; Debian's own links through `/proc/self/fd`
 /// resolve per process instead.
 pub fn ensure_dev_links(rootfs: &Path) {

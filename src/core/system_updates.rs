@@ -9,9 +9,9 @@
 //!   archives, so neither an upgrade nor a user's `apt install` can replace
 //!   them with stock builds.
 //! * Portal only ever runs `apt-get upgrade --with-new-pkgs`, which never
-//!   removes a package. When Debian moves a library the pinned KWin depends
+//!   removes a package. When Debian moves a library the pinned `KWin` depends
 //!   on (for example Qt's private ABI), apt keeps that library back instead
-//!   of removing KWin.
+//!   of removing `KWin`.
 //!
 //! Three more guards keep an update from breaking the desktop:
 //!
@@ -21,7 +21,7 @@
 //! * Before installing, the exact plan is simulated and refused if it would
 //!   remove anything or touch a protected or held package
 //!   ([`plan_violations`]).
-//! * After installing, KWin, Xwayland and Plasma must still resolve every
+//! * After installing, `KWin`, Xwayland and Plasma must still resolve every
 //!   library they link ([`missing_libraries`]).
 //!
 //! The Android wrapper (`src/android/guest/system_updates.rs`) runs apt and

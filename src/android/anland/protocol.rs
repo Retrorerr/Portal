@@ -27,7 +27,7 @@ pub const DATA_MSG_BUFS_READY: u32 = 200;
 pub const MAX_BUFS: usize = 8;
 
 /// Hello fd slot order. Must match the producer's `pickup_fds()` and the
-/// reference `send_hello_fds()`: { buf_ready, fence, data, shm, audio }.
+/// reference `send_hello_fds()`: { `buf_ready`, fence, data, shm, audio }.
 pub const HELLO_FD_COUNT: usize = 5;
 
 // ---- input event types -----------------------------------------------------
@@ -40,10 +40,10 @@ pub const INPUT_TYPE_POINTER_AXIS: u32 = 5;
 pub const INPUT_TYPE_TOUCH_FRAME: u32 = 6;
 pub const INPUT_TYPE_DISPLAY_REFRESH: u32 = 7;
 pub const INPUT_TYPE_TEXT_INPUT: u32 = 9;
-/// Touchpad finger-source smooth scroll (buffer-px delta). The rebuilt KWin
-/// backend emits these with PointerAxisSource::Finger (kinetic scrolling)
+/// Touchpad finger-source smooth scroll (buffer-px delta). The rebuilt `KWin`
+/// backend emits these with `PointerAxisSource::Finger` (kinetic scrolling)
 /// and applies the Portal Touchpad kcminputrc settings (factor/direction).
-/// Unlike INPUT_TYPE_POINTER_AXIS there is no discrete component.
+/// Unlike `INPUT_TYPE_POINTER_AXIS` there is no discrete component.
 pub const INPUT_TYPE_POINTER_AXIS_FINGER: u32 = 13;
 /// Terminates an active finger scroll stream (zero-delta event preserving
 /// the finger source, like the nested backend's axisStopped handler).
@@ -54,11 +54,11 @@ pub const INPUT_TYPE_TABLET_TOOL_AXES: u32 = 15;
 /// Portal Stylus: commits one pen sample (position, pressure, state flags from
 /// `core::stylus`).
 pub const INPUT_TYPE_TABLET_TOOL: u32 = 16;
-/// Touchpad pinch: phase (`PINCH_*`) and the scale since its start, which KWin
+/// Touchpad pinch: phase (`PINCH_*`) and the scale since its start, which `KWin`
 /// gives clients as a pointer-gestures pinch.
 pub const INPUT_TYPE_POINTER_PINCH: u32 = 17;
 /// The `CLOCK_MONOTONIC` time, in ns as `{lo, hi}`, at which Android sampled
-/// the input event written right after it. KWin stamps that event with it
+/// the input event written right after it. `KWin` stamps that event with it
 /// instead of the time it got round to reading it.
 pub const INPUT_TYPE_EVENT_TIME: u32 = 18;
 /// Not input: how the consumer presents the buffer set it just sent. The
@@ -77,11 +77,11 @@ pub const BUFFER_TRANSFORM_ROT_90: u32 = 4;
 pub const BUFFER_TRANSFORM_ROT_270: u32 = 7;
 
 /// Buffer transform that lets the display controller scan the surface out
-/// directly, given the window's transform hint (the rotation SurfaceFlinger
+/// directly, given the window's transform hint (the rotation `SurfaceFlinger`
 /// applies for the display).
 ///
 /// A panel mounted a quarter turn from the display orientation (a tablet held
-/// in portrait) makes SurfaceFlinger rotate every frame on the GPU, because
+/// in portrait) makes `SurfaceFlinger` rotate every frame on the GPU, because
 /// display controllers do not rotate RGBA layers. Buffers allocated in the
 /// panel's orientation and tagged with the inverse rotation need no rotation
 /// at all. Half turns and flips are left alone: controllers do those
@@ -121,7 +121,7 @@ pub const PINCH_UPDATE: u32 = 1;
 pub const PINCH_END: u32 = 2;
 pub const PINCH_CANCEL: u32 = 3;
 
-/// Render-done byte: KWin rendered nothing, so the selected buffer is stale
+/// Render-done byte: `KWin` rendered nothing, so the selected buffer is stale
 /// and must not be presented; the last presented buffer is still current.
 pub const REFRESH_DONE_SKIPPED: u8 = 1;
 
@@ -197,7 +197,7 @@ pub fn linear_rgba8888_min_size(height: u32, stride_px: u32) -> Option<u64> {
 
 /// Bytes Mesa's `fdl6_layout_image` needs for a linear `RGBA_8888` buffer: it
 /// rounds the rows up to a multiple of 4 and refuses to import a smaller
-/// dma-buf (`EGL_BAD_ALLOC` in KWin, a black desktop).
+/// dma-buf (`EGL_BAD_ALLOC` in `KWin`, a black desktop).
 pub fn mesa_linear_rgba8888_size(height: u32, stride_px: u32) -> Option<u64> {
     let pitch_bytes = u64::from(stride_px).checked_mul(4)?;
     align_up_u64(u64::from(height), 4)?.checked_mul(pitch_bytes)
@@ -349,7 +349,7 @@ impl InputEvent {
         }
     }
 
-    /// Events KWin timestamps, which an `INPUT_TYPE_EVENT_TIME` may precede.
+    /// Events `KWin` timestamps, which an `INPUT_TYPE_EVENT_TIME` may precede.
     pub fn is_timed(&self) -> bool {
         matches!(
             self.ev_type,
@@ -397,7 +397,7 @@ impl InputEvent {
     pub fn pointer_button(button: u32, pressed: bool) -> Self {
         let mut payload = [0u8; 16];
         put_u32(&mut payload, 0, button);
-        put_i32(&mut payload, 4, if pressed { 1 } else { 0 });
+        put_i32(&mut payload, 4, i32::from(pressed));
         Self {
             ev_type: INPUT_TYPE_POINTER_BUTTON,
             payload,
@@ -473,9 +473,9 @@ impl InputEvent {
         }
     }
 
-    /// TEXT_INPUT header (type 9): `{size}` + `size` trailing UTF-8 bytes sent
+    /// `TEXT_INPUT` header (type 9): `{size}` + `size` trailing UTF-8 bytes sent
     /// as a second write on the data channel (same framing as clipboard).
-    /// The KWin backend feeds the bytes to `inputMethod()->commitText()`.
+    /// The `KWin` backend feeds the bytes to `inputMethod()->commitText()`.
     pub fn text_input(size: u32) -> Self {
         let mut payload = [0u8; 16];
         put_u32(&mut payload, 0, size);

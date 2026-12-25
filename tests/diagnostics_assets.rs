@@ -1,3 +1,8 @@
+#![expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "looks for source text"
+)]
+
 const KWIN_WRAPPER: &str = include_str!("../assets/localdesktop-kwin-wrapper-v2.sh");
 const PLASMA_LAUNCHER: &str = include_str!("../assets/localdesktop-startplasma.sh");
 const RECOVERY: &str = include_str!("../assets/localdesktop-recovery.sh");
@@ -66,7 +71,7 @@ fn audio_supervisor_recovers_dead_or_disconnected_backend_without_changing_guest
     assert!(AUDIO_SUPERVISOR.contains("aaudio_player::serve("));
     assert!(AUDIO_SUPERVISOR.contains("SocketCleanupOnError"));
     assert!(AUDIO_SUPERVISOR.contains("schedule_start(android_app, delay)"));
-    assert!(AUDIO_SUPERVISOR.contains("AAUDIO_OPERATION.lock()"));
+    assert!(AUDIO_SUPERVISOR.contains("let _operation = AAUDIO_OPERATION"));
     assert!(AUDIO_SUPERVISOR.contains(".join(\"tmp\")"));
     assert!(PLASMA_LAUNCHER.contains("PULSE_SERVER=unix:/tmp/pulse/native"));
     assert!(PLASMA_LAUNCHER.contains("audio_connects"));
@@ -166,12 +171,11 @@ fn plasma_launcher_waits_for_host_presented_marker() {
     assert!(PLASMA_LAUNCHER.contains("attempt=$attempt_id"));
     assert!(PLASMA_LAUNCHER.contains("WAYLAND_DEBUG=${WAYLAND_DEBUG:-0}"));
     assert!(PLASMA_LAUNCHER.contains("stage=backend compositor=kwin_wayland"));
-    assert!(PLASMA_LAUNCHER.contains("dpkg-query -W -f '${Package} ${Version}\\n' kwin-wayland plasma-workspace"));
+    assert!(PLASMA_LAUNCHER
+        .contains("dpkg-query -W -f '${Package} ${Version}\\n' kwin-wayland plasma-workspace"));
     assert!(PLASMA_LAUNCHER.contains("signal_tree \"$session_pid\" KILL"));
     // Never on by default: running KWin under gdb changes its start-up timing.
-    assert!(
-        PLASMA_LAUNCHER.contains("LOCALDESKTOP_GDB_BACKTRACE=${LOCALDESKTOP_GDB_BACKTRACE:-0}")
-    );
+    assert!(PLASMA_LAUNCHER.contains("LOCALDESKTOP_GDB_BACKTRACE=${LOCALDESKTOP_GDB_BACKTRACE:-0}"));
 }
 
 #[test]

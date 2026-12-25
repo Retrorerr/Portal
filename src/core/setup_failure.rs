@@ -48,7 +48,9 @@ fn kind_of(error: &anyhow::Error) -> Option<SetupFailureKind> {
     }
     // anyhow keeps a context out of the chain's downcasts.
     (error.downcast_ref::<WaitingForNetwork>().is_some()
-        || error.chain().any(|cause| cause.is::<reqwest::Error>()))
+        || error
+            .chain()
+            .any(<dyn std::error::Error + 'static>::is::<reqwest::Error>))
     .then_some(SetupFailureKind::Network)
 }
 

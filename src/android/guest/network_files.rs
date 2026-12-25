@@ -71,10 +71,7 @@ pub fn sync_guest_network_config(fs_root: &Path) {
         && current_content != resolv_content
     {
         match fs::write(&resolv_conf, normalize_guest_text(&resolv_content)) {
-            Ok(()) => log::info!(
-                "Updated guest /etc/resolv.conf with active DNS: {:?}",
-                dns_servers
-            ),
+            Ok(()) => log::info!("Updated guest /etc/resolv.conf with active DNS: {dns_servers:?}"),
             Err(error) => log::warn!("Could not update guest /etc/resolv.conf: {error}"),
         }
     }
@@ -109,7 +106,7 @@ fn sync_guest_ssl_certificates(fs_root: &Path) {
     let _ = fs::create_dir_all(&certs_dir);
     let ca_bundle = certs_dir.join("ca-certificates.crt");
 
-    if !ca_bundle.exists() || fs::metadata(&ca_bundle).map(|m| m.len()).unwrap_or(0) == 0 {
+    if !ca_bundle.exists() || fs::metadata(&ca_bundle).map_or(0, |m| m.len()) == 0 {
         let mut bundle_data = Vec::new();
         for dir in [
             "/system/etc/security/cacerts",

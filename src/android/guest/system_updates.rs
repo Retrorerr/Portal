@@ -1,6 +1,6 @@
 //! Portal's updates for an installed runtime: the app itself, the Mesa
-//! layer KWin renders with, Debian packages (including Firefox and
-//! Claude from their vendors' apt repositories) and the ChatGPT .deb.
+//! layer `KWin` renders with, Debian packages (including Firefox and
+//! Claude from their vendors' apt repositories) and the `ChatGPT` .deb.
 //!
 //! Policy and parsing live in `crate::core::system_updates` (Debian) and
 //! `crate::core::update_sources` (everything else). This module keeps
@@ -17,7 +17,7 @@
 //! * A new graphics driver is on trial with the old one parked, and comes
 //!   back out by itself if Plasma cannot draw a desktop on it.
 //! * Debian upgrades never remove anything, never move a protected or held
-//!   package (checked on a simulation first), and must leave KWin, Xwayland
+//!   package (checked on a simulation first), and must leave `KWin`, Xwayland
 //!   and Plasma resolving every library they link.
 //!
 //! An update stops Plasma first, so no running process has its libraries
@@ -86,7 +86,7 @@ use winit::platform::android::activity::AndroidApp;
 /// the veil is still up to show what they find.
 const APT_REFRESH_DELAY: Duration = Duration::from_secs(90);
 /// How often the background loop asks whether a check is due.
-const CHECK_TICK: Duration = Duration::from_secs(30 * 60);
+const CHECK_TICK: Duration = Duration::from_mins(30);
 const PUBLISH_INTERVAL: Duration = Duration::from_millis(150);
 /// Host-side record of the last check of the non-Debian sources.
 const HOST_CACHE_REL: &str = "updates/state.json";
@@ -98,7 +98,7 @@ const MIN_FREE_BYTES: u64 = 1536 << 20;
 /// The apt transcript is cut back to its tail beyond this size.
 const LOG_LIMIT_BYTES: u64 = 4 << 20;
 /// How long a user-started download waits for a lost connection.
-const OFFLINE_BUDGET: Duration = Duration::from_secs(5 * 60);
+const OFFLINE_BUDGET: Duration = Duration::from_mins(5);
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum UpdateStatus {
@@ -271,8 +271,7 @@ fn coordinator() -> &'static Mutex<Coordinator> {
 fn runs_started() -> u64 {
     coordinator()
         .lock()
-        .map(|coordinator| coordinator.runs)
-        .unwrap_or(0)
+        .map_or(0, |coordinator| coordinator.runs)
 }
 
 static APT: Mutex<()> = Mutex::new(());
@@ -293,7 +292,7 @@ static CHECK_RUNNING: Mutex<Option<Arc<Signal>>> = Mutex::new(None);
 fn check_running() -> MutexGuard<'static, Option<Arc<Signal>>> {
     CHECK_RUNNING
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The package lock as a background check holds it: given up as soon as
@@ -305,7 +304,9 @@ struct CheckLock {
 
 impl CheckLock {
     fn take() -> Self {
-        let packages = APT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let packages = APT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let cancel = Arc::new(Signal::new());
         *check_running() = Some(cancel.clone());
         Self {
@@ -384,7 +385,8 @@ pub(crate) fn package_work_busy() -> bool {
 /// is stopped rather than waited for.
 pub fn apt_lock() -> MutexGuard<'static, ()> {
     stop_background_check();
-    APT.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    APT.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn root() -> PathBuf {
@@ -398,8 +400,7 @@ fn files() -> &'static Path {
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .unwrap_or(0)
+        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 /// The update policy in force: the last one fetched, else the APK's copy.
@@ -422,7 +423,7 @@ fn refresh_policy() -> UpdatePolicy {
                 return policy;
             }
             None => {
-                log::warn!("updates: the fetched update policy is malformed; keeping the last one")
+                log::warn!("updates: the fetched update policy is malformed; keeping the last one");
             }
         },
         Err(error) => log::warn!("updates: could not fetch the update policy: {error:#}"),
@@ -463,7 +464,7 @@ fn has_system_packages() -> bool {
 }
 
 /// Whether a `pacman` process is running in the guest. Guest processes are
-/// Portal's own, so the host can read them. Under PRoot the kernel's name is
+/// Portal's own, so the host can read them. Under `PRoot` the kernel's name is
 /// the loader's, so the program name in argv counts too.
 fn pacman_running() -> bool {
     let Ok(entries) = fs::read_dir("/proc") else {
@@ -614,12 +615,6 @@ fn update_snapshot(change: impl FnOnce(&mut UpdateSnapshot)) {
     publish();
 }
 
-fn log_tail(bytes: &[u8]) -> String {
-    let text = String::from_utf8_lossy(bytes);
-    let tail: Vec<&str> = text.lines().rev().take(6).collect();
-    tail.into_iter().rev().collect::<Vec<_>>().join(" | ")
-}
-
 /// Run a guest shell command as root, its output appended to the log.
 fn guest(fs_root: &Path, command: &str) -> anyhow::Result<()> {
     guest_until(fs_root, command, None)
@@ -654,7 +649,7 @@ fn simulate_upgrade_output(fs_root: &Path) -> anyhow::Result<String> {
     anyhow::ensure!(
         output.status.success(),
         "upgrade simulation failed: {}",
-        log_tail(&output.stderr)
+        super::optional_apps::last_lines(&output.stderr, 6)
     );
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
@@ -765,7 +760,18 @@ fn check_arch(fs_root: &Path) -> anyhow::Result<()> {
     .context("refreshing pacman's package lists failed")?;
     let installed = read_installed(fs_root)?;
     let broken = pacman_updates::broken_local_entries(fs_root);
-    let mut updates = if !broken.is_empty() {
+    let mut updates = if broken.is_empty() {
+        match arch_plan(fs_root, true)? {
+            Ok(plan) => pending_from_plan(&plan, &installed),
+            Err(held) => {
+                // Offer nothing: the run would stop at the same point. Updates
+                // show again once `[portal]` publishes the rebuild.
+                log::info!("updates: Arch upgrade held: {held}");
+                diagnostics::host_event("updates-held", &held);
+                Vec::new()
+            }
+        }
+    } else {
         // pacman cannot plan anything until these are repaired, which the
         // offered "Finish the last update" does.
         log::warn!(
@@ -777,17 +783,6 @@ fn check_arch(fs_root: &Path) -> anyhow::Result<()> {
                 .join(", ")
         );
         Vec::new()
-    } else {
-        match arch_plan(fs_root, true)? {
-            Ok(plan) => pending_from_plan(&plan, &installed),
-            Err(held) => {
-                // Offer nothing: the run would stop at the same point. Updates
-                // show again once `[portal]` publishes the rebuild.
-                log::info!("updates: Arch upgrade held: {held}");
-                diagnostics::host_event("updates-held", &held);
-                Vec::new()
-            }
-        }
     };
     lock.proceed()?;
     if root() != fs_root || workspace_switch::in_progress() {
@@ -820,8 +815,8 @@ fn apply_findings(
             write_host_cache(fs_root, &cache)?;
             ensure_loaded(&mut coordinator, fs_root);
             let snapshot = &mut coordinator.snapshot;
-            snapshot.app = cache.app.clone();
-            snapshot.driver = cache.driver.clone();
+            snapshot.app.clone_from(&cache.app);
+            snapshot.driver.clone_from(&cache.driver);
             // A finished run's result gives way to whatever is still due.
             if matches!(
                 snapshot.status,
@@ -1098,8 +1093,8 @@ pub fn begin_update(include_app: bool) -> bool {
             log::warn!("Ignoring update during package work");
             let snapshot = &mut coordinator.snapshot;
             snapshot.status = UpdateStatus::Failed;
-            snapshot.message =
-                "Waiting for package installation. Try again after it finishes.".to_owned();
+            "Waiting for package installation. Try again after it finishes."
+                .clone_into(&mut snapshot.message);
             snapshot.steps.clear();
             drop(coordinator);
             publish();
@@ -1118,7 +1113,7 @@ pub fn begin_update(include_app: bool) -> bool {
         let snapshot = &mut coordinator.snapshot;
         snapshot.status = UpdateStatus::Running;
         snapshot.progress = 1;
-        snapshot.message = "Closing the desktop…".to_owned();
+        "Closing the desktop…".clone_into(&mut snapshot.message);
         snapshot.steps = plan_items(&plan);
         plan
     };
@@ -1301,7 +1296,7 @@ fn free_bytes(path: &Path) -> Option<u64> {
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
     // SAFETY: `path` is NUL-terminated and `stat` is a valid out pointer.
-    (unsafe { libc::statvfs(path.as_ptr(), &mut stat) } == 0)
+    (unsafe { libc::statvfs(path.as_ptr(), &raw mut stat) } == 0)
         .then(|| stat.f_bavail as u64 * stat.f_frsize as u64)
 }
 
@@ -1417,7 +1412,7 @@ fn run_debian(step: &Arc<Step>, fs_root: &Path) -> anyhow::Result<()> {
                     "Downloading updates…".to_owned(),
                 ),
                 Some(AptStatus::Install(percent, message)) => {
-                    callback_step.report(45 + (percent * 0.5) as u16, friendly_status(&message))
+                    callback_step.report(45 + (percent * 0.5) as u16, friendly_status(&message));
                 }
                 None => {}
             }
@@ -1504,7 +1499,7 @@ fn available_packages(fs_root: &Path) -> anyhow::Result<std::collections::HashSe
     anyhow::ensure!(
         output.status.success(),
         "could not list the repositories' packages: {}",
-        log_tail(&output.stderr)
+        super::optional_apps::last_lines(&output.stderr, 6)
     );
     Ok(String::from_utf8_lossy(&output.stdout)
         .lines()
@@ -1535,7 +1530,7 @@ fn pacman_transaction(
         }
         log::warn!("updates: download failed, running pacman again: {result:?}");
         attempt += 1;
-        std::thread::sleep(DOWNLOAD_RETRY_DELAY);
+        thread::sleep(DOWNLOAD_RETRY_DELAY);
     }
 }
 
@@ -1771,7 +1766,7 @@ fn run_app(app: &AppRelease, step: &Step) -> anyhow::Result<bool> {
     let label = format!("Downloading Portal {}…", app.version);
     step.report(0, label.clone());
     let apk = app_update::download(app, OFFLINE_BUDGET, |done, total| {
-        step.report((done * 80 / total.max(1)) as u16, label.clone())
+        step.report((done * 80 / total.max(1)) as u16, label.clone());
     })?;
     step.report(85, format!("Installing Portal {}…", app.version));
     diagnostics::host_event("app-update-install", &app.version);
@@ -1823,11 +1818,11 @@ fn finish_update(report: RunReport, fs_root: &Path) {
             UpdateResult::Installed => {
                 snapshot.status = UpdateStatus::Complete;
                 snapshot.progress = 100;
-                snapshot.message = "Restarting the desktop…".to_owned();
+                "Restarting the desktop…".clone_into(&mut snapshot.message);
             }
             UpdateResult::Failed(detail) => {
                 snapshot.status = UpdateStatus::Failed;
-                snapshot.message = detail.clone();
+                snapshot.message.clone_from(detail);
             }
         }
         coordinator.result = Some(result);
@@ -1838,12 +1833,9 @@ fn finish_update(report: RunReport, fs_root: &Path) {
 
 /// The update owns the guest until the event loop consumes its result.
 pub fn update_in_progress() -> bool {
-    coordinator()
-        .lock()
-        .map(|coordinator| {
-            coordinator.snapshot.status == UpdateStatus::Running || coordinator.result.is_some()
-        })
-        .unwrap_or(false)
+    coordinator().lock().is_ok_and(|coordinator| {
+        coordinator.snapshot.status == UpdateStatus::Running || coordinator.result.is_some()
+    })
 }
 
 /// Consume the completion edge. The event loop restarts Plasma on either

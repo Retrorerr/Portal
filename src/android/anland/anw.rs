@@ -2,7 +2,7 @@
 //!
 //! Rust mirror of `third_party/anland/consumer/anw_hidden.h`
 //! (lfdevs/anland-termux, GPL-3.0). The NDK exposes `ANativeWindow` as opaque;
-//! the per-slot BufferQueue API (`dequeueBuffer`/`queueBuffer` with sync-file
+//! the per-slot `BufferQueue` API (`dequeueBuffer`/`queueBuffer` with sync-file
 //! fences) is reached through dlsym'd `libnativewindow.so` symbols plus the
 //! struct `perform()` op, exactly like the reference consumer.
 //!
@@ -36,8 +36,8 @@ struct AndroidNativeBase {
     magic: c_int,
     version: c_int,
     reserved: [*mut c_void; 4],
-    incref: Option<unsafe extern "C" fn(*mut AndroidNativeBase)>,
-    decref: Option<unsafe extern "C" fn(*mut AndroidNativeBase)>,
+    incref: Option<unsafe extern "C" fn(*mut Self)>,
+    decref: Option<unsafe extern "C" fn(*mut Self)>,
 }
 
 #[repr(C)]
@@ -212,7 +212,7 @@ impl AnwApi {
     pub unsafe fn connect_cpu_ritual(&self, window: *mut c_void) -> Result<(), String> {
         unsafe {
             let mut out: ANativeWindowBufferLock = std::mem::zeroed();
-            let r = (self.lock)(window, &mut out, std::ptr::null_mut());
+            let r = (self.lock)(window, &raw mut out, std::ptr::null_mut());
             if r != 0 {
                 return Err(format!("ANativeWindow_lock connect ritual failed: {r}"));
             }
@@ -224,8 +224,8 @@ impl AnwApi {
         }
     }
 
-    /// Swap interval 0 puts the BufferQueue in async mode: a queued buffer
-    /// that SurfaceFlinger has not latched yet is replaced by the next one
+    /// Swap interval 0 puts the `BufferQueue` in async mode: a queued buffer
+    /// that `SurfaceFlinger` has not latched yet is replaced by the next one
     /// instead of waiting behind it. Returns `None` when the platform does
     /// not export the entry point.
     ///
@@ -260,9 +260,9 @@ impl AnwApi {
         unsafe {
             let mut value: c_int = 0;
             let r = (self.query)(
-                window as *const c_void,
+                window.cast_const(),
                 QUERY_MIN_UNDEQUEUED_BUFFERS,
-                &mut value,
+                &raw mut value,
             );
             if r != 0 {
                 return Err(format!("ANativeWindow_query failed: {r}"));
@@ -271,7 +271,7 @@ impl AnwApi {
         }
     }
 
-    /// Rotation SurfaceFlinger applies to this window's buffers for the
+    /// Rotation `SurfaceFlinger` applies to this window's buffers for the
     /// display (`NATIVE_WINDOW_TRANSFORM_*`). `None` when the query fails or
     /// buffer transforms cannot be set on this platform.
     ///
@@ -282,7 +282,7 @@ impl AnwApi {
         self.set_buffers_transform.as_ref()?;
         unsafe {
             let mut value: c_int = 0;
-            let r = (self.query)(window as *const c_void, QUERY_TRANSFORM_HINT, &mut value);
+            let r = (self.query)(window.cast_const(), QUERY_TRANSFORM_HINT, &raw mut value);
             (r == 0 && value >= 0).then_some(value as u32)
         }
     }
@@ -312,7 +312,7 @@ impl AnwApi {
         unsafe {
             let mut buf: *mut ANativeWindowBuffer = std::ptr::null_mut();
             let mut fence: c_int = -1;
-            let r = (self.dequeue_buffer)(window, &mut buf, &mut fence);
+            let r = (self.dequeue_buffer)(window, &raw mut buf, &raw mut fence);
             if r != 0 || buf.is_null() {
                 if fence >= 0 {
                     libc::close(fence);
@@ -386,6 +386,6 @@ impl AnwApi {
 
 impl NativeHandle {
     unsafe fn data_ptr(&self) -> *const c_int {
-        unsafe { (self as *const NativeHandle).add(1) as *const c_int }
+        unsafe { std::ptr::from_ref::<Self>(self).add(1).cast::<c_int>() }
     }
 }

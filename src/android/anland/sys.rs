@@ -14,7 +14,7 @@ pub fn transfer_fence(fence: Option<OwnedFd>, submit: impl FnOnce(i32) -> i32) -
     submit(fence.map_or(-1, IntoRawFd::into_raw_fd))
 }
 
-/// KWin sends a one-byte datagram per repaint. Consume only what is ready
+/// `KWin` sends a one-byte datagram per repaint. Consume only what is ready
 /// after the first, without waiting for a batch to fill. A bounded vector
 /// keeps shutdown and the first wake responsive under a continuous flood.
 pub fn recv_damage(socket: &std::os::unix::net::UnixDatagram) -> io::Result<u64> {
@@ -68,7 +68,7 @@ pub fn send_all(fd: &OwnedFd, mut buf: &[u8]) -> io::Result<()> {
         let n = unsafe {
             libc::send(
                 fd.as_raw_fd(),
-                buf.as_ptr() as *const libc::c_void,
+                buf.as_ptr().cast::<libc::c_void>(),
                 buf.len(),
                 libc::MSG_NOSIGNAL,
             )
@@ -91,7 +91,7 @@ pub fn recv_all(fd: &OwnedFd, buf: &mut [u8]) -> io::Result<()> {
         let n = unsafe {
             libc::recv(
                 fd.as_raw_fd(),
-                buf[off..].as_mut_ptr() as *mut libc::c_void,
+                buf[off..].as_mut_ptr().cast::<libc::c_void>(),
                 buf.len() - off,
                 0,
             )
@@ -115,7 +115,7 @@ pub fn recv_all(fd: &OwnedFd, buf: &mut [u8]) -> io::Result<()> {
 // fd passing (SCM_RIGHTS)
 // ---------------------------------------------------------------------------
 
-/// Most fds one SCM_RIGHTS message carries here (the broker's buffer set).
+/// Most fds one `SCM_RIGHTS` message carries here (the broker's buffer set).
 const MAX_PASSED_FDS: usize = 16;
 
 /// Control-message buffer with `cmsghdr` alignment. A plain `[u8]` buffer
@@ -127,11 +127,11 @@ const fn cmsg_space(fd_count: usize) -> usize {
     // CMSG_SPACE(sizeof(int) * n) for the Linux aarch64/x86_64 layout:
     // 16-byte header + payload aligned to 8. Matches CMSG_SPACE on Android.
     const ALIGN: usize = 8;
-    16 + (mem::size_of::<libc::c_int>() * fd_count).div_ceil(ALIGN) * ALIGN
+    16 + (size_of::<libc::c_int>() * fd_count).div_ceil(ALIGN) * ALIGN
 }
 
 const fn cmsg_len(fd_count: usize) -> usize {
-    16 + mem::size_of::<libc::c_int>() * fd_count
+    16 + size_of::<libc::c_int>() * fd_count
 }
 
 /// Send `data` plus `fds` as ancillary `SCM_RIGHTS` in one `sendmsg`.
@@ -144,20 +144,20 @@ pub fn send_fds(fd: &OwnedFd, data: &[u8], fds: &[i32]) -> io::Result<()> {
         ));
     }
     let mut iov = libc::iovec {
-        iov_base: data.as_ptr() as *mut libc::c_void,
+        iov_base: data.as_ptr().cast_mut().cast(),
         iov_len: data.len(),
     };
     let mut cmsg_buf = CmsgBuf([0; cmsg_space(MAX_PASSED_FDS)]);
     // SAFETY: msghdr is plain old data; all-zero is a valid empty header.
     let mut msg: libc::msghdr = unsafe { mem::zeroed() };
-    msg.msg_iov = &mut iov;
+    msg.msg_iov = &raw mut iov;
     msg.msg_iovlen = 1;
-    msg.msg_control = cmsg_buf.0.as_mut_ptr() as *mut libc::c_void;
+    msg.msg_control = cmsg_buf.0.as_mut_ptr().cast::<libc::c_void>();
     msg.msg_controllen = cmsg_space(fds.len()) as _;
     // SAFETY: the control buffer is 8-byte aligned and holds CMSG_SPACE for
     // `fds.len()` ints, so the header and payload writes stay in bounds.
     let n = unsafe {
-        let cmsg = libc::CMSG_FIRSTHDR(&msg);
+        let cmsg = libc::CMSG_FIRSTHDR(&raw const msg);
         if cmsg.is_null() {
             return Err(io::Error::other("CMSG_FIRSTHDR null"));
         }
@@ -167,9 +167,9 @@ pub fn send_fds(fd: &OwnedFd, data: &[u8], fds: &[i32]) -> io::Result<()> {
         std::ptr::copy_nonoverlapping(
             fds.as_ptr().cast::<u8>(),
             libc::CMSG_DATA(cmsg),
-            mem::size_of_val(fds),
+            size_of_val(fds),
         );
-        libc::sendmsg(fd.as_raw_fd(), &msg, libc::MSG_NOSIGNAL)
+        libc::sendmsg(fd.as_raw_fd(), &raw const msg, libc::MSG_NOSIGNAL)
     };
     if n < 0 {
         return Err(io::Error::last_os_error());
@@ -199,18 +199,18 @@ pub fn recv_fds(
     flags: libc::c_int,
 ) -> io::Result<Received> {
     let mut iov = libc::iovec {
-        iov_base: data.as_mut_ptr() as *mut libc::c_void,
+        iov_base: data.as_mut_ptr().cast::<libc::c_void>(),
         iov_len: data.len(),
     };
     let mut cmsg_buf = CmsgBuf([0; cmsg_space(MAX_PASSED_FDS)]);
     // SAFETY: msghdr is plain old data; all-zero is a valid empty header.
     let mut msg: libc::msghdr = unsafe { mem::zeroed() };
-    msg.msg_iov = &mut iov;
+    msg.msg_iov = &raw mut iov;
     msg.msg_iovlen = 1;
-    msg.msg_control = cmsg_buf.0.as_mut_ptr() as *mut libc::c_void;
-    msg.msg_controllen = mem::size_of::<CmsgBuf>() as _;
+    msg.msg_control = cmsg_buf.0.as_mut_ptr().cast::<libc::c_void>();
+    msg.msg_controllen = size_of::<CmsgBuf>() as _;
     // SAFETY: iov and control point at live buffers of the stated lengths.
-    let n = unsafe { libc::recvmsg(fd.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC | flags) };
+    let n = unsafe { libc::recvmsg(fd.as_raw_fd(), &raw mut msg, libc::MSG_CMSG_CLOEXEC | flags) };
     if n <= 0 {
         return Err(if n == 0 {
             io::Error::new(io::ErrorKind::UnexpectedEof, "peer closed")
@@ -222,13 +222,13 @@ pub fn recv_fds(
     // SAFETY: the kernel filled `msg_controllen` bytes of the aligned control
     // buffer with well-formed headers; CMSG_* walk only within it.
     unsafe {
-        let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
+        let mut cmsg = libc::CMSG_FIRSTHDR(&raw const msg);
         while !cmsg.is_null() {
             if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_RIGHTS {
                 let bytes = ((*cmsg).cmsg_len as usize).saturating_sub(cmsg_len(0));
                 let data_ptr = libc::CMSG_DATA(cmsg).cast_const();
-                for i in 0..bytes / mem::size_of::<libc::c_int>() {
-                    let mut raw = [0u8; mem::size_of::<libc::c_int>()];
+                for i in 0..bytes / size_of::<libc::c_int>() {
+                    let mut raw = [0u8; size_of::<libc::c_int>()];
                     std::ptr::copy_nonoverlapping(
                         data_ptr.add(i * raw.len()),
                         raw.as_mut_ptr(),
@@ -243,7 +243,7 @@ pub fn recv_fds(
                     }
                 }
             }
-            cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
+            cmsg = libc::CMSG_NXTHDR(&raw const msg, cmsg);
         }
     }
     Ok(Received {
@@ -275,7 +275,7 @@ pub fn socketpair(stream: bool) -> io::Result<(OwnedFd, OwnedFd)> {
 pub fn set_send_timeout(fd: &OwnedFd, limit: std::time::Duration) -> io::Result<()> {
     let limit = libc::timeval {
         tv_sec: limit.as_secs() as _,
-        tv_usec: limit.subsec_micros() as _,
+        tv_usec: limit.subsec_micros().into(),
     };
     // SAFETY: the option takes one timeval, which `limit` is.
     let result = unsafe {
@@ -284,7 +284,7 @@ pub fn set_send_timeout(fd: &OwnedFd, limit: std::time::Duration) -> io::Result<
             libc::SOL_SOCKET,
             libc::SO_SNDTIMEO,
             (&raw const limit).cast(),
-            mem::size_of_val(&limit) as libc::socklen_t,
+            size_of_val(&limit) as libc::socklen_t,
         )
     };
     if result != 0 {
@@ -310,7 +310,7 @@ pub fn eventfd_write(fd: &OwnedFd, value: u64) -> io::Result<()> {
         let n = unsafe {
             libc::write(
                 fd.as_raw_fd(),
-                bytes[off..].as_ptr() as *const libc::c_void,
+                bytes[off..].as_ptr().cast::<libc::c_void>(),
                 bytes.len() - off,
             )
         };
@@ -332,7 +332,7 @@ pub fn eventfd_read(fd: &OwnedFd) -> io::Result<u64> {
     let n = unsafe {
         libc::read(
             fd.as_raw_fd(),
-            bytes.as_mut_ptr() as *mut libc::c_void,
+            bytes.as_mut_ptr().cast::<libc::c_void>(),
             bytes.len(),
         )
     };
@@ -366,14 +366,14 @@ pub fn make_shm_index() -> io::Result<(OwnedFd, *mut u32)> {
     if ptr == libc::MAP_FAILED {
         return Err(io::Error::last_os_error());
     }
-    unsafe { *(ptr as *mut u32) = 0 };
-    Ok((fd, ptr as *mut u32))
+    unsafe { *ptr.cast::<u32>() = 0 };
+    Ok((fd, ptr.cast::<u32>()))
 }
 
 pub fn munmap_index(ptr: *mut u32) {
     if !ptr.is_null() {
         unsafe {
-            libc::munmap(ptr as *mut libc::c_void, 4);
+            libc::munmap(ptr.cast::<libc::c_void>(), 4);
         }
     }
 }
@@ -405,7 +405,7 @@ pub fn poll_two(a: &OwnedFd, b: &OwnedFd, timeout_ms: i32) -> io::Result<(bool, 
     if r == 0 {
         return Ok((false, false));
     }
-    for p in pfds.iter() {
+    for p in &pfds {
         if p.revents & (libc::POLLHUP | libc::POLLERR) != 0 {
             return Err(io::Error::new(io::ErrorKind::ConnectionReset, "hup/err"));
         }
@@ -423,7 +423,7 @@ pub fn now_ns() -> u64 {
         tv_nsec: 0,
     };
     unsafe {
-        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts);
+        libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut ts);
     }
     (ts.tv_sec.max(0) as u64)
         .wrapping_mul(1_000_000_000)
@@ -441,7 +441,7 @@ pub fn poll_readable_ns(fd: &OwnedFd, timeout_ns: u64) -> io::Result<bool> {
         tv_sec: (timeout_ns / 1_000_000_000) as libc::time_t,
         tv_nsec: (timeout_ns % 1_000_000_000) as libc::c_long,
     };
-    let r = unsafe { libc::ppoll(&mut pfd, 1, &ts, std::ptr::null()) };
+    let r = unsafe { libc::ppoll(&raw mut pfd, 1, &raw const ts, std::ptr::null()) };
     if r < 0 {
         let err = io::Error::last_os_error();
         if err.kind() == io::ErrorKind::Interrupted {
@@ -460,7 +460,7 @@ pub fn poll_readable(fd: &OwnedFd, timeout_ms: i32) -> io::Result<bool> {
         events: libc::POLLIN,
         revents: 0,
     };
-    let r = unsafe { libc::poll(&mut pfd, 1, timeout_ms as libc::c_int) };
+    let r = unsafe { libc::poll(&raw mut pfd, 1, timeout_ms as libc::c_int) };
     if r < 0 {
         let err = io::Error::last_os_error();
         if err.kind() == io::ErrorKind::Interrupted {
@@ -498,13 +498,13 @@ pub fn fence_signal_ns(fence_fd: libc::c_int) -> Option<u64> {
         sync_fence_info: u64,
     }
     // _IOWR('>', 4, struct sync_file_info)
-    const SYNC_IOC_FILE_INFO: u32 = 0xC038_3E04;
+    const SYNC_IOC_FILE_INFO: libc::Ioctl = 0xC038_3E04_u32 as libc::Ioctl;
     const MAX_FENCES: usize = 4;
-    let mut fences: [SyncFenceInfo; MAX_FENCES] = unsafe { std::mem::zeroed() };
-    let mut info: SyncFileInfo = unsafe { std::mem::zeroed() };
+    let mut fences: [SyncFenceInfo; MAX_FENCES] = unsafe { mem::zeroed() };
+    let mut info: SyncFileInfo = unsafe { mem::zeroed() };
     info.num_fences = MAX_FENCES as u32;
     info.sync_fence_info = fences.as_mut_ptr() as u64;
-    let r = unsafe { libc::ioctl(fence_fd, SYNC_IOC_FILE_INFO as _, &mut info) };
+    let r = unsafe { libc::ioctl(fence_fd, SYNC_IOC_FILE_INFO, &mut info) };
     if r != 0 || info.status != 1 || info.num_fences as usize > MAX_FENCES {
         return None;
     }

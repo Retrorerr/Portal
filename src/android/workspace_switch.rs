@@ -45,10 +45,7 @@ fn app_files() -> &'static Path {
 /// Whether a switch owns the guest: no session, update, repair or app
 /// install may start meanwhile.
 pub fn in_progress() -> bool {
-    STATE
-        .lock()
-        .map(|state| state.target.is_some())
-        .unwrap_or(true)
+    STATE.lock().map_or(true, |state| state.target.is_some())
 }
 
 /// Why a switch can't start now, in words for the card.
@@ -279,7 +276,7 @@ pub fn publish() {
     compose_overlay::publish_workspaces_state(&state_json());
 }
 
-fn read_string(env: &mut JNIEnv, value: &JString) -> Option<String> {
+fn read_string(env: &mut JNIEnv<'_>, value: &JString<'_>) -> Option<String> {
     match env.get_string(value) {
         Ok(value) => Some(value.to_string_lossy().into_owned()),
         Err(error) => {
@@ -293,8 +290,8 @@ fn read_string(env: &mut JNIEnv, value: &JString) -> Option<String> {
 /// JNI: the card's state, read when it opens.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeWorkspaces(
-    env: JNIEnv,
-    _class: JObject,
+    env: JNIEnv<'_>,
+    _class: JObject<'_>,
 ) -> jstring {
     match env.new_string(state_json()) {
         Ok(value) => value.into_raw(),
@@ -310,9 +307,9 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeWorkspaces(
 /// updates that follow.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSwitchWorkspace(
-    mut env: JNIEnv,
-    _class: JObject,
-    id: JString,
+    mut env: JNIEnv<'_>,
+    _class: JObject<'_>,
+    id: JString<'_>,
 ) -> jboolean {
     let Some(id) = read_string(&mut env, &id) else {
         return 0;
@@ -324,10 +321,10 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSwitchWorkspace(
 /// refused.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeRenameWorkspace(
-    mut env: JNIEnv,
-    _class: JObject,
-    id: JString,
-    name: JString,
+    mut env: JNIEnv<'_>,
+    _class: JObject<'_>,
+    id: JString<'_>,
+    name: JString<'_>,
 ) -> jstring {
     let (Some(id), Some(name)) = (read_string(&mut env, &id), read_string(&mut env, &name)) else {
         return std::ptr::null_mut();
@@ -336,16 +333,16 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeRenameWorkspace(
         .err()
         .map(|error| refusal(&error, "Portal couldn't save the name."));
     publish();
-    string_result(&mut env, refusal)
+    string_result(&env, refusal)
 }
 
 /// JNI: choose the workspace Portal opens at launch; an empty id means the
 /// last one used.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetOpenAtLaunch(
-    mut env: JNIEnv,
-    _class: JObject,
-    id: JString,
+    mut env: JNIEnv<'_>,
+    _class: JObject<'_>,
+    id: JString<'_>,
 ) -> jboolean {
     let Some(id) = read_string(&mut env, &id) else {
         return 0;
@@ -399,25 +396,24 @@ fn release_restart(reason: String) -> String {
 
 /// The words for a failed registry change.
 fn refusal(error: &anyhow::Error, fallback: &str) -> String {
-    match error.downcast_ref::<workspaces::WorkspaceError>() {
-        Some(error) => error.to_string(),
-        None => {
-            log::error!("{fallback} ({error:#})");
-            fallback.to_owned()
-        }
+    if let Some(error) = error.downcast_ref::<workspaces::WorkspaceError>() {
+        error.to_string()
+    } else {
+        log::error!("{fallback} ({error:#})");
+        fallback.to_owned()
     }
 }
 
-fn string_result(env: &mut JNIEnv, refusal: Option<String>) -> jstring {
+fn string_result(env: &JNIEnv<'_>, refusal: Option<String>) -> jstring {
     match refusal {
         None => std::ptr::null_mut(),
-        Some(reason) => env
-            .new_string(reason)
-            .map(|value| value.into_raw())
-            .unwrap_or_else(|_| {
+        Some(reason) => env.new_string(reason).map_or_else(
+            |_| {
                 let _ = env.exception_clear();
                 std::ptr::null_mut()
-            }),
+            },
+            JString::into_raw,
+        ),
     }
 }
 
@@ -580,20 +576,15 @@ fn delete(id: &str) -> Option<String> {
         workspaces::now_unix(),
         &workspaces::system_ready,
     ) {
-        Ok(after) => {
-            crate::android::diagnostics::host_event(
-                "workspace",
-                &format!("deleted-open id={id} after={after:?}"),
-            );
-            None
-        }
+        Ok(after) => crate::android::diagnostics::host_event(
+            "workspace",
+            &format!("deleted-open id={id} after={after:?}"),
+        ),
         // Past the stop there is no session to go back to: Portal restarts
         // either way, into whatever the registry now says.
-        Err(error) => {
-            log::error!("Could not delete the open workspace {id}: {error:#}");
-            None
-        }
+        Err(error) => log::error!("Could not delete the open workspace {id}: {error:#}"),
     }
+    None
 }
 
 /// Deletes the open workspace by switching to `next` as any switch does:
@@ -701,10 +692,10 @@ fn delete_open_and_switch(id: &str, next: workspaces::Workspace) -> Option<Strin
 /// else why it can't.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeCreateWorkspace(
-    mut env: JNIEnv,
-    _class: JObject,
-    name: JString,
-    distro: JString,
+    mut env: JNIEnv<'_>,
+    _class: JObject<'_>,
+    name: JString<'_>,
+    distro: JString<'_>,
 ) -> jstring {
     let distro = read_string(&mut env, &distro)
         .and_then(|value| crate::core::distro::GuestDistro::from_id(&value))
@@ -713,33 +704,33 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeCreateWorkspace(
         Some(name) => create(&name, distro),
         None => Some("Portal couldn't read the name.".into()),
     };
-    string_result(&mut env, refusal)
+    string_result(&env, refusal)
 }
 
 /// JNI: open a workspace that isn't set up. Null when Portal should now
 /// restart into its installer, else why it can't.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetUpWorkspace(
-    mut env: JNIEnv,
-    _class: JObject,
-    id: JString,
+    mut env: JNIEnv<'_>,
+    _class: JObject<'_>,
+    id: JString<'_>,
 ) -> jstring {
     let refusal = match read_string(&mut env, &id) {
         Some(id) => set_up(&id),
         None => Some("Portal couldn't open that workspace.".into()),
     };
-    string_result(&mut env, refusal)
+    string_result(&env, refusal)
 }
 
 /// JNI, off the main thread: give up the running workspace's setup. Null
 /// when Portal should now restart into the workspace it goes back to.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeAbandonWorkspaceSetup(
-    mut env: JNIEnv,
-    _class: JObject,
+    env: JNIEnv<'_>,
+    _class: JObject<'_>,
 ) -> jstring {
     let refusal = abandon_setup();
-    string_result(&mut env, refusal)
+    string_result(&env, refusal)
 }
 
 /// JNI, off the main thread: delete a workspace, files and all. Null when
@@ -747,23 +738,23 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeAbandonWorkspaceS
 /// names it in `switching`) or else Portal should now restart. Else why not.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeDeleteWorkspace(
-    mut env: JNIEnv,
-    _class: JObject,
-    id: JString,
+    mut env: JNIEnv<'_>,
+    _class: JObject<'_>,
+    id: JString<'_>,
 ) -> jstring {
     let refusal = match read_string(&mut env, &id) {
         Some(id) => delete(&id),
         None => Some("Portal couldn't delete that workspace.".into()),
     };
     publish();
-    string_result(&mut env, refusal)
+    string_result(&env, refusal)
 }
 
 /// JNI, off the main thread: stop the session before Portal restarts.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeStopForWorkspaceRestart(
-    _env: JNIEnv,
-    _class: JObject,
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
 ) -> jboolean {
     if stop_for_restart() {
         return 1;
@@ -784,9 +775,9 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeStopForWorkspaceR
 /// configured (before installation starts). Null on success, else why not.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetActiveWorkspaceDistro(
-    mut env: JNIEnv,
-    _class: JObject,
-    distro: JString,
+    mut env: JNIEnv<'_>,
+    _class: JObject<'_>,
+    distro: JString<'_>,
 ) -> jstring {
     let refusal = if !crate::android::guest::setup::installation_idle_or_failed() {
         Some("Wait for setup to stop before changing the system.".into())
@@ -824,15 +815,15 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetActiveWorkspac
     } else {
         Some("Portal couldn't read the selected system.".into())
     };
-    string_result(&mut env, refusal)
+    string_result(&env, refusal)
 }
 
 /// JNI: record whether Arch first-run setup should automatically install AUR
 /// tooling (`base-devel`, `git`, `yay`).
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetArchAurSetup(
-    _env: JNIEnv,
-    _class: JObject,
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
     enabled: jboolean,
 ) {
     let marker = config::workspace_dir().join(workspaces::ARCH_AUR_SETUP_FILE);
@@ -850,9 +841,9 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetArchAurSetup(
 /// so older, interrupted installations can still resume.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetArchShellSetup(
-    mut env: JNIEnv,
-    _class: JObject,
-    id: JString,
+    mut env: JNIEnv<'_>,
+    _class: JObject<'_>,
+    id: JString<'_>,
     apps: jni::sys::jint,
 ) {
     use crate::core::arch_shell::ArchDesktopShell;

@@ -7,8 +7,8 @@ use jni::JNIEnv;
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_TouchControls_nativeScanSteam(
-    env: JNIEnv,
-    _class: JClass,
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
 ) -> jstring {
     match env.new_string(crate::android::guest_procfs::steam().encode()) {
         Ok(text) => text.into_raw(),

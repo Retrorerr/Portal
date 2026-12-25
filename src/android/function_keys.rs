@@ -40,8 +40,8 @@ impl FunctionKeys {
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_PortalActivity_nativeSetFunctionKeyModifier(
-    _env: JNIEnv,
-    _class: JObject,
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
     code: jint,
 ) {
     LAYER_KEY.store(
@@ -53,29 +53,32 @@ pub extern "system" fn Java_app_polarbear_PortalActivity_nativeSetFunctionKeyMod
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_FunctionKeyStrip_nativeHidden(
-    _env: JNIEnv,
-    _class: JClass,
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
 ) {
     strip::forget();
 }
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_FunctionKeyStrip_nativeAttach(
-    mut env: JNIEnv,
-    class: JClass,
+    env: JNIEnv<'_>,
+    class: JClass<'_>,
 ) {
-    strip::attach(&mut env, &class);
+    strip::attach(&env, &class);
 }
 
 mod strip {
-    use super::*;
+    use super::{
+        function_number, layer_held, AtomicBool, GlobalRef, JClass, JNIEnv, JValue, JavaVM,
+        OnceLock, Ordering,
+    };
 
     static BRIDGE: OnceLock<(JavaVM, GlobalRef)> = OnceLock::new();
     /// Whether the strip shows. Only that changing and F key transitions
     /// cross to Kotlin, not every key.
     static SHOWN: AtomicBool = AtomicBool::new(false);
 
-    pub fn attach(env: &mut JNIEnv, class: &JClass) {
+    pub fn attach(env: &JNIEnv<'_>, class: &JClass<'_>) {
         if BRIDGE.get().is_some() {
             return;
         }
@@ -112,7 +115,7 @@ mod strip {
         let Ok(mut env) = vm.attach_current_thread_permanently() else {
             return;
         };
-        let class: &JClass = class.as_obj().into();
+        let class: &JClass<'_> = class.as_obj().into();
         if env
             .call_static_method(
                 class,

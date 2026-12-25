@@ -2,7 +2,7 @@
 //!
 //! Every pad, whatever its make, is presented with the identity and layout
 //! of an Xbox 360 controller as the kernel's xpad driver reports it
-//! (BUS_USB 045e:028e). SDL's controller database, Wine's XInput layer and
+//! (`BUS_USB` 045e:028e). SDL's controller database, Wine's `XInput` layer and
 //! Steam Input all map that identity without configuration, which matters
 //! more here than a faithful vendor name: Portal cannot offer the guest
 //! hidraw, so nothing could use vendor-specific features anyway.
@@ -182,8 +182,12 @@ impl PadState {
         const STICK_DEADZONE: i32 = 8_000;
         const TRIGGER_DEADZONE: i32 = 16;
         self.buttons.iter().any(|&held| held)
-            || [0, 1, 3, 4].iter().any(|&axis| self.axes[axis].abs() > STICK_DEADZONE)
-            || [2, 5].iter().any(|&axis| self.axes[axis] > TRIGGER_DEADZONE)
+            || [0, 1, 3, 4]
+                .iter()
+                .any(|&axis| self.axes[axis].abs() > STICK_DEADZONE)
+            || [2, 5]
+                .iter()
+                .any(|&axis| self.axes[axis] > TRIGGER_DEADZONE)
             || self.axes[6] != 0
             || self.axes[7] != 0
     }
@@ -214,13 +218,17 @@ impl PadState {
         }
     }
 
-    /// Events that turn `previous` into `self`, ending in SYN_REPORT, or
+    /// Events that turn `previous` into `self`, ending in `SYN_REPORT`, or
     /// nothing when nothing changed.
-    pub fn diff(&self, previous: &PadState) -> Vec<EvdevEvent> {
+    pub fn diff(&self, previous: &Self) -> Vec<EvdevEvent> {
         let mut events = Vec::new();
         for (index, &button) in BUTTONS.iter().enumerate() {
             if self.buttons[index] != previous.buttons[index] {
-                events.push(EvdevEvent::new(EV_KEY, button, i32::from(self.buttons[index])));
+                events.push(EvdevEvent::new(
+                    EV_KEY,
+                    button,
+                    i32::from(self.buttons[index]),
+                ));
             }
         }
         for (index, &(axis, ..)) in AXES.iter().enumerate() {
@@ -235,7 +243,7 @@ impl PadState {
     }
 }
 
-/// Rumble strengths (0..=0xffff) from an `ff_effect` of type FF_RUMBLE.
+/// Rumble strengths (0..=0xffff) from an `ff_effect` of type `FF_RUMBLE`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Rumble {
     pub strong: u16,
@@ -247,7 +255,7 @@ pub struct Rumble {
 pub const INPUT_EVENT_SIZE: usize = 24;
 
 /// Records tawcroot writes on a pad's pty about rumble effects (see
-/// `third_party/tawcroot/src/gamepad.c`), shaped like input events with a type past EV_MAX.
+/// `third_party/tawcroot/src/gamepad.c`), shaped like input events with a type past `EV_MAX`.
 pub const FF_UPLOAD_RECORD: u16 = 0xffff;
 pub const FF_ERASE_RECORD: u16 = 0xfffe;
 pub const FF_GAIN: u16 = 0x60;
@@ -273,9 +281,9 @@ pub enum PadRequest {
     Upload { id: usize, rumble: Rumble },
     /// EVIOCRMFF removed an effect (relayed by tawcroot).
     Erase { id: usize },
-    /// The guest wrote EV_FF: start (`count > 0`) or stop an effect.
+    /// The guest wrote `EV_FF`: start (`count > 0`) or stop an effect.
     Play { id: usize, count: i32 },
-    /// The guest wrote EV_FF/FF_GAIN (0..=0xffff).
+    /// The guest wrote `EV_FF/FF_GAIN` (0..=0xffff).
     Gain(u16),
 }
 
@@ -311,7 +319,10 @@ pub struct EffectTable {
 
 impl Default for EffectTable {
     fn default() -> Self {
-        Self { effects: [Rumble::default(); FF_EFFECTS], gain: 0xffff }
+        Self {
+            effects: [Rumble::default(); FF_EFFECTS],
+            gain: 0xffff,
+        }
     }
 }
 
@@ -341,7 +352,11 @@ impl EffectTable {
                     strong: scale(effect.strong),
                     weak: scale(effect.weak),
                     // A zero length means "until stopped" in evdev.
-                    duration_ms: if effect.duration_ms == 0 { u16::MAX } else { effect.duration_ms },
+                    duration_ms: if effect.duration_ms == 0 {
+                        u16::MAX
+                    } else {
+                        effect.duration_ms
+                    },
                 })
             }
         }
@@ -441,14 +456,24 @@ mod tests {
         let upload = parse_request(&record(FF_UPLOAD_RECORD, 2, 500, 0xc000_4000)).unwrap();
         assert_eq!(
             upload,
-            PadRequest::Upload { id: 2, rumble: Rumble { strong: 0xc000, weak: 0x4000, duration_ms: 500 } }
+            PadRequest::Upload {
+                id: 2,
+                rumble: Rumble {
+                    strong: 0xc000,
+                    weak: 0x4000,
+                    duration_ms: 500
+                }
+            }
         );
         assert_eq!(table.apply(upload), None);
         let play = parse_request(&record(EV_FF, 2, 1, 0)).unwrap();
         assert_eq!(table.apply(play).unwrap().strong, 0xc000);
         table.apply(parse_request(&record(EV_FF, FF_GAIN, 0x8000, 0)).unwrap());
         assert_eq!(table.apply(play).unwrap().strong, 0x6000);
-        assert_eq!(table.apply(parse_request(&record(EV_FF, 2, 0, 0)).unwrap()), Some(Rumble::default()));
+        assert_eq!(
+            table.apply(parse_request(&record(EV_FF, 2, 0, 0)).unwrap()),
+            Some(Rumble::default())
+        );
         assert_eq!(parse_request(&record(EV_KEY, BTN_A, 1, 0)), None);
         assert_eq!(parse_request(&record(FF_UPLOAD_RECORD, 99, 1, 0)), None);
     }

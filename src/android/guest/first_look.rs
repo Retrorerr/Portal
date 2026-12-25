@@ -42,7 +42,7 @@ const INITIAL_APPEARANCE_HANDOFF_TIMEOUT: Duration = Duration::from_secs(240);
 
 const INITIAL_APPEARANCE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
-/// One-time first-run Plasma color scheme and KScreen scale applicator. The
+/// One-time first-run Plasma color scheme and `KScreen` scale applicator. The
 /// autostart entry is inert when native setup has no pending plan or has
 /// already accepted the matching attempt-bound proof.
 const INITIAL_APPEARANCE_HELPER: &str =
@@ -238,8 +238,7 @@ fn is_alternate_desktop_shell(root: &Path) -> bool {
         return true;
     }
     let choice = fs::read_to_string(root.join("var/lib/localdesktop/desktop-shell"))
-        .map(|s| s.trim().to_owned())
-        .unwrap_or_default();
+        .map_or_default(|s| s.trim().to_owned());
     crate::core::arch_shell::ArchDesktopShell::from_id(&choice).is_some_and(|shell| {
         shell != crate::core::arch_shell::ArchDesktopShell::Plasma && shell.is_installed(root)
     })
@@ -439,19 +438,16 @@ pub(super) fn can_launch_pending_initial_preferences(root: &Path) -> bool {
     if record.state() != InstallPlanState::InProgress {
         return false;
     }
-    setup_coordinator()
-        .lock()
-        .map(|coordinator| {
-            coordinator.state == InstallOperationState::Running
-                && coordinator.install_plan.as_ref() == Some(record.plan())
-                && matches!(
-                    &coordinator.initial_preferences_handoff,
-                    InitialPreferencesHandoff::Pending(plan)
-                        | InitialPreferencesHandoff::Launched(plan)
-                        if plan == record.plan()
-                )
-        })
-        .unwrap_or(false)
+    setup_coordinator().lock().is_ok_and(|coordinator| {
+        coordinator.state == InstallOperationState::Running
+            && coordinator.install_plan.as_ref() == Some(record.plan())
+            && matches!(
+                &coordinator.initial_preferences_handoff,
+                InitialPreferencesHandoff::Pending(plan)
+                    | InitialPreferencesHandoff::Launched(plan)
+                    if plan == record.plan()
+            )
+    })
 }
 
 fn remove_guest_file(path: &Path, required: bool) -> anyhow::Result<()> {

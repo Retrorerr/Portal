@@ -22,7 +22,7 @@ const ARCH_FALLBACK_MIRROR: &str = "http://mirror.archlinuxarm.org";
 /// Race live official Arch Linux ARM mirrors in parallel (~1-3 s) and rank the
 /// workspace's `/etc/pacman.d/mirrorlist` fastest-first so `pacman` does not
 /// get pinned to a throttled geo-redirect stream. Only rewrites the stock
-/// ArchPortal default mirrorlist once; user edits are preserved.
+/// `ArchPortal` default mirrorlist once; user edits are preserved.
 pub(super) fn rank_arch_mirrors_if_default(fs_root: &Path) {
     let mirrorlist = fs_root.join("etc/pacman.d/mirrorlist");
     let Ok(existing) = fs::read_to_string(&mirrorlist) else {
@@ -35,6 +35,7 @@ pub(super) fn rank_arch_mirrors_if_default(fs_root: &Path) {
         return;
     }
 
+    #[expect(clippy::needless_collect, reason = "starts every probe at once")]
     let handles: Vec<_> = ARCH_MIRROR_CANDIDATES
         .iter()
         .map(|&base| {

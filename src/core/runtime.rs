@@ -38,7 +38,7 @@ pub struct ProcessSpec {
     /// Additional bind mounts specific to this process invocation.
     pub extra_binds: Vec<BindMount>,
     /// Start the guest's system services (the D-Bus system bus, and polkit
-    /// and PackageKit through it) as root before switching to `user`, and
+    /// and `PackageKit` through it) as root before switching to `user`, and
     /// stop them when the command exits. For the desktop session only.
     pub system_services: bool,
     /// Record each stdout line in the guest log. Off for commands whose
@@ -96,7 +96,7 @@ mod tests {
 
         assert_eq!(spec.command, "ls -la");
         assert_eq!(spec.user.as_deref(), Some("desktop"));
-        assert_eq!(spec.env.get("DISPLAY").map(|s| s.as_str()), Some(":0"));
+        assert_eq!(spec.env.get("DISPLAY").map(String::as_str), Some(":0"));
         assert!(spec.extra_binds.is_empty());
     }
 }

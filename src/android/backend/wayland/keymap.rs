@@ -6,9 +6,9 @@ const EVDEV_KEY_ESC: u32 = 1;
 
 /// The evdev code to send the guest for an Android key event.
 ///
-/// Android keyboards put a Back key where Esc belongs: the OnePlus Pad 3
-/// Keyboard's Esc sends evdev KEY_BACK (158), which Android reports as
-/// KEYCODE_BACK. A hardware Back key (non-zero scan code) therefore becomes
+/// Android keyboards put a Back key where Esc belongs: the `OnePlus` Pad 3
+/// Keyboard's Esc sends evdev `KEY_BACK` (158), which Android reports as
+/// `KEYCODE_BACK`. A hardware Back key (non-zero scan code) therefore becomes
 /// Esc; the back gesture has no scan code and is still dropped. Any other key
 /// winit can't name passes its hardware evdev code through unchanged.
 pub fn key_event_to_scancode(event: &KeyEvent) -> Option<u32> {

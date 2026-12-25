@@ -1,11 +1,11 @@
 //! Desktop entries Portal writes into the guest start with `Name=`, never
 //! `Type=Application`.
 //!
-//! ClamAV's `Unix.Trojan.Ekoms-1` matches any ELF holding, in order,
+//! `ClamAV`'s `Unix.Trojan.Ekoms-1` matches any ELF holding, in order,
 //! "mozilla/firef", "[Desktop Entry]\nType=Application\nNam", "Terminal=f" and
 //! "http://". `liblocaldesktop.so` embeds Firefox policy paths, guest desktop
 //! entries and SVGs, so an entry in that key order made every Portal build a
-//! false positive on VirusTotal. Key order inside a group means nothing to the
+//! false positive on `VirusTotal`. Key order inside a group means nothing to the
 //! Desktop Entry spec.
 
 use std::{fs, path::Path};

@@ -1,6 +1,6 @@
 //! In-process handoffs from background workers to the winit event loop.
 //!
-//! The NativeActivity is never recreated when setup finishes. The setup worker sets a handoff
+//! The `NativeActivity` is never recreated when setup finishes. The setup worker sets a handoff
 //! flag and wakes the event loop through its proxy; the event loop then swaps to the Wayland
 //! backend in the same activity.
 

@@ -32,7 +32,7 @@ fn arch_aur_state() -> &'static Mutex<ArchAurSetupState> {
 
 /// Whether on-demand Arch AUR setup (`base-devel`, `git`, `yay`) is running.
 pub fn aur_setup_busy() -> bool {
-    arch_aur_state().lock().map(|st| st.busy).unwrap_or(false)
+    arch_aur_state().lock().is_ok_and(|st| st.busy)
 }
 
 /// Whether AUR tooling (`base-devel`, `fakeroot`, `git`, `yay`) is already
@@ -119,7 +119,7 @@ pub fn request_arch_aur_setup() -> bool {
         }
         st.busy = true;
         st.progress = 3;
-        st.message = "Setting up AUR…".to_owned();
+        "Setting up AUR…".clone_into(&mut st.message);
         st.error = None;
     }
     publish_workspace_settings_state();
@@ -192,8 +192,9 @@ pub fn workspace_settings_state_json() -> String {
     };
     let (aur_busy, aur_progress, aur_message, aur_error) = arch_aur_state()
         .lock()
-        .map(|st| (st.busy, st.progress, st.message.clone(), st.error.clone()))
-        .unwrap_or((false, 0, String::new(), None));
+        .map_or((false, 0, String::new(), None), |st| {
+            (st.busy, st.progress, st.message.clone(), st.error.clone())
+        });
     let user = crate::android::guest::desktop_account::ui_snapshot();
     serde_json::json!({
         "username": user.account.login,
@@ -222,8 +223,8 @@ pub fn publish_workspace_settings_state() {
 /// JNI: current Workspace Settings state (user account + AUR) as JSON.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeWorkspaceSettingsState(
-    env: jni::JNIEnv,
-    _class: jni::objects::JObject,
+    env: jni::JNIEnv<'_>,
+    _class: jni::objects::JObject<'_>,
 ) -> jni::sys::jstring {
     match env.new_string(workspace_settings_state_json()) {
         Ok(value) => value.into_raw(),
@@ -239,8 +240,8 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeWorkspaceSettings
 /// Arch workspace while the desktop keeps running.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetupArchAur(
-    _env: jni::JNIEnv,
-    _class: jni::objects::JObject,
+    _env: jni::JNIEnv<'_>,
+    _class: jni::objects::JObject<'_>,
 ) -> jni::sys::jboolean {
     u8::from(request_arch_aur_setup())
 }

@@ -6,7 +6,7 @@
 //! behavior (first `screen_info` wins, `PICKUP_FDS` → `FDS_READY` + 5 fds)
 //! without an extra process hop on the frame path. The daemon is off the hot
 //! path by construction: after the handshake every frame travels over the
-//! shared shm page, the buf_ready eventfd and the fence socketpair.
+//! shared shm page, the `buf_ready` eventfd and the fence socketpair.
 //!
 //! Reference: `SuperTurtleDev/anland` `daemon/`, protocol §8.
 
@@ -16,16 +16,19 @@ use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 
-use super::protocol::*;
+use super::protocol::{
+    ScreenInfo, CTRL_MSG_FDS_READY, CTRL_MSG_PICKUP_FDS, CTRL_MSG_PRODUCER_HELLO,
+    CTRL_MSG_SCREEN_INFO, HELLO_FD_COUNT,
+};
 use super::sys;
 
 /// Producer-end fds deposited for one generation. The broker keeps the
-/// masters; every served `PICKUP_FDS` gets fresh `dup()`s (SCM_RIGHTS dups
+/// masters; every served `PICKUP_FDS` gets fresh `dup()`s (`SCM_RIGHTS` dups
 /// again into the producer), so retries never reuse a closed number.
 pub struct Deposit {
     pub generation: u64,
-    /// Masters in hello slot order: { buf_ready, fence_write, data_peer,
-    /// shm, audio_peer }. Shared fds (buf_ready, shm) are the consumer's own
+    /// Masters in hello slot order: { `buf_ready`, `fence_write`, `data_peer`,
+    /// shm, `audio_peer` }. Shared fds (`buf_ready`, shm) are the consumer's own
     /// masters; socket ends are the producer's peers.
     pub fds: [OwnedFd; HELLO_FD_COUNT],
 }
@@ -71,12 +74,15 @@ impl Broker {
     /// every rotation rebind (previously write-only dead code): any fresh
     /// producer connection observes the current geometry.
     pub fn screen(&self) -> ScreenInfo {
-        self.slot.lock().map(|s| s.screen).unwrap_or(ScreenInfo {
-            width: 0,
-            height: 0,
-            format: 1,
-            refresh: 0,
-        })
+        self.slot.lock().map_or(
+            ScreenInfo {
+                width: 0,
+                height: 0,
+                format: 1,
+                refresh: 0,
+            },
+            |s| s.screen,
+        )
     }
 
     /// Install a fresh deposit for `generation`, replacing any previous one.
@@ -143,13 +149,13 @@ impl Broker {
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     let mut pfd = libc::pollfd {
-                        fd: std::os::fd::AsRawFd::as_raw_fd(&listener),
+                        fd: AsRawFd::as_raw_fd(&listener),
                         events: libc::POLLIN,
                         revents: 0,
                     };
                     // SAFETY: one live pollfd. `wake` ends the wait; the
                     // timeout is for one that could not connect.
-                    unsafe { libc::poll(&mut pfd, 1, 30_000) };
+                    unsafe { libc::poll(&raw mut pfd, 1, 30_000) };
                 }
                 Err(e) => {
                     log::warn!("anland.broker accept error: {e}");
@@ -196,12 +202,15 @@ impl Broker {
                 "expected PRODUCER_HELLO",
             ));
         }
-        let screen = self.slot.lock().map(|s| s.screen).unwrap_or(ScreenInfo {
-            width: 0,
-            height: 0,
-            format: 1,
-            refresh: 0,
-        });
+        let screen = self.slot.lock().map_or(
+            ScreenInfo {
+                width: 0,
+                height: 0,
+                format: 1,
+                refresh: 0,
+            },
+            |s| s.screen,
+        );
         let mut out = [0u8; 8 + 16];
         out[0..4].copy_from_slice(&CTRL_MSG_SCREEN_INFO.to_ne_bytes());
         out[4..8].copy_from_slice(&16u32.to_ne_bytes());
@@ -321,7 +330,7 @@ fn drain_pending_pickups(fd: &OwnedFd) -> io::Result<()> {
             events: libc::POLLIN,
             revents: 0,
         };
-        let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
+        let rc = unsafe { libc::poll(&raw mut pfd, 1, 0) };
         if rc < 0 {
             let err = io::Error::last_os_error();
             if err.kind() == io::ErrorKind::Interrupted {
@@ -344,7 +353,7 @@ fn drain_pending_pickups(fd: &OwnedFd) -> io::Result<()> {
         let n = unsafe {
             libc::recv(
                 fd.as_raw_fd(),
-                peek.as_mut_ptr() as *mut libc::c_void,
+                peek.as_mut_ptr().cast::<libc::c_void>(),
                 peek.len(),
                 libc::MSG_PEEK | libc::MSG_DONTWAIT,
             )

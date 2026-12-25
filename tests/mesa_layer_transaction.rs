@@ -478,7 +478,7 @@ fn validation_covers_session_binds_runtime_chain() {
     let android_src = include_str!("../src/android/guest/mesa_layer.rs");
     for pin in [
         "27.0.0-20261227",
-        "14854886",
+        "14_854_886",
         "5f4f2f1fdb23982aa3c3bd24e54aefd3de807fea5bdd0ce00fb49700d4c4639a",
         ".portal-mesa-identity",
         "write_identity",

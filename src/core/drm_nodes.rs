@@ -1,11 +1,11 @@
 //! Fake DRM render-node tree for guest clients.
 //!
-//! Android's app sandbox denies `/dev/dri` (SELinux), so libdrm inside the
+//! Android's app sandbox denies `/dev/dri` (`SELinux`), so libdrm inside the
 //! guest finds no devices. Mesa's own clients cope (the kgsl winsys talks to
 //! `/dev/kgsl-3d0` directly), but anything that enumerates DRM nodes through
 //! libdrm does not: Chromium/Electron statically bundle libdrm, ask it for a
 //! render node with `drmGetDevices2`, and fall back to software compositing
-//! when none exists. KWin also advertises the kgsl node's device number as
+//! when none exists. `KWin` also advertises the kgsl node's device number as
 //! its dmabuf main device, which those clients then look up through
 //! `/sys/dev/char/<major>:<minor>/device/drm`.
 //!
@@ -28,7 +28,7 @@
 //!
 //! `/sys/class/drm/renderD128` is the node's sysfs device for udev: systemd's
 //! sd-device enumerates the `drm` subsystem by listing `/sys/class` and
-//! reads the node's name and number from its `uevent`. GStreamer's VA
+//! reads the node's name and number from its `uevent`. `GStreamer`'s VA
 //! plugin finds VA devices only that way. Android's own entries there (the
 //! display's card0 and renderD128) are unreadable to apps, as is the
 //! `/sys/class` listing itself; tawcroot lists binds beneath an unreadable
@@ -39,7 +39,7 @@
 //! them as `\:` yields a literal backslash and a bind that never matches.
 //!
 //! `renderD128` is a symlink so `stat` reports the kgsl character device's
-//! real major:minor, which is exactly the device number KWin advertises. The
+//! real major:minor, which is exactly the device number `KWin` advertises. The
 //! sysfs `subsystem` link already exists on the host (`platform`) and is left
 //! alone. Opening the node still needs the `drmshim.so` preload, which
 //! answers the DRM version query Mesa uses to pick its kgsl winsys.
@@ -210,10 +210,10 @@ mod tests {
     #[test]
     fn splits_device_numbers_like_libc() {
         // makedev(456, 0) on 64-bit glibc/bionic.
-        let rdev = (456u64 & 0xfff) << 8;
+        let rdev = 456u64 << 8;
         assert_eq!(dev_major_minor(rdev), (456, 0));
         // makedev(226, 128), the conventional DRM render node.
-        let rdev = 226u64 << 8 | 128;
+        let rdev = (226u64 << 8) | 0x80;
         assert_eq!(dev_major_minor(rdev), (226, 128));
         // A minor above 255 uses the high bits.
         let rdev = 10u64 << 8 | 0x2f | (0x3u64 << 20);
@@ -331,7 +331,7 @@ mod tests {
         let node = first.dri_dir.join(RENDER_NODE_NAME);
         assert_eq!(
             std::fs::read_link(&node).unwrap(),
-            std::path::PathBuf::from(KGSL_DEVICE)
+            PathBuf::from(KGSL_DEVICE)
         );
         assert_eq!(
             std::fs::read_to_string(&first.uevent_file).unwrap(),
@@ -340,7 +340,7 @@ mod tests {
         assert!(first.drm_dir.is_dir());
         assert_eq!(
             std::fs::read_link(first.drm_dir.join(RENDER_NODE_NAME)).unwrap(),
-            std::path::PathBuf::from("/sys/class/drm/renderD128")
+            PathBuf::from("/sys/class/drm/renderD128")
         );
         let class_node = first.class_dir.join(RENDER_NODE_NAME);
         assert_eq!(
@@ -353,11 +353,11 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_link(class_node.join("subsystem")).unwrap(),
-            std::path::PathBuf::from("/sys/class/drm")
+            PathBuf::from("/sys/class/drm")
         );
         assert_eq!(
             std::fs::read_link(class_node.join("device")).unwrap(),
-            std::path::PathBuf::from("/sys/dev/char/456:0/device")
+            PathBuf::from("/sys/dev/char/456:0/device")
         );
     }
 
@@ -374,7 +374,7 @@ mod tests {
         build_fake_drm_tree(temp.path(), 456u64 << 8).unwrap();
         assert_eq!(
             std::fs::read_link(&node).unwrap(),
-            std::path::PathBuf::from(KGSL_DEVICE)
+            PathBuf::from(KGSL_DEVICE)
         );
         assert_eq!(
             std::fs::read_to_string(&first.uevent_file).unwrap(),

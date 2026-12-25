@@ -42,7 +42,7 @@ impl BatchWake {
         }
     }
 
-    /// Absolute CLOCK_MONOTONIC deadline, including time preempted between
+    /// Absolute `CLOCK_MONOTONIC` deadline, including time preempted between
     /// the last predicate check and sleeping. EAGAIN means notify won.
     pub fn wait_until(&self, deadline: u64) -> io::Result<()> {
         let timeout = libc::timespec {
@@ -140,13 +140,14 @@ mod tests {
         let demand = Arc::new(AtomicU64::new(0));
         let start = Arc::new(std::sync::Barrier::new(8));
         let until = now_ns() + 60_000_000_000;
+        #[expect(clippy::needless_collect, reason = "starts every thread at once")]
         let workers: Vec<_> = (0..8)
             .map(|i| {
                 let demand = demand.clone();
                 let start = start.clone();
                 std::thread::spawn(move || {
                     start.wait();
-                    extend_demand_until(&demand, until + i) as usize
+                    usize::from(extend_demand_until(&demand, until + i))
                 })
             })
             .collect();

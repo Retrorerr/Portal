@@ -610,7 +610,7 @@ impl RuntimeArtifact {
             );
         }
 
-        self.emit(
+        Self::emit(
             &report,
             ProvisioningPhase::Preparing,
             0,
@@ -636,7 +636,7 @@ impl RuntimeArtifact {
             false
         };
         if staging_ready {
-            self.emit(
+            Self::emit(
                 &report,
                 ProvisioningPhase::Promoting,
                 68,
@@ -646,7 +646,7 @@ impl RuntimeArtifact {
             if let Err(error) = remove_path_synced(&base.join("portal-runtime.tar.xz")) {
                 log::warn!("Could not remove verified Portal runtime archive: {error}");
             }
-            self.emit(
+            Self::emit(
                 &report,
                 ProvisioningPhase::Configuring,
                 70,
@@ -670,21 +670,11 @@ impl RuntimeArtifact {
         // the conservative estimate. Extraction still gets the full margin.
         #[cfg(target_os = "android")]
         {
-            use std::os::unix::ffi::OsStrExt;
-            let path = std::ffi::CString::new(base.as_os_str().as_bytes())?;
-            let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-            anyhow::ensure!(
-                unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) } == 0,
-                "Could not read how full the disk is"
-            );
-            let stats = unsafe { stats.assume_init() };
-            let available = stats.f_bavail.saturating_mul(stats.f_frsize);
+            let available = available_bytes(base)?;
             let reusable = if self.verify(&archive).is_ok() {
                 self.compressed_bytes
             } else {
-                fs::metadata(&partial)
-                    .map(|m| m.len().min(self.compressed_bytes))
-                    .unwrap_or(0)
+                fs::metadata(&partial).map_or(0, |m| m.len().min(self.compressed_bytes))
             };
             let needed = self
                 .compressed_bytes
@@ -737,7 +727,7 @@ impl RuntimeArtifact {
                 // rename succeeded before checkpoint cleanup failed.
                 let streamed = streaming.take().is_some_and(|stream| {
                     stream.finish(&self.sha256, &|count| {
-                        self.emit(
+                        Self::emit(
                             &report,
                             ProvisioningPhase::Extracting,
                             55,
@@ -748,18 +738,18 @@ impl RuntimeArtifact {
                 if streamed {
                     self.seal_staging(&staging)?;
                 } else {
-                    self.emit(
+                    Self::emit(
                         &report,
                         ProvisioningPhase::Extracting,
                         52,
                         format!("Extracting the validated {distro} runtime…"),
                     );
                     let extract_report = |message: String| {
-                        self.emit(&report, ProvisioningPhase::Extracting, 55, message);
+                        Self::emit(&report, ProvisioningPhase::Extracting, 55, message);
                     };
                     self.extract(&archive, &staging, &extract_report)?;
                 }
-                self.emit(
+                Self::emit(
                     &report,
                     ProvisioningPhase::Promoting,
                     68,
@@ -772,7 +762,7 @@ impl RuntimeArtifact {
                 if let Err(error) = remove_path_synced(&archive) {
                     log::warn!("Could not remove verified Portal runtime archive: {error}");
                 }
-                self.emit(
+                Self::emit(
                     &report,
                     ProvisioningPhase::Configuring,
                     70,
@@ -794,7 +784,7 @@ impl RuntimeArtifact {
                 log::warn!(
                     "{distro} runtime download lost its connection: {error:#}; waiting to resume"
                 );
-                self.emit(
+                Self::emit(
                     &report,
                     ProvisioningPhase::Downloading,
                     progress,
@@ -810,7 +800,7 @@ impl RuntimeArtifact {
             if failures >= 3 {
                 return Err(error);
             }
-            self.emit(
+            Self::emit(
                 &report,
                 ProvisioningPhase::Downloading,
                 progress,
@@ -828,7 +818,6 @@ impl RuntimeArtifact {
     }
 
     fn emit(
-        &self,
         report: &impl Fn(ProvisioningSnapshot),
         phase: ProvisioningPhase,
         progress: u16,
@@ -842,7 +831,7 @@ impl RuntimeArtifact {
             || (self.validate_image(staging).is_ok() && self.is_legacy_runtime(staging))
     }
 
-    fn pending_backups(&self, base: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    fn pending_backups(base: &Path) -> anyhow::Result<Vec<PathBuf>> {
         if !path_exists(base) {
             return Ok(Vec::new());
         }
@@ -865,7 +854,7 @@ impl RuntimeArtifact {
     /// and deliberately preserved legacy runtimes are not included: they may
     /// contain user data and must remain recoverable until an explicit policy
     /// can safely remove them.
-    fn disposable_quarantine_paths(&self, base: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    fn disposable_quarantine_paths(base: &Path) -> anyhow::Result<Vec<PathBuf>> {
         if !path_exists(base) {
             return Ok(Vec::new());
         }
@@ -897,9 +886,12 @@ impl RuntimeArtifact {
             (RuntimeClassification::Unknown, true) => Some(UNKNOWN_PREVIOUS_PREFIX),
             (RuntimeClassification::Invalid, false) => Some(INVALID_RUNTIME_PREFIX),
             (RuntimeClassification::Invalid, true) => Some(INVALID_PREVIOUS_PREFIX),
-            (RuntimeClassification::Absent, _)
-            | (RuntimeClassification::BootablePortal, _)
-            | (RuntimeClassification::LegacyPortal, _) => None,
+            (
+                RuntimeClassification::Absent
+                | RuntimeClassification::BootablePortal
+                | RuntimeClassification::LegacyPortal,
+                _,
+            ) => None,
         }
     }
 
@@ -932,7 +924,7 @@ impl RuntimeArtifact {
         if !safe_to_dispose {
             return Ok(());
         }
-        for path in self.disposable_quarantine_paths(base)? {
+        for path in Self::disposable_quarantine_paths(base)? {
             remove_path_synced(&path)?;
         }
         Ok(())
@@ -944,7 +936,7 @@ impl RuntimeArtifact {
     /// unknown tree. Pending proven-good roots remain until the new live root
     /// has its final completion marker.
     fn recover_promotion_state(&self, base: &Path, root: &Path) -> anyhow::Result<()> {
-        let pending = self.pending_backups(base)?;
+        let pending = Self::pending_backups(base)?;
         let root_classification = self.classify_runtime(root);
         if !root_classification.is_recoverable_installation_state() {
             return Ok(());
@@ -1012,7 +1004,7 @@ impl RuntimeArtifact {
         {
             return Ok(());
         }
-        for path in self.pending_backups(base)? {
+        for path in Self::pending_backups(base)? {
             let classification = self.classify_runtime(&path);
             if classification.is_trusted_recovery()
                 || classification == RuntimeClassification::ValidatedImageOnly
@@ -1126,21 +1118,17 @@ impl RuntimeArtifact {
             }
         }
         if let Some(length) = regular_file_length(partial) {
-            if length > self.compressed_bytes {
-                remove_path_synced(partial)?;
-                remove_path_synced(checkpoint)?;
-            } else if length == self.compressed_bytes {
+            if length >= self.compressed_bytes {
                 // A full-size `.part` is still untrusted. Reuse it only when
                 // the exact pinned digest proves it is the archive; otherwise
                 // discard the ambiguous full-size prefix before requesting a
                 // new range.
-                if self.verify(partial).is_ok() {
+                if length == self.compressed_bytes && self.verify(partial).is_ok() {
                     rename_synced(partial, archive)?;
-                    remove_path_synced(checkpoint)?;
                 } else {
                     remove_path_synced(partial)?;
-                    remove_path_synced(checkpoint)?;
                 }
+                remove_path_synced(checkpoint)?;
             }
         } else if path_exists(partial) {
             // Do not let a dangling symlink, directory, or other unexpected
@@ -1199,7 +1187,7 @@ impl RuntimeArtifact {
     ) -> anyhow::Result<()> {
         let segments = self.download_segments()?;
         let distro = self.distro().short_name();
-        self.emit(
+        Self::emit(
             report,
             ProvisioningPhase::Downloading,
             self.download_progress(partial),
@@ -1335,14 +1323,14 @@ impl RuntimeArtifact {
                     let progress = 5
                         + ((downloaded.saturating_mul(40) / self.compressed_bytes.max(1)) as u16)
                             .min(40);
-                    self.emit(
+                    Self::emit(
                         report,
                         ProvisioningPhase::Downloading,
                         progress,
                         format!(
                             "Downloading {distro} runtime: {} / {} MiB",
-                            downloaded / 1048576,
-                            self.compressed_bytes / 1048576
+                            downloaded / 1_048_576,
+                            self.compressed_bytes / 1_048_576
                         ),
                     );
                     last = Instant::now();
@@ -1399,7 +1387,7 @@ impl RuntimeArtifact {
         report: &impl Fn(ProvisioningSnapshot),
     ) -> anyhow::Result<()> {
         let distro = self.distro().short_name();
-        self.emit(
+        Self::emit(
             report,
             ProvisioningPhase::Downloading,
             45,
@@ -1456,6 +1444,20 @@ pub(crate) fn download_response_end(
         "Server Content-Length disagrees with Content-Range"
     );
     Ok(Some(end + 1))
+}
+
+/// Bytes this process may still write to the file system holding `path`.
+#[cfg(target_os = "android")]
+fn available_bytes(path: &Path) -> anyhow::Result<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `path` is NUL-terminated and `stats` is writable.
+    let status = unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) };
+    anyhow::ensure!(status == 0, "Could not read how full the disk is");
+    // SAFETY: statvfs succeeded, so it filled `stats` in.
+    let stats = unsafe { stats.assume_init() };
+    Ok(stats.f_bavail.saturating_mul(stats.f_frsize))
 }
 
 fn hash_file_slice(path: &Path, offset: u64, length: u64) -> anyhow::Result<String> {

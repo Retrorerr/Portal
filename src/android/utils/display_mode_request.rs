@@ -1,7 +1,7 @@
 //! Window-level high-refresh request, driven by Anland's demand state.
 //!
-//! OxygenOS votes Portal's GameActivity window down to a 60 Hz app request,
-//! which outranks the SurfaceView's `ANativeWindow_setFrameRate` hint: every
+//! `OxygenOS` votes Portal's `GameActivity` window down to a 60 Hz app request,
+//! which outranks the `SurfaceView`'s `ANativeWindow_setFrameRate` hint: every
 //! interactive burst presented at exactly 60 Hz on a 120/144 Hz panel. The
 //! supported override is the window's `preferredDisplayModeId`
 //! (`PortalActivity.setHighRefreshPreferred`), still capped by the user's
@@ -43,26 +43,26 @@ pub enum Refresh {
 impl Refresh {
     fn state(self) -> u8 {
         match self {
-            Refresh::Released => LOW,
-            Refresh::Content => CONTENT,
-            Refresh::Peak => HIGH,
+            Self::Released => LOW,
+            Self::Content => CONTENT,
+            Self::Peak => HIGH,
         }
     }
 
     fn from_state(state: u8) -> Self {
         match state {
-            HIGH => Refresh::Peak,
-            CONTENT => Refresh::Content,
-            _ => Refresh::Released,
+            HIGH => Self::Peak,
+            CONTENT => Self::Content,
+            _ => Self::Released,
         }
     }
 
     /// `PortalActivity.REFRESH_*`.
     fn level(self) -> i32 {
         match self {
-            Refresh::Released => 0,
-            Refresh::Content => 1,
-            Refresh::Peak => 2,
+            Self::Released => 0,
+            Self::Content => 1,
+            Self::Peak => 2,
         }
     }
 }
@@ -76,12 +76,12 @@ static SURFACE_VOTE: AtomicU8 = AtomicU8::new(UNKNOWN);
 /// When the held high-refresh request was last resolved (ms since `epoch()`).
 static RESOLVED_MS: AtomicU64 = AtomicU64::new(0);
 
-/// A held high-refresh request is resolved again this often. OnePlus Games
+/// A held high-refresh request is resolved again this often. `OnePlus` Games
 /// applies its per-app refresh override just after Portal returns to the
 /// foreground, so a resume can read the system-wide peak (120 Hz) while the
 /// panel then runs at the app's 144 Hz. Resolving only on a fresh request left
 /// a continuously busy session requesting the 120 Hz mode and advertising
-/// 120 Hz to KWin on a 144 Hz panel.
+/// 120 Hz to `KWin` on a 144 Hz panel.
 const RESOLVE_INTERVAL_MS: u64 = 2_000;
 
 fn epoch() -> &'static Instant {
@@ -103,10 +103,10 @@ pub fn target_millihz() -> Option<u32> {
 /// The rate of the latest peak (interactive) request only.
 static PEAK_MILLIHZ: AtomicU32 = AtomicU32::new(0);
 
-/// The peak refresh rate as of the latest peak request. KWin's output rate
+/// The peak refresh rate as of the latest peak request. `KWin`'s output rate
 /// follows this, not [`target_millihz`]: that one also moves between the
 /// peak and content rates whenever input starts or stops over playing
-/// content, and each change rebuilds KWin's output mode, which every client
+/// content, and each change rebuilds `KWin`'s output mode, which every client
 /// then has to handle mid-animation.
 pub fn peak_target_millihz() -> Option<u32> {
     Some(PEAK_MILLIHZ.load(Ordering::Acquire)).filter(|millihz| *millihz > 0)
@@ -180,7 +180,7 @@ fn apply(refresh: Refresh) {
     let enable = refresh != Refresh::Released;
     super::ndk::run_in_jvm(
         |env, app| {
-            let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as *mut _jobject) };
+            let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast::<_jobject>()) };
             let mut changed = !enable;
             if enable {
                 match env
@@ -190,7 +190,7 @@ fn apply(refresh: Refresh) {
                         "(I)I",
                         &[JValue::Int(refresh.level())],
                     )
-                    .and_then(|value| value.i())
+                    .and_then(jni::objects::JValueGen::i)
                 {
                     Ok(millihz) if millihz > 0 => {
                         changed =
@@ -231,9 +231,10 @@ fn apply(refresh: Refresh) {
     let retarget = changed_target();
     if transition || (enable && retarget) {
         if enable {
-            let rate_hz = target_millihz()
-                .map(|millihz| millihz as f32 / 1000.0)
-                .unwrap_or_else(|| super::frame_rate::preferred_frame_rate_hz(&app));
+            let rate_hz = target_millihz().map_or_else(
+                || super::frame_rate::preferred_frame_rate_hz(&app),
+                |millihz| millihz as f32 / 1000.0,
+            );
             if refresh == Refresh::Content {
                 super::frame_rate::ensure_content_frame_rate_hz(&app, rate_hz);
             } else {

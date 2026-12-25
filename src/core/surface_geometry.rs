@@ -150,7 +150,7 @@ impl SurfaceConvergence {
     }
 
     /// Record that the rebind for `gen` fully succeeded (new buffers bound,
-    /// ScreenInfo published, producer reconnected, first frame presented).
+    /// `ScreenInfo` published, producer reconnected, first frame presented).
     /// A completion for any other generation is ignored and reported false
     /// so stale work can never mark a newer surface ready.
     pub fn confirm_converged(&mut self, gen: u64) -> bool {

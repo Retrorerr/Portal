@@ -29,7 +29,7 @@ use crate::core::background_memory::{
 };
 use crate::core::signal::{self, Signal};
 
-/// Long enough that a glance at another app costs nothing. OxygenOS wants to
+/// Long enough that a glance at another app costs nothing. `OxygenOS` wants to
 /// see an app over its limit for minutes.
 const FIRST: Duration = Duration::from_secs(15);
 const EVERY: Duration = Duration::from_secs(100);
@@ -37,7 +37,7 @@ const EVERY: Duration = Duration::from_secs(100);
 /// let go, for whoever waits for it.
 const GLANCE: Duration = Duration::from_secs(5);
 /// Hidden for so long, the desktop leaves the memory to the user's other apps.
-const LONG: Duration = Duration::from_secs(10 * 60);
+const LONG: Duration = Duration::from_mins(10);
 /// A thread the kernel does not let go of, such as one that waits for its new
 /// child to start, takes longer. Its app stays awake.
 const STOPPING: Duration = Duration::from_millis(500);
@@ -99,7 +99,7 @@ pub fn spare(stream: &impl AsRawFd) {
             libc::SOL_SOCKET,
             libc::SO_PEERCRED,
             (&raw mut peer).cast(),
-            &mut size,
+            &raw mut size,
         );
         (result, peer)
     };
@@ -328,7 +328,7 @@ fn awake_and_asleep() -> Duration {
     // SAFETY: zeroed is a valid timespec, and it is writable.
     let now = unsafe {
         let mut now: libc::timespec = std::mem::zeroed();
-        libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut now);
+        libc::clock_gettime(libc::CLOCK_BOOTTIME, &raw mut now);
         now
     };
     Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
@@ -346,7 +346,7 @@ fn timer(time: Duration) -> Option<OwnedFd> {
         let timer = OwnedFd::from_raw_fd(timer);
         let mut spec: libc::itimerspec = std::mem::zeroed();
         spec.it_value.tv_sec = time.as_secs() as libc::time_t;
-        libc::timerfd_settime(timer.as_raw_fd(), 0, &spec, std::ptr::null_mut());
+        libc::timerfd_settime(timer.as_raw_fd(), 0, &raw const spec, std::ptr::null_mut());
         Some(timer)
     }
 }
@@ -370,7 +370,7 @@ struct Seen {
 }
 
 impl Look {
-    fn new() -> Look {
+    fn new() -> Self {
         let read = |entry: fs::DirEntry| {
             let pid = entry.file_name().to_str()?.parse().ok()?;
             let file = |name| fs::read_to_string(entry.path().join(name));
@@ -385,11 +385,10 @@ impl Look {
             };
             Some((pid, seen))
         };
-        Look {
+        Self {
             at: awake_and_asleep(),
             found: fs::read_dir("/proc")
-                .map(|entries| entries.flatten().filter_map(read).collect())
-                .unwrap_or_default(),
+                .map_or_default(|entries| entries.flatten().filter_map(read).collect()),
         }
     }
 
@@ -404,7 +403,7 @@ impl Look {
         memory::taken(self.held().saturating_sub(swapped), swapped) << 10
     }
 
-    fn processes(&self, before: &Look, music: bool) -> Vec<Process> {
+    fn processes(&self, before: &Self, music: bool) -> Vec<Process> {
         // SAFETY: no pointers are passed.
         let ticks_a_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as u64;
         let time = self.at.saturating_sub(before.at).as_millis() as u64;
@@ -662,7 +661,7 @@ struct Piece {
 
 impl Sleeper {
     /// `None` when the process should be left alone.
-    fn new(pid: i32) -> io::Result<Option<Sleeper>> {
+    fn new(pid: i32) -> io::Result<Option<Self>> {
         let directory = format!("/proc/{pid}");
         let directory = Path::new(&directory);
         // A debugger or Wine may be tracing it.
@@ -670,7 +669,7 @@ impl Sleeper {
         if memory::field(&status, "TracerPid") != Some(0) {
             return Ok(None);
         }
-        let mut sleeper = Sleeper {
+        let mut sleeper = Self {
             pid,
             threads: Vec::new(),
             runs: Vec::new(),
@@ -716,7 +715,7 @@ impl Sleeper {
             let mut status = 0;
             // SAFETY: `status` is writable.
             let answer =
-                unsafe { libc::waitpid(thread.tid, &mut status, libc::__WALL | libc::WNOHANG) };
+                unsafe { libc::waitpid(thread.tid, &raw mut status, libc::__WALL | libc::WNOHANG) };
             answer == 0 || (answer == thread.tid && libc::WIFSTOPPED(status))
         });
         !self.threads.is_empty()
@@ -920,7 +919,7 @@ fn storage_room() -> StorageRoom {
     unsafe {
         let mut found: libc::statvfs64 = std::mem::zeroed();
         let path = std::ffi::CString::new(crate::core::config::APP_FILES_ROOT).unwrap_or_default();
-        match libc::statvfs64(path.as_ptr(), &mut found) {
+        match libc::statvfs64(path.as_ptr(), &raw mut found) {
             0 => StorageRoom {
                 free: found.f_bavail * found.f_frsize,
                 capacity: found.f_blocks * found.f_frsize,
@@ -1032,7 +1031,7 @@ struct Window {
 }
 
 impl Window {
-    fn new(file: &impl AsRawFd, offset: u64, length: u64) -> io::Result<Window> {
+    fn new(file: &impl AsRawFd, offset: u64, length: u64) -> io::Result<Self> {
         let length = length as usize;
         // SAFETY: a new mapping where the kernel likes.
         let start = unsafe {
@@ -1048,7 +1047,7 @@ impl Window {
         if start == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
-        Ok(Window { start, length })
+        Ok(Self { start, length })
     }
 
     /// Copy all of the window from or to the runs of a process's memory.
@@ -1155,14 +1154,14 @@ struct Stopped {
 
 impl Stopped {
     /// `None` when there is no such thread any more.
-    fn interrupt(tid: i32, call: Option<Blocked>) -> io::Result<Option<Stopped>> {
+    fn interrupt(tid: i32, call: Option<Blocked>) -> io::Result<Option<Self>> {
         // Without its memory it must not outlive the one who can return it.
         let options = libc::PTRACE_O_TRACESYSGOOD | libc::PTRACE_O_EXITKILL;
         match ptrace(PTRACE_SEIZE, tid, 0, options as usize) {
             Err(error) if error.raw_os_error() == Some(libc::ESRCH) => return Ok(None),
             result => result?,
         }
-        let thread = Stopped {
+        let thread = Self {
             tid,
             held: false,
             call,
@@ -1180,7 +1179,7 @@ impl Stopped {
             let mut status = 0;
             // SAFETY: `status` is writable.
             let answer =
-                unsafe { libc::waitpid(self.tid, &mut status, libc::__WALL | libc::WNOHANG) };
+                unsafe { libc::waitpid(self.tid, &raw mut status, libc::__WALL | libc::WNOHANG) };
             if answer < 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -1299,7 +1298,7 @@ impl Stopped {
         let mut status = 0;
         loop {
             // SAFETY: `status` is writable.
-            if unsafe { libc::waitpid(self.tid, &mut status, libc::__WALL) } == self.tid {
+            if unsafe { libc::waitpid(self.tid, &raw mut status, libc::__WALL) } == self.tid {
                 break;
             }
             let error = io::Error::last_os_error();
@@ -1363,7 +1362,7 @@ impl Drop for Stopped {
 
 fn set<T>(tid: i32, kind: libc::c_int, value: &T) -> io::Result<()> {
     let mut vector = libc::iovec {
-        iov_base: (value as *const T).cast_mut().cast(),
+        iov_base: std::ptr::from_ref::<T>(value).cast_mut().cast(),
         iov_len: size_of::<T>(),
     };
     let vector_at = (&raw mut vector) as usize;

@@ -238,7 +238,7 @@ impl AndroidFrameTimestampProbe {
         let mut frame_id = 0;
         let raw_display = Self::raw_display(display);
         let success =
-            unsafe { get_next_frame_id(raw_display, raw_surface, &mut frame_id) } == EGL_TRUE;
+            unsafe { get_next_frame_id(raw_display, raw_surface, &raw mut frame_id) } == EGL_TRUE;
         if success {
             Some(frame_id)
         } else {
@@ -316,7 +316,7 @@ impl AndroidFrameTimestampProbe {
                         frame_id,
                         1,
                         &EGL_DISPLAY_PRESENT_TIME_ANDROID,
-                        &mut value,
+                        &raw mut value,
                     )
                 } == EGL_TRUE;
                 if !success {
@@ -455,9 +455,7 @@ unsafe impl EGLNativeSurface for AndroidNativeSurface {
     }
 }
 
-fn create_egl_display(
-    _handle: AndroidNdkWindowHandle,
-) -> Result<EGLDisplay, Box<dyn std::error::Error>> {
+fn create_egl_display() -> Result<EGLDisplay, Box<dyn std::error::Error>> {
     // Load the EGL library
     let lib = unsafe { libloading::Library::new("libEGL.so") }?;
     let egl = unsafe { DynamicInstance::<khronos_egl::EGL1_4>::load_required_from(lib) }?;
@@ -467,7 +465,7 @@ fn create_egl_display(
         .expect("Failed to get EGL display");
 
     // Initialize the display
-    let (_major, _minor) = egl.initialize(display)?;
+    egl.initialize(display)?;
 
     // Choose an EGL configuration
     let config_attribs = [khronos_egl::NONE];
@@ -501,7 +499,7 @@ pub fn bind(event_loop: &ActiveEventLoop) -> Result<WinitGraphicsBackend<GlesRen
         .map_err(|error| format!("Failed to get window handle: {error}"))?;
     let (display, context, surface) = match handle {
         RawWindowHandle::AndroidNdk(handle) => {
-            let display = create_egl_display(handle)
+            let display = create_egl_display()
                 .map_err(|error| format!("Failed to create EGLDisplay: {error:?}"))?;
 
             let context = create_egl_context(&display)?;
@@ -522,7 +520,7 @@ pub fn bind(event_loop: &ActiveEventLoop) -> Result<WinitGraphicsBackend<GlesRen
             let _ = context.unbind();
             (display, context, surface)
         }
-        platform => return Err(format!("Unsupported platform: {:?}", platform)),
+        platform => return Err(format!("Unsupported platform: {platform:?}")),
     };
 
     let renderer = unsafe { GlesRenderer::new(context) }
@@ -537,8 +535,8 @@ pub fn bind(event_loop: &ActiveEventLoop) -> Result<WinitGraphicsBackend<GlesRen
     event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
 
     Ok(WinitGraphicsBackend {
-        window: window.clone(),
-        _display: display,
+        window,
+        display,
         egl_surface: surface,
         damage_tracking,
         bind_size: None,
@@ -556,8 +554,7 @@ pub fn bind(event_loop: &ActiveEventLoop) -> Result<WinitGraphicsBackend<GlesRen
 #[derive(Debug)]
 pub struct WinitGraphicsBackend<R> {
     renderer: R,
-    // The display isn't used past this point but must be kept alive.
-    _display: EGLDisplay,
+    display: EGLDisplay,
     egl_surface: EGLSurface,
     frame_timestamps: AndroidFrameTimestampProbe,
     presentation_time: Option<EglPresentationTime>,
@@ -582,7 +579,7 @@ where
         &self.window
     }
 
-    /// Borrow the active lifecycle generation's ANativeWindow pointer. Callers
+    /// Borrow the active lifecycle generation's `ANativeWindow` pointer. Callers
     /// must not retain it after the matching Android suspend callback.
     pub fn native_window_ptr(&self) -> *mut c_void {
         self.window
@@ -623,7 +620,7 @@ where
             self.bind_size = Some(window_size);
         }
 
-        let display = AndroidFrameTimestampProbe::raw_display(&self._display);
+        let display = AndroidFrameTimestampProbe::raw_display(&self.display);
         let surface = self.egl_surface.get_surface_handle();
         let fb = self.renderer.bind(&mut self.egl_surface)?;
         let mut age = 0;
@@ -636,7 +633,7 @@ where
                     display,
                     surface,
                     smithay::backend::egl::ffi::egl::BUFFER_AGE_EXT as i32,
-                    &mut age,
+                    &raw mut age,
                 )
             };
             if success != EGL_TRUE {
@@ -660,7 +657,7 @@ where
         note_latency: impl FnMut(u64),
     ) -> Option<KwinPresentation> {
         self.frame_timestamps
-            .poll(&self._display, &self.egl_surface, generation, note_latency)
+            .poll(&self.display, &self.egl_surface, generation, note_latency)
     }
 
     /// Submits the back buffer to the window by swapping, requires the window to be previously
@@ -698,7 +695,7 @@ where
         let surface_before = self.egl_surface.get_surface_handle();
         let frame_id = self
             .frame_timestamps
-            .before_swap(&self._display, &self.egl_surface);
+            .before_swap(&self.display, &self.egl_surface);
 
         // API-33+ Choreographer tells us the platform's preferred physical
         // presentation time. EGL_ANDROID_presentation_time carries that same
@@ -712,7 +709,7 @@ where
         ) {
             let _ = unsafe {
                 set_time(
-                    AndroidFrameTimestampProbe::raw_display(&self._display),
+                    AndroidFrameTimestampProbe::raw_display(&self.display),
                     surface_before,
                     expected_present_ns,
                 )

@@ -58,18 +58,18 @@ impl PipelineStats {
         upload_ns: u64,
     ) {
         self.renders += 1;
-        self.render_ns += render_ns as u128;
-        self.damage_pixels += damage_pixels as u128;
+        self.render_ns += u128::from(render_ns);
+        self.damage_pixels += u128::from(damage_pixels);
         self.upload_calls += upload_calls;
         self.upload_full += upload_full;
         self.upload_partial += upload_partial;
-        self.upload_bytes += upload_bytes as u128;
-        self.upload_ns += upload_ns as u128;
+        self.upload_bytes += u128::from(upload_bytes);
+        self.upload_ns += u128::from(upload_ns);
     }
 
     pub fn note_submit(&mut self, swap_ns: u64) {
         self.submissions += 1;
-        self.swap_ns += swap_ns as u128;
+        self.swap_ns += u128::from(swap_ns);
     }
 
     pub fn note_no_damage(&mut self) {
@@ -78,7 +78,7 @@ impl PipelineStats {
 
     pub fn note_present(&mut self, queue_ns: u64) {
         self.presents += 1;
-        self.present_queue_ns += queue_ns as u128;
+        self.present_queue_ns += u128::from(queue_ns);
     }
 
     pub fn maybe_report(&mut self, requested_millihz: i32, observed_millihz: i32) {
@@ -91,14 +91,14 @@ impl PipelineStats {
             if count == 0 {
                 0
             } else {
-                (total / count as u128 / 1_000) as u64
+                (total / u128::from(count) / 1_000) as u64
             }
         };
         let composition_ns = self.render_ns.saturating_sub(self.upload_ns);
         log::info!(
             "pipeline requested_hz={:.3} observed_hz={:.3} kwin_commit_hz={:.2} render_hz={:.2} submit_hz={:.2} no_damage={} damage_mp={:.2} upload_calls={} full={} partial={} upload_mb={:.2} upload_avg_us={} gles_other_avg_us={} swap_avg_us={} presents={} queue_avg_us={}",
-            requested_millihz as f64 / 1000.0,
-            observed_millihz as f64 / 1000.0,
+            f64::from(requested_millihz) / 1000.0,
+            f64::from(observed_millihz) / 1000.0,
             self.kwin_commits as f64 / seconds,
             self.renders as f64 / seconds,
             self.submissions as f64 / seconds,

@@ -1,7 +1,7 @@
 //! Counts the buffers Portal presents to the desktop surface.
 //!
 //! The Compose glass reads the desktop with `PixelCopy`, which runs on the
-//! UI's RenderThread. Sampling on a timer alone copied the whole desktop 30
+//! UI's `RenderThread`. Sampling on a timer alone copied the whole desktop 30
 //! times a second while a Portal control was dragged over a still desktop,
 //! delaying the control's own frames. The samplers compare this count
 //! instead and copy only after the desktop changed.
@@ -33,9 +33,9 @@ pub fn rendered_on(window: *mut c_void) {
 /// Whether the return animation can reveal this surface's desktop.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_SessionControls_nativeDesktopRenderedOn(
-    env: JNIEnv,
-    _class: JClass,
-    surface: JObject,
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    surface: JObject<'_>,
 ) -> jboolean {
     // SAFETY: Kotlin passes a live android.view.Surface reference. NativeWindow
     // acquires and releases its own reference to the underlying window.
@@ -48,8 +48,8 @@ pub extern "system" fn Java_app_polarbear_SessionControls_nativeDesktopRenderedO
 /// Zero until the first frame; callers then sample as if the desktop changed.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_SessionControls_nativeDesktopFrames(
-    _env: JNIEnv,
-    _class: JClass,
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
 ) -> jlong {
     PRESENTED.load(Ordering::Acquire)
 }

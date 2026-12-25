@@ -50,11 +50,11 @@ impl GuestOutput {
         if self.preview.is_empty() {
             return None;
         }
-        if !self.oversized
-            && !(self.filter_transfer_progress
+        let is_dropped = self.oversized
+            || (self.filter_transfer_progress
                 && serde_json::from_slice::<serde_json::Value>(&self.preview)
-                    .is_ok_and(|value| value.get("bytes").is_some()))
-        {
+                    .is_ok_and(|value| value.get("bytes").is_some()));
+        if !is_dropped {
             append_capture(&mut self.captured, &self.preview);
         }
 

@@ -60,8 +60,8 @@ pub(super) fn write_reading(rootfs: &Path, relative: &str, text: &str) {
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_app_polarbear_AndroidBattery_nativeBatteryChanged(
-    mut env: JNIEnv,
-    _class: JObject,
+    mut env: JNIEnv<'_>,
+    _class: JObject<'_>,
     present: jboolean,
     level: jint,
     scale: jint,
@@ -69,7 +69,7 @@ pub extern "system" fn Java_app_polarbear_AndroidBattery_nativeBatteryChanged(
     plugged: jint,
     temperature: jint,
     voltage: jint,
-    technology: JString,
+    technology: JString<'_>,
     time_to_full_ms: jlong,
     current: jint,
     average: jint,
@@ -77,8 +77,8 @@ pub extern "system" fn Java_app_polarbear_AndroidBattery_nativeBatteryChanged(
     energy: jlong,
     cycles: jint,
     health: jint,
-    extras: JString,
-    system: JString,
+    extras: JString<'_>,
+    system: JString<'_>,
 ) {
     let technology = if technology.is_null() {
         None
@@ -124,10 +124,7 @@ pub extern "system" fn Java_app_polarbear_AndroidBattery_nativeBatteryChanged(
             text.push_str(&String::from(extra));
         }
     }
-    let system = env
-        .get_string(&system)
-        .map(String::from)
-        .unwrap_or_default();
+    let system = env.get_string(&system).map_or_default(String::from);
     if let Ok(mut latest) = LATEST.lock() {
         *latest = Some((text, system));
     }

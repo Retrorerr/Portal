@@ -121,7 +121,7 @@ fn binary_is_detected_throughout_the_file() {
     let mut bytes = vec![b'a'; 8192];
     bytes.push(0);
     assert!(looks_binary(&bytes));
-    assert!(!looks_binary("plain log line\n".as_bytes()));
+    assert!(!looks_binary(b"plain log line\n"));
 }
 
 /// The app fills these form fields through the URL. GitHub ignores an unknown

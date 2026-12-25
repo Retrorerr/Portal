@@ -67,7 +67,6 @@ impl PolarBearApp {
         let backend = if keeps_dying() {
             diagnostics::host_event("launch-guard", "earlier launches died; asking first");
             StatusBackend::runtime_error(
-                android_app.clone(),
                 "Portal closed each time it opened this workspace: reason=startup-crash",
             )
             .into()

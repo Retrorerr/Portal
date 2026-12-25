@@ -1,4 +1,4 @@
-//! Portal's builds of KWin, Xwayland, Qt Wayland and other libraries, kept
+//! Portal's builds of `KWin`, Xwayland, Qt Wayland and other libraries, kept
 //! beside the distribution's own and chosen per launch.
 
 use super::{
@@ -17,11 +17,11 @@ const CRASH_HANDLER_SOURCE: &str = include_str!("../../../assets/localdesktop-cr
 pub(super) const KWIN_LIBRARY: CompressedPayload =
     compressed_payload!("kwin-debian-arm64/libkwin.so.6.3.6");
 
-/// Project Anland unified KWin library: on-device build of Debian KWin 6.3.6
-/// with the Anland backend plus the Portal Touchpad port (NaturalScroll /
-/// ScrollFactor over D-Bus + kcminputrc, Finger source, axis-stop). Served
+/// Project Anland unified `KWin` library: on-device build of Debian `KWin` 6.3.6
+/// with the Anland backend plus the Portal Touchpad port (`NaturalScroll` /
+/// `ScrollFactor` over D-Bus + kcminputrc, Finger source, axis-stop). Served
 /// ONLY to Anland GPU sessions from `/usr/local/lib/portal-anland` so the
-/// QPainter overlay path is untouched; the stock distro libkwin is never
+/// `QPainter` overlay path is untouched; the stock distro libkwin is never
 /// modified. Synced idempotently on every launch (restart/reinstall persist).
 pub(super) const KWIN_ANLAND_LIBRARY: CompressedPayload =
     compressed_payload!("kwin-anland-arm64/libkwin.so.6.3.6");
@@ -30,7 +30,7 @@ pub(super) const KWIN_ANLAND_LIBRARY: CompressedPayload =
 /// Portal's patched built-in effects (such as Dual Kawase blur caching/pacing).
 const KWIN_ANLAND_BINARY: CompressedPayload = compressed_payload!("kwin-anland-arm64/kwin_wayland");
 
-/// Portal's default XWayland: pinned lfdevs 461772ae (2:24.1.6-91) plus
+/// Portal's default `XWayland`: pinned lfdevs 461772ae (2:24.1.6-91) plus
 /// Portal 0006 and 0007 (package 2:24.1.6-91portal3). 0006 stops the KGSL
 /// stale frame-callback recovery leaking a window-sized buffer each time it
 /// fires (fullscreen DXVK games leaked GBs and Android killed the app); 0007
@@ -41,7 +41,7 @@ const KWIN_ANLAND_BINARY: CompressedPayload = compressed_payload!("kwin-anland-a
 /// `assets/xwayland-portal/SHA256SUMS`.
 const XWAYLAND_PORTAL_BINARY: CompressedPayload = compressed_payload!("xwayland-portal/Xwayland");
 
-/// Portal's KPackage: Debian kf6-kpackage 6.13.0-1 plus
+/// Portal's `KPackage`: Debian kf6-kpackage 6.13.0-1 plus
 /// `patches/kpackage/0001`, which stops Update jobs (every KDE Store
 /// install) running on the caller's thread. Without it System Settings
 /// freezes until a global theme's dependencies are all installed. Staged
@@ -59,7 +59,7 @@ const KPACKAGE_OVERLAY: LibraryOverlay = LibraryOverlay {
     abi_guards: &[],
 };
 
-/// Portal's KIconThemes: Debian kf6-kiconthemes 6.13.0-2 plus
+/// Portal's `KIconThemes`: Debian kf6-kiconthemes 6.13.0-2 plus
 /// `patches/kiconthemes/0001`, which lists icon themes in linear time and
 /// without a stat(2) per entry. Discover lists the whole theme on its GUI
 /// thread the first time it shows an app, and froze for a minute or more
@@ -94,9 +94,9 @@ const LIBRARY_OVERLAYS: [LibraryOverlay; 3] =
     [KPACKAGE_OVERLAY, KICONTHEMES_OVERLAY, QT_WAYLAND_OVERLAY];
 
 /// Portal's GLEW: Debian glew 2.2.0-4 plus `patches/glew/0001`, so
-/// glewInit() no longer fails on a context made current through EGL. SDL2
+/// `glewInit()` no longer fails on a context made current through EGL. SDL2
 /// runs on native Wayland here, where Debian's GLX-only GLEW gave every
-/// GLEW game (HyperRogue and ~50 other packages) a black window. Unlike the
+/// GLEW game (`HyperRogue` and ~50 other packages) a black window. Unlike the
 /// binds above it must also cover a package installed mid-session (Discover,
 /// then Launch), so it goes on the library path instead:
 /// `/etc/ld.so.conf.d/00-portal-glew.conf` lists its directory ahead of the
@@ -114,21 +114,21 @@ const GLEW_LD_CONF: &str = "etc/ld.so.conf.d/00-portal-glew.conf";
 /// same overlay staging, never in the default loader path).
 const XWAYLAND_XINPUT_BINARY: &[u8] = include_bytes!("../../../assets/xwayland-portal/xinput");
 
-/// Project Anland load-time stub: satisfies the lfdevs kwin_wayland binary's
-/// AnlandBackend reference when QPainter sessions run the overlay libkwin
-/// (which has no Anland backend). Preloaded ONLY in QPainter mode; traps if
+/// Project Anland load-time stub: satisfies the lfdevs `kwin_wayland` binary's
+/// `AnlandBackend` reference when `QPainter` sessions run the overlay libkwin
+/// (which has no Anland backend). Preloaded ONLY in `QPainter` mode; traps if
 /// ever called. Recipe: `assets/guest-arm64/anland-stub-recipe.txt`.
 /// A unified overlay build (single libkwin with Anland backend + damage fix)
 /// will retire this stub.
 const ANLAND_STUB_BINARY: &[u8] = include_bytes!("../../../assets/guest-arm64/libanland-stub.so");
 
 /// Project Anland DRM render-device shim: fakes the open()+version probe so
-/// KWin's Anland backend initializes OpenGL on devices where the app sandbox
+/// `KWin`'s Anland backend initializes OpenGL on devices where the app sandbox
 /// cannot open /dev/dri/renderD128. Preloaded ONLY in Anland sessions.
 /// Source: `assets/guest-arm64/drmshim.c` (recipe: `drmshim-recipe.txt`).
 pub(super) const DRMSHIM_BINARY: &[u8] = include_bytes!("../../../assets/guest-arm64/drmshim.so");
 
-/// Project Anland damage hint: forwards KWin's own repaint requests to the
+/// Project Anland damage hint: forwards `KWin`'s own repaint requests to the
 /// host so self-driven animations present at full rate without input.
 /// Optional (a missing hint only restores heartbeat pacing); preloaded ONLY
 /// in Anland sessions. Source: `assets/guest-arm64/anland-damage.c`.
@@ -155,7 +155,7 @@ struct LibraryOverlay {
     abi_guards: &'static [(&'static str, &'static str)],
 }
 
-pub(super) fn sync_crash_handler(assets: &GuestAssets) {
+pub(super) fn sync_crash_handler(assets: &GuestAssets<'_>) {
     // All builds need the socket fstat fix in this existing library. A
     // nested gdb frequently dies before it can attach under Android's PRoot;
     // this preload still records the fault PC/LR/SP, loader maps and a
@@ -170,7 +170,7 @@ pub(super) fn sync_crash_handler(assets: &GuestAssets) {
     );
 }
 
-/// Install Portal's ABI-matched Debian KWin overlay and migrate the
+/// Install Portal's ABI-matched Debian `KWin` overlay and migrate the
 /// pre-Anland layout. Runs on every provisioning pass AND every session
 /// launch (via `sync_session_runtime_files`), so existing runtimes converge
 /// without re-provisioning.
@@ -178,10 +178,10 @@ pub(super) fn sync_crash_handler(assets: &GuestAssets) {
 /// Project Anland layout: the overlay lives in `/usr/local/lib/portal` (NOT
 /// `/usr/local/lib`) so it can never shadow the distro libkwin through the
 /// default loader path. The kwin wrapper adds the portal dir to
-/// LD_LIBRARY_PATH only for QPainter sessions; Anland sessions resolve the
+/// `LD_LIBRARY_PATH` only for `QPainter` sessions; Anland sessions resolve the
 /// unified Anland libkwin from `/usr/local/lib/portal-anland`
 /// (see `sync_kwin_anland_overlay`).
-pub(super) fn sync_kwin_overlay(assets: &GuestAssets) {
+pub(super) fn sync_kwin_overlay(assets: &GuestAssets<'_>) {
     let kwin_dir = Path::new("usr/local/lib/portal");
     // Project Anland DRM shim for Anland sessions (see DRMSHIM_BINARY).
     // Pure libc preload; required on both Debian and Arch.
@@ -231,7 +231,7 @@ pub(super) fn sync_kwin_overlay(assets: &GuestAssets) {
 /// Stage Portal's rebuilt Debian libraries (see `LibraryOverlay`). Inert by
 /// themselves: `library_overlay_binds` decides per launch whether each one
 /// replaces the stock library.
-fn sync_library_overlays(assets: &GuestAssets) {
+fn sync_library_overlays(assets: &GuestAssets<'_>) {
     for overlay in &LIBRARY_OVERLAYS {
         let library = Path::new(overlay.dir).join(overlay.file);
         assets.payload(library, overlay.payload, 0o644);
@@ -245,7 +245,7 @@ fn sync_library_overlays(assets: &GuestAssets) {
 /// Stage Portal's GLEW (see `GLEW_LIBRARY`) and put its directory on the
 /// library path. portal-system-services runs ldconfig when the cache is
 /// older than either.
-fn sync_glew_library(assets: &GuestAssets) {
+fn sync_glew_library(assets: &GuestAssets<'_>) {
     if assets.payload(Path::new(GLEW_DIR).join(GLEW_FILE), GLEW_LIBRARY, 0o644) {
         assets.text(GLEW_LD_CONF, &format!("/{GLEW_DIR}\n"));
     }
@@ -295,17 +295,17 @@ pub(super) fn library_overlay_binds(fs_root: &Path) -> Vec<crate::core::runtime:
     binds
 }
 
-/// Install Portal's Anland-unified KWin library for GPU sessions. Runs on
+/// Install Portal's Anland-unified `KWin` library for GPU sessions. Runs on
 /// every provisioning pass AND every session launch (via
 /// `sync_session_runtime_files`), so existing runtimes converge without
 /// re-provisioning and the setting survives restarts and reinstalls.
 ///
 /// Layout: `/usr/local/lib/portal-anland` (NOT `/usr/local/lib/portal`, NOT
-/// `/usr/lib`) so neither the QPainter overlay nor the distro libkwin is
-/// shadowed. The kwin wrapper puts this dir first on LD_LIBRARY_PATH only
-/// for Anland sessions; the AnlandBackend symbol resolves from the unified
+/// `/usr/lib`) so neither the `QPainter` overlay nor the distro libkwin is
+/// shadowed. The kwin wrapper puts this dir first on `LD_LIBRARY_PATH` only
+/// for Anland sessions; the `AnlandBackend` symbol resolves from the unified
 /// lib, so the load-time stub must never be preloaded there.
-fn sync_kwin_anland_overlay(assets: &GuestAssets) {
+fn sync_kwin_anland_overlay(assets: &GuestAssets<'_>) {
     let dir = Path::new(KWIN_ANLAND_DIR);
     assets.payload(dir.join("libkwin.so.6.3.6"), &KWIN_ANLAND_LIBRARY, 0o755);
     assets.payload(dir.join("kwin_wayland"), &KWIN_ANLAND_BINARY, 0o755);
@@ -333,19 +333,19 @@ pub(super) fn distrust_damaged_libraries(fs_root: &Path) {
     }
 }
 
-/// Stage Portal's default XWayland into `/usr/local/lib/portal-xwayland-default`
+/// Stage Portal's default `XWayland` into `/usr/local/lib/portal-xwayland-default`
 /// and the xinput diagnostic into `/usr/local/lib/portal-xwayland`, and
 /// remove the retired 0005 touchpad-source candidate build that older
 /// versions staged beside it (NOT `/usr/bin`, NOT the default loader
 /// path). Runs on every provisioning pass AND every session launch, so
 /// existing runtimes converge without re-provisioning.
 ///
-/// Staging is inert by itself: the KWin wrapper only puts a dir on PATH for
+/// Staging is inert by itself: the `KWin` wrapper only puts a dir on PATH for
 /// the selected variant, and it SHA-validates the binary there first
 /// (falling back to stock otherwise).
 /// Sync is idempotent (size-freshness, atomic temp+rename, 0755) mirroring
-/// the KWin overlay above.
-fn sync_xwayland_overlay(assets: &GuestAssets) {
+/// the `KWin` overlay above.
+fn sync_xwayland_overlay(assets: &GuestAssets<'_>) {
     let retired = assets.join("usr/local/lib/portal-xwayland/Xwayland");
     let _ = fs::remove_file(payload::stamp_path(&retired));
     let _ = fs::remove_file(retired);

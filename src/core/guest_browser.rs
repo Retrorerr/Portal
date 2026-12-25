@@ -20,6 +20,7 @@
 //! not have them yet. `portal-firefox-prefs`, run by dpkg after every
 //! install/upgrade/removal, closes that gap without restarting Portal.
 
+use std::borrow::Cow;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -173,15 +174,13 @@ fn is_mozilla_browser_dir(dir: &Path) -> bool {
 /// `/usr/bin/firefox` to an absolute guest path, which does not resolve from
 /// the host side.
 pub fn firefox_installed(fs_root: &Path) -> bool {
-    fs::read_dir(fs_root.join("usr/bin"))
-        .map(|entries| {
-            entries.flatten().any(|entry| {
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                name == "firefox" || name.starts_with("firefox-")
-            })
+    fs::read_dir(fs_root.join("usr/bin")).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name == "firefox" || name.starts_with("firefox-")
         })
-        .unwrap_or(false)
+    })
 }
 
 /// Write `contents` to `path` unless it already holds them, through a
@@ -444,11 +443,11 @@ fn gecko_profiles(root: &Path) -> Vec<PathBuf> {
 /// Give every Gecko browser profile Portal's Firefox preferences through a
 /// managed block in its `user.js`. The autoconfig in `sync_firefox_config`
 /// only reaches browsers installed under `/usr/lib`; Flatpaks (Zen, Firefox,
-/// LibreWolf), tarball installs and forks read their prefs from elsewhere.
-/// Without them Zen's Flatpak composited with software WebRender (its
-/// Renderer thread pegged a core on 1080p60 YouTube, Pad 3, 2026-10-16)
-/// and rendered at the integer scale. The session's MOZ_WEBRENDER /
-/// MOZ_ACCELERATED cover a profile's very first start, before this has run.
+/// `LibreWolf`), tarball installs and forks read their prefs from elsewhere.
+/// Without them Zen's Flatpak composited with software `WebRender` (its
+/// Renderer thread pegged a core on 1080p60 `YouTube`, Pad 3, 2026-10-16)
+/// and rendered at the integer scale. The session's `MOZ_WEBRENDER` /
+/// `MOZ_ACCELERATED` cover a profile's very first start, before this has run.
 pub fn sync_gecko_profiles(fs_root: &Path) {
     let home = fs_root.join(super::desktop_account::active_desktop_home_rel(fs_root));
     let mut roots = Vec::new();
@@ -551,7 +550,7 @@ pub fn sync_chromium_webgpu(fs_root: &Path) {
     let folders = |dir: &Path| -> Vec<PathBuf> {
         fs::read_dir(dir)
             .into_iter()
-            .flat_map(|entries| entries.flatten())
+            .flat_map(Iterator::flatten)
             .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
             .map(|entry| entry.path())
             .collect()
@@ -571,7 +570,7 @@ pub fn sync_chromium_webgpu(fs_root: &Path) {
                     }
                     Ok(false) => {}
                     Err(error) => {
-                        log::warn!("WebGPU not enabled in {}: {error}", path.display())
+                        log::warn!("WebGPU not enabled in {}: {error}", path.display());
                     }
                 }
             }
@@ -639,10 +638,7 @@ const BROWSER_DESKTOP_IDS: [&str; 5] = [
 /// prefer Mozilla's `firefox` when it is installed and otherwise fall back
 /// down the list.
 pub fn default_applications() -> String {
-    let browsers: String = BROWSER_DESKTOP_IDS
-        .iter()
-        .map(|id| format!("{id};"))
-        .collect();
+    let browsers = BROWSER_DESKTOP_IDS.join(";") + ";";
     let mut text = String::from(
         "# Managed by Portal: system-wide default applications.\n\
 # Override per user in ~/.config/mimeapps.list (System Settings > Default Applications).\n\
@@ -721,9 +717,9 @@ text/plain=org.kde.kate.desktop;org.kde.kwrite.desktop;org.gnome.TextEditor.desk
 /// `~/.config/mimeapps.list` still wins).
 ///
 /// Without explicit defaults, the first desktop entry in `mimeinfo.cache`
-/// wins. The optional ChatGPT app claims http/https and Office/CSV types and
-/// sorts before Firefox and LibreOffice, so it became the default browser:
-/// Plasma's `preferred://browser` panel launcher then showed a second ChatGPT
+/// wins. The optional `ChatGPT` app claims http/https and Office/CSV types and
+/// sorts before Firefox and `LibreOffice`, so it became the default browser:
+/// Plasma's `preferred://browser` panel launcher then showed a second `ChatGPT`
 /// icon instead of Firefox. Entries naming an app that is not installed are
 /// ignored by the spec, so the same defaults hold for every selection.
 ///
@@ -819,33 +815,36 @@ pub fn repair_user_default_browser(fs_root: &Path) {
 /// within one value list.
 pub fn replace_default_entries(text: &str, replacements: &[(String, String)]) -> String {
     text.split_inclusive('\n')
-        .map(|line| {
-            let body = line.trim_end_matches(['\r', '\n']);
-            let eol = &line[body.len()..];
-            let Some((key, value)) = body.split_once('=') else {
-                return line.to_owned();
-            };
-            if key.trim_start().starts_with('#') {
-                return line.to_owned();
-            }
-            let mut ids: Vec<&str> = Vec::new();
-            let mut changed = false;
-            for id in value.split(';').filter(|id| !id.is_empty()) {
-                let swapped = replacements
-                    .iter()
-                    .find(|(from, _)| from == id)
-                    .map_or(id, |(_, to)| to.as_str());
-                changed |= swapped != id || ids.contains(&swapped);
-                if !ids.contains(&swapped) {
-                    ids.push(swapped);
-                }
-            }
-            if !changed {
-                return line.to_owned();
-            }
-            format!("{key}={};{eol}", ids.join(";"))
-        })
+        .map(|line| replace_line_entries(line, replacements))
         .collect()
+}
+
+/// [`replace_default_entries`] for one line, its line ending included.
+fn replace_line_entries<'a>(line: &'a str, replacements: &[(String, String)]) -> Cow<'a, str> {
+    let body = line.trim_end_matches(['\r', '\n']);
+    let eol = &line[body.len()..];
+    let Some((key, value)) = body.split_once('=') else {
+        return line.into();
+    };
+    if key.trim_start().starts_with('#') {
+        return line.into();
+    }
+    let mut ids: Vec<&str> = Vec::new();
+    let mut changed = false;
+    for id in value.split(';').filter(|id| !id.is_empty()) {
+        let swapped = replacements
+            .iter()
+            .find(|(from, _)| from == id)
+            .map_or(id, |(_, to)| to.as_str());
+        changed |= swapped != id || ids.contains(&swapped);
+        if !ids.contains(&swapped) {
+            ids.push(swapped);
+        }
+    }
+    if !changed {
+        return line.into();
+    }
+    format!("{key}={};{eol}", ids.join(";")).into()
 }
 
 #[cfg(test)]

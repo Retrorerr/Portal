@@ -62,8 +62,7 @@ fn lock() -> &'static Mutex<Vec<(PathBuf, File, u64)>> {
 fn now_ms() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
-        .unwrap_or_default()
+        .map_or_default(|duration| duration.as_millis())
 }
 
 fn open_append(path: &Path) -> Option<(File, u64)> {
@@ -83,33 +82,29 @@ fn open_append(path: &Path) -> Option<(File, u64)> {
         .append(true)
         .open(path)
         .ok()?;
-    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let len = file.metadata().map_or(0, |m| m.len());
     Some((file, len))
 }
 
 fn append_line(path: &Path, line: &str) {
     let Ok(mut files) = lock().lock() else { return };
-    let index = match files.iter().position(|(p, _, _)| p == path) {
-        Some(index) => index,
-        None => {
-            let Some((file, len)) = open_append(path) else {
-                return;
-            };
-            files.push((path.to_path_buf(), file, len));
-            files.len() - 1
-        }
+    let index = if let Some(index) = files.iter().position(|(p, _, _)| p == path) {
+        index
+    } else {
+        let Some((file, len)) = open_append(path) else {
+            return;
+        };
+        files.push((path.to_path_buf(), file, len));
+        files.len() - 1
     };
     let entry = &mut files[index];
     if entry.2 > MAX_FILE_BYTES {
-        match open_append(path) {
-            Some((file, len)) => {
-                entry.1 = file;
-                entry.2 = len;
-            }
-            None => {
-                files.swap_remove(index);
-                return;
-            }
+        if let Some((file, len)) = open_append(path) {
+            entry.1 = file;
+            entry.2 = len;
+        } else {
+            files.swap_remove(index);
+            return;
         }
     }
     let entry = &mut files[index];
@@ -244,7 +239,7 @@ fn mark_plasma_frame_presented_with_evidence(
     evidence: &str,
     presentation_timestamp_ns: Option<i64>,
 ) {
-    crate::core::launch_guard::settled(Path::new(crate::core::config::APP_FILES_ROOT));
+    crate::core::launch_guard::settled(Path::new(APP_FILES_ROOT));
     let marker = guest_session_state_dir().join("plasma-ready");
     if let Some(parent) = marker.parent() {
         let _ = fs::create_dir_all(parent);
@@ -254,13 +249,9 @@ fn mark_plasma_frame_presented_with_evidence(
         format!(
             "timestamp_ms={} generation={} evidence={} android_present_ns={} surfaces={} clients={}\n",
             now_ms(),
-            generation
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "unknown".to_owned()),
+            generation.map_or_else(|| "unknown".to_owned(), |value| value.to_string()),
             evidence,
-            presentation_timestamp_ns
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "unknown".to_owned()),
+            presentation_timestamp_ns.map_or_else(|| "unknown".to_owned(), |value| value.to_string()),
             surface_count,
             client_count,
         ),
@@ -269,12 +260,8 @@ fn mark_plasma_frame_presented_with_evidence(
         "plasma-ready",
         &format!(
             "surface_count={surface_count} client_count={client_count} generation={} evidence={evidence} android_present_ns={}",
-            generation
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "unknown".to_owned()),
-            presentation_timestamp_ns
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "unknown".to_owned())
+            generation.map_or_else(|| "unknown".to_owned(), |value| value.to_string()),
+            presentation_timestamp_ns.map_or_else(|| "unknown".to_owned(), |value| value.to_string())
         ),
     );
 }
@@ -289,13 +276,11 @@ pub fn guest_process_line(command: &str, user: &str, stream: &str, line: &str) {
     );
 }
 
-/// Record a desktop process exit and mark an abnormal KWin exit for the guest
+/// Record a desktop process exit and mark an abnormal `KWin` exit for the guest
 /// recovery script.  Unix signal exits are reported by `Output` as 128+signal
-/// on the Android PRoot build, while shell wrappers commonly use 139 for SIGSEGV.
+/// on the Android `PRoot` build, while shell wrappers commonly use 139 for SIGSEGV.
 pub fn desktop_exit(status: Option<i32>, elapsed_ms: u128, stopped_on_purpose: bool) {
-    let status_text = status
-        .map(|value| value.to_string())
-        .unwrap_or_else(|| "unknown".into());
+    let status_text = status.map_or_else(|| "unknown".into(), |value| value.to_string());
     host_event(
         "desktop-exit",
         &format!("status={status_text} elapsed_ms={elapsed_ms}"),
@@ -524,7 +509,7 @@ fn system_property(name: &str) -> String {
 }
 
 /// The Adreno GPU behind KGSL, asked the way Mesa's kgsl winsys asks it
-/// (KGSL_PROP_DEVICE_INFO); chip 0x43051401 is an Adreno 750, for one.
+/// (`KGSL_PROP_DEVICE_INFO`); chip 0x43051401 is an Adreno 750, for one.
 fn kgsl_device_info() -> String {
     #[repr(C)]
     #[derive(Default)]
@@ -544,8 +529,7 @@ fn kgsl_device_info() -> String {
     }
     const KGSL_PROP_DEVICE_INFO: libc::c_uint = 1;
     // _IOWR(KGSL_IOC_TYPE, 0x2, struct kgsl_device_getproperty)
-    let request =
-        (3u32 << 30) | ((std::mem::size_of::<GetProperty>() as u32) << 16) | (0x09 << 8) | 0x02;
+    let request = (3u32 << 30) | ((size_of::<GetProperty>() as u32) << 16) | (0x09 << 8) | 0x02;
     let fd = unsafe { libc::open(c"/dev/kgsl-3d0".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
     if fd < 0 {
         return format!("unavailable ({})", io::Error::last_os_error());
@@ -553,8 +537,8 @@ fn kgsl_device_info() -> String {
     let mut info = DevInfo::default();
     let mut property = GetProperty {
         kind: KGSL_PROP_DEVICE_INFO,
-        value: (&mut info as *mut DevInfo).cast(),
-        sizebytes: std::mem::size_of::<DevInfo>(),
+        value: (&raw mut info).cast(),
+        sizebytes: size_of::<DevInfo>(),
     };
     let result = unsafe { libc::ioctl(fd, request as _, &mut property) };
     let error = io::Error::last_os_error();
@@ -569,7 +553,7 @@ fn kgsl_device_info() -> String {
 }
 
 /// What the device is, so a report from hardware Portal was never tried on
-/// says so: Android build, SoC, kernel, GPU and the renderer in use.
+/// says so: Android build, `SoC`, kernel, GPU and the renderer in use.
 fn device_report() -> String {
     let mut report = String::new();
     for name in [
@@ -587,7 +571,7 @@ fn device_report() -> String {
         report.push_str(&format!("{name}={}\n", system_property(name)));
     }
     let mut name: libc::utsname = unsafe { std::mem::zeroed() };
-    if unsafe { libc::uname(&mut name) } == 0 {
+    if unsafe { libc::uname(&raw mut name) } == 0 {
         let field = |value: &[libc::c_char]| {
             unsafe { std::ffi::CStr::from_ptr(value.as_ptr()) }
                 .to_string_lossy()
@@ -608,8 +592,7 @@ fn device_report() -> String {
     }));
     report.push_str(&format!("kgsl={}\n", kgsl_device_info()));
     let renderer_mode = fs::read_to_string(crate::android::anland::mode_flag_path())
-        .map(|mode| mode.trim().to_owned())
-        .unwrap_or_else(|_| "unset".to_owned());
+        .map_or_else(|_| "unset".to_owned(), |mode| mode.trim().to_owned());
     report.push_str(&format!("renderer_mode={renderer_mode}\n"));
     report.push_str(&format!(
         "tawcroot_usable={}\n",
@@ -632,8 +615,8 @@ fn device_report() -> String {
 /// recorders as they are now, before leaving the desktop changes them.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_PortalReport_nativeGraphicsSnapshot(
-    _env: JNIEnv,
-    _class: JObject,
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
 ) {
     let _ = std::thread::Builder::new()
         .name("gfx-snapshot".into())
@@ -645,8 +628,8 @@ pub extern "system" fn Java_app_polarbear_PortalReport_nativeGraphicsSnapshot(
 /// GPU and may run the engine's first probe, so never on the main thread.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_PortalReport_nativeSummary(
-    env: JNIEnv,
-    _class: JObject,
+    env: JNIEnv<'_>,
+    _class: JObject<'_>,
 ) -> jni::sys::jstring {
     let summary = format!("portal={VERSION}\n{}", device_report());
     match env.new_string(summary) {
@@ -660,8 +643,8 @@ pub extern "system" fn Java_app_polarbear_PortalReport_nativeSummary(
 
 /// What only Android's Java side knows, from `PortalReport`: which decoders a
 /// chip really has, and why Android ended Portal the last few times.
-fn java_device_details(env: &mut JNIEnv, android_app: &AndroidApp) -> Result<String, String> {
-    let activity = unsafe { JObject::from_raw(android_app.activity_as_ptr() as *mut _jobject) };
+fn java_device_details(env: &mut JNIEnv<'_>, android_app: &AndroidApp) -> Result<String, String> {
+    let activity = unsafe { JObject::from_raw(android_app.activity_as_ptr().cast::<_jobject>()) };
     let loader = env
         .call_method(
             &activity,
@@ -669,7 +652,7 @@ fn java_device_details(env: &mut JNIEnv, android_app: &AndroidApp) -> Result<Str
             "()Ljava/lang/ClassLoader;",
             &[],
         )
-        .and_then(|value| value.l())
+        .and_then(jni::objects::JValueGen::l)
         .map_err(|error| error.to_string())?;
     let name = env
         .new_string("app.polarbear.PortalReport")
@@ -681,7 +664,7 @@ fn java_device_details(env: &mut JNIEnv, android_app: &AndroidApp) -> Result<Str
             "(Ljava/lang/String;)Ljava/lang/Class;",
             &[JValue::Object(&name)],
         )
-        .and_then(|value| value.l())
+        .and_then(jni::objects::JValueGen::l)
         .map_err(|error| error.to_string())?;
     let text = env
         .call_static_method(
@@ -690,7 +673,7 @@ fn java_device_details(env: &mut JNIEnv, android_app: &AndroidApp) -> Result<Str
             "(Landroid/content/Context;)Ljava/lang/String;",
             &[JValue::Object(&activity)],
         )
-        .and_then(|value| value.l())
+        .and_then(jni::objects::JValueGen::l)
         .map_err(|error| error.to_string())?;
     env.get_string(&text.into())
         .map(String::from)
@@ -854,7 +837,7 @@ pub fn export_archive(codecs: &str) -> Result<PathBuf, String> {
 /// relaxation is needed. The exported Downloads item is user-visible and can
 /// be removed by
 /// the user after sharing. Android 10 (API 29) is the minimum API for this
-/// MediaStore publication path; older devices receive an actionable error.
+/// `MediaStore` publication path; older devices receive an actionable error.
 pub fn export_and_share(android_app: &AndroidApp) -> Result<(), String> {
     let codecs = run_in_jvm(java_device_details, android_app.clone())
         .unwrap_or_else(|error| format!("hw_codecs=unavailable ({error})"));
@@ -918,7 +901,7 @@ fn copy_archive_to_content_uri<'local>(
             "(Landroid/net/Uri;)Ljava/io/OutputStream;",
             &[JValue::Object(uri)],
         )
-        .and_then(|value| value.l())
+        .and_then(jni::objects::JValueGen::l)
     {
         Ok(output) => output,
         Err(error) => {
@@ -945,7 +928,7 @@ fn copy_archive_to_content_uri<'local>(
         loop {
             let read = match env
                 .call_method(&input, "read", "([B)I", &[JValue::Object(buffer.as_ref())])
-                .and_then(|value| value.i())
+                .and_then(jni::objects::JValueGen::i)
             {
                 Ok(read) => read,
                 Err(error) => {
@@ -980,7 +963,7 @@ fn copy_archive_to_content_uri<'local>(
     Ok(())
 }
 
-fn clear_pending_exception(env: &mut JNIEnv<'_>, context: &str) {
+fn clear_pending_exception(env: &JNIEnv<'_>, context: &str) {
     if env.exception_check().unwrap_or(false) {
         log::warn!("JNI exception while {context}; clearing it");
         let _ = env.exception_describe();
@@ -1036,7 +1019,7 @@ fn put_content_int<'local>(
             "(I)Ljava/lang/Integer;",
             &[JValue::Int(value)],
         )
-        .and_then(|value| value.l())
+        .and_then(jni::objects::JValueGen::l)
         .map_err(|error| error.to_string())?;
     env.call_method(
         values,
@@ -1068,11 +1051,11 @@ fn delete_content_uri(env: &mut JNIEnv<'_>, resolver: &JObject<'_>, uri: &JObjec
 
 const FLAG_GRANT_READ_URI_PERMISSION: i32 = 0x0000_0001;
 
-fn share_file(env: &mut JNIEnv, android_app: &AndroidApp, path: &Path) -> Result<(), String> {
-    let activity = unsafe { JObject::from_raw(android_app.activity_as_ptr() as *mut _jobject) };
+fn share_file(env: &mut JNIEnv<'_>, android_app: &AndroidApp, path: &Path) -> Result<(), String> {
+    let activity = unsafe { JObject::from_raw(android_app.activity_as_ptr().cast::<_jobject>()) };
     let sdk_int = env
         .get_static_field("android/os/Build$VERSION", "SDK_INT", "I")
-        .and_then(|value| value.i())
+        .and_then(jni::objects::JValueGen::i)
         .map_err(|error| error.to_string())?;
     if sdk_int < 29 {
         return Err("Diagnostics sharing requires Android 10 (API 29) or newer".into());
@@ -1085,7 +1068,7 @@ fn share_file(env: &mut JNIEnv, android_app: &AndroidApp, path: &Path) -> Result
             "()Landroid/content/ContentResolver;",
             &[],
         )
-        .and_then(|value| value.l())
+        .and_then(jni::objects::JValueGen::l)
         .map_err(|error| error.to_string())?;
     let downloads_uri = env
         .get_static_field(
@@ -1093,15 +1076,15 @@ fn share_file(env: &mut JNIEnv, android_app: &AndroidApp, path: &Path) -> Result
             "EXTERNAL_CONTENT_URI",
             "Landroid/net/Uri;",
         )
-        .and_then(|value| value.l())
+        .and_then(jni::objects::JValueGen::l)
         .map_err(|error| error.to_string())?;
     let values = env
         .new_object("android/content/ContentValues", "()V", &[])
         .map_err(|error| error.to_string())?;
-    let display_name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "localdesktop-diagnostics.zip".to_string());
+    let display_name = path.file_name().map_or_else(
+        || "localdesktop-diagnostics.zip".to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
     put_content_string(env, &values, "_display_name", &display_name)?;
     put_content_string(env, &values, "mime_type", "application/zip")?;
     put_content_string(env, &values, "relative_path", "Download/Portal")?;
@@ -1113,7 +1096,7 @@ fn share_file(env: &mut JNIEnv, android_app: &AndroidApp, path: &Path) -> Result
             "(Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;",
             &[JValue::Object(&downloads_uri), JValue::Object(&values)],
         )
-        .and_then(|value| value.l())
+        .and_then(jni::objects::JValueGen::l)
         .map_err(|error| error.to_string())?;
     if uri.is_null() {
         return Err("Android media store rejected the diagnostics export".into());
@@ -1139,7 +1122,7 @@ fn share_file(env: &mut JNIEnv, android_app: &AndroidApp, path: &Path) -> Result
                     JValue::Object(&null_args),
                 ],
             )
-            .and_then(|value| value.i())
+            .and_then(jni::objects::JValueGen::i)
             .map_err(|error| error.to_string())?;
         if updated <= 0 {
             return Err("Android media store could not publish the diagnostics export".into());
@@ -1193,7 +1176,7 @@ fn share_file(env: &mut JNIEnv, android_app: &AndroidApp, path: &Path) -> Result
                 "(Ljava/lang/CharSequence;Landroid/net/Uri;)Landroid/content/ClipData;",
                 &[JValue::Object(&clip_label), JValue::Object(&uri)],
             )
-            .and_then(|value| value.l())
+            .and_then(jni::objects::JValueGen::l)
             .map_err(|error| error.to_string())?;
         env.call_method(
             &intent,
@@ -1219,7 +1202,7 @@ fn share_file(env: &mut JNIEnv, android_app: &AndroidApp, path: &Path) -> Result
                 "(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;",
                 &[JValue::Object(&intent), JValue::Object(&chooser_title)],
             )
-            .and_then(|value| value.l())
+            .and_then(jni::objects::JValueGen::l)
             .map_err(|error| error.to_string())?;
         env.call_method(
             activity,

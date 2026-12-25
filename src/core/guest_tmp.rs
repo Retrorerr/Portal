@@ -67,7 +67,7 @@ fn newest_modification(path: &Path) -> Option<SystemTime> {
     Some(newest)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::fs::File;

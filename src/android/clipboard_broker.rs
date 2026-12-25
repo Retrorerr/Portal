@@ -1,10 +1,10 @@
-//! Android-side loopback broker for the clipboard owned by nested KWin.
+//! Android-side loopback broker for the clipboard owned by nested `KWin`.
 //!
-//! Portal is the outer Wayland compositor and KWin is its client. KWin then
+//! Portal is the outer Wayland compositor and `KWin` is its client. `KWin` then
 //! creates the inner Wayland server used by Plasma applications. The outer
-//! `wl_data_device` selection therefore cannot become the inner KWin
+//! `wl_data_device` selection therefore cannot become the inner `KWin`
 //! clipboard. This small broker carries text between Android and a guest
-//! helper which talks to KWin's inner data-control protocol.
+//! helper which talks to `KWin`'s inner data-control protocol.
 
 use crate::core::clipboard_broker::{
     self as protocol, AuthToken, BrokerEvent, BrokerState, ClientRequest, CodecError,
@@ -121,7 +121,7 @@ pub fn start(
             subscribers_for_listener,
             next_subscriber_for_listener,
             on_guest_change,
-        )
+        );
     });
 
     Some(BrokerHandle {
@@ -243,7 +243,7 @@ fn accept_loop(
                         subscribers,
                         next_subscriber,
                         on_guest_change,
-                    )
+                    );
                 });
                 if let Err(error) = spawned {
                     log::warn!("clipdiag broker client thread failed: {error}");
@@ -259,7 +259,7 @@ fn accept_loop(
                     events: libc::POLLIN,
                     revents: 0,
                 };
-                unsafe { libc::poll(&mut fd, 1, 30_000) };
+                unsafe { libc::poll(&raw mut fd, 1, 30_000) };
             }
             Err(error) => {
                 // A client that hung up first, or too many open files for a

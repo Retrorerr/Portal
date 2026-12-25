@@ -4,7 +4,7 @@
 //!
 //! Three things end an app in the background, foreground service or not:
 //!
-//! - Phone makers have a limit on what its processes together hold: OxygenOS
+//! - Phone makers have a limit on what its processes together hold: `OxygenOS`
 //!   ends one after a few minutes above 28 % of a 12 GB phone's memory. Memory
 //!   in Android's compressed swap counts in full.
 //! - Android 17 can limit everything the app ever asked for, so also memory
@@ -60,9 +60,9 @@ pub struct Device {
 
 impl Device {
     /// From `/proc/meminfo`.
-    pub fn read(meminfo: &str) -> Device {
+    pub fn read(meminfo: &str) -> Self {
         let amount = |name| field(meminfo, name).unwrap_or(0);
-        Device {
+        Self {
             total: amount("MemTotal"),
             available: amount("MemAvailable"),
             swap: amount("SwapTotal"),
@@ -104,17 +104,17 @@ impl Room {
     /// The makers' limits start at 26 % of the memory and end at 4 GiB,
     /// however much there is, and count graphics memory, which no process may
     /// look up, on top. `stock`: the maker is known to have none.
-    pub fn new(device: &Device, stock: bool) -> Room {
+    pub fn new(device: &Device, stock: bool) -> Self {
         let limited = (device.total / 5).min(3 * GIB);
-        Room {
+        Self {
             idle: if device.short() { 0 } else { limited },
             working: if stock { device.keeps() } else { limited },
         }
     }
 
     /// Music plays, and whatever has to do with it must go on.
-    pub fn with_music(self) -> Room {
-        Room {
+    pub fn with_music(self) -> Self {
+        Self {
             working: u64::MAX,
             ..self
         }
@@ -319,9 +319,9 @@ impl Wear {
         self.written = written + bytes;
     }
 
-    pub fn read(text: &str) -> Option<Wear> {
+    pub fn read(text: &str) -> Option<Self> {
         let (since, written) = text.trim().split_once(' ')?;
-        Some(Wear {
+        Some(Self {
             since: since.parse().ok()?,
             written: written.parse().ok()?,
         })
@@ -329,7 +329,7 @@ impl Wear {
 }
 
 impl std::fmt::Display for Wear {
-    fn fmt(&self, to: &mut std::fmt::Formatter) -> std::fmt::Result {
+    fn fmt(&self, to: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(to, "{} {}", self.since, self.written)
     }
 }
@@ -349,8 +349,8 @@ pub struct Allowed {
 }
 
 impl Allowed {
-    pub fn read(setting: &str) -> Allowed {
-        Allowed {
+    pub fn read(setting: &str) -> Self {
+        Self {
             sleep: setting.trim() != "off",
             storage: setting.trim().is_empty(),
         }
@@ -810,7 +810,7 @@ mod tests {
         let call = "22 0x4 0x7f 0x10 0xffffffff 0x0 0x8 0x7fdf3f9640 0x433a60\n";
         let read = blocked(call).unwrap();
         assert_eq!((read.number, read.first_argument), (22, 4));
-        assert_eq!((read.stack, read.next), (0x7fdf3f9640, 0x433a60));
+        assert_eq!((read.stack, read.next), (0x007f_df3f_9640, 0x0043_3a60));
         assert_eq!(blocked("running\n"), None);
         assert_eq!(blocked("-1 0x7fdf3f9640 0x433a60\n"), None);
     }

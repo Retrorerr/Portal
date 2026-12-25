@@ -1,6 +1,6 @@
 //! Phase B static + model tests for `assets/guest-arm64/drmshim.c`.
 //!
-//! The shim itself is AArch64 `-nostdlib` and cannot execute on the Windows
+//! The shim itself is `AArch64` `-nostdlib` and cannot execute on the Windows
 //! host. These tests statically verify the ABI fixes (source properties)
 //! and exercise a faithful Rust model of the fd-tracking semantics so the
 //! required behaviors (dup2 same-fd, overwrite forget, fcntl classes,
@@ -196,10 +196,7 @@ impl FakeTable {
     /// `live` is the current (dev,ino) or None when the fd is closed.
     /// `fstat_err` simulates an unexpected fstat failure (monotonic fallback).
     fn is_fake_validated(&mut self, fd: i32, live: Option<(u64, u64)>, fstat_err: bool) -> bool {
-        let i = match self.find(fd) {
-            None => return false,
-            Some(i) => i,
-        };
+        let Some(i) = self.find(fd) else { return false };
         let (_, exp_dev, exp_ino) = self.entries[i];
         if exp_dev == 0 && exp_ino == 0 {
             return true;

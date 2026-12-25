@@ -106,7 +106,7 @@ pub fn session_binds() -> Vec<BindMount> {
     );
     let mut binds: Vec<BindMount> = procfs::FILES
         .iter()
-        .filter(|(_, guest)| fs::File::open(guest).is_err())
+        .filter(|(_, guest)| File::open(guest).is_err())
         .chain(
             procfs::ROUTE_FILES
                 .iter()
@@ -174,10 +174,10 @@ struct DeviceHardwareInfo {
     display_id: String,
 }
 
-fn read_build_field(env: &mut JNIEnv, field: &str) -> String {
+fn read_build_field(env: &mut JNIEnv<'_>, field: &str) -> String {
     let raw = env
         .get_static_field("android/os/Build", field, "Ljava/lang/String;")
-        .and_then(|value| value.l());
+        .and_then(jni::objects::JValueGen::l);
     let Ok(obj) = raw else {
         let _ = env.exception_clear();
         return String::new();
@@ -188,8 +188,7 @@ fn read_build_field(env: &mut JNIEnv, field: &str) -> String {
     let jstr = JString::from(obj);
     let out = env
         .get_string(&jstr)
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|s| s.to_string_lossy().into_owned());
     let _ = env.exception_clear();
     out
 }
@@ -220,12 +219,9 @@ fn prepare_cpuinfo_bind(dir: &Path, hw: &DeviceHardwareInfo) -> Option<BindMount
     Some(BindMount::new(dir.join("cpuinfo"), "/proc/cpuinfo"))
 }
 
-fn prepare_net_dev_bind(
-    dir: &Path,
-    app: &winit::platform::android::activity::AndroidApp,
-) -> Option<BindMount> {
+fn prepare_net_dev_bind(dir: &Path, app: &AndroidApp) -> Option<BindMount> {
     HAS_NET_DEV.store(false, Ordering::Release);
-    if fs::File::open("/proc/net/dev").is_ok() {
+    if File::open("/proc/net/dev").is_ok() {
         return None;
     }
     let counters = crate::android::utils::ndk::network_traffic_counters(app)?;
@@ -239,7 +235,7 @@ fn prepare_net_dev_bind(
 }
 
 /// Interfaces as the guest's netlink view lists them. Apps may still use
-/// the interface ioctls (tawcroot's RTM_GETLINK emulation is built on the
+/// the interface ioctls (tawcroot's `RTM_GETLINK` emulation is built on the
 /// same ones); indices can be sparse, so probe past gaps.
 fn probe_interfaces() -> Vec<procfs::SysNetInterface> {
     const SIOCGIFNAME: u32 = 0x8910;
@@ -259,7 +255,7 @@ fn probe_interfaces() -> Vec<procfs::SysNetInterface> {
     }
     let ioctl = |request: u32, req: &mut IfReq| -> bool {
         // SAFETY: `req` is a live ifreq-sized buffer for these requests.
-        unsafe { libc::ioctl(fd, request as _, req as *mut IfReq) == 0 }
+        unsafe { libc::ioctl(fd, request as _, std::ptr::from_mut::<IfReq>(req)) == 0 }
     };
     let mut out = Vec::new();
     let mut misses = 0;
@@ -435,7 +431,7 @@ fn refresh_sys_net(counters: Option<procfs::NetworkCounters>) {
         if !state.counted.is_empty() {
             write_sys_net_counters(&root, &state.counted, procfs::NetworkCounters::default());
         }
-        state.counted = active.clone();
+        state.counted.clone_from(&active);
     }
     write_sys_net_counters(&root, &active, counters);
 }
@@ -685,7 +681,7 @@ pub fn sync_network_routes(routes: &[procfs::NetworkRoute]) {
         .find(|iface| !iface.is_empty() && *iface != "lo")
     {
         if let Ok(mut slot) = ACTIVE_INTERFACE.lock() {
-            *slot = iface.to_owned();
+            iface.clone_into(&mut slot);
         }
     }
     let dir = directory();
@@ -693,8 +689,8 @@ pub fn sync_network_routes(routes: &[procfs::NetworkRoute]) {
         log::warn!("guest routes directory could not be created: {error}");
         return;
     }
-    let (v4, v6) = procfs::render_network_routes(routes);
-    for ((name, _), contents) in procfs::ROUTE_FILES.into_iter().zip([v4, v6]) {
+    let rendered = procfs::render_network_routes(routes);
+    for ((name, _), contents) in procfs::ROUTE_FILES.into_iter().zip(rendered) {
         if !fs::read_to_string(dir.join(name)).is_ok_and(|current| current == contents) {
             write(&dir, name, &contents);
         }
@@ -731,17 +727,16 @@ impl CpuReaders {
                 Err(_) => {}
             }
         }
-        match self
+        if let Some(Ok(active)) = self
             .readers
             .as_mut()
             .map(|watch| watch.active(std::time::Instant::now()))
         {
-            Some(Ok(active)) => active,
-            _ => {
-                self.enabled = false;
-                self.readers = None;
-                true
-            }
+            active
+        } else {
+            self.enabled = false;
+            self.readers = None;
+            true
         }
     }
 
@@ -880,7 +875,7 @@ fn write_cpu(account: &CpuAccount, guest_cpu_secs: Option<&[f64]>) {
     if let Some(guest) = guest_cpu_secs {
         host.presume(now, guest);
     }
-    let cpus = std::thread::available_parallelism().map_or(1, |count| count.get());
+    let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     let ticks = clock_ticks();
     let wall = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1051,7 +1046,7 @@ fn clock_secs(clock: libc::clockid_t) -> Option<f64> {
         tv_sec: 0,
         tv_nsec: 0,
     };
-    (unsafe { libc::clock_gettime(clock, &mut now) } == 0)
+    (unsafe { libc::clock_gettime(clock, &raw mut now) } == 0)
         .then(|| now.tv_sec as f64 + now.tv_nsec as f64 / 1e9)
 }
 
@@ -1066,7 +1061,7 @@ fn clock_ticks() -> u64 {
 
 fn uname() -> (String, String) {
     let mut name: libc::utsname = unsafe { std::mem::zeroed() };
-    if unsafe { libc::uname(&mut name) } != 0 {
+    if unsafe { libc::uname(&raw mut name) } != 0 {
         return ("unknown".into(), "#1 SMP".into());
     }
     let field = |raw: &[libc::c_char]| {

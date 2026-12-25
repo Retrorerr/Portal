@@ -2,8 +2,8 @@
 //!
 //! Portal defaults to Debian 13 (`GuestDistro::Debian13`) for every existing
 //! install and standard workspace. Users can also create experimental Arch
-//! Linux ARM (`GuestDistro::ArchArm`) workspaces that run KWin or Hyprland with
-//! Portal's Anland GPU backend, Mesa KGSL/Turnip/VA-API, and XWayland KGSL
+//! Linux ARM (`GuestDistro::ArchArm`) workspaces that run `KWin` or Hyprland with
+//! Portal's Anland GPU backend, Mesa KGSL/Turnip/VA-API, and `XWayland` KGSL
 //! supplied as native pacman packages from the `[portal]` repository, and
 //! Omarchy (`GuestDistro::Omarchy`) workspaces: the upstream Omarchy ARM
 //! distribution in its own root, with Hyprland driving Anland directly and
@@ -83,13 +83,13 @@ impl GuestDistro {
 
     /// Whether this distro binds Portal's Debian-ABI `va-layer` binary. Arch
     /// compiles `termuxva_drv_video.so` inside its own `[portal]` Mesa package
-    /// and still talks to Portal's Android MediaCodec daemon over `/tmp/termux-va`.
+    /// and still talks to Portal's Android `MediaCodec` daemon over `/tmp/termux-va`.
     pub const fn uses_host_va_layer(self) -> bool {
         matches!(self, Self::Debian13)
     }
 
-    /// Whether this distro stages APK-embedded Debian ELF overlays (KWin 6.3.6,
-    /// XWayland 24.1.6, KF6/Qt6 6.8.2 overlays, GLEW, libcanberra, PipeWire
+    /// Whether this distro stages APK-embedded Debian ELF overlays (`KWin` 6.3.6,
+    /// `XWayland` 24.1.6, KF6/Qt6 6.8.2 overlays, GLEW, libcanberra, `PipeWire`
     /// V4L2/GStreamer ABI modules). Arch delivers native builds in its rootfs
     /// and `[portal]` pacman repo.
     pub const fn uses_apk_binary_overlays(self) -> bool {
@@ -113,9 +113,9 @@ impl GuestDistro {
         matches!(self, Self::ArchArm | Self::Omarchy)
     }
 
-    /// Whether this distribution's KWin composites with QPainter, which
+    /// Whether this distribution's `KWin` composites with `QPainter`, which
     /// Portal's fallback renderer (Smithay, for GPUs without KGSL) needs.
-    /// Debian runs Portal's KWin 6.3 overlay; KWin 6.8 in Arch composites
+    /// Debian runs Portal's `KWin` 6.3 overlay; `KWin` 6.8 in Arch composites
     /// with OpenGL only, so an Arch desktop needs Anland. Hyprland renders
     /// only through Anland's GPU buffers.
     pub const fn has_qpainter_compositor(self) -> bool {
@@ -207,7 +207,7 @@ fn is_omarchy_os_release(os: &str) -> bool {
 
 /// Omarchy's `omarchy-settings` package owns `/etc/os-release`. The desktop
 /// is upstream Hyprland plus the Omarchy shell (Quickshell); there is no
-/// Plasma or KWin.
+/// Plasma or `KWin`.
 fn validate_omarchy_layout(root: &Path) -> anyhow::Result<()> {
     let os = read_os_release(root)?;
     anyhow::ensure!(is_omarchy_os_release(&os), "Expected Omarchy");
@@ -247,7 +247,7 @@ pub fn arch_is_base(root: &Path) -> bool {
 }
 
 pub fn arch_console_selected(root: &Path) -> bool {
-    std::fs::read_to_string(root.join("var/lib/localdesktop/desktop-shell"))
+    fs::read_to_string(root.join("var/lib/localdesktop/desktop-shell"))
         .is_ok_and(|s| s.trim() == "console")
 }
 

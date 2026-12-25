@@ -1,8 +1,8 @@
 //! Host-testable policy for Arch Linux ARM package updates inside the guest.
 //!
 //! An Arch workspace updates the Arch way: one full `pacman -Syu`, never a
-//! partial upgrade. Portal's platform packages (the Anland KWin, KGSL Mesa
-//! and XWayland) come from the `[portal]` repository, which the image's
+//! partial upgrade. Portal's platform packages (the Anland `KWin`, KGSL Mesa
+//! and `XWayland`) come from the `[portal]` repository, which the image's
 //! pacman.conf lists before `[core]` and `[extra]`, so they shadow Arch
 //! Linux ARM's builds. They depend on the exact Qt and LLVM they were built
 //! against, so pacman itself refuses an upgrade that would pair them with an
@@ -30,9 +30,10 @@ pub const LIVE_LOCK_REL: &str = "var/lib/pacman/db.lck";
 /// Whether a running process holds the package database lock at `lock`.
 ///
 /// libalpm keeps the file open for as long as it holds the lock, whatever the
-/// program using it is called (pacman, yay, Discover's PackageKit). One that is
+/// program using it is called (pacman, yay, Discover's `PackageKit`). One that is
 /// killed leaves the file behind with nobody holding it. Guest processes run
 /// as Portal's own user, so Portal can see what each has open.
+#[cfg(unix)]
 pub fn lock_is_held(lock: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let wanted = match fs::symlink_metadata(lock) {
@@ -55,6 +56,7 @@ pub fn lock_is_held(lock: &Path) -> bool {
             })
     })
 }
+
 /// Guest-relative directory of pacman's installed-package database.
 pub const LOCAL_DB_REL: &str = "var/lib/pacman/local";
 /// The repository Portal's platform packages come from.
@@ -160,12 +162,10 @@ pub fn held_summary(failure: &[String]) -> String {
             if let Some((what, owner)) = rest.split_once(" required by ") {
                 let owner = owner.trim();
                 if PLATFORM_PACKAGES.contains(&owner) {
-                    let (package, version) = what
-                        .split_once(" (")
-                        .map(|(package, rest)| {
+                    let (package, version) =
+                        what.split_once(" (").map_or((what, ""), |(package, rest)| {
                             (package, rest.split_once(')').map_or("", |(v, _)| v))
-                        })
-                        .unwrap_or((what, ""));
+                        });
                     return format!(
                         "{} is waiting for Portal's build for {package} {version}",
                         platform_label(owner)

@@ -19,7 +19,7 @@ fn activation() -> MutexGuard<'static, ()> {
     static ACTIVATION: Mutex<()> = Mutex::new(());
     ACTIVATION
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[test]

@@ -3,9 +3,9 @@
 //! Portal absorbs the reference consumer role (`display_consumer.c`) and the
 //! daemon role ([`crate::anland::broker`]) in-process. Buffers are owned by
 //! the `ANativeWindow` itself: the session dequeues window slots, hands their
-//! dma-buf fds to the guest KWin (`BUFS_READY`), then per frame
-//! dequeue → select → fence → `queueBuffer`, handing KWin's render fence to
-//! SurfaceFlinger GPU-side. No `wl_shm`, no `glReadPixels`, no `glFinish`.
+//! dma-buf fds to the guest `KWin` (`BUFS_READY`), then per frame
+//! dequeue → select → fence → `queueBuffer`, handing `KWin`'s render fence to
+//! `SurfaceFlinger` GPU-side. No `wl_shm`, no `glReadPixels`, no `glFinish`.
 //!
 //! Design mirror: `lfdevs/anland-termux` `native_consumer.c`
 //! (see `third_party/anland/ATTRIBUTION.md`).
@@ -21,7 +21,16 @@ use std::time::Duration;
 
 use super::anw::{self, ANativeWindowBuffer, AnwApi};
 use super::broker::{Broker, Deposit};
-use super::protocol::*;
+use super::protocol::{
+    classify_rgba8888_buffer_modifier, display_transform, mesa_linear_rgba8888_size,
+    pre_rotated_size, pre_rotation, ubwc_rgba8888_expected_size, BufInfo, InputEvent, OutputEvent,
+    ScreenInfo, BUFFER_TRANSFORM_NONE, BUFFER_TRANSFORM_ROT_270, BUFFER_TRANSFORM_ROT_90,
+    CONSUMER_VAR_CAPTURE_MOUSE, DATA_MSG_BUFS_READY, DATA_MSG_INPUT_EVENT, DATA_MSG_OUTPUT_EVENT,
+    DRM_FORMAT_MOD_QCOM_COMPRESSED, INPUT_ACTION_DOWN, INPUT_ACTION_UP, INPUT_TYPE_DISPLAY_REFRESH,
+    INPUT_TYPE_DISPLAY_TRANSFORM, INPUT_TYPE_KEY, INPUT_TYPE_TOUCH, INPUT_TYPE_TOUCH_FRAME,
+    MAX_BUFS, OUTPUT_TYPE_CLIPBOARD, OUTPUT_TYPE_RESOURCES_REQUEST, OUTPUT_TYPE_SCHEDULING,
+    OUTPUT_TYPE_SET_CONSUMER_VAR, PIXEL_FORMAT_RGBA_8888, REFRESH_DONE_SKIPPED,
+};
 use super::{pacer, sys, trace, ubwc, vsync, wake};
 use crate::core::surface_geometry;
 
@@ -37,14 +46,14 @@ const INPUT_SEND_TIMEOUT: Duration = Duration::from_millis(250);
 /// produce a frame in seconds is broken, not slow.
 const COLD_FIRST_FRAME_WAIT_MS: i64 = 150_000;
 /// Acquire-fence wait: blocking, generous. The dequeue only returns slots
-/// SurfaceFlinger considers free, and the fence is near-always signaled
+/// `SurfaceFlinger` considers free, and the fence is near-always signaled
 /// already; the wait sleeps in the fence ioctl on this dedicated thread
 /// (no CPU spin). A short quantum + queue-back was tried and REVERTED: it
 /// presents stale buffers early, collapsing the SF/KWin phase separation —
-/// KWin then renders into scanout-active dma-bufs (SKIP_IMPLICIT_SYNC_WAIT
+/// `KWin` then renders into scanout-active dma-bufs (`SKIP_IMPLICIT_SYNC_WAIT`
 /// disables the implicit guard), hanging KGSL so later fences never signal
 /// and every subsequent acquire pends forever. Invariant restored: every
-/// buffer handed to `queueBuffer` was just rendered by KWin into a properly
+/// buffer handed to `queueBuffer` was just rendered by `KWin` into a properly
 /// released slot. On (near-impossible) timeout the buffer is CANCELLED back
 /// to the free pool, never presented.
 const ACQUIRE_WAIT_MS: i32 = 1000;
@@ -65,12 +74,12 @@ const START_BURST_MS: u64 = 5000;
 /// Idle ceiling: at most one select per second (clock minute-updates land
 /// within a second — fine for a clock; cursor blink resumes on input).
 const HEARTBEAT_NS: u64 = 1_000_000_000;
-/// Presentation demand granted per KWin damage hint. Continuous animations
+/// Presentation demand granted per `KWin` damage hint. Continuous animations
 /// re-hint every frame (each presented frame releases the client's next
 /// frame callback), so this only needs to bridge one frame at the slowest
 /// panel rate (50 Hz). A hint after the burst lapsed wakes the loop at once
 /// (see `damage_listener`), and a hint stays pending past its burst until a
-/// frame serves it, so a late frame costs no heartbeat. KWin's
+/// frame serves it, so a late frame costs no heartbeat. `KWin`'s
 /// catch-up repaints of the other window buffers need no extra selects: they
 /// render with the next one. 40 ms bursts presented ~6 identical frames at
 /// 144 Hz for every isolated hint (clock, tray widgets).
@@ -86,16 +95,16 @@ const FRAME_STREAK_GAP_NS: u64 = 90_000_000;
 /// locks in peak refresh immediately at the start of short 350-500 ms spring
 /// curves instead of dropping back to 60 Hz mid-animation. Damage hints are no
 /// evidence: a page that only asks for frame callbacks hints every frame
-/// while KWin renders nothing.
+/// while `KWin` renders nothing.
 const FRAME_STREAK_HIGH_REFRESH_NS: u64 = 35_000_000;
 /// Extra peak-refresh grace granted on explicit user input (on top of
 /// `HIGH_REFRESH_HOLD_NS`), totalling 500 ms: covers a full tap-triggered
 /// spring animation even across a cold QML load while still releasing well
-/// before OxygenOS's ~800 ms idle-drop decision.
+/// before `OxygenOS`'s ~800 ms idle-drop decision.
 const INPUT_HIGH_REFRESH_LEAD_NS: u64 = 200_000_000;
 /// How long the window keeps its high-refresh display-mode request after
 /// demand lapses (see `display_mode_request`), counted from the latest input
-/// or rendered frame of an interactive animation. OxygenOS decides once,
+/// or rendered frame of an interactive animation. `OxygenOS` decides once,
 /// about 0.8 s after the last touch or frame, whether the panel may drop to
 /// its idle rate, and does not look again when the request goes later: a
 /// request held past that kept the panel at its peak rate on an idle desktop
@@ -129,13 +138,13 @@ static GPU_BUSY_TOTAL_NS: AtomicU64 = AtomicU64::new(0);
 pub fn gpu_busy_total_ns() -> u64 {
     GPU_BUSY_TOTAL_NS.load(Ordering::Relaxed)
 }
-/// KWin damage hints are arriving from the running KWin. While they are, they
-/// carry every visible change, and nothing else asks for frames. Surface suspends and rebinds leave it set: the same KWin stays, and
+/// `KWin` damage hints are arriving from the running `KWin`. While they are, they
+/// carry every visible change, and nothing else asks for frames. Surface suspends and rebinds leave it set: the same `KWin` stays, and
 /// its resume repaint sends no hint. Losing the producer ends it (see
 /// `enter_fallback` and `note_desktop_session_ended`). Static because the
 /// guest session can end with no surface and no one holding this session.
 static DAMAGE_LIVE: AtomicBool = AtomicBool::new(false);
-/// The guest session is gone, with its KWin, possibly while the surface was
+/// The guest session is gone, with its `KWin`, possibly while the surface was
 /// suspended and no connection could notice.
 pub fn note_desktop_session_ended() {
     DAMAGE_LIVE.store(false, Ordering::Release);
@@ -160,25 +169,33 @@ fn interactive(inner: &Inner, now: u64) -> bool {
 }
 /// Longest wait after a vsync for that vsync's input batch before selecting
 /// (see `wait_for_input_batch`). Android dispatches batched input right after
-/// the vsync; the cap keeps a frame well ahead of SurfaceFlinger's latch when
+/// the vsync; the cap keeps a frame well ahead of `SurfaceFlinger`'s latch when
 /// no batch comes (a finger at rest). `input_wait_us` in anland-tuning
 /// overrides it.
 const INPUT_BATCH_WAIT_NS: u64 = 1_500_000;
 /// How close a vsync has to be for a frame to start from it (see
 /// `vsync::current_vsync`): the hardware vsync that releases a slot comes about
-/// 0.15 ms before the pump's tick on the OnePlus Pad 3.
+/// 0.15 ms before the pump's tick on the `OnePlus` Pad 3.
 const VSYNC_DUE_NS: u64 = 1_000_000;
 /// One input event on the data channel: `DataMsg` header plus `InputEvent`.
 const INPUT_WIRE_LEN: usize = 8 + 20;
 
 thread_local! {
     /// Android sample time of the input this thread is forwarding, 0 if none
-    /// (see [`AnlandSession::stamp_input`]).
+    /// (see [`InputStamp`]).
     static INPUT_TIME_NS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Restores the previous input time stamp when dropped.
 pub struct InputStamp(u64);
+
+impl InputStamp {
+    /// Stamp the input this thread forwards, until the guard drops, with the
+    /// time Android sampled it (`CLOCK_MONOTONIC` ns; 0 for none).
+    pub fn new(time_ns: i64) -> Self {
+        Self(INPUT_TIME_NS.with(|time| time.replace(time_ns.max(0) as u64)))
+    }
+}
 
 impl Drop for InputStamp {
     fn drop(&mut self) {
@@ -200,14 +217,14 @@ const FPS_WINDOW_NS: u64 = 2_000_000_000;
 /// `window_buffer_count`).
 const FREE_RUNNING_SLOTS: usize = 4;
 
-/// BufferQueue size for the presentation window: SurfaceFlinger's
+/// `BufferQueue` size for the presentation window: `SurfaceFlinger`'s
 /// `min_undequeued` slots, the held stop-time spare, and the producer slots.
 ///
-/// With three producer slots SurfaceFlinger holds two (on screen and next)
+/// With three producer slots `SurfaceFlinger` holds two (on screen and next)
 /// and the third is the one it released at the latest vsync: every frame
 /// starts with a wait for that release, and 3-6% of frames at 120 Hz slipped
 /// a vsync (~7% at 144 Hz). A fourth slot is always free when a frame starts
-/// (0 of 125 slipped). It also lets SurfaceFlinger hold a frame more than it
+/// (0 of 125 slipped). It also lets `SurfaceFlinger` hold a frame more than it
 /// shows, which is a frame of latency; the render loop detects and drains
 /// that (see `pacer::backlogged`). Costs one more buffer (~32 MB at 3392x2400).
 fn window_buffer_count(min_undequeued: i32, external_display: bool) -> usize {
@@ -215,9 +232,7 @@ fn window_buffer_count(min_undequeued: i32, external_display: bool) -> usize {
     // the current render and the stop-time spare above Android's minimum.
     // Another slot lets a full refresh of already-rendered content queue up.
     let default_slack = if external_display { 2 } else { 3 };
-    let slack = tuning_value("slack")
-        .map(|v| v as i32)
-        .unwrap_or(default_slack);
+    let slack = tuning_value("slack").map_or(default_slack, |v| v as i32);
     (min_undequeued + slack).clamp(3, MAX_BUFS as i32) as usize
 }
 
@@ -266,7 +281,7 @@ struct ActiveGen {
     shm_ptr: usize,
     /// Audio slot peer (unused while the guest disables its audio engine).
     /// Held open so the producer never sees HUP on hello slot 4.
-    _audio: OwnedFd,
+    audio: OwnedFd,
 }
 
 struct Inner {
@@ -283,7 +298,7 @@ struct Inner {
     /// Current connection generation (None = fallback, no producer fds).
     gen: Mutex<Option<ActiveGen>>,
     /// Serializes all quick fd ops on the masters (select writes, input
-    /// sends, BUFS_READY, teardown close/munmap). Blocking ops retain their
+    /// sends, `BUFS_READY`, teardown close/munmap). Blocking ops retain their
     /// own socket reference and never hold this lock.
     io_lock: Mutex<()>,
     next_gen: Mutex<u64>,
@@ -291,8 +306,8 @@ struct Inner {
     spare: Mutex<Option<Spare>>,
     screen: Mutex<(u32, u32)>,
     /// Advertised output refresh (millihertz). Re-resolved on every surface
-    /// attachment so a changed Android peak-refresh setting reaches KWin's
-    /// RenderLoop/OutputMode through the existing DISPLAY_REFRESH seed.
+    /// attachment so a changed Android peak-refresh setting reaches `KWin`'s
+    /// RenderLoop/OutputMode through the existing `DISPLAY_REFRESH` seed.
     refresh_mhz: AtomicU32,
     external_display: AtomicBool,
     /// Native-window epoch minted for each surface attachment (see
@@ -302,10 +317,10 @@ struct Inner {
     /// Converged presentation surface generation. 1 = session start; each
     /// rotation rebind mints exactly one more. Input anchors and readiness
     /// are tagged against this: nothing from an older generation may mutate
-    /// newer state or present into the new BufferQueue.
+    /// newer state or present into the new `BufferQueue`.
     surface_gen: Mutex<u64>,
     /// True while a requested render-thread surface rebind is outstanding. The
-    /// render loop selects nothing (SurfaceFlinger holds its last frame),
+    /// render loop selects nothing (`SurfaceFlinger` holds its last frame),
     /// input is dropped, and fallback re-deposits are skipped: the rebind
     /// owns the next generation.
     rebind_active: AtomicBool,
@@ -320,16 +335,16 @@ struct Inner {
     transform_mismatches: AtomicU32,
     /// Serializes reconnect/fallback generation replacement.
     transition_lock: Mutex<()>,
-    /// Generation that completed its BUFS_READY push. Input events are only
+    /// Generation that completed its `BUFS_READY` push. Input events are only
     /// sent for this generation: anything earlier would land in the data
-    /// channel ahead of BUFS_READY and desync the producer's handshake.
+    /// channel ahead of `BUFS_READY` and desync the producer's handshake.
     connected_gen: Mutex<Option<u64>>,
     /// Monotonic timestamp (ns) when `connected_gen` was set, for initial UBWC
     /// import-failure detection.
     connected_ns: AtomicU64,
     // Proof counters.
     frames_queued: AtomicU64,
-    /// KWin damage hints received (content repaints), for the fps line.
+    /// `KWin` damage hints received (content repaints), for the fps line.
     damage_hints: AtomicU64,
     frames_fenced: AtomicU64,
     frames_bare: AtomicU64,
@@ -351,12 +366,12 @@ struct Inner {
     /// render loop wakes for an immediate select (input latency), then falls
     /// back to VSYNC-gated pacing. Only the render thread reads.
     wake: OwnedFd,
-    /// Monotonic-nanos deadline (CLOCK_MONOTONIC) until which the loop
+    /// Monotonic-nanos deadline (`CLOCK_MONOTONIC`) until which the loop
     /// selects every vsync tick. Past it, only the 1Hz heartbeat selects.
     demand_until_ns: AtomicU64,
     /// Monotonic-nanos deadline for the window's high-refresh display-mode
     /// request. Input and client activity extend it together with demand;
-    /// KWin damage hints only extend it once they are sustained (an actual
+    /// `KWin` damage hints only extend it once they are sustained (an actual
     /// animation), so an isolated repaint such as a blinking text cursor
     /// renders promptly without pinning the panel at its peak refresh.
     high_refresh_until_ns: AtomicU64,
@@ -368,7 +383,7 @@ struct Inner {
     /// frame per hint.
     full_rate_until_ns: AtomicU64,
     hinted_input_ms: AtomicU64,
-    /// A KWin damage hint arrived since the last select.
+    /// A `KWin` damage hint arrived since the last select.
     damage_pending: AtomicBool,
     /// Latest forwarded user input (monotonic ns), see `interactive`.
     user_input_ns: AtomicU64,
@@ -377,17 +392,17 @@ struct Inner {
     /// Stamped Android input went out since the last flush.
     input_unflushed: AtomicBool,
     input_batch_id: AtomicU64,
-    /// When the latest batch of Android input was flushed to KWin (ns).
+    /// When the latest batch of Android input was flushed to `KWin` (ns).
     input_flush_ns: AtomicU64,
     input_wake: wake::BatchWake,
     /// Compatibility path for a kernel without private timed futex waits.
     input_flush: OwnedFd,
-    /// Selects KWin rendered nothing for (slot returned unpresented).
+    /// Selects `KWin` rendered nothing for (slot returned unpresented).
     frames_skipped: AtomicU64,
     /// Last forwarded pointer position (buffer pixels) for relative-delta
-    /// synthesis, tagged with the observing surface generation. The KWin
+    /// synthesis, tagged with the observing surface generation. The `KWin`
     /// backend emits both absolute and relative motion from each
-    /// POINTER_MOTION (`pointerMotion(pos, delta, delta)`), and relative
+    /// `POINTER_MOTION` (`pointerMotion(pos, delta, delta)`), and relative
     /// clients (games, kinetic velocity) need real dx/dy — winit only
     /// carries absolute positions, so the session tracks them. The anchor
     /// never crosses a geometry boundary: a rebind clears it and any
@@ -399,9 +414,9 @@ struct Inner {
     /// Unsent fractions of a wheel click per axis. High-resolution wheels
     /// (Logitech G305) report steps of 1/8 click, which truncated to zero.
     wheel_carry: Mutex<[f32; 2]>,
-    /// Key/button presses actually delivered to KWin, released before resize.
+    /// Key/button presses actually delivered to `KWin`, released before resize.
     held_inputs: Mutex<std::collections::BTreeSet<(u32, i32)>>,
-    /// What `held_inputs` held when its connection ended. KWin may outlive
+    /// What `held_inputs` held when its connection ended. `KWin` may outlive
     /// the connection with these still pressed, as it cancels only touches,
     /// so the next connection releases them. The user may have long let go,
     /// so `interactive` does not look here.
@@ -413,7 +428,7 @@ struct Inner {
     motion_logged_gen: Mutex<u64>,
 }
 
-/// A frame KWin rendered was queued. Sustained animation keeps the
+/// A frame `KWin` rendered was queued. Sustained animation keeps the
 /// high-refresh request only while the user drives the desktop: a video or
 /// animation nobody interacts with gains nothing from the panel's peak rate.
 fn note_rendered_frame(inner: &Inner, streak: &mut (u64, u64), now: u64) {
@@ -446,7 +461,7 @@ fn kick_input(inner: &Arc<Inner>) {
 
 /// Extend full-rate presentation, waking immediately only from idle.
 /// Continuous input must stay on the display's vsync grid: waking on every
-/// sample fills the BufferQueue with extra frames and increases drag latency.
+/// sample fills the `BufferQueue` with extra frames and increases drag latency.
 fn kick(inner: &Arc<Inner>, burst_ms: u64) {
     let now = sys::now_ns();
     let until = now.wrapping_add(burst_ms.wrapping_mul(1_000_000));
@@ -463,6 +478,10 @@ fn kick(inner: &Arc<Inner>, burst_ms: u64) {
     }
 }
 
+#[expect(
+    clippy::non_send_fields_in_send_ty,
+    reason = "the window pointers are refcounted native handles, used under the locks above"
+)]
 unsafe impl Send for Inner {}
 unsafe impl Sync for Inner {}
 
@@ -471,7 +490,7 @@ pub struct AnlandSession {
     render_thread: Option<JoinHandle<()>>,
     event_thread: Option<JoinHandle<()>>,
     broker_thread: Option<JoinHandle<()>>,
-    /// Session-scoped KWin damage-hint listener (see `damage_listener`).
+    /// Session-scoped `KWin` damage-hint listener (see `damage_listener`).
     damage_thread: Option<JoinHandle<()>>,
     damage_socket: std::path::PathBuf,
     /// The winit holder is surface-scoped. The broker/session remains alive
@@ -526,8 +545,8 @@ fn release_window(inner: &Arc<Inner>) {
 ///
 /// When the display is a quarter turn from the panel, the buffers keep the
 /// panel's orientation and carry the inverse rotation (see
-/// [`pre_rotation`]); KWin renders rotated into them. The frame then shows
-/// correctly whatever the display does next, because SurfaceFlinger applies
+/// [`pre_rotation`]); `KWin` renders rotated into them. The frame then shows
+/// correctly whatever the display does next, because `SurfaceFlinger` applies
 /// the buffer transform itself: a stale hint only costs the optimisation
 /// until [`follow_transform_hint`] notices.
 fn set_window_geometry(
@@ -549,7 +568,8 @@ fn set_window_geometry(
     // the buffers lie) and `follow_transform_hint` corrects it.
     let quarter = |t: u32| t == BUFFER_TRANSFORM_ROT_90 || t == BUFFER_TRANSFORM_ROT_270;
     if let Some((old_w, old_h, old_transform)) = previous {
-        if w != h && (w, h) == (old_h, old_w) && quarter(transform) == quarter(old_transform) {
+        let sides_swapped = w != h && old_w == h && old_h == w;
+        if sides_swapped && quarter(transform) == quarter(old_transform) {
             transform = if quarter(old_transform) {
                 BUFFER_TRANSFORM_NONE
             } else {
@@ -586,7 +606,7 @@ fn set_window_geometry(
 /// (until one was, the commonest: a panel a quarter turn clockwise).
 static LAST_QUARTER_TRANSFORM: AtomicU32 = AtomicU32::new(BUFFER_TRANSFORM_ROT_90);
 
-/// `prerotate=0` in anland-tuning keeps window-sized buffers (SurfaceFlinger
+/// `prerotate=0` in anland-tuning keeps window-sized buffers (`SurfaceFlinger`
 /// rotates them); `prerotate=2` uses the hint itself instead of its inverse,
 /// for telling the two quarter turns apart on a new device.
 fn wanted_buffer_transform(hint: Option<u32>) -> u32 {
@@ -673,7 +693,7 @@ impl AnlandSession {
         if self
             .broker_thread
             .as_ref()
-            .is_some_and(|thread| thread.is_finished())
+            .is_some_and(JoinHandle::is_finished)
         {
             if let Some(thread) = self.broker_thread.take() {
                 join_surface_thread(thread, "broker-recovery");
@@ -747,7 +767,7 @@ impl AnlandSession {
         let inner = Arc::new(Inner {
             window: Mutex::new(Some(window)),
             anw,
-            broker: broker.clone(),
+            broker,
             running: AtomicBool::new(true),
             window_live: AtomicBool::new(true),
             broker_stop: Arc::new(AtomicBool::new(false)),
@@ -841,7 +861,7 @@ impl AnlandSession {
             w,
             h,
             cfg.refresh_mhz,
-            inner.buffers.lock().map(|b| b.len()).unwrap_or(0),
+            inner.buffers.lock().map_or(0, |b| b.len()),
             cfg.socket_path.display()
         );
         log::info!("anland.qpainter_path=disabled (Smithay SHM upload not used in Anland mode)");
@@ -884,7 +904,7 @@ impl AnlandSession {
     }
 
     /// Reattach a newly-created Android surface to this still-running
-    /// Anland session. The broker, KWin producer and guest Plasma process are
+    /// Anland session. The broker, `KWin` producer and guest Plasma process are
     /// deliberately not recreated here; only the surface generation is.
     ///
     /// # Safety
@@ -1002,12 +1022,7 @@ impl AnlandSession {
         let has_surface = current_window(&self.inner).is_some()
             || self.render_thread.is_some()
             || self.event_thread.is_some()
-            || self
-                .inner
-                .vsync
-                .lock()
-                .map(|vsync| vsync.is_some())
-                .unwrap_or(false);
+            || self.inner.vsync.lock().is_ok_and(|vsync| vsync.is_some());
         if !has_surface {
             self.inner.window_live.store(false, Ordering::Release);
             return;
@@ -1071,7 +1086,7 @@ impl AnlandSession {
     }
 
     /// Forward one fixed-size input event to the producer. No-op unless the
-    /// current generation completed its BUFS_READY push.
+    /// current generation completed its `BUFS_READY` push.
     pub fn send_input(&self, ev: &InputEvent) {
         send_input_inner(&self.inner, ev);
     }
@@ -1079,12 +1094,6 @@ impl AnlandSession {
     /// Keep the axes, timestamp and tool in one generation and socket write.
     pub fn send_pen(&self, axes: InputEvent, tool: InputEvent) {
         send_sample(&self.inner, Some(&axes), &tool, None);
-    }
-
-    /// Stamp the input this thread forwards, until the guard drops, with the
-    /// time Android sampled it (`CLOCK_MONOTONIC` ns; 0 for none).
-    pub fn stamp_input(&self, time_ns: i64) -> InputStamp {
-        InputStamp(INPUT_TIME_NS.with(|time| time.replace(time_ns.max(0) as u64)))
     }
 
     /// One touch point. The points of one Android batch share the touch frame
@@ -1103,7 +1112,7 @@ impl AnlandSession {
     }
 
     /// End of a batch of Android input: send the touch frame its points
-    /// share, and tell the render thread the batch is with KWin.
+    /// share, and tell the render thread the batch is with `KWin`.
     pub fn flush_input(&self) {
         if self.inner.touch_frame_pending.swap(false, Ordering::AcqRel) {
             self.send_input(&InputEvent::touch_frame());
@@ -1137,7 +1146,7 @@ impl AnlandSession {
 pub struct AnlandPointerSink(Arc<Inner>);
 
 impl AnlandPointerSink {
-    /// Raw relative motion. KWin keeps a locked pointer where it is, so the
+    /// Raw relative motion. `KWin` keeps a locked pointer where it is, so the
     /// position stays at the last host cursor position and only dx/dy move.
     pub fn send_relative(&self, dx: f32, dy: f32, time_ns: i64) {
         let anchor = *self.0.last_pointer.lock().unwrap();
@@ -1182,7 +1191,7 @@ impl AnlandKeySink {
 }
 
 /// Wheel motion in clicks (axis 0 = vertical, 1 = horizontal).
-/// KWin takes whole clicks, so fractions add up until they make
+/// `KWin` takes whole clicks, so fractions add up until they make
 /// one; a direction change drops the leftover.
 fn send_wheel_inner(inner: &Arc<Inner>, axis: u32, value: f32, direct_ns: Option<i64>) {
     if !value.is_finite() {
@@ -1257,9 +1266,9 @@ fn send_sample(
         return;
     }
     let started = sys::now_ns();
-    let _guard = inner.io_lock.lock().unwrap();
-    let gen_guard = inner.gen.lock().unwrap();
-    let Some(gen) = gen_guard.as_ref() else {
+    let guard = inner.io_lock.lock().unwrap();
+    let genguard = inner.gen.lock().unwrap();
+    let Some(gen) = genguard.as_ref() else {
         return;
     };
     if inner.connected_gen.lock().unwrap().as_ref() != Some(&gen.id) {
@@ -1267,7 +1276,7 @@ fn send_sample(
     }
     let stamp = if ev.is_timed() {
         direct_ns.map_or_else(
-            || INPUT_TIME_NS.with(|time| time.get()),
+            || INPUT_TIME_NS.with(std::cell::Cell::get),
             |ns| ns.max(0) as u64,
         )
     } else {
@@ -1292,8 +1301,8 @@ fn send_sample(
     let writing = sys::now_ns();
     if sys::send_all(&gen.data, &wire[..len]).is_err() {
         let failed_gen = gen.id;
-        drop(gen_guard);
-        drop(_guard);
+        drop(genguard);
+        drop(guard);
         enter_fallback(inner, failed_gen, "input send failed");
         return;
     }
@@ -1322,8 +1331,8 @@ fn send_sample(
         notify_input_flush(inner);
     }
     inner.user_input_ns.store(sent, Ordering::Release);
-    drop(gen_guard);
-    drop(_guard);
+    drop(genguard);
+    drop(guard);
     if ev.ev_type != INPUT_TYPE_TOUCH {
         kick_input(inner);
     }
@@ -1352,9 +1361,9 @@ fn send_sample(
 
 impl AnlandSession {
     /// Forward absolute pointer motion with session-synthesized relative
-    /// deltas. winit carries only absolute positions; the KWin backend emits
+    /// deltas. winit carries only absolute positions; the `KWin` backend emits
     /// both absolute and relative motion per event, and relative clients
-    /// (plus KWin's velocity/kinetic path) need real dx/dy — zeroed deltas
+    /// (plus `KWin`'s velocity/kinetic path) need real dx/dy — zeroed deltas
     /// left the touchpad cursor frozen. First motion after session start (or
     /// a jump) reports zero delta, never a spike.
     pub fn send_pointer_motion(&self, x: f32, y: f32) {
@@ -1393,7 +1402,7 @@ impl AnlandSession {
         self.send_input(&InputEvent::pointer_motion(x, y, dx, dy));
     }
 
-    /// Forward committed IME text (UTF-8) to KWin's input method
+    /// Forward committed IME text (UTF-8) to `KWin`'s input method
     /// (`inputMethod()->commitText()`). Framing: the type-9 header plus the
     /// raw bytes as a second write, mirroring the clipboard convention the
     /// producer's `poll_input_event_extend_data` expects. Returns false when
@@ -1409,9 +1418,9 @@ impl AnlandSession {
         if inner.rebind_active.load(Ordering::Acquire) {
             return false;
         }
-        let _guard = inner.io_lock.lock().unwrap();
-        let gen_guard = inner.gen.lock().unwrap();
-        let Some(gen) = gen_guard.as_ref() else {
+        let guard = inner.io_lock.lock().unwrap();
+        let genguard = inner.gen.lock().unwrap();
+        let Some(gen) = genguard.as_ref() else {
             return false;
         };
         if inner.connected_gen.lock().unwrap().as_ref() != Some(&gen.id) {
@@ -1423,14 +1432,14 @@ impl AnlandSession {
             || sys::send_all(&gen.data, text.as_bytes()).is_err()
         {
             let failed_gen = gen.id;
-            drop(gen_guard);
-            drop(_guard);
+            drop(genguard);
+            drop(guard);
             enter_fallback(inner, failed_gen, "text send failed");
             return false;
         }
         inner.user_input_ns.store(sys::now_ns(), Ordering::Release);
-        drop(gen_guard);
-        drop(_guard);
+        drop(genguard);
+        drop(guard);
         kick_input(inner);
         log::info!("anland.input text committed ({} bytes)", text.len());
         true
@@ -1451,15 +1460,14 @@ impl AnlandSession {
     }
 
     /// Terminate live touchpad finger-scroll streams (both axes if active).
-    /// Called on scroll end/cancel so KWin emits axis-stop and kinetic
+    /// Called on scroll end/cancel so `KWin` emits axis-stop and kinetic
     /// scrolling settles instead of hanging mid-gesture.
     pub fn send_finger_stops(&self) {
         let live = self
             .inner
             .finger_axes
             .lock()
-            .map(|mut live| std::mem::replace(&mut *live, 0))
-            .unwrap_or(0);
+            .map_or(0, |mut live| std::mem::replace(&mut *live, 0));
         for axis in 0..2u32 {
             if live & (1u8 << axis) != 0 {
                 self.send_input(&InputEvent::finger_stop(axis));
@@ -1491,7 +1499,7 @@ impl AnlandSession {
     /// Whether the attached surface still has all of its session-owned
     /// workers. A worker can terminate because of an unexpected pacing or
     /// broker failure; treating that dead session as an active surface would
-    /// make a later resume a no-op and leave a black BufferQueue.
+    /// make a later resume a no-op and leave a black `BufferQueue`.
     pub fn surface_healthy(&self) -> bool {
         self.surface_active()
             && self
@@ -1581,8 +1589,8 @@ impl AnlandSession {
 
     /// Render-thread-only transaction. Shutdown the old connection, release
     /// our spare, resize and recollect, then publish one complete buffer set.
-    /// KWin resizes its existing output from BUFS_READY buffer dimensions on
-    /// import; SCREEN_INFO is only used by a new producer's initial hello.
+    /// `KWin` resizes its existing output from `BUFS_READY` buffer dimensions on
+    /// import; `SCREEN_INFO` is only used by a new producer's initial hello.
     fn rebind_surface_inner(inner: &Arc<Inner>, w: u32, h: u32, gen: u64) -> Result<u64, String> {
         let Some(window) = current_window(inner) else {
             return Err("Android surface is no longer attached".into());
@@ -1667,7 +1675,7 @@ impl AnlandSession {
         *inner.motion_logged_gen.lock().unwrap() = 0;
         deposit_generation(inner).map_err(|e| format!("re-deposit generation: {e}"))?;
         kick(inner, CONNECT_BURST_MS);
-        let bufs = inner.buffers.lock().map(|b| b.len()).unwrap_or(0);
+        let bufs = inner.buffers.lock().map_or(0, |b| b.len());
         log::info!(
             "anland.rotate sgen={gen} bound bufs={bufs} screen={w}x{h}; awaiting producer attach + first frame"
         );
@@ -1857,7 +1865,7 @@ fn collect_window_slots(
 const TINY_BUFFER: i32 = 64;
 
 /// Hold one slot dequeued as the stop-time spare: with it in our hands,
-/// stop() can always cancelBuffer to unblock a stuck dequeue. It never
+/// `stop()` can always cancelBuffer to unblock a stuck dequeue. It never
 /// reaches the producer and is never queued mid-run, so it is allocated tiny
 /// (a full one is ~32 MB at 3392x2400); taken before the producer's slots,
 /// it cannot be one of those.
@@ -1933,7 +1941,7 @@ fn collect_buffers(
 }
 
 /// Build fresh connection fds, install the generation, deposit producer ends
-/// at the broker, and spawn the one-shot BUFS_READY waiter.
+/// at the broker, and spawn the one-shot `BUFS_READY` waiter.
 fn deposit_generation(inner: &Arc<Inner>) -> Result<(), String> {
     let buf_ready = sys::make_eventfd().map_err(|e| format!("eventfd: {e}"))?;
     let (fence_read, fence_write) =
@@ -1972,7 +1980,7 @@ fn deposit_generation(inner: &Arc<Inner>) -> Result<(), String> {
             data: data_ours,
             _shm_fd: shm_fd,
             shm_ptr: shm_ptr as usize,
-            _audio: audio_ours,
+            audio: audio_ours,
         });
     }
     let deposit = Deposit {
@@ -2010,7 +2018,7 @@ fn teardown_generation(inner: &Arc<Inner>) {
         unsafe {
             libc::shutdown(g.data.as_raw_fd(), libc::SHUT_RDWR);
             libc::shutdown(g.fence_read.as_raw_fd(), libc::SHUT_RDWR);
-            libc::shutdown(g._audio.as_raw_fd(), libc::SHUT_RDWR);
+            libc::shutdown(g.audio.as_raw_fd(), libc::SHUT_RDWR);
         }
         sys::munmap_index(g.shm_ptr as *mut u32);
         // OwnedFds drop here (under io_lock, so no select/send races).
@@ -2023,7 +2031,7 @@ fn teardown_generation(inner: &Arc<Inner>) {
 }
 
 /// Drop to fallback and immediately re-deposit (reference `enter_fallback`).
-/// Whether KWin should be producing frames. After a planned stop (a system
+/// Whether `KWin` should be producing frames. After a planned stop (a system
 /// update, Retry Plasma) or a crash the producer is gone; the stop is logged
 /// by `launch`, so the stall it causes here is no warning of its own.
 fn producer_expected() -> bool {
@@ -2119,7 +2127,7 @@ fn handshake_waiter(inner: Arc<Inner>, generation: u64, attach_rx: mpsc::Receive
         }
         match attach_rx.recv_timeout(Duration::from_millis(200)) {
             Ok(gen) if gen == generation => break,
-            Ok(_) => continue, // stale/other generation
+            Ok(_) => {} // stale/other generation
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 // Still current? Otherwise exit.
                 let cur = inner.gen.lock().unwrap().as_ref().map(|g| g.id);
@@ -2131,9 +2139,9 @@ fn handshake_waiter(inner: Arc<Inner>, generation: u64, attach_rx: mpsc::Receive
         }
     }
     // Push BUFS_READY: header + infos, fds as SCM_RIGHTS, then infos bytes.
-    let _guard = inner.io_lock.lock().unwrap();
-    let gen_guard = inner.gen.lock().unwrap();
-    let Some(gen) = gen_guard.as_ref() else {
+    let guard = inner.io_lock.lock().unwrap();
+    let genguard = inner.gen.lock().unwrap();
+    let Some(gen) = genguard.as_ref() else {
         return;
     };
     if gen.id != generation {
@@ -2156,21 +2164,21 @@ fn handshake_waiter(inner: Arc<Inner>, generation: u64, attach_rx: mpsc::Receive
     let infos: Vec<u8> = {
         let mut v = Vec::with_capacity(count as usize * 28);
         for s in buffers.iter().take(count as usize) {
-            let bytes: &[u8; 28] = unsafe { &*(&s.info as *const BufInfo as *const [u8; 28]) };
+            let bytes: &[u8; 28] = unsafe { &*(&raw const s.info).cast::<[u8; 28]>() };
             v.extend_from_slice(bytes);
         }
         v
     };
     drop(buffers);
     if sys::send_fds(&gen.data, &hdr, &fds).is_err() {
-        drop(gen_guard);
-        drop(_guard);
+        drop(genguard);
+        drop(guard);
         enter_fallback(&inner, generation, "BUFS_READY send failed");
         return;
     }
     if sys::send_all(&gen.data, &infos).is_err() {
-        drop(gen_guard);
-        drop(_guard);
+        drop(genguard);
+        drop(guard);
         enter_fallback(&inner, generation, "BUFS_READY infos send failed");
         return;
     }
@@ -2178,8 +2186,8 @@ fn handshake_waiter(inner: Arc<Inner>, generation: u64, attach_rx: mpsc::Receive
     // KWin applies it together with their size.
     let transform = display_transform(inner.buffer_transform.load(Ordering::Acquire));
     if send_display_event(&gen.data, INPUT_TYPE_DISPLAY_TRANSFORM, transform).is_err() {
-        drop(gen_guard);
-        drop(_guard);
+        drop(genguard);
+        drop(guard);
         enter_fallback(&inner, generation, "display transform send failed");
         return;
     }
@@ -2216,8 +2224,8 @@ fn send_display_event(data: &OwnedFd, ev_type: u32, value: u32) -> std::io::Resu
     sys::send_all(data, &wire)
 }
 
-/// DISPLAY_REFRESH: KWin's Anland backend applies it to its RenderLoop and
-/// OutputMode (what Plasma's display settings report). Caller holds `io_lock`.
+/// `DISPLAY_REFRESH`: `KWin`'s Anland backend applies it to its `RenderLoop` and
+/// `OutputMode` (what Plasma's display settings report). Caller holds `io_lock`.
 fn send_display_refresh(data: &OwnedFd, refresh_mhz: u32) -> std::io::Result<()> {
     send_display_event(data, INPUT_TYPE_DISPLAY_REFRESH, refresh_mhz)
 }
@@ -2232,7 +2240,7 @@ const TRANSFORM_MISMATCH_CHECKS: u32 = 2;
 
 /// Rebuild the buffers when the display turned without resizing the window
 /// (portrait to reversed portrait), or when the hint arrived after the last
-/// rebind. Until then SurfaceFlinger rotates the frames itself, so nothing
+/// rebind. Until then `SurfaceFlinger` rotates the frames itself, so nothing
 /// shows wrong. Render thread only.
 fn follow_transform_hint(inner: &Arc<Inner>, now: u64) {
     let last = inner.transform_checked_ns.load(Ordering::Relaxed);
@@ -2276,9 +2284,9 @@ fn follow_transform_hint(inner: &Arc<Inner>, now: u64) {
 /// Follow a peak-refresh setting changed while the session runs: adopt the
 /// display-mode target re-resolved at the latest high-refresh request as the
 /// advertised output rate, for new producers (broker screen info) and for the
-/// connected KWin (DISPLAY_REFRESH). Only the peak target counts: the content
+/// connected `KWin` (`DISPLAY_REFRESH`). Only the peak target counts: the content
 /// mode's even-cadence rate comes and goes with input over a playing video,
-/// and KWin rebuilds its output mode on every DISPLAY_REFRESH. Render thread
+/// and `KWin` rebuilds its output mode on every `DISPLAY_REFRESH`. Render thread
 /// only.
 fn follow_refresh_target(inner: &Arc<Inner>, vsync: &vsync::VsyncGate, external_display: bool) {
     let Some(target) = crate::android::utils::display_mode_request::peak_target_millihz() else {
@@ -2297,7 +2305,7 @@ fn follow_refresh_target(inner: &Arc<Inner>, vsync: &vsync::VsyncGate, external_
         format: PIXEL_FORMAT_RGBA_8888,
         refresh: target,
     });
-    let _guard = inner.io_lock.lock().unwrap();
+    let guard = inner.io_lock.lock().unwrap();
     let gen = inner.gen.lock().unwrap();
     let sent = match gen.as_ref() {
         Some(g) if inner.connected_gen.lock().unwrap().as_ref() == Some(&g.id) => {
@@ -2307,11 +2315,11 @@ fn follow_refresh_target(inner: &Arc<Inner>, vsync: &vsync::VsyncGate, external_
         _ => false,
     };
     drop(gen);
-    drop(_guard);
+    drop(guard);
     log::info!("anland.refresh output rate {current} -> {target} mHz (sent_to_kwin={sent})");
 }
 
-/// Host path of the KWin damage-hint socket (guest `/tmp/anland/damage.sock`
+/// Host path of the `KWin` damage-hint socket (guest `/tmp/anland/damage.sock`
 /// through the same bind as the broker socket).
 fn damage_socket_path(broker_socket: &std::path::Path) -> std::path::PathBuf {
     broker_socket.with_file_name("damage.sock")
@@ -2348,7 +2356,7 @@ fn spawn_damage_listener(
         .ok()
 }
 
-/// KWin damage hints (guest preload `anland-damage.so`): KWin asked for a
+/// `KWin` damage hints (guest preload `anland-damage.so`): `KWin` asked for a
 /// repaint of real scene content. Grant a short presentation burst so the
 /// next vsync tick selects; continuous animations keep re-hinting each frame.
 /// Hints inside a burst present on the vsync grid. The first hint after the
@@ -2451,12 +2459,11 @@ fn render_loop(inner: Arc<Inner>) {
             log::error!("anland.render no vsync pump; stopping (no silent free-spin)");
             return;
         };
-        match (dup_owned(pump.tick_fd()), dup_owned(&inner.wake)) {
-            (Ok(t), Ok(w)) => (t, w, pump.gate()),
-            _ => {
-                log::error!("anland.render pacing dup failed; stopping");
-                return;
-            }
+        if let (Ok(t), Ok(w)) = (dup_owned(pump.tick_fd()), dup_owned(&inner.wake)) {
+            (t, w, pump.gate())
+        } else {
+            log::error!("anland.render pacing dup failed; stopping");
+            return;
         }
     };
     let input_flush = match dup_owned(&inner.input_flush) {
@@ -2936,17 +2943,17 @@ fn render_loop(inner: Arc<Inner>) {
         let Some(fence) = cur_fence.as_deref() else {
             // Fallback: keep the window alive with unrendered frames.
             unsafe { inner.anw.queue(window, anb, None) };
-            if !idle_logged {
-                log::info!(
-                    "anland.render fallback: presenting unrendered frames until producer connects"
-                );
-                idle_logged = true;
-            } else {
+            if idle_logged {
                 let now = sys::now_ns();
                 if now.wrapping_sub(log_gen0_ns) >= 10_000_000_000 {
                     log::info!("anland.sink gen0-fallback still unconnected");
                     log_gen0_ns = now;
                 }
+            } else {
+                log::info!(
+                    "anland.render fallback: presenting unrendered frames until producer connects"
+                );
+                idle_logged = true;
             }
             thread::sleep(Duration::from_millis(16));
             continue;
@@ -2976,7 +2983,7 @@ fn render_loop(inner: Arc<Inner>) {
         );
         let composite = trace::section(c"anland.composite");
         {
-            let _guard = inner.io_lock.lock().unwrap();
+            let guard = inner.io_lock.lock().unwrap();
             let gen = inner.gen.lock().unwrap();
             match gen.as_ref() {
                 Some(g) if g.id == cur_gen => {
@@ -2997,7 +3004,7 @@ fn render_loop(inner: Arc<Inner>) {
                     inner.damage_pending.store(false, Ordering::Release);
                     if sys::eventfd_write(&g.buf_ready, 1).is_err() {
                         drop(gen);
-                        drop(_guard);
+                        drop(guard);
                         enter_fallback(&inner, cur_gen, "eventfd signal failed");
                         unsafe { inner.anw.cancel(window, anb, None) };
                         continue;
@@ -3126,7 +3133,13 @@ fn render_loop(inner: Arc<Inner>) {
                 (expected_present_ns as i64 - t_q_ns as i64) / 1000,
             );
         } else {
-            super::flight::record(super::flight::Kind::QueueFailed, idx as i64, q as i64, 0, 0);
+            super::flight::record(
+                super::flight::Kind::QueueFailed,
+                idx as i64,
+                i64::from(q),
+                0,
+                0,
+            );
         }
         if trace_frames {
             let vs = vsync_gate.vsync_ns();
@@ -3212,7 +3225,7 @@ fn render_loop(inner: Arc<Inner>) {
                 }
             };
             if should_mark {
-                let bufs = inner.buffers.lock().map(|b| b.len()).unwrap_or(0);
+                let bufs = inner.buffers.lock().map_or(0, |b| b.len());
                 crate::android::diagnostics::mark_plasma_frame_presented_for_generation_with_evidence(
                     bufs,
                     1,
@@ -3315,10 +3328,10 @@ fn drain_fd(fd: &OwnedFd) {
     let _ = sys::eventfd_read(fd);
 }
 
-/// Hold a frame's select until its vsync's Android input batch is with KWin,
+/// Hold a frame's select until its vsync's Android input batch is with `KWin`,
 /// at most `cap_ns` past the vsync AND trimmed so the frame still meets its
 /// latch and GPU presentation deadlines (`LatchPacer::input_batch_deadline_ns`).
-/// During a gesture Android delivers one batch per vsync just after it; KWin
+/// During a gesture Android delivers one batch per vsync just after it; `KWin`
 /// composites as soon as it is selected, so a select that overtakes the batch
 /// renders the previous position, while waiting past the frame budget pushes
 /// completion into the next refresh.
@@ -3369,17 +3382,15 @@ fn wait_for_input_batch(
         }
         let result = if direct {
             inner.input_wake.wait_until(wait_deadline_ns)
+        } else if matches!(
+            sys::poll_readable_ns(flush, wait_deadline_ns.saturating_sub(sys::now_ns())),
+            Ok(true)
+        ) {
+            drain_fd(flush);
+            Ok(())
         } else {
-            match sys::poll_readable_ns(flush, wait_deadline_ns.saturating_sub(sys::now_ns())) {
-                Ok(true) => {
-                    drain_fd(flush);
-                    Ok(())
-                }
-                _ => {
-                    inner.input_wake.clear();
-                    return;
-                }
-            }
+            inner.input_wake.clear();
+            return;
         };
         inner.input_wake.clear();
         if let Err(error) = result {
@@ -3478,9 +3489,9 @@ impl FrameWindow {
 }
 
 enum RefreshDone {
-    /// KWin rendered a new frame into the selected slot (optional GPU fence fd).
+    /// `KWin` rendered a new frame into the selected slot (optional GPU fence fd).
     Rendered(Option<OwnedFd>),
-    /// KWin had no new scene damage and skipped presenting the slot. Carries an
+    /// `KWin` had no new scene damage and skipped presenting the slot. Carries an
     /// optional GPU fence fd when accumulated damage still emitted
     /// GPU writes into the slot.
     Skipped(Option<OwnedFd>),
@@ -3488,7 +3499,7 @@ enum RefreshDone {
     Lost,
 }
 
-/// Wait for the producer's render-done message; return whether KWin rendered
+/// Wait for the producer's render-done message; return whether `KWin` rendered
 /// or skipped the slot (along with any attached GPU completion fence fd), or
 /// `RefreshDone::Lost` when the generation died.
 fn refresh_done(inner: &Arc<Inner>, fence: &OwnedFd, generation: u64) -> RefreshDone {
@@ -3502,7 +3513,7 @@ fn refresh_done(inner: &Arc<Inner>, fence: &OwnedFd, generation: u64) -> Refresh
     let budget_ms: i64 = if cold {
         COLD_FIRST_FRAME_WAIT_MS
     } else {
-        FENCE_WAIT_MS as i64
+        i64::from(FENCE_WAIT_MS)
     };
     let mut waited_ms: i64 = 0;
     loop {
@@ -3521,7 +3532,7 @@ fn refresh_done(inner: &Arc<Inner>, fence: &OwnedFd, generation: u64) -> Refresh
                 return RefreshDone::Lost;
             }
             Ok(false) => {
-                waited_ms += quantum_ms as i64;
+                waited_ms += i64::from(quantum_ms);
                 if !inner.running.load(Ordering::Acquire)
                     || !inner.window_live.load(Ordering::Acquire)
                 {
@@ -3577,13 +3588,7 @@ fn event_loop(inner: Arc<Inner>) {
     // render side replaces the generation, so re-polling it would spin.
     let mut dead_gen: u64 = 0;
     while inner.running.load(Ordering::Acquire) && inner.window_live.load(Ordering::Acquire) {
-        let gen_id = inner
-            .gen
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|g| g.id)
-            .unwrap_or(0);
+        let gen_id = inner.gen.lock().unwrap().as_ref().map_or(0, |g| g.id);
         if gen_id != 0 && gen_id == dead_gen {
             thread::sleep(Duration::from_millis(50));
             continue;
@@ -3676,7 +3681,7 @@ fn event_loop(inner: Arc<Inner>) {
 }
 
 /// Without repaint hints nothing says when the picture changed, so keep asking
-/// for frames. KWin draws nothing for one that has no damage.
+/// for frames. `KWin` draws nothing for one that has no damage.
 fn present_without_hints(inner: &Inner) {
     if DAMAGE_LIVE.load(Ordering::Acquire) {
         return;

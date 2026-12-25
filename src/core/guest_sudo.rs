@@ -5,8 +5,8 @@
 //! things must hold for that; each was measured on the device (the check
 //! fails with a different message when any one of them is missing):
 //!
-//! * `sudo` needs its setuid bit. PRoot's `fake_id0` emulates setuid on
-//!   `execve` (from the file's real mode, or from the mode PRoot's metadata
+//! * `sudo` needs its setuid bit. `PRoot`'s `fake_id0` emulates setuid on
+//!   `execve` (from the file's real mode, or from the mode `PRoot`'s metadata
 //!   records when dpkg installed it), but Portal's image extraction strips
 //!   the bit, and without it sudo stays uid 1000 and refuses to run.
 //! * PAM's account check needs `/etc/shadow` entries for `root` and
@@ -37,7 +37,7 @@ pub const SUDO_GROUP: &str = "sudo";
 pub const SUDO_GID: u32 = 27;
 pub const SUDOERS_DROPIN_RELATIVE: &str = "etc/sudoers.d/portal-desktop";
 /// Must stay byte-identical to `SUDOERS_DROPIN` in
-/// `scripts/build_debian_rootfs.py` (tests/guest_access.rs checks it).
+/// `scripts/build_debian_rootfs.py` (`tests/guest_access.rs` checks it).
 pub const SUDOERS_DROPIN: &str =
     "# Managed by Portal: the desktop account has no password, so sudo asks for none.\n\
 %sudo ALL=(ALL:ALL) NOPASSWD: ALL\n";
@@ -271,13 +271,12 @@ pub fn ensure_shadow_entries(
 fn days_since_epoch() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs() / 86_400)
-        .unwrap_or(0)
+        .map_or(0, |elapsed| elapsed.as_secs() / 86_400)
 }
 
-/// Give `/usr/bin/sudo` the setuid bit PRoot's `fake_id0` looks for. Absent
-/// file (sudo not installed) is fine. A binary dpkg installed under PRoot
-/// carries the bit in PRoot's metadata instead and keeps working with this
+/// Give `/usr/bin/sudo` the setuid bit `PRoot`'s `fake_id0` looks for. Absent
+/// file (sudo not installed) is fine. A binary dpkg installed under `PRoot`
+/// carries the bit in `PRoot`'s metadata instead and keeps working with this
 /// one added on top.
 #[cfg(unix)]
 fn ensure_setuid(path: &Path) -> io::Result<bool> {

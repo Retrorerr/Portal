@@ -28,12 +28,17 @@ use crate::{
         app::build::PolarBearBackend,
         backend::{
             status::{ErrorVariant, StatusBackend},
-            wayland::{Compositor, TouchMode, WaylandBackend},
+            wayland::{
+                pipeline_stats::PipelineStats, Compositor, ScrollAxisState, TouchMode,
+                WaylandBackend,
+            },
         },
         diagnostics,
+        function_keys::FunctionKeys,
         runtime::guest::GuestRuntime,
         utils::{
             application_context::get_application_context,
+            frame_pacing::FrameTimelineStats,
             ndk::{
                 active_refresh_millihz, long_press_timeout_ms, run_in_jvm, scale_factor,
                 touch_slop_px,
@@ -80,7 +85,7 @@ pub(super) struct SetupOptions {
 
 /// Completion hook used by the lifecycle owner to leave the setup status backend
 /// and send an event through its event-loop proxy. Keeping this hook outside
-/// `StatusBackend` avoids recreating the NativeActivity just to swap to the
+/// `StatusBackend` avoids recreating the `NativeActivity` just to swap to the
 /// Wayland backend.
 pub type SetupCompletionCallback = Arc<dyn Fn() + Send + Sync + 'static>;
 
@@ -104,7 +109,7 @@ pub(super) fn checked(result: anyhow::Result<()>) -> StageOutput {
     result.err().map(|error| thread::spawn(move || Err(error)))
 }
 
-fn install_assets(sync: impl FnOnce(&GuestAssets)) -> StageOutput {
+fn install_assets(sync: impl FnOnce(&GuestAssets<'_>)) -> StageOutput {
     checked(GuestAssets::install(&rootfs(), sync).map_err(Into::into))
 }
 
@@ -285,7 +290,7 @@ fn persist_system_appearance(
 fn current_android_appearance(android_app: &AndroidApp) -> anyhow::Result<AppliedAppearance> {
     run_in_jvm(
         |env, app| -> anyhow::Result<AppliedAppearance> {
-            let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as *mut _jobject) };
+            let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast::<_jobject>()) };
             let resources = env
                 .call_method(
                     &activity,
@@ -344,42 +349,39 @@ fn persist_plan_before_start(
     retrying: bool,
 ) -> anyhow::Result<InstallPlan> {
     let path = persisted_install_plan_path();
-    match PersistedInstallPlan::read(&path)? {
-        Some(existing) => {
-            if let Some(proposed) = proposed {
-                anyhow::ensure!(
-                    existing.plan() == &proposed,
-                    "A different first-run plan was already accepted; retry must use that plan"
-                );
-            }
+    if let Some(existing) = PersistedInstallPlan::read(&path)? {
+        if let Some(proposed) = proposed {
             anyhow::ensure!(
-                existing.state() != InstallPlanState::Complete,
-                "The persisted install plan is already complete"
+                existing.plan() == &proposed,
+                "A different first-run plan was already accepted; retry must use that plan"
             );
-            anyhow::ensure!(
-                retrying || existing.state() != InstallPlanState::Failed,
-                "A failed install plan must use the explicit retry action"
-            );
-            let plan = existing.plan().clone();
-            existing
-                .with_state(InstallPlanState::InProgress)
-                .write_atomic(&path)?;
-            Ok(plan)
         }
-        None => {
-            let plan = proposed.context(
-                "No first-run plan is persisted; Portal cannot infer setup choices from UI defaults",
-            )?;
-            let root = &rootfs();
-            anyhow::ensure!(
-                is_truly_fresh_runtime(root),
-                "A first-run plan cannot replace or resume an existing or partial runtime without its accepted plan; export diagnostics or recover the accepted plan"
-            );
-            plan.validate()?;
-            PersistedInstallPlan::new(InstallPlanState::InProgress, plan.clone())?
-                .write_atomic(&path)?;
-            Ok(plan)
-        }
+        anyhow::ensure!(
+            existing.state() != InstallPlanState::Complete,
+            "The persisted install plan is already complete"
+        );
+        anyhow::ensure!(
+            retrying || existing.state() != InstallPlanState::Failed,
+            "A failed install plan must use the explicit retry action"
+        );
+        let plan = existing.plan().clone();
+        existing
+            .with_state(InstallPlanState::InProgress)
+            .write_atomic(&path)?;
+        Ok(plan)
+    } else {
+        let plan = proposed.context(
+            "No first-run plan is persisted; Portal cannot infer setup choices from UI defaults",
+        )?;
+        let root = &rootfs();
+        anyhow::ensure!(
+            is_truly_fresh_runtime(root),
+            "A first-run plan cannot replace or resume an existing or partial runtime without its accepted plan; export diagnostics or recover the accepted plan"
+        );
+        plan.validate()?;
+        PersistedInstallPlan::new(InstallPlanState::InProgress, plan.clone())?
+            .write_atomic(&path)?;
+        Ok(plan)
     }
 }
 
@@ -527,9 +529,7 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
             let extras_report: super::optional_apps::SetupAppsProgress =
                 Arc::new(move |done, message| {
                     let progress = from + (f32::from(to - from) * done.clamp(0.0, 1.0)) as u16;
-                    let progress = reached
-                        .fetch_max(progress, std::sync::atomic::Ordering::Relaxed)
-                        .max(progress);
+                    let progress = reached.fetch_max(progress, Ordering::Relaxed).max(progress);
                     report(ProvisioningSnapshot::update(
                         ProvisioningPhase::Configuring,
                         progress,
@@ -584,7 +584,7 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
                         log::error!("{} failed too: {error:#}", used.id());
                         continue;
                     }
-                    crate::android::diagnostics::host_event(
+                    diagnostics::host_event(
                         "arch-setup-fallback",
                         &format!("wanted={} used={} {error:#}", shell.id(), used.id()),
                     );
@@ -608,7 +608,7 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
     let selected_apps = plan.selected_apps();
     if selected_apps.is_empty() {
         return if distro.supports_apt_updates() {
-            provision_ibus_stage()
+            Some(provision_ibus_stage())
         } else {
             None
         };
@@ -650,7 +650,7 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
     }
     if missing.is_empty() {
         return if distro.supports_apt_updates() {
-            provision_ibus_stage()
+            Some(provision_ibus_stage())
         } else {
             None
         };
@@ -662,9 +662,7 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
     let reached = Arc::new(std::sync::atomic::AtomicU16::new(from));
     let apps_report: super::optional_apps::SetupAppsProgress = Arc::new(move |done, message| {
         let progress = from + (f32::from(to - from) * done.clamp(0.0, 1.0)) as u16;
-        let progress = reached
-            .fetch_max(progress, std::sync::atomic::Ordering::Relaxed)
-            .max(progress);
+        let progress = reached.fetch_max(progress, Ordering::Relaxed).max(progress);
         report(ProvisioningSnapshot::update(
             ProvisioningPhase::Configuring,
             progress,
@@ -700,15 +698,15 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
     }))
 }
 
-/// The optional-apps stage with no app to install: only the IBus check
+/// The optional-apps stage with no app to install: only the `IBus` check
 /// and the battery widget.
-fn provision_ibus_stage() -> StageOutput {
+fn provision_ibus_stage() -> JoinHandle<anyhow::Result<()>> {
     let root = rootfs();
-    Some(thread::spawn(move || {
+    thread::spawn(move || {
         provision_ibus_packages(&root);
         ensure_battery_widget(&root, &|| true);
         Ok(())
-    }))
+    })
 }
 
 /// Optional apps setup could not install; queued for the app manager.
@@ -734,14 +732,13 @@ fn clear_deferred_optional_apps() {
 /// IDs the latest optional-apps run left for the app manager.
 pub(super) fn deferred_optional_app_ids() -> Vec<String> {
     fs::read_to_string(crate::core::config::workspace_dir().join(DEFERRED_OPTIONAL_APPS))
-        .map(|ids| {
+        .map_or_default(|ids| {
             ids.lines()
                 .map(str::trim)
                 .filter(|id| !id.is_empty())
                 .map(str::to_owned)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 /// Hand apps setup deferred to the app manager. Runs once the runtime is
@@ -766,7 +763,7 @@ fn queue_deferred_optional_apps() {
 /// Establish renderer selection before Mesa and Plasma stages inspect it.
 /// This is a small durable config transaction, not a renderer probe: fresh
 /// and image-only installs get Anland, while a completed legacy/older v1
-/// Portal marker gets an explicit QPainter compatibility value. A write
+/// Portal marker gets an explicit `QPainter` compatibility value. A write
 /// failure is a retryable setup error and therefore cannot be hidden by the
 /// final marker.
 fn setup_renderer_mode(_options: &SetupOptions) -> StageOutput {
@@ -861,9 +858,8 @@ fn generate_machine_id() -> String {
 
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    format!("{:016x}{:016x}", nanos as u64, process::id() as u64)
+        .map_or_default(|duration| duration.as_nanos());
+    format!("{:016x}{:016x}", nanos as u64, u64::from(process::id()))
 }
 
 pub(super) fn validate_firefox_anland_config(fs_root: &Path) -> anyhow::Result<()> {
@@ -901,7 +897,7 @@ pub(super) fn validate_firefox_anland_config(fs_root: &Path) -> anyhow::Result<(
 }
 
 fn setup_firefox_config(_: &SetupOptions) -> StageOutput {
-    let active_runtime = crate::android::runtime::guest::GuestRuntime::active();
+    let active_runtime = GuestRuntime::active();
     browser::sync_firefox_config(active_runtime.rootfs_path());
     None
 }
@@ -910,7 +906,7 @@ fn setup_fake_bwrap(_: &SetupOptions) -> StageOutput {
     install_assets(sync_bwrap_shim)
 }
 
-/// The system bus and what it starts (polkit, PackageKit, Flatpak's
+/// The system bus and what it starts (polkit, `PackageKit`, Flatpak's
 /// helper), run by the desktop session's engine before the user's session
 /// (see `ProcessSpec::system_services`).
 fn setup_system_services(_: &SetupOptions) -> StageOutput {
@@ -959,7 +955,7 @@ pub(super) fn spawn_background_installs(cancel: Arc<Signal>) -> JoinHandle<()> {
     let owner = MaintenanceOwner::capture(files, Registry::load(files).active());
     thread::spawn(move || {
         let root = owner.root.clone();
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let current = || {
             !crate::android::workspace_switch::in_progress()
                 && !super::system_updates::update_in_progress()
@@ -1024,6 +1020,7 @@ pub(super) fn spawn_background_installs(cancel: Arc<Signal>) -> JoinHandle<()> {
     })
 }
 
+#[expect(clippy::unnecessary_wraps, reason = "setup stages share one signature")]
 fn setup_desktop_login(_: &SetupOptions) -> StageOutput {
     Some(thread::spawn(|| {
         prepare_desktop_login(false, Arc::new(Signal::new()))
@@ -1098,6 +1095,7 @@ fn setup_flatpak_gl(_: &SetupOptions) -> StageOutput {
 
 /// The hardware video decode driver (VA layer). Never fails setup: launch
 /// retries a failed download in the background.
+#[expect(clippy::unnecessary_wraps, reason = "setup stages share one signature")]
 fn setup_va_layer(_: &SetupOptions) -> StageOutput {
     Some(thread::spawn(|| {
         crate::android::backend::video_decode::install_for_setup();
@@ -1333,7 +1331,7 @@ fn stages() -> Vec<NamedSetupStage> {
         // Omarchy's image is installed the way its ISO installs a laptop;
         // its apps come from Omarchy's own installers, not Portal's catalog.
         list.retain(|(name, _)| *name != "optional-apps");
-        for (name, stage) in list.iter_mut() {
+        for (name, stage) in &mut list {
             if *name == "plasma-wayland" {
                 *name = "omarchy-session";
                 *stage = Box::new(setup_omarchy_session);
@@ -1400,6 +1398,7 @@ fn setup_omarchy_keyring(_: &SetupOptions) -> StageOutput {
 /// Omarchy's own packages (assets/portal-omarchy-gpu.sh) so pacman never
 /// sees them. The session repairs a missing overlay; this only fetches it
 /// while setup is already online.
+#[expect(clippy::unnecessary_wraps, reason = "setup stages share one signature")]
 fn setup_omarchy_gpu(_: &SetupOptions) -> StageOutput {
     Some(thread::spawn(|| {
         let output = GuestRuntime::active().execute(
@@ -1498,7 +1497,7 @@ fn finalise_installation(registration: &SetupRegistration) -> Result<(), SetupFa
         let workspace = crate::core::config::workspace_dir();
         for marker in crate::core::arch_shell::ArchDesktopShell::ALL
             .into_iter()
-            .filter_map(|s| s.setup_marker())
+            .filter_map(crate::core::arch_shell::ArchDesktopShell::setup_marker)
             .chain([ARCH_APPS_SETUP_FILE, ARCH_AUR_SETUP_FILE])
         {
             let _ = fs::remove_file(workspace.join(marker));
@@ -1507,10 +1506,10 @@ fn finalise_installation(registration: &SetupRegistration) -> Result<(), SetupFa
     Ok(())
 }
 
-/// After a failed accelerated first session: stop it, select QPainter and
+/// After a failed accelerated first session: stop it, select `QPainter` and
 /// re-arm the accepted plan for one more try. False when that does not
-/// apply: no session was started, it already ran on QPainter, the
-/// distribution's KWin has no QPainter compositor, or the failed one would
+/// apply: no session was started, it already ran on `QPainter`, the
+/// distribution's `KWin` has no `QPainter` compositor, or the failed one would
 /// not stop. The Return screen offers acceleration again later, so the
 /// fallback is never silent.
 pub(super) fn prepare_compatibility_renderer_retry(
@@ -1559,7 +1558,7 @@ pub(super) fn prepare_compatibility_renderer_retry(
 const SURFACE_RECYCLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Anland connects Portal's window to the CPU buffer API and Android has no
-/// public call that disconnects it, so QPainter's EGL surface cannot be made
+/// public call that disconnects it, so `QPainter`'s EGL surface cannot be made
 /// on it. Ask the activity for a fresh surface and wait until the old one is
 /// released and, unless Portal went to the background meanwhile, the new one
 /// is attached. A surface that comes back later is fresh either way.
@@ -1667,7 +1666,7 @@ fn run_installation(registration: SetupRegistration) {
 
 fn run_installation_attempt(
     registration: &SetupRegistration,
-) -> std::thread::Result<Result<(), SetupFailure>> {
+) -> thread::Result<Result<(), SetupFailure>> {
     let registration = registration.clone();
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let progress_registration = registration.clone();
@@ -1702,7 +1701,7 @@ fn run_installation_attempt(
 
 fn finish_installation(
     registration: &SetupRegistration,
-    result: std::thread::Result<Result<(), SetupFailure>>,
+    result: thread::Result<Result<(), SetupFailure>>,
 ) {
     let registration = registration.clone();
     match result {
@@ -1724,8 +1723,7 @@ fn finish_installation(
             // second, semantically different handoff edge.
             let initial_plan = setup_coordinator()
                 .lock()
-                .ok()
-                .is_some_and(|coordinator| coordinator.install_plan.is_some());
+                .is_ok_and(|coordinator| coordinator.install_plan.is_some());
             if !initial_plan {
                 if let Some(on_complete) = registration.completion_callback() {
                     if let Err(payload) =
@@ -2027,8 +2025,7 @@ pub fn take_initial_preferences_failure() -> Option<String> {
 fn build_wayland_backend(android_app: AndroidApp) -> anyhow::Result<PolarBearBackend> {
     let size = android_app
         .native_window()
-        .map(|nw| (nw.width(), nw.height()))
-        .unwrap_or((1920, 1080));
+        .map_or((1920, 1080), |nw| (nw.width(), nw.height()));
     let guest_scale_factor = scale_factor(&android_app);
     let mut compositor = Compositor::new(size, guest_scale_factor)
         .map_err(|error| anyhow::anyhow!("Failed to build compositor: {error}"))?;
@@ -2043,12 +2040,8 @@ fn build_wayland_backend(android_app: AndroidApp) -> anyhow::Result<PolarBearBac
         scroll_centroid: None,
         touch_scroll_started: false,
         native_touch_active: false,
-        native_touch_preferred: std::fs::read_to_string(format!(
-            "{}/touch-mode",
-            crate::core::config::APP_FILES_ROOT
-        ))
-        .map(|value| !value.trim().eq_ignore_ascii_case("pointer"))
-        .unwrap_or(true),
+        native_touch_preferred: fs::read_to_string(format!("{APP_FILES_ROOT}/touch-mode"))
+            .map_or(true, |value| !value.trim().eq_ignore_ascii_case("pointer")),
         touch_mode: TouchMode::Undecided,
         touch_down_position: None,
         touch_down_time: None,
@@ -2056,8 +2049,8 @@ fn build_wayland_backend(android_app: AndroidApp) -> anyhow::Result<PolarBearBac
         touch_slop_px: touch_slop_px(&android_app),
         long_press_timeout_ms: long_press_timeout_ms(&android_app),
         pointer_pressed: false,
-        finger_scroll_axes: Default::default(),
-        continuous_scroll_axes: Default::default(),
+        finger_scroll_axes: ScrollAxisState::default(),
+        continuous_scroll_axes: ScrollAxisState::default(),
         presentation_sequence: 0,
         // Nominal output mode is the stable preferred target resolved from
         // `Display.getSupportedModes()` (144 Hz on the OnePlus Pad 3,
@@ -2070,7 +2063,7 @@ fn build_wayland_backend(android_app: AndroidApp) -> anyhow::Result<PolarBearBac
         ),
         physical_refresh_millihz: active_refresh_millihz(&android_app),
         pressed_keys: std::collections::HashSet::new(),
-        function_keys: Default::default(),
+        function_keys: FunctionKeys::default(),
         button_tracker: crate::core::pointer_buttons::PointerButtonTracker::new(),
         suppressed_touch_ids: std::collections::HashSet::new(),
         last_plasma_poll_ms: None,
@@ -2084,8 +2077,8 @@ fn build_wayland_backend(android_app: AndroidApp) -> anyhow::Result<PolarBearBac
         frame_pacer: crate::android::accessibility::event_loop_proxy()
             .and_then(crate::android::utils::frame_pacing::AndroidFramePacer::new),
         frame_timeline: None,
-        frame_timeline_stats: Default::default(),
-        pipeline_stats: Default::default(),
+        frame_timeline_stats: FrameTimelineStats::default(),
+        pipeline_stats: PipelineStats::default(),
         surface_control_cursor: None,
         frame_in_flight: false,
         anland: None,
@@ -2202,7 +2195,7 @@ fn prepare_committed_runtime(registration: &SetupRegistration) -> Result<(), Set
 }
 
 /// Provision the guest and invoke `on_complete` after the final stage without
-/// recreating the NativeActivity. The lifecycle owner can use that callback to
+/// recreating the `NativeActivity`. The lifecycle owner can use that callback to
 /// send an event through its event-loop proxy and construct the Wayland backend
 /// in the current activity.
 pub fn setup_with_completion(
@@ -2220,7 +2213,6 @@ pub fn setup_with_completion(
         );
         diagnostics::host_event("setup-unsupported", "not the primary Android profile");
         return PolarBearBackend::Status(StatusBackend::unsupported(
-            android_app,
             "Portal only runs in your device's main profile. Open it there instead of a work \
              profile, Private Space or another user.",
         ));
@@ -2229,7 +2221,6 @@ pub fn setup_with_completion(
         log::info!("Guest engine support check failed, showing Device Unsupported page");
         diagnostics::host_event("setup-unsupported", "guest engine support probe failed");
         return PolarBearBackend::Status(StatusBackend::unsupported(
-            android_app,
             "This device can't run Portal's Linux environment.",
         ));
     }
@@ -2316,7 +2307,7 @@ pub fn setup_with_completion(
         {
             log::error!("Installed workspace can't start on this device: {reason}");
             diagnostics::host_event("setup-unsupported", reason);
-            return PolarBearBackend::Status(StatusBackend::unsupported(android_app, reason));
+            return PolarBearBackend::Status(StatusBackend::unsupported(reason));
         }
         if let Some(record) = persisted_plan.as_ref() {
             if record.state() == InstallPlanState::InProgress {

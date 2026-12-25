@@ -4,10 +4,10 @@
 //!   fixed-name `Portal.apk` asset is the signed release build.
 //! * The Mesa KGSL layer: the newest `mesa-*` release of Retrorerr/Portal,
 //!   lfdevs' mesa-for-android-container rebuilt with Portal's patches
-//!   (`patches/mesa/`; the GL driver KWin and every app render with).
+//!   (`patches/mesa/`; the GL driver `KWin` and every app render with).
 //!
 //! Everything in the guest (Debian, Firefox from Mozilla's repository, the
-//! ChatGPT and Claude apps from their vendors' repositories) is ordinary apt
+//! `ChatGPT` and Claude apps from their vendors' repositories) is ordinary apt
 //! or pacman; see `system_updates`.
 //!
 //! This module only parses and decides. Every download it accepts must be
@@ -89,22 +89,22 @@ const MESA_TAG_PREFIX: &str = "mesa-";
 const MESA_ASSET_PREFIX: &str = "mesa-for-android-container_";
 const MESA_ASSET_SUFFIX: &str = "_debian_trixie_arm64.tar.gz";
 
-/// OpenAI's ChatGPT package for Debian. Installing it registers OpenAI's
+/// `OpenAI`'s `ChatGPT` package for Debian. Installing it registers `OpenAI`'s
 /// signed apt repository, which delivers later builds as ordinary updates.
 pub const CHATGPT_DEB_URL: &str =
     "https://persistent.oaistatic.com/codex-app-prod/linux/deb/latest/chatgpt_arm64.deb";
-/// OpenAI's ChatGPT installer for Arch Linux. It adds OpenAI's signed pacman
+/// `OpenAI`'s `ChatGPT` installer for Arch Linux. It adds `OpenAI`'s signed pacman
 /// repository, which delivers later builds with `pacman -Syu`.
 pub const CHATGPT_ARCH_INSTALLER_URL: &str =
     "https://persistent.oaistatic.com/codex-app-prod/linux/install-arch.sh";
-/// Stamp Portal's own ChatGPT update check wrote; removed on session start.
+/// Stamp Portal's own `ChatGPT` update check wrote; removed on session start.
 pub const LEGACY_CHATGPT_STAMP_REL: &str = "var/lib/localdesktop/chatgpt-deb.stamp";
 
 /// Minimum time between refreshes of apt's package lists, which are tens of
 /// megabytes.
 pub const CHECK_INTERVAL_SECS: u64 = 6 * 60 * 60;
 /// Minimum time between checks of the small feeds: the update policy, the
-/// Portal and Mesa releases (one GitHub API call each) and ChatGPT's HEAD.
+/// Portal and Mesa releases (one GitHub API call each) and `ChatGPT`'s HEAD.
 /// Short, so a build vetted or blocked in the policy reaches running
 /// installs within about half an hour.
 pub const SOURCE_CHECK_INTERVAL_SECS: u64 = 30 * 60;
@@ -175,7 +175,7 @@ impl UpdatePolicy {
     }
 
     pub fn builtin() -> Self {
-        Self::parse(BUILTIN_POLICY).unwrap_or(Self {
+        Self::parse(BUILTIN_POLICY).unwrap_or_else(|| Self {
             schema: 1,
             ..Default::default()
         })

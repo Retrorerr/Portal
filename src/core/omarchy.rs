@@ -9,7 +9,7 @@
 ///
 /// pacman 7 confines its download and hook children with Landlock and treats
 /// a kernel without Landlock as a fatal sandbox failure. Android kernels are
-/// built without it (the OnePlus Pad 3's 6.6 GKI has
+/// built without it (the `OnePlus` Pad 3's 6.6 GKI has
 /// `# CONFIG_SECURITY_LANDLOCK is not set`), so the stock Omarchy
 /// pacman.conf cannot download a single package. Only the filesystem half is
 /// turned off: the unprivileged download user and the syscall filter stay.

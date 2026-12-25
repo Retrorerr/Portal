@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 fn main() {
     let lib_path = "./assets/libs/arm64-v8a";
-    println!("cargo::rustc-link-search={}", lib_path);
+    println!("cargo::rustc-link-search={lib_path}");
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if target_os == "android" {
@@ -89,11 +89,23 @@ fn compress_payload(source: &Path, out: &Path) {
     std::fs::write(
         rs_path,
         format!(
-            "crate::android::guest::payload::CompressedPayload {{ xz: include_bytes!({:?}), len: {}, sha256: {:?} }}\n",
+            "CompressedPayload {{ xz: include_bytes!({:?}), len: {}, sha256: {sha256:?} }}\n",
             xz_path.to_str().unwrap(),
-            raw.len(),
-            sha256
+            grouped(raw.len()),
         ),
     )
     .unwrap();
+}
+
+/// `1234567` as the literal `1_234_567`.
+fn grouped(number: usize) -> String {
+    let digits = number.to_string();
+    let mut literal = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            literal.push('_');
+        }
+        literal.push(digit);
+    }
+    literal
 }

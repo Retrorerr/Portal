@@ -44,7 +44,12 @@ impl ArchDesktopShell {
     ];
 
     pub fn setup_marker(self) -> Option<&'static str> {
-        use super::workspaces::*;
+        use super::workspaces::{
+            ARCH_AMBXST_SETUP_FILE, ARCH_CAELESTIA_HYPR_SETUP_FILE, ARCH_CAELESTIA_SETUP_FILE,
+            ARCH_CONSOLE_SETUP_FILE, ARCH_DMS_SETUP_FILE, ARCH_ILLOGICAL_IMPULSE_SETUP_FILE,
+            ARCH_NEXTKDE_SETUP_FILE, ARCH_NOCTALIA_HYPR_SETUP_FILE, ARCH_NOCTALIA_SETUP_FILE,
+            ARCH_VANILLA_SETUP_FILE,
+        };
         match self {
             Self::Plasma => None,
             Self::Caelestia => Some(ARCH_CAELESTIA_SETUP_FILE),
@@ -453,7 +458,7 @@ const ARCH_APPS: &[(u32, &str)] = &[
 ];
 
 /// What a Hyprland desktop opens folders, text and archives with when the
-/// matching KDE app (its bit in ARCH_APPS) was not chosen. Plasma brings its own.
+/// matching KDE app (its bit in `ARCH_APPS`) was not chosen. Plasma brings its own.
 const ARCH_LIGHT_APPS: &[(u32, &[&str])] = &[
     (2, &["thunar", "thunar-archive-plugin", "gvfs", "tumbler"]),
     (8, &["mousepad"]),

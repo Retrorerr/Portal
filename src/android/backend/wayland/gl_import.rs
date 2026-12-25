@@ -1,4 +1,4 @@
-//! Android EGL/GLES extension loading and AHardwareBuffer texture import.
+//! Android EGL/GLES extension loading and `AHardwareBuffer` texture import.
 
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 use smithay::utils::Size;
@@ -49,38 +49,39 @@ impl AhbTextureImporter {
     pub fn new() -> Result<Self, String> {
         unsafe {
             let egl_lib = libloading::Library::new("libEGL.so")
-                .map_err(|e| format!("Failed to load libEGL.so: {}", e))?;
+                .map_err(|e| format!("Failed to load libEGL.so: {e}"))?;
             let gles_lib = libloading::Library::new("libGLESv3.so")
                 .or_else(|_| libloading::Library::new("libGLESv2.so"))
-                .map_err(|e| format!("Failed to load libGLES: {}", e))?;
+                .map_err(|e| format!("Failed to load libGLES: {e}"))?;
 
             let egl_get_proc_address: libloading::Symbol<
+                '_,
                 unsafe extern "C" fn(*const i8) -> *const c_void,
             > = egl_lib
                 .get(b"eglGetProcAddress\0")
-                .map_err(|e| format!("Failed to get eglGetProcAddress: {}", e))?;
+                .map_err(|e| format!("Failed to get eglGetProcAddress: {e}"))?;
 
             let load_proc = |name: &str| -> Result<*const c_void, String> {
                 let cname = CString::new(name).unwrap();
-                let ptr = egl_get_proc_address(cname.as_ptr() as *const _);
-                if !ptr.is_null() {
-                    Ok(ptr)
-                } else {
-                    let bname = format!("{}\0", name);
+                let ptr = egl_get_proc_address(cname.as_ptr().cast());
+                if ptr.is_null() {
+                    let bname = format!("{name}\0");
                     if let Ok(sym) = egl_lib.get::<*const c_void>(bname.as_bytes()) {
                         Ok(*sym)
                     } else if let Ok(sym) = gles_lib.get::<*const c_void>(bname.as_bytes()) {
                         Ok(*sym)
                     } else {
-                        Err(format!("Symbol {} not found", name))
+                        Err(format!("Symbol {name} not found"))
                     }
+                } else {
+                    Ok(ptr)
                 }
             };
 
             let load_gl = |name: &[u8]| -> Result<*const c_void, String> {
-                let sym: libloading::Symbol<*const c_void> = gles_lib
+                let sym: libloading::Symbol<'_, *const c_void> = gles_lib
                     .get(name)
-                    .map_err(|e| format!("Failed to get GL symbol: {}", e))?;
+                    .map_err(|e| format!("Failed to get GL symbol: {e}"))?;
                 Ok(*sym)
             };
             // A null function pointer is undefined behaviour the moment it
@@ -147,7 +148,7 @@ impl AhbTextureImporter {
         }
     }
 
-    /// Import `ahb` as a GL texture through an EGLImage.
+    /// Import `ahb` as a GL texture through an `EGLImage`.
     ///
     /// # Safety
     ///
@@ -183,7 +184,7 @@ impl AhbTextureImporter {
             }
 
             let mut tex: u32 = 0;
-            (self.gl_gen_textures)(1, &mut tex);
+            (self.gl_gen_textures)(1, &raw mut tex);
             if tex == 0 {
                 (self.egl_destroy_image)(raw_display, image);
                 return Err("glGenTextures failed".into());
@@ -203,10 +204,9 @@ impl AhbTextureImporter {
                 // `tex` was generated but never attached: delete it instead
                 // of leaking the GL name on every failed import.
                 (self.gl_bind_texture)(target, 0);
-                (self.gl_delete_textures)(1, &tex);
+                (self.gl_delete_textures)(1, &raw const tex);
                 return Err(format!(
-                    "glEGLImageTargetTexture2DOES failed with GL error: 0x{:X}",
-                    gl_err
+                    "glEGLImageTargetTexture2DOES failed with GL error: 0x{gl_err:X}"
                 ));
             }
 

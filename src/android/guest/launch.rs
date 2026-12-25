@@ -23,8 +23,8 @@ fn environment_changed() -> &'static Signal {
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_PortalActivity_nativeEnvironmentChanged(
-    _env: jni::JNIEnv,
-    _class: jni::objects::JClass,
+    _env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
 ) {
     environment_changed().raise();
 }
@@ -142,7 +142,7 @@ fn marker_reason(path: &Path, name: &str) -> String {
         .map(|text| {
             text.lines()
                 .find(|line| line.starts_with("reason="))
-                .unwrap_or(text.lines().next().unwrap_or_default())
+                .unwrap_or_else(|| text.lines().next().unwrap_or_default())
                 .trim()
                 .chars()
                 .take(512)
@@ -166,7 +166,7 @@ pub fn note_process_start() {
 
 /// Empty each workspace's `/tmp` of earlier sessions' leftovers once per app
 /// process, as a tmpfs `/tmp` is at boot (see `core::guest_tmp`). Host
-/// daemons that keep sockets there (PipeWire) call this before they start:
+/// daemons that keep sockets there (`PipeWire`) call this before they start:
 /// the lock is held while clearing, so a socket made meanwhile is never swept
 /// away with the stale directory it lands in.
 pub fn clear_stale_guest_tmp(rootfs: &Path) {
@@ -175,7 +175,7 @@ pub fn clear_stale_guest_tmp(rootfs: &Path) {
     };
     let mut cleared = GUEST_TMP_CLEARED
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if cleared.iter().any(|done| done == rootfs) {
         return;
     }
@@ -204,7 +204,7 @@ const LIVE_CPU: Duration = Duration::from_millis(500);
 const UNREAD_THREADS: Duration = Duration::from_secs(10);
 
 /// Watch the guest's durable crash/failure markers independently of Wayland redraws. The monitor
-/// wakes the waiting winit loop as soon as a KWin startup attempt enters graphical recovery, so a
+/// wakes the waiting winit loop as soon as a `KWin` startup attempt enters graphical recovery, so a
 /// blank/suspended surface cannot hide the actionable Android error page.
 fn spawn_failure_monitor(cancel: Arc<Signal>) -> JoinHandle<()> {
     spawn_named("portal-monitor", move || {
@@ -214,7 +214,7 @@ fn spawn_failure_monitor(cancel: Arc<Signal>) -> JoinHandle<()> {
         // thread object per call. The attachment ends with this thread.
         let app = crate::android::utils::application_context::get_application_context().android_app;
         // SAFETY: the AndroidApp's VM pointer is valid for the process lifetime.
-        if let Ok(vm) = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr() as *mut _) } {
+        if let Ok(vm) = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) } {
             let _ = vm.attach_current_thread_permanently();
             crate::android::utils::thread::restore_name();
         }
@@ -379,8 +379,7 @@ fn prepare_session_runtime() -> Result<(bool, Vec<BindMount>), &'static str> {
         log::info!("launch: using validated Anland repair handoff assets");
     } else if let Err(error) = {
         let started = Instant::now();
-        let synced =
-            crate::android::guest::session_files::try_sync_session_runtime_files(rootfs);
+        let synced = crate::android::guest::session_files::try_sync_session_runtime_files(rootfs);
         // Plasma can't start until this is done, so it counts in every switch.
         diagnostics::host_event(
             "launch",
@@ -486,7 +485,7 @@ pub fn launch() {
         let runtime = crate::android::runtime::guest::GuestRuntime::active();
         // A crashed Xwayland leaves these behind for display :1.
         for stale in ["tmp/.X1-lock", "tmp/.X11-unix/X1"] {
-            let _ = std::fs::remove_file(runtime.rootfs_path().join(stale));
+            let _ = fs::remove_file(runtime.rootfs_path().join(stale));
         }
         let username = crate::core::desktop_account::active_desktop_user(runtime.rootfs_path());
         crate::android::guest::network_files::sync_guest_network_config(runtime.rootfs_path());
@@ -503,7 +502,7 @@ pub fn launch() {
         // Mesa freedreno overlay and the KWin Anland environment.
         let anland = crate::android::anland::is_anland_requested();
         let mut extra_env: Vec<(String, String)> = Vec::new();
-        let mut extra_binds: Vec<crate::core::runtime::BindMount> = Vec::new();
+        let mut extra_binds: Vec<BindMount> = Vec::new();
         if anland {
             extra_env = crate::android::anland::guest_mesa_env();
             extra_binds = crate::android::anland::session_binds();
@@ -516,9 +515,9 @@ pub fn launch() {
             // survives unlinked).
             let sock_dir = crate::android::anland::host_socket_path()
                 .parent()
-                .map(|p| p.to_path_buf());
+                .map(Path::to_path_buf);
             if let Some(dir) = sock_dir {
-                let _ = std::fs::create_dir_all(&dir);
+                let _ = fs::create_dir_all(&dir);
             }
             log::info!(
                 "anland.launch env={} binds={}",
@@ -590,7 +589,7 @@ pub fn launch() {
         spec.system_services = true;
         let output = runtime.execute(
             spec,
-            Some(Arc::new(|it| log::info!("guest-session: {}", it))),
+            Some(Arc::new(|it| log::info!("guest-session: {it}"))),
             Some(thread_cancel.clone()),
         );
         crate::android::anland::consumer::note_desktop_session_ended();
@@ -777,8 +776,7 @@ fn join_bounded(handle: Option<JoinHandle<()>>, label: &str) {
     if !handle.is_finished() {
         // Expected while the guest's TERM->KILL grace runs; the worker still exits.
         log::info!(
-            "{label} did not stop within {:?}; detached worker remains cancellation-scoped",
-            STOP_JOIN_BUDGET
+            "{label} did not stop within {STOP_JOIN_BUDGET:?}; detached worker remains cancellation-scoped"
         );
         return;
     }

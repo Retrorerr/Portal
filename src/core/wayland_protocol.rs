@@ -15,7 +15,7 @@ pub enum FrameEvent {
     /// The Android/EGL surface accepted the rendered frame.
     Submit,
     /// `wl_surface.frame` callbacks scheduled the client's next frame. Portal
-    /// may send this after rendering and before a blocking EGL submit so KWin
+    /// may send this after rendering and before a blocking EGL submit so `KWin`
     /// can prepare its next buffer concurrently; it does not release the
     /// buffer used by the current render.
     FrameDone,

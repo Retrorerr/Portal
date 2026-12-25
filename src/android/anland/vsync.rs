@@ -16,7 +16,7 @@ type VsyncCallback =
 
 /// `AChoreographer_postVsyncCallback` and the frame-timeline getters
 /// (API 33). They add what the plain frame callback lacks: the time by which
-/// SurfaceFlinger must have a frame to show it at the next vsync.
+/// `SurfaceFlinger` must have a frame to show it at the next vsync.
 #[derive(Clone, Copy)]
 struct VsyncDataApi {
     post_vsync_callback: unsafe extern "C" fn(*mut libc::c_void, VsyncCallback, *mut libc::c_void),
@@ -46,7 +46,7 @@ unsafe impl Sync for ChoreoApi {}
 fn load_choreo() -> Option<ChoreoApi> {
     // NUL-terminated symbol names as byte strings (no c-string concat needed).
     unsafe fn sym(lib: *mut libc::c_void, name: &[u8]) -> Option<*mut libc::c_void> {
-        let p = unsafe { libc::dlsym(lib, name.as_ptr() as *const libc::c_char) };
+        let p = unsafe { libc::dlsym(lib, name.as_ptr().cast::<libc::c_char>()) };
         if p.is_null() {
             None
         } else {
@@ -170,7 +170,7 @@ unsafe extern "C" fn vsync_trampoline(callback_data: *const libc::c_void, data: 
     if data.is_null() || callback_data.is_null() {
         return;
     }
-    let holder = unsafe { &mut *(data as *mut TickHolder) };
+    let holder = unsafe { &mut *data.cast::<TickHolder>() };
     let Some(api) = holder.vsync_data else {
         return;
     };
@@ -195,7 +195,7 @@ unsafe extern "C" fn frame_trampoline(when_ns: i64, data: *mut libc::c_void) {
     if data.is_null() {
         return;
     }
-    let holder = unsafe { &mut *(data as *mut TickHolder) };
+    let holder = unsafe { &mut *data.cast::<TickHolder>() };
     holder.pending = false;
     if !holder.armed.load(Ordering::Acquire) {
         holder.prev_vsync_ns = 0;
@@ -214,7 +214,7 @@ unsafe extern "C" fn frame_trampoline(when_ns: i64, data: *mut libc::c_void) {
                 {
                     holder
                         .observed_period_ns
-                        .store((dt + holder.prev_dt_ns) / 2, Ordering::Release);
+                        .store(u64::midpoint(dt, holder.prev_dt_ns), Ordering::Release);
                 }
                 holder.prev_dt_ns = dt;
             } else {
@@ -226,7 +226,7 @@ unsafe extern "C" fn frame_trampoline(when_ns: i64, data: *mut libc::c_void) {
     holder.vsync_ns.store(vsync, Ordering::Release);
     let one: u64 = 1;
     unsafe {
-        libc::write(holder.tick_fd, &one as *const u64 as *const libc::c_void, 8);
+        libc::write(holder.tick_fd, (&raw const one).cast::<libc::c_void>(), 8);
     }
 }
 
@@ -242,7 +242,7 @@ fn pump_thread_choreo(
         let looper = (api.looper_prepare)(1); // ALOOPER_PREPARE_ALLOW_NON_CALLBACKS
         if looper.is_null() {
             log::warn!("anland.vsync looper_prepare failed; timer fallback");
-            pump_thread_timer(tick_fd, running, 16_666_666, gate.vsync_ns.clone());
+            pump_thread_timer(tick_fd, running, 16_666_666, gate.vsync_ns);
             return;
         }
         *gate.looper.lock().unwrap() = looper as usize;
@@ -251,7 +251,7 @@ fn pump_thread_choreo(
             *gate.looper.lock().unwrap() = 0;
             log::warn!("anland.vsync choreographer instance null; timer fallback");
             (api.looper_release)(looper);
-            pump_thread_timer(tick_fd, running, 16_666_666, gate.vsync_ns.clone());
+            pump_thread_timer(tick_fd, running, 16_666_666, gate.vsync_ns);
             return;
         }
         // Holder owned by this thread; the callback only ever runs here.
@@ -268,7 +268,7 @@ fn pump_thread_choreo(
             prev_dt_ns: 0,
             vsync_data: api.vsync_data,
         });
-        let holder_ptr = Box::into_raw(holder) as *mut libc::c_void;
+        let holder_ptr = Box::into_raw(holder).cast::<libc::c_void>();
         let mut last_count: u64 = 0;
         let mut logged_callbacks = true;
         let mut last_log_ns = now_ns();
@@ -279,12 +279,12 @@ fn pump_thread_choreo(
             // ALooper may return for a wake, another fd, or a timeout before
             // the callback fires. Posting again in that case accumulates
             // callbacks, eventually writing multiple ticks on every vsync.
-            let holder = &mut *(holder_ptr as *mut TickHolder);
+            let holder = &mut *holder_ptr.cast::<TickHolder>();
             if gate.armed.load(Ordering::Acquire) && !holder.pending {
                 holder.pending = true;
                 match api.vsync_data {
                     Some(vsync) => {
-                        (vsync.post_vsync_callback)(choreo, vsync_trampoline, holder_ptr)
+                        (vsync.post_vsync_callback)(choreo, vsync_trampoline, holder_ptr);
                     }
                     None => (api.post_frame_callback64)(choreo, frame_trampoline, holder_ptr),
                 }
@@ -300,7 +300,7 @@ fn pump_thread_choreo(
             // ALOOPER_POLL_WAKE=-1, CALLBACK=-2, TIMEOUT=-3, ERROR=-4.
             let now = now_ns();
             if now.wrapping_sub(last_log_ns) >= 5_000_000_000 {
-                let total = (*(holder_ptr as *mut TickHolder)).count;
+                let total = (*holder_ptr.cast::<TickHolder>()).count;
                 let callbacks = total.wrapping_sub(last_count);
                 // An idle desktop logs that once, not every five seconds.
                 if callbacks != 0 || logged_callbacks {
@@ -316,7 +316,7 @@ fn pump_thread_choreo(
         // Serialize with set_armed: no thread may wake this looper after
         // its last reference is released.
         *gate.looper.lock().unwrap() = 0;
-        let _ = Box::from_raw(holder_ptr as *mut TickHolder);
+        let _ = Box::from_raw(holder_ptr.cast::<TickHolder>());
         (api.looper_release)(looper);
     }
 }
@@ -347,7 +347,7 @@ fn pump_thread_timer(
             libc::clock_nanosleep(
                 libc::CLOCK_MONOTONIC,
                 libc::TIMER_ABSTIME,
-                &ts,
+                &raw const ts,
                 std::ptr::null_mut(),
             );
         }
@@ -355,7 +355,7 @@ fn pump_thread_timer(
         vsync_ns.store(deadline_ns, Ordering::Release);
         let one: u64 = 1;
         unsafe {
-            libc::write(tick_fd, &one as *const u64 as *const libc::c_void, 8);
+            libc::write(tick_fd, (&raw const one).cast::<libc::c_void>(), 8);
         }
         let now = now_ns();
         if now.wrapping_sub(last_log_ns) >= 5_000_000_000 {
@@ -388,8 +388,14 @@ impl DisplayTimer {
             it_interval: period,
             it_value: period,
         };
-        let result =
-            unsafe { libc::timerfd_settime(self.fd.as_raw_fd(), 0, &spec, std::ptr::null_mut()) };
+        let result = unsafe {
+            libc::timerfd_settime(
+                self.fd.as_raw_fd(),
+                0,
+                &raw const spec,
+                std::ptr::null_mut(),
+            )
+        };
         if result == 0 {
             Ok(())
         } else {
@@ -407,7 +413,7 @@ pub struct VsyncGate {
     timer: Option<Arc<DisplayTimer>>,
     /// `CLOCK_MONOTONIC` time of the latest tick's vsync (0 before the first).
     vsync_ns: Arc<AtomicU64>,
-    /// A time at which SurfaceFlinger latches frames, from the latest tick
+    /// A time at which `SurfaceFlinger` latches frames, from the latest tick
     /// (0 when the platform does not report frame timelines).
     deadline_ns: Arc<AtomicU64>,
     /// Expected display presentation time for the latest tick's preferred
@@ -431,7 +437,7 @@ impl VsyncGate {
         }
     }
 
-    /// One of SurfaceFlinger's latch times: a frame queued, with its fence
+    /// One of `SurfaceFlinger`'s latch times: a frame queued, with its fence
     /// signalled, by this time or a whole number of display periods from it
     /// is shown at the following vsync. 0 when unknown.
     pub fn deadline_ns(&self) -> u64 {
@@ -509,7 +515,7 @@ fn refresh_period_ns(refresh_mhz: u32) -> u64 {
 
 /// Display ticks polled by the render loop alongside its damage and input
 /// wakeups. The built-in display uses Choreographer's real frame timelines.
-/// External displays use their own mode cadence and BufferQueue fences.
+/// External displays use their own mode cadence and `BufferQueue` fences.
 pub struct VsyncPump {
     tick: Arc<OwnedFd>,
     gate: VsyncGate,
@@ -532,26 +538,23 @@ impl VsyncPump {
         let running = Arc::new(AtomicBool::new(true));
         let gate = VsyncGate::new();
         let tick_fd = tick.as_raw_fd();
-        let (mode, handle) = match choreo_api() {
-            Some(api) => {
-                let api = *api;
-                let running = running.clone();
-                let gate = gate.clone();
-                let h = std::thread::Builder::new()
-                    .name("anland-vsync".into())
-                    .spawn(move || pump_thread_choreo(api, tick_fd, running, gate))
-                    .map_err(|e| io::Error::other(e.to_string()))?;
-                ("choreographer", h)
-            }
-            None => {
-                let running = running.clone();
-                let vsync_ns = gate.vsync_ns.clone();
-                let h = std::thread::Builder::new()
-                    .name("anland-vsync-timer".into())
-                    .spawn(move || pump_thread_timer(tick_fd, running, period_ns, vsync_ns))
-                    .map_err(|e| io::Error::other(e.to_string()))?;
-                ("timer", h)
-            }
+        let (mode, handle) = if let Some(api) = choreo_api() {
+            let api = *api;
+            let running = running.clone();
+            let gate = gate.clone();
+            let h = std::thread::Builder::new()
+                .name("anland-vsync".into())
+                .spawn(move || pump_thread_choreo(api, tick_fd, running, gate))
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            ("choreographer", h)
+        } else {
+            let running = running.clone();
+            let vsync_ns = gate.vsync_ns.clone();
+            let h = std::thread::Builder::new()
+                .name("anland-vsync-timer".into())
+                .spawn(move || pump_thread_timer(tick_fd, running, period_ns, vsync_ns))
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            ("timer", h)
         };
         log::info!("anland.vsync mode={mode} period_ns={period_ns}");
         Ok(Self {
@@ -711,7 +714,7 @@ mod tests {
         let interval = || {
             let mut spec = unsafe { std::mem::zeroed::<libc::itimerspec>() };
             assert_eq!(
-                unsafe { libc::timerfd_gettime(pump.tick_fd().as_raw_fd(), &mut spec) },
+                unsafe { libc::timerfd_gettime(pump.tick_fd().as_raw_fd(), &raw mut spec) },
                 0
             );
             spec.it_interval.tv_nsec
@@ -834,7 +837,7 @@ mod tests {
                 polls: 0,
                 running: running.clone(),
                 gate: gate.clone(),
-            })
+            });
         });
         pump_thread_choreo(
             ChoreoApi {

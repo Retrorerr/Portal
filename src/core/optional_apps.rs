@@ -27,7 +27,7 @@ const APT_PURGE: &str = "apt-get purge -y -o APT::Status-Fd=3";
 /// What the device offers, read once per catalog request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DeviceCapabilities {
-    /// The Anland renderer (KWin on the Adreno GPU) is selected.
+    /// The Anland renderer (`KWin` on the Adreno GPU) is selected.
     pub anland: bool,
     /// `/dev/kgsl-3d0` exists, so Turnip has a GPU to drive.
     pub kgsl: bool,
@@ -164,20 +164,20 @@ fn claude_arch_install_command() -> String {
         .to_owned()
 }
 
-/// OpenAI's documented Arch install: its `install-arch.sh`, which verifies
-/// OpenAI's signing key and release signatures, adds OpenAI's signed pacman
+/// `OpenAI`'s documented Arch install: its `install-arch.sh`, which verifies
+/// `OpenAI`'s signing key and release signatures, adds `OpenAI`'s signed pacman
 /// repository and installs `chatgpt-bin` with a full system upgrade, so
 /// later builds arrive with `pacman -Syu`. The script keeps pacman's
 /// confirmation prompts; every one gets an empty answer, which takes
 /// pacman's default, as pressing Enter would.
 ///
-/// Portal itself once built an unsigned `chatgpt` package from OpenAI's
+/// Portal itself once built an unsigned `chatgpt` package from `OpenAI`'s
 /// .deb. That package conflicts with `chatgpt-bin` (whose default answer is
 /// to keep it), so it is removed first; a `chatgpt` anyone else packaged is
 /// left for pacman to refuse.
 pub fn chatgpt_arch_install_command() -> String {
     format!(
-        r#"(curl --fail --location --retry 3 --proto '=https' --proto-redir '=https' --tlsv1.2 \
+        r"(curl --fail --location --retry 3 --proto '=https' --proto-redir '=https' --tlsv1.2 \
             --output /tmp/portal-chatgpt-install-arch.sh.part \
             {CHATGPT_ARCH_INSTALLER_URL} &&
         mv -f /tmp/portal-chatgpt-install-arch.sh.part /tmp/portal-chatgpt-install-arch.sh &&
@@ -185,7 +185,7 @@ pub fn chatgpt_arch_install_command() -> String {
             pacman -Rdd --noconfirm chatgpt ; }} &&
         yes '' | bash /tmp/portal-chatgpt-install-arch.sh ;
         portal_status=$? ; rm -f /tmp/portal-chatgpt-install-arch.sh /tmp/portal-chatgpt-install-arch.sh.part ;
-        exit $portal_status)"#
+        exit $portal_status)"
     )
 }
 
@@ -197,7 +197,7 @@ pub fn install_command(app: OptionalApp) -> String {
         // The package registers OpenAI's signed apt repository, which
         // delivers later builds with ordinary Debian updates.
         OptionalApp::Chatgpt => format!(
-            r#"({APT_INSTALL} curl &&
+            r"({APT_INSTALL} curl &&
             echo 'dlstatus:0:0:Downloading chatgpt_arm64.deb' >&3 &&
             curl --fail --location --retry 3 --proto '=https' --proto-redir '=https' --tlsv1.2 \
                 --output /tmp/portal-chatgpt_arm64.deb.part \
@@ -205,7 +205,7 @@ pub fn install_command(app: OptionalApp) -> String {
             mv -f /tmp/portal-chatgpt_arm64.deb.part /tmp/portal-chatgpt_arm64.deb &&
             {APT_INSTALL} /tmp/portal-chatgpt_arm64.deb ;
             portal_status=$? ; rm -f /tmp/portal-chatgpt_arm64.deb /tmp/portal-chatgpt_arm64.deb.part ;
-            exit $portal_status)"#
+            exit $portal_status)"
         ),
         // Anthropic's signed apt repository, as its Linux install guide
         // describes, so apt resolves the newest release now and delivers

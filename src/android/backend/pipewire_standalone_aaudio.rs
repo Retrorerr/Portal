@@ -1,13 +1,13 @@
-//! Experimental PipeWire standalone-client AAudio backend.
+//! Experimental `PipeWire` standalone-client `AAudio` backend.
 //!
-//! This proof of concept runs a PipeWire daemon in the Android app context,
+//! This proof of concept runs a `PipeWire` daemon in the Android app context,
 //! exposes its native socket to the guest, and bridges playback through a
-//! separate normal PipeWire client that registers an `Audio/Sink`. That client
-//! sends what the graph plays back to this process, which owns the AAudio
+//! separate normal `PipeWire` client that registers an `Audio/Sink`. That client
+//! sends what the graph plays back to this process, which owns the `AAudio`
 //! stream (`aaudio_player`), so Android counts the sound as the app's.
 //!
 //! The important distinction is that this is not a PipeWire/SPA plugin or
-//! module. It is a standalone client process, so the POC can avoid PipeWire's
+//! module. It is a standalone client process, so the POC can avoid `PipeWire`'s
 //! plugin ABI while still testing the end-to-end timing path. This is the only
 //! built-in audio backend; Portal no longer starts or configures a
 //! separate legacy audio server.
@@ -100,16 +100,16 @@ pub enum CaptureKind {
 }
 
 impl CaptureKind {
-    const ALL: [CaptureKind; 2] = [CaptureKind::Mic, CaptureKind::Camera];
+    const ALL: [Self; 2] = [Self::Mic, Self::Camera];
 
-    pub fn from_index(index: i32) -> Option<CaptureKind> {
+    pub fn from_index(index: i32) -> Option<Self> {
         Self::ALL.get(usize::try_from(index).ok()?).copied()
     }
 
     fn log_name(self) -> &'static str {
         match self {
-            CaptureKind::Mic => "mic-capture",
-            CaptureKind::Camera => "camera-capture",
+            Self::Mic => "mic-capture",
+            Self::Camera => "camera-capture",
         }
     }
 }
@@ -147,7 +147,7 @@ fn send_capture_all(command: &str) {
     }
 }
 
-/// Android answered RECORD_AUDIO / CAMERA (see `utils::capture_permissions`).
+/// Android answered `RECORD_AUDIO` / CAMERA (see `utils::capture_permissions`).
 pub fn set_capture_permission(kind: CaptureKind, granted: bool) {
     let state = if granted {
         CAPTURE_PERMISSION_GRANTED
@@ -171,7 +171,7 @@ struct CaptureChild {
 }
 
 /// The daemons outlive Android suspends: guest clients stay connected to
-/// them, so only the AAudio sink (the Android output stream) stops while
+/// them, so only the `AAudio` sink (the Android output stream) stops while
 /// Portal is in the background and comes back on resume.
 struct PipewireAaudioChildren {
     pipewire: Child,
@@ -189,7 +189,7 @@ struct PipewireAaudioChildren {
     generation: u64,
 }
 
-static CHILDREN_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CHILDREN_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 struct PipewireAaudioEnv {
     home_dir: PathBuf,
@@ -236,7 +236,9 @@ fn schedule_start(android_app: AndroidApp, delay: Duration) {
         for attempt in 0u32.. {
             let started = phase_begin("ensure_pipewire_aaudio");
             let result = {
-                let _operation = AAUDIO_OPERATION.lock().unwrap_or_else(|e| e.into_inner());
+                let _operation = AAUDIO_OPERATION
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if !AAUDIO_WANTED.load(Ordering::SeqCst)
                     || START_GENERATION.load(Ordering::SeqCst) != generation
                 {
@@ -308,8 +310,8 @@ pub fn enter_background() {
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_DesktopMedia_nativeMediaPlaying(
-    _env: jni::JNIEnv,
-    _class: jni::objects::JClass,
+    _env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
     playing: jni::sys::jboolean,
 ) {
     let playing = playing != 0;
@@ -345,17 +347,19 @@ fn pause_capture() {
 
 /// Stop Android audio output without blocking Android's lifecycle thread.
 ///
-/// Only the AAudio sink stops. PipeWire, pipewire-pulse and WirePlumber keep
+/// Only the `AAudio` sink stops. `PipeWire`, pipewire-pulse and `WirePlumber` keep
 /// running so the guest's audio clients (Plasma, Firefox, games) stay
 /// connected; restarting them broke every open stream ("Broken pipe") on
-/// each return to Portal. Streams idle on PipeWire's dummy driver until the
-/// sink is back and WirePlumber links them to it again.
+/// each return to Portal. Streams idle on `PipeWire`'s dummy driver until the
+/// sink is back and `WirePlumber` links them to it again.
 pub fn suspend_output() {
     IN_FOREGROUND.store(false, Ordering::SeqCst);
     AAUDIO_WANTED.store(false, Ordering::SeqCst);
     pause_capture();
     thread::spawn(|| {
-        let _operation = AAUDIO_OPERATION.lock().unwrap_or_else(|e| e.into_inner());
+        let _operation = AAUDIO_OPERATION
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // A newer resume may have superseded this queued suspend.
         if !AAUDIO_WANTED.load(Ordering::SeqCst) {
             if let Ok(mut slot) = AAUDIO_CHILDREN.lock() {
@@ -372,7 +376,9 @@ pub fn suspend_output() {
 /// within a second.
 fn restart_output() {
     thread::spawn(|| {
-        let _operation = AAUDIO_OPERATION.lock().unwrap_or_else(|e| e.into_inner());
+        let _operation = AAUDIO_OPERATION
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Ok(mut slot) = AAUDIO_CHILDREN.lock() {
             if let Some(mut sink) = slot.as_mut().and_then(|children| children.sink.take()) {
                 kill_child("aaudio-sink", &mut sink);
@@ -383,8 +389,8 @@ fn restart_output() {
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_PortalActivity_nativeAudioOutputChanged(
-    _env: jni::JNIEnv,
-    _class: jni::objects::JClass,
+    _env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
 ) {
     restart_output();
 }
@@ -398,7 +404,7 @@ fn announce_effect_session(session: i32) {
     crate::android::utils::ndk::run_in_jvm(
         |env, app| {
             let activity = unsafe {
-                jni::objects::JObject::from_raw(app.activity_as_ptr() as *mut jni::sys::_jobject)
+                jni::objects::JObject::from_raw(app.activity_as_ptr().cast::<jni::sys::_jobject>())
             };
             if let Err(error) = env.call_method(
                 activity,
@@ -416,7 +422,7 @@ fn announce_effect_session(session: i32) {
     );
 }
 
-/// Start the AAudio sink and make sure it survives its first moments.
+/// Start the `AAudio` sink and make sure it survives its first moments.
 fn start_sink(sink_bin: &Path, env: &PipewireAaudioEnv) -> Result<Child, String> {
     let mut sink = spawn_aaudio_sink(sink_bin, env)?;
     if let Err(e) = verify_child_still_running("aaudio-sink", &mut sink, Duration::from_millis(300))
@@ -498,7 +504,7 @@ fn ensure_running(android_app: &AndroidApp) -> Result<bool, String> {
         return Ok(false);
     }
 
-    let env = build_pipewire_env(&ctx.data_dir, &lib_dir)?;
+    let env = build_pipewire_env(&ctx.data_dir, &lib_dir);
     // The session's first start sweeps the guest's old /tmp; do it before
     // the daemons put their sockets there, never while they do.
     if let Some(rootfs) = env.runtime_dir.parent() {
@@ -601,8 +607,8 @@ fn ensure_running(android_app: &AndroidApp) -> Result<bool, String> {
         Some(child)
     };
 
-    let capture = match &capture_bin {
-        Some(bin) => CaptureKind::ALL
+    let capture = if let Some(bin) = &capture_bin {
+        CaptureKind::ALL
             .into_iter()
             .filter_map(|kind| match spawn_capture(bin, &env, kind) {
                 Ok(child) => Some(CaptureChild { kind, child }),
@@ -612,14 +618,13 @@ fn ensure_running(android_app: &AndroidApp) -> Result<bool, String> {
                     None
                 }
             })
-            .collect(),
-        None => {
-            pw_info!(
-                "capture",
-                "{CAPTURE_LIB} missing; no guest microphone or camera"
-            );
-            Vec::new()
-        }
+            .collect()
+    } else {
+        pw_info!(
+            "capture",
+            "{CAPTURE_LIB} missing; no guest microphone or camera"
+        );
+        Vec::new()
     };
 
     let runtime_dir = env.runtime_dir.clone();
@@ -663,14 +668,17 @@ fn spawn_child_monitor(runtime_dir: PathBuf, android_app: AndroidApp, generation
         loop {
             // Without output nothing plays, and coming back checks everything
             // itself.
-            let interval = match AAUDIO_WANTED.load(Ordering::SeqCst) {
-                true => Duration::from_secs(1),
-                false => Duration::from_secs(60),
+            let interval = if AAUDIO_WANTED.load(Ordering::SeqCst) {
+                Duration::from_secs(1)
+            } else {
+                Duration::from_secs(60)
             };
             signal::wait(&[monitor_wake()], &[], Some(interval));
             monitor_wake().take();
 
-            let _operation = AAUDIO_OPERATION.lock().unwrap_or_else(|e| e.into_inner());
+            let operation = AAUDIO_OPERATION
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
 
             let exited_children = {
                 let mut slot = match AAUDIO_CHILDREN.lock() {
@@ -762,7 +770,7 @@ fn spawn_child_monitor(runtime_dir: PathBuf, android_app: AndroidApp, generation
             if let Some(children) = exited_children {
                 stop_children(children);
                 cleanup_socket(&runtime_dir);
-                drop(_operation);
+                drop(operation);
                 if AAUDIO_WANTED.load(Ordering::SeqCst) {
                     // Daemons that start and soon die wait longer each time.
                     static FAILURES: AtomicU32 = AtomicU32::new(0);
@@ -781,7 +789,7 @@ fn spawn_child_monitor(runtime_dir: PathBuf, android_app: AndroidApp, generation
     });
 }
 
-/// Why a PipeWire daemon (pipewire, WirePlumber or pipewire-pulse) is gone,
+/// Why a `PipeWire` daemon (pipewire, `WirePlumber` or pipewire-pulse) is gone,
 /// if one is. Their clients must reconnect then, so everything restarts.
 fn poll_daemon_exit(children: &mut PipewireAaudioChildren) -> Result<Option<String>, String> {
     if let Some(status) = children
@@ -822,7 +830,7 @@ fn poll_daemon_exit(children: &mut PipewireAaudioChildren) -> Result<Option<Stri
     Ok(None)
 }
 
-/// Why the running AAudio sink failed, if it did.
+/// Why the running `AAudio` sink failed, if it did.
 fn poll_sink_exit(children: &mut PipewireAaudioChildren) -> Result<Option<String>, String> {
     let Some(sink) = children.sink.as_mut() else {
         return Ok(None);
@@ -839,7 +847,7 @@ fn poll_sink_exit(children: &mut PipewireAaudioChildren) -> Result<Option<String
     Ok(None)
 }
 
-fn build_pipewire_env(data_dir: &Path, lib_dir: &Path) -> Result<PipewireAaudioEnv, String> {
+fn build_pipewire_env(data_dir: &Path, lib_dir: &Path) -> PipewireAaudioEnv {
     let runtime_dir = pipewire_runtime_dir();
     let socket_dir = data_dir.join("pipewire-run");
     let config_dir = data_dir.join("pipewire-standalone-aaudio/config");
@@ -854,7 +862,7 @@ fn build_pipewire_env(data_dir: &Path, lib_dir: &Path) -> Result<PipewireAaudioE
     let wireplumber_module_dir = lib_dir.to_path_buf();
     let ld_library_path = lib_dir.display().to_string();
 
-    Ok(PipewireAaudioEnv {
+    PipewireAaudioEnv {
         home_dir: data_dir.to_path_buf(),
         runtime_dir,
         socket_dir,
@@ -865,7 +873,7 @@ fn build_pipewire_env(data_dir: &Path, lib_dir: &Path) -> Result<PipewireAaudioE
         wireplumber_share_dir,
         wireplumber_module_dir,
         ld_library_path,
-    })
+    }
 }
 
 fn apply_pipewire_env(command: &mut Command, env: &PipewireAaudioEnv) {
@@ -974,13 +982,13 @@ fn read_android_asset(android_app: &AndroidApp, asset_name: &str) -> Result<Vec<
 }
 
 fn spa_libs_config() -> &'static str {
-    r#"context.spa-libs = {
+    r"context.spa-libs = {
     support.* = support/libspa-support
     audio.convert.* = audioconvert/libspa-audioconvert
     audio.adapt = audioconvert/libspa-audioconvert
     audio.mixer.* = audiomixer/libspa-audiomixer
 }
-"#
+"
 }
 
 fn write_pipewire_config(config_dir: &Path, use_embedded_policy: bool) -> Result<PathBuf, String> {
@@ -1074,7 +1082,7 @@ context.objects = [
     fs::write(&path, body).map_err(|e| format!("write {}: {e}", path.display()))?;
 
     let client_config = format!(
-        r#"# Portal PipeWire client config for the standalone AAudio sink.
+        r"# Portal PipeWire client config for the standalone AAudio sink.
 context.properties = {{
     application.name = localdesktop-pipewire-aaudio-sink
 }}
@@ -1086,7 +1094,7 @@ context.modules = [
     {{ name = libpipewire-module-client-node }}
     {{ name = libpipewire-module-adapter }}
 ]
-"#,
+",
         spa_libs_config()
     );
     let client_path = config_dir.join("client.conf");
@@ -1208,7 +1216,7 @@ fn spawn_pipewire_pulse(
 /// effects. `<files>/audio-output` may say `low-latency` for the shortest
 /// path, which skips them.
 fn audio_output() -> Output {
-    let flag = Path::new(crate::core::config::APP_FILES_ROOT).join("audio-output");
+    let flag = Path::new(config::APP_FILES_ROOT).join("audio-output");
     match fs::read_to_string(flag) {
         Ok(value) if value.trim() == "low-latency" => Output::LowLatency,
         _ => Output::Media,
@@ -1266,7 +1274,7 @@ fn spawn_aaudio_sink(binary: &Path, env: &PipewireAaudioEnv) -> Result<Child, St
     Ok(sink)
 }
 
-/// The app's package name (its process name), which AAudio attributes the
+/// The app's package name (its process name), which `AAudio` attributes the
 /// recording to.
 fn package_name() -> Option<String> {
     let cmdline = fs::read("/proc/self/cmdline").ok()?;
@@ -1276,11 +1284,11 @@ fn package_name() -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
-/// Optional `<files>/mic-preset`: the AAudio input preset (`voice-recognition`
+/// Optional `<files>/mic-preset`: the `AAudio` input preset (`voice-recognition`
 /// by default, the least processed; `communication` adds Android's echo
 /// cancellation for apps that do none of their own).
 fn mic_preset() -> Option<String> {
-    let flag = Path::new(crate::core::config::APP_FILES_ROOT).join("mic-preset");
+    let flag = Path::new(config::APP_FILES_ROOT).join("mic-preset");
     fs::read_to_string(flag)
         .ok()
         .map(|value| value.trim().to_string())
@@ -1321,7 +1329,9 @@ fn spawn_capture(
     // Replay what a restarted helper missed. The state is read under the
     // input lock: a pause/grant sent before the pipe is installed would
     // otherwise be lost and the helper could open the device in background.
-    let mut inputs = CAPTURE_INPUT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut inputs = CAPTURE_INPUT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut state = format!("rotation {}\n", DISPLAY_ROTATION.load(Ordering::SeqCst));
     match CAPTURE_PERMISSION[kind as usize].load(Ordering::SeqCst) {
         CAPTURE_PERMISSION_GRANTED => state.push_str("grant\n"),
@@ -1418,7 +1428,7 @@ fn verify_child_still_running(
     Ok(())
 }
 
-fn stream_child_lines(name: &'static str, stream: &'static str, pipe: impl std::io::Read) {
+fn stream_child_lines(name: &'static str, stream: &'static str, pipe: impl Read) {
     for line in BufReader::new(pipe).lines().map_while(Result::ok) {
         if line == "[portal-capture] demand" {
             let kind = CaptureKind::ALL

@@ -108,14 +108,11 @@ impl AnlandRepairAvailability {
 
 /// Return the current process-lifetime repair state and its real native
 /// progress snapshot. The normal renderer policy remains conservative: a
-/// completed runtime is merely *eligible* when it still resolves to QPainter;
+/// completed runtime is merely *eligible* when it still resolves to `QPainter`;
 /// this query never changes renderer-mode or starts repair work.
 pub fn anland_repair_ui_snapshot() -> (AnlandRepairAvailability, ProvisioningSnapshot) {
-    let (state, snapshot) = anland_repair_coordinator()
-        .lock()
-        .ok()
-        .map(|coordinator| (coordinator.state, coordinator.snapshot.clone()))
-        .unwrap_or_else(|| {
+    let (state, snapshot) = anland_repair_coordinator().lock().ok().map_or_else(
+        || {
             (
                 AnlandRepairState::Idle,
                 ProvisioningSnapshot::update(
@@ -124,7 +121,9 @@ pub fn anland_repair_ui_snapshot() -> (AnlandRepairAvailability, ProvisioningSna
                     "Anland graphics repair is ready.",
                 ),
             )
-        });
+        },
+        |coordinator| (coordinator.state, coordinator.snapshot.clone()),
+    );
 
     let availability = match state {
         AnlandRepairState::Running => AnlandRepairAvailability::Running,
@@ -153,8 +152,7 @@ pub fn anland_repair_ui_snapshot() -> (AnlandRepairAvailability, ProvisioningSna
 pub fn anland_repair_failed() -> bool {
     anland_repair_coordinator()
         .lock()
-        .map(|coordinator| coordinator.state == AnlandRepairState::Failed)
-        .unwrap_or(false)
+        .is_ok_and(|coordinator| coordinator.state == AnlandRepairState::Failed)
 }
 
 pub(super) fn take_prepared_anland_launch() -> bool {
@@ -214,9 +212,7 @@ fn validate_anland_repair_state(fs_root: &Path) -> anyhow::Result<()> {
     }
     let drmshim = fs_root.join("usr/local/lib/portal/drmshim.so");
     anyhow::ensure!(
-        fs::read(&drmshim)
-            .map(|bytes| bytes == DRMSHIM_BINARY)
-            .unwrap_or(false),
+        fs::read(&drmshim).is_ok_and(|bytes| bytes == DRMSHIM_BINARY),
         "Portal drmshim is missing or corrupt"
     );
     for relative in [
@@ -413,10 +409,9 @@ fn run_anland_repair(registration: SetupRegistration) {
 pub fn anland_repair_running() -> bool {
     anland_repair_coordinator()
         .lock()
-        .map(|coordinator| {
+        .map_or(true, |coordinator| {
             coordinator.state == AnlandRepairState::Running || coordinator.result.is_some()
         })
-        .unwrap_or(true)
 }
 
 pub fn repair_enable_anland() -> bool {

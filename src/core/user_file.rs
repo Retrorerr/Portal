@@ -67,6 +67,7 @@ mod tests {
     use super::*;
     use std::os::unix::fs::{symlink, PermissionsExt};
 
+    #[expect(clippy::unnecessary_wraps, reason = "the callback `edit` takes")]
     fn append(text: &str) -> Option<String> {
         Some(format!("{text}key=1\n"))
     }

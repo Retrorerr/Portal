@@ -239,8 +239,8 @@ impl GuestRuntime {
     pub fn execute_with_streams(
         &self,
         spec: ProcessSpec,
-        input: Option<std::fs::File>,
-        output: Option<std::fs::File>,
+        input: Option<fs::File>,
+        output: Option<fs::File>,
         log: Option<LogCallback>,
         progress: Option<LogCallback>,
         cancel: Option<Arc<Signal>>,
@@ -292,7 +292,7 @@ impl GuestRuntime {
             .args(bind("/dev", None))
             .args(bind("/proc", None))
             .args(bind("/sys", None))
-            .args(bind(&format!("{}/tmp", rootfs_str), Some("/dev/shm")))
+            .args(bind(&format!("{rootfs_str}/tmp"), Some("/dev/shm")))
             .args(bind("/dev/tty", Some("/dev/tty")));
 
         if pads_ready {
@@ -350,20 +350,20 @@ impl GuestRuntime {
             // already seeds this file; bind it over the real one
             // so ordinary Debian launchers can probe the kernel.
             .args(bind(
-                &format!("{}/proc/.version", rootfs_str),
+                &format!("{rootfs_str}/proc/.version"),
                 Some("/proc/version"),
             ));
         process
             .args(bind(
-                &format!("{}/proc/.sysctl_entry_cap_last_cap", rootfs_str),
+                &format!("{rootfs_str}/proc/.sysctl_entry_cap_last_cap"),
                 Some("/proc/sys/kernel/cap_last_cap"),
             ))
             .args(bind(
-                &format!("{}/proc/.sysctl_inotify_max_user_watches", rootfs_str),
+                &format!("{rootfs_str}/proc/.sysctl_inotify_max_user_watches"),
                 Some("/proc/sys/fs/inotify/max_user_watches"),
             ))
             .args(bind(
-                &format!("{}/sys/.empty", rootfs_str),
+                &format!("{rootfs_str}/sys/.empty"),
                 Some("/sys/fs/selinux"),
             ));
 
@@ -421,7 +421,7 @@ impl GuestRuntime {
         if user == "root" {
             process.arg("HOME=/root");
         } else {
-            process.arg(format!("HOME=/home/{}", user));
+            process.arg(format!("HOME=/home/{user}"));
         }
 
         process
@@ -430,11 +430,11 @@ impl GuestRuntime {
             .arg("TERM=xterm-256color")
             .arg("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/games:/usr/games")
             .arg("TMPDIR=/tmp")
-            .arg(format!("USER={}", user))
-            .arg(format!("LOGNAME={}", user));
+            .arg(format!("USER={user}"))
+            .arg(format!("LOGNAME={user}"));
 
         for (k, v) in &spec.env {
-            process.arg(format!("{}={}", k, v));
+            process.arg(format!("{k}={v}"));
         }
 
         process.arg(format!("PWD={}", working_dir.display()));
@@ -469,7 +469,7 @@ impl GuestRuntime {
         if let Some(input) = input {
             process.stdin(Stdio::from(input));
         }
-        process.stdout(output.map(Stdio::from).unwrap_or_else(Stdio::piped));
+        process.stdout(output.map_or_else(Stdio::piped, Stdio::from));
         process.stderr(Stdio::piped());
         // The session outlives the surface it starts on: a guest holding the
         // first one's buffers (~350 MB on a tablet) kept them after a resume.
@@ -526,7 +526,7 @@ impl GuestRuntime {
         });
 
         let stderr_command = command.clone();
-        let stderr_user = user.clone();
+        let stderr_user = user;
         let stderr_stop = reader_stop.clone();
         let stderr_thread = spawn_named("guest-stderr", move || {
             drain_stream(
@@ -584,7 +584,9 @@ impl GuestRuntime {
                     #[cfg(target_os = "android")]
                     {
                         signal_process_group(process_group, libc::SIGKILL);
-                        let killed = instance.as_ref().map_or(0, |i| i.kill_members());
+                        let killed = instance
+                            .as_ref()
+                            .map_or(0, super::tawcroot::Instance::kill_members);
                         if killed > 0 {
                             diagnostics::host_event(
                                 "guest-exit-sweep",

@@ -1,8 +1,8 @@
 //! Android pointer capture while a guest game holds a pointer lock.
 //!
 //! The host cursor is absolute: it stops at the screen edges (so a game's
-//! view stops turning there) and stays visible over the game. KWin sends
-//! `CONSUMER_VAR_CAPTURE_MOUSE` while a client holds a zwp_locked_pointer_v1
+//! view stops turning there) and stays visible over the game. `KWin` sends
+//! `CONSUMER_VAR_CAPTURE_MOUSE` while a client holds a `zwp_locked_pointer_v1`
 //! lock; Portal then takes Android pointer capture, which hides the system
 //! cursor and delivers raw relative mouse motion with no edges.
 //! `PortalActivity` hands the captured motion, buttons and wheel back through
@@ -37,7 +37,7 @@ fn sink_slot() -> &'static Mutex<Option<AnlandPointerSink>> {
     &SINK
 }
 
-/// Logical px per raw mouse count: KWin divides host deltas by its output
+/// Logical px per raw mouse count: `KWin` divides host deltas by its output
 /// scale, so scaling them up first gives games one logical px per count, as
 /// on a desktop. Refresh off the input path throughout capture.
 static GAIN: Mutex<f32> = Mutex::new(1.0);
@@ -110,7 +110,7 @@ fn apply(capture: bool) {
     };
     super::ndk::run_in_jvm(
         |env, app| {
-            let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as *mut _jobject) };
+            let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast::<_jobject>()) };
             if let Err(error) = env.call_method(
                 activity,
                 "setPointerCaptureWanted",
@@ -135,20 +135,20 @@ fn with_sink(send: impl FnOnce(&AnlandPointerSink)) {
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_PortalActivity_nativeCapturedMotion(
-    _env: JNIEnv,
-    _class: JClass,
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
     dx: jfloat,
     dy: jfloat,
     time_ns: jlong,
 ) {
-    let gain = GAIN.lock().map(|gain| *gain).unwrap_or(1.0);
+    let gain = GAIN.lock().map_or(1.0, |gain| *gain);
     with_sink(|sink| sink.send_relative(dx * gain, dy * gain, time_ns));
 }
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_PortalActivity_nativeCapturedButton(
-    _env: JNIEnv,
-    _class: JClass,
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
     code: jint,
     pressed: jboolean,
     time_ns: jlong,
@@ -158,8 +158,8 @@ pub extern "system" fn Java_app_polarbear_PortalActivity_nativeCapturedButton(
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_PortalActivity_nativeCapturedWheel(
-    _env: JNIEnv,
-    _class: JClass,
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
     horizontal: jfloat,
     vertical: jfloat,
     time_ns: jlong,
@@ -231,8 +231,8 @@ fn queue_pointer(pointer: ProjectedPointer, time_ns: jlong) {
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_DesktopControlActivity_nativeControlMotion(
-    _env: JNIEnv,
-    _class: JClass,
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
     x: jfloat,
     y: jfloat,
     time_ns: jlong,
@@ -244,8 +244,8 @@ pub extern "system" fn Java_app_polarbear_DesktopControlActivity_nativeControlMo
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_DesktopControlActivity_nativeControlButton(
-    _env: JNIEnv,
-    _class: JClass,
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
     code: jint,
     pressed: jboolean,
     time_ns: jlong,
@@ -268,8 +268,8 @@ pub extern "system" fn Java_app_polarbear_DesktopControlActivity_nativeControlBu
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_DesktopControlActivity_nativeControlWheel(
-    _env: JNIEnv,
-    _class: JClass,
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
     horizontal: jfloat,
     vertical: jfloat,
     time_ns: jlong,
@@ -281,8 +281,8 @@ pub extern "system" fn Java_app_polarbear_DesktopControlActivity_nativeControlWh
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_DesktopControlActivity_nativeControlFingerScroll(
-    _env: JNIEnv,
-    _class: JClass,
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
     horizontal: jfloat,
     vertical: jfloat,
     finished: jboolean,
@@ -303,8 +303,8 @@ pub extern "system" fn Java_app_polarbear_DesktopControlActivity_nativeControlFi
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_DesktopControlActivity_nativeControlPinch(
-    _env: JNIEnv,
-    _class: JClass,
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
     phase: jint,
     scale: jfloat,
     time_ns: jlong,
@@ -323,8 +323,8 @@ pub extern "system" fn Java_app_polarbear_DesktopControlActivity_nativeControlPi
 
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_DesktopControlActivity_nativeControlKey(
-    _env: JNIEnv,
-    _class: JClass,
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
     keycode: jint,
     scan_code: jint,
     meta_state: jint,

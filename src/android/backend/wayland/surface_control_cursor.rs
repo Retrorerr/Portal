@@ -1,7 +1,7 @@
-//! Android SurfaceControl cursor layer.
+//! Android `SurfaceControl` cursor layer.
 //!
 //! The desktop remains on the proven Smithay GLES/EGL path. Cursor-sized
-//! `wl_shm` images are copied into a small AHardwareBuffer pool only when the
+//! `wl_shm` images are copied into a small `AHardwareBuffer` pool only when the
 //! image changes; pointer motion thereafter is a position-only transaction.
 //! Android 16's per-buffer release callback/fence is required, so older or
 //! incomplete implementations transparently retain the GLES cursor.
@@ -201,12 +201,12 @@ impl CursorBuffer {
             ..Default::default()
         };
         let mut raw = std::ptr::null_mut();
-        let result = unsafe { (api.allocate_buffer)(&desc, &mut raw) };
+        let result = unsafe { (api.allocate_buffer)(&raw const desc, &raw mut raw) };
         let raw = NonNull::new(raw)
             .filter(|_| result == 0)
             .ok_or_else(|| format!("AHardwareBuffer_allocate failed: {result}"))?;
         let mut actual = HardwareBufferDesc::default();
-        unsafe { (api.describe_buffer)(raw.as_ptr(), &mut actual) };
+        unsafe { (api.describe_buffer)(raw.as_ptr(), &raw mut actual) };
         Ok(Self {
             raw,
             stride_pixels: actual.stride as usize,
@@ -319,7 +319,7 @@ impl SurfaceControlCursor {
                 || state.buffer_transform() != smithay::utils::Transform::Normal
                 || view.offset != (0, 0).into()
                 || view.src.loc != (0.0, 0.0).into()
-                || view.src.size != (size.w as f64, size.h as f64).into()
+                || view.src.size != (f64::from(size.w), f64::from(size.h)).into()
                 || view.dst != size
             {
                 return None;
@@ -407,7 +407,7 @@ impl SurfaceControlCursor {
                     CPU_WRITE_OFTEN,
                     release_fence,
                     std::ptr::null(),
-                    &mut destination,
+                    &raw mut destination,
                 )
             };
             // AHardwareBuffer_lock owns `release_fence` from here on (gralloc
@@ -431,7 +431,7 @@ impl SurfaceControlCursor {
             }
             let mut acquire_fence = -1;
             let unlock_result =
-                unsafe { (self.api.unlock_buffer)(slot.raw.as_ptr(), &mut acquire_fence) };
+                unsafe { (self.api.unlock_buffer)(slot.raw.as_ptr(), &raw mut acquire_fence) };
             if unlock_result != 0 {
                 slot.release.available.store(true, Ordering::Release);
                 return Err(format!("AHardwareBuffer_unlock failed: {unlock_result}"));
@@ -585,7 +585,7 @@ impl SurfaceControlCursor {
         let average_pointer_us = if self.pointer_latency_samples == 0 {
             0
         } else {
-            (self.pointer_latency_ns / self.pointer_latency_samples as u128 / 1_000) as u64
+            (self.pointer_latency_ns / u128::from(self.pointer_latency_samples) / 1_000) as u64
         };
         log::info!(
             "cursor.surface_control image_updates={} position_transactions={} pool_busy={} pointer_samples={} avg_pointer_to_transaction_us={}",
@@ -622,9 +622,7 @@ impl Drop for CursorBuffer {
 
 fn presenter_mode_is_egl() -> bool {
     let path = format!("{}/presenter-mode", crate::core::config::APP_FILES_ROOT);
-    std::fs::read_to_string(path)
-        .ok()
-        .is_some_and(|value| value.trim().eq_ignore_ascii_case("egl"))
+    std::fs::read_to_string(path).is_ok_and(|value| value.trim().eq_ignore_ascii_case("egl"))
 }
 
 unsafe fn copy_bgra_to_rgba(

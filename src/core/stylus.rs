@@ -1,7 +1,7 @@
 //! Android stylus samples in the terms of the Anland Portal Stylus
-//! (`patches/kwin/anland-6.3.6/0003`), which feeds KWin's zwp_tablet_v2 tool.
+//! (`patches/kwin/anland-6.3.6/0003`), which feeds `KWin`'s `zwp_tablet_v2` tool.
 
-/// Hovering within range, or touching. Mirrors KWin's `protocol.h`.
+/// Hovering within range, or touching. Mirrors `KWin`'s `protocol.h`.
 pub const TABLET_TOOL_IN_PROXIMITY: u32 = 1 << 0;
 /// Touching the screen.
 pub const TABLET_TOOL_TIP_DOWN: u32 = 1 << 1;
@@ -35,7 +35,7 @@ pub fn tool_flags(
     flags
 }
 
-/// Android's pen tilt as zwp_tablet_tool_v2 tilt, in degrees.
+/// Android's pen tilt as `zwp_tablet_tool_v2` tilt, in degrees.
 ///
 /// Android gives `AXIS_TILT` (radians away from perpendicular) and
 /// `AXIS_ORIENTATION` (the direction the pen points: 0 up, π/2 right). The

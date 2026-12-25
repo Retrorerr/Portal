@@ -42,12 +42,26 @@ opt-level = 3     # Daily-driver build: optimize the render/input hot paths.
 lto = true
 codegen-units = 1
 
-# Lints that catch real bugs (UB, panics, fd and lock misuse) fail the build.
-# Style lints stay at their defaults.
+# Every rustc and Clippy group is on, and the Checks workflow turns what is left
+# into errors. Lints that catch real bugs (UB, panics, fd and lock misuse) fail
+# any Clippy run.
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+explicit_outlives_requirements = "warn"
+meta_variable_misuse = "warn"
+redundant_lifetimes = "warn"
+single_use_lifetimes = "warn"
+unit_bindings = "warn"
+unused_import_braces = "warn"
+unused_lifetimes = "warn"
+unused_macro_rules = "warn"
+unused_qualifications = "warn"
 
 [lints.clippy]
+all = { level = "warn", priority = -2 }
+pedantic = { level = "warn", priority = -2 }
+nursery = { level = "warn", priority = -2 }
 correctness = { level = "deny", priority = -1 }
 suspicious = { level = "deny", priority = -1 }
 missing_safety_doc = "deny"
@@ -59,6 +73,38 @@ unchecked_time_subtraction = "deny"
 dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
+# Kernel, JNI, Wayland and GPU interfaces each fix their own integer widths, so
+# the narrowing casts at those borders are meant.
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+# About the documented API of a published library, which this crate is not.
+implicit_hasher = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+return_self_not_must_use = "allow"
+too_long_first_doc_paragraph = "allow"
+# Matters of taste, or wrong as often as right. File names in Linux are
+# case-sensitive, so their extensions are too.
+assert_is_empty = "allow"
+case_sensitive_file_extension_comparisons = "allow"
+fn_params_excessive_bools = "allow"
+format_push_string = "allow"
+imprecise_flops = "allow"
+items_after_statements = "allow"
+match_same_arms = "allow"
+missing_const_for_fn = "allow"
+needless_pass_by_value = "allow"
+option_if_let_else = "allow"
+redundant_pub_crate = "allow"
+significant_drop_tightening = "allow"
+similar_names = "allow"
+struct_excessive_bools = "allow"
+struct_field_names = "allow"
+suboptimal_flops = "allow"
+too_many_lines = "allow"
 
 [target.'cfg(target_os = "android")'.dependencies] # Portal's Android host dependencies
 tracing = { version = "0.1.41", features = ["release_max_level_warn"] }

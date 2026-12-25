@@ -2,13 +2,13 @@
 //!
 //! Portal decodes video in hardware through VA-API (see
 //! `android::backend::video_decode`). Firefox, Chromium, VLC, Haruna and
-//! GStreamer's VA plugin use it by default; mpv does not: its `hwdec`
+//! `GStreamer`'s VA plugin use it by default; mpv does not: its `hwdec`
 //! default is `no`, so mpv and the libmpv players that load its config
 //! decode 4K in software. A system `mpv.conf` selects `auto-safe`, mpv's
 //! list of decoders that fall back to software cleanly (when decoding is
 //! turned off, libva finds no driver and mpv decodes in software).
 //! Celluloid passes its own option string to libmpv and never reads
-//! `mpv.conf` unless asked, so its default comes from a GSettings override,
+//! `mpv.conf` unless asked, so its default comes from a `GSettings` override,
 //! which takes effect the next time the schemas are compiled (dpkg does that
 //! when Celluloid is installed).
 //!
@@ -27,7 +27,7 @@ pub fn mpv_conf() -> String {
     format!("{MPV_CONF_HEADER}\nhwdec=auto-safe\n")
 }
 
-/// GSettings override giving Celluloid the same default.
+/// `GSettings` override giving Celluloid the same default.
 pub const CELLULOID_OVERRIDE: &str =
     "[io.github.celluloid-player.Celluloid]\nmpv-options='--hwdec=auto-safe'\n";
 

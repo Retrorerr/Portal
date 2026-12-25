@@ -59,7 +59,7 @@ pub const WAYLAND_SOCKET_NAME: &str = "wayland-0";
 pub const DESKTOP_USER: &str = "desktop";
 pub const DESKTOP_RUNTIME_DIR: &str = "/run/user/1000";
 
-/// PipeWire runtime path as seen from inside the guest.
+/// `PipeWire` runtime path as seen from inside the guest.
 pub const PIPEWIRE_GUEST_RUNTIME_DIR: &str = "/tmp";
 
 /// PipeWire-Pulse socket as seen from inside the guest.
@@ -129,10 +129,9 @@ fn default_install() -> String {
     // The desktop is installed at release time. Never assemble it on the device.
     "true".to_string()
 }
-/// Direct the desktop session to the compositor and the host PipeWire socket.
+/// Direct the desktop session to the compositor and the host `PipeWire` socket.
 fn default_launch() -> String {
     format!("export PIPEWIRE_RUNTIME_DIR={PIPEWIRE_GUEST_RUNTIME_DIR} PULSE_SERVER={PULSE_GUEST_SERVER}; XDG_RUNTIME_DIR={DESKTOP_RUNTIME_DIR} WAYLAND_DISPLAY=/tmp/wayland-0 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE /usr/local/bin/startplasma-localdesktop 2>&1")
-        .to_string()
 }
 
 impl Default for CommandConfig {
@@ -164,19 +163,19 @@ fn process_config_file(full_config_path: String) -> Vec<String> {
 
                 if key.starts_with("try_") {
                     // Comment out the `try_*` configs
-                    write_back_lines.push(format!("# {}", trimmed));
+                    write_back_lines.push(format!("# {trimmed}"));
 
                     // Prefer the `try_*` configs
                     let actual_key = key.trim_start_matches("try_");
                     if let Some(line_index) = effective_config
                         .iter()
-                        .position(|line| line.starts_with(&format!("{}=", actual_key)))
+                        .position(|line| line.starts_with(&format!("{actual_key}=")))
                     {
                         // Config exists, overriding
-                        effective_config[line_index] = format!("{}={}", actual_key, value);
+                        effective_config[line_index] = format!("{actual_key}={value}");
                     } else {
                         // Config does not exist, appending
-                        effective_config.push(format!("{}={}", actual_key, value));
+                        effective_config.push(format!("{actual_key}={value}"));
                         // Make sure there are no spaces around = so that the check existing key logic works
                     }
                 } else {
@@ -185,12 +184,12 @@ fn process_config_file(full_config_path: String) -> Vec<String> {
 
                     if effective_config
                         .iter()
-                        .any(|line| line.starts_with(&format!("{}=", key)))
+                        .any(|line| line.starts_with(&format!("{key}=")))
                     {
                         // If already overridden by try_ version, skip inserting
                     } else {
                         // Config does not exist, appending
-                        effective_config.push(format!("{}={}", key, value)); // Make sure there are no spaces around = so that the check existing key logic works
+                        effective_config.push(format!("{key}={value}")); // Make sure there are no spaces around = so that the check existing key logic works
                     }
                 }
             } else {
@@ -207,7 +206,7 @@ fn process_config_file(full_config_path: String) -> Vec<String> {
             .open(&full_config_path)
             .and_then(|mut file| {
                 for line in &write_back_lines {
-                    writeln!(file, "{}", line)?;
+                    writeln!(file, "{line}")?;
                 }
                 Ok(())
             });
@@ -275,11 +274,11 @@ mod tests {
     fn with_config_file(content: &str, f: impl Fn(String)) {
         let dir = tempdir().unwrap();
         let base_dir = dir.path().to_str().unwrap();
-        let path = format!("{}/etc/localdesktop", base_dir);
+        let path = format!("{base_dir}/etc/localdesktop");
         fs::create_dir_all(&path).unwrap();
-        let file_path = format!("{}/localdesktop.toml", path);
+        let file_path = format!("{path}/localdesktop.toml");
         fs::write(&file_path, content).unwrap();
-        f(file_path)
+        f(file_path);
     }
 
     #[test]
@@ -322,7 +321,7 @@ mod tests {
                 let config = parse_config(full_config_path);
                 assert_eq!(config.user.username, "testuser");
                 assert_eq!(config.command.check, "try-check");
-                assert_eq!(config.command.install, "install-cmd")
+                assert_eq!(config.command.install, "install-cmd");
             },
         );
     }

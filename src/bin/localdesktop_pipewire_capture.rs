@@ -1,21 +1,21 @@
-//! Portal PipeWire capture helper: the tablet's microphone and cameras as
-//! guest PipeWire devices.
+//! Portal `PipeWire` capture helper: the tablet's microphone and cameras as
+//! guest `PipeWire` devices.
 //!
-//! Like `localdesktop_pipewire_aaudio_sink`, this is a normal PipeWire client
+//! Like `localdesktop_pipewire_aaudio_sink`, this is a normal `PipeWire` client
 //! process on the Android side, supervised by
 //! `src/android/backend/pipewire_standalone_aaudio.rs`. One process per mode:
 //!
 //! - `--mic` registers `Audio/Source` "Portal Microphone" and feeds it from an
-//!   AAudio input stream;
+//!   `AAudio` input stream;
 //! - `--camera` registers one `Video/Source` (media.role Camera) per Android
-//!   camera and feeds it from NDK Camera2 through an AImageReader. V4L2 apps
-//!   reach these nodes through PipeWire's libpw-v4l2 (see
+//!   camera and feeds it from NDK Camera2 through an `AImageReader`. V4L2 apps
+//!   reach these nodes through `PipeWire`'s libpw-v4l2 (see
 //!   `assets/guest-arm64/portal-v4l2.c`).
 //!
 //! The nodes exist from the start so apps can list them, but the Android
 //! device opens only while a guest app is actually streaming. The first time
 //! that happens without a decision the helper prints `demand` on stderr; the
-//! supervisor asks Android for RECORD_AUDIO/CAMERA and answers on stdin:
+//! supervisor asks Android for `RECORD_AUDIO/CAMERA` and answers on stdin:
 //!
 //! ```text
 //! grant | deny       permission for this helper's device
@@ -31,6 +31,9 @@
 //! The ring, rotation and pixel conversion below build on any host, so
 //! `cargo test --features pipewire-sink --bin localdesktop_pipewire_capture`
 //! covers them.
+
+// Portal's cameras exist only on Android; elsewhere this builds for its tests.
+#![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
@@ -71,7 +74,6 @@ fn apply_command(line: &str) {
     }
 }
 
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 fn spawn_command_reader() {
     std::thread::spawn(|| {
         use std::io::BufRead;
@@ -88,7 +90,6 @@ fn spawn_command_reader() {
 // Microphone ring: AAudio callback (producer) -> PipeWire process (consumer)
 // ----------------------------------------------------------------------------
 
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 struct Ring {
     frames: u64,
     samples: Vec<UnsafeCell<f32>>,
@@ -99,10 +100,9 @@ struct Ring {
 unsafe impl Send for Ring {}
 unsafe impl Sync for Ring {}
 
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 impl Ring {
-    fn new(frames: u64) -> Ring {
-        Ring {
+    fn new(frames: u64) -> Self {
+        Self {
             frames,
             samples: (0..frames).map(|_| UnsafeCell::new(0.0)).collect(),
             read_frame: AtomicU64::new(0),
@@ -110,6 +110,7 @@ impl Ring {
         }
     }
 
+    #[cfg(test)]
     fn buffered(&self) -> u64 {
         let read = self.read_frame.load(Ordering::Acquire);
         self.write_frame
@@ -167,21 +168,20 @@ enum PixelFormat {
     I420,
 }
 
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 impl PixelFormat {
-    const ALL: [PixelFormat; 3] = [PixelFormat::Yuy2, PixelFormat::Nv12, PixelFormat::I420];
+    const ALL: [Self; 3] = [Self::Yuy2, Self::Nv12, Self::I420];
 
     fn frame_size(self, width: usize, height: usize) -> usize {
         match self {
-            PixelFormat::Yuy2 => width * height * 2,
-            PixelFormat::Nv12 | PixelFormat::I420 => width * height * 3 / 2,
+            Self::Yuy2 => width * height * 2,
+            Self::Nv12 | Self::I420 => width * height * 3 / 2,
         }
     }
 
     fn stride(self, width: usize) -> usize {
         match self {
-            PixelFormat::Yuy2 => width * 2,
-            PixelFormat::Nv12 | PixelFormat::I420 => width,
+            Self::Yuy2 => width * 2,
+            Self::Nv12 | Self::I420 => width,
         }
     }
 }
@@ -197,8 +197,7 @@ fn upright_rotation(sensor_orientation: u32, display_rotation: u32, front: bool)
     }
 }
 
-/// A YUV_420_888 image as AImage exposes it.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+/// A `YUV_420_888` image as `AImage` exposes it.
 struct Yuv420<'a> {
     width: usize,
     height: usize,
@@ -244,7 +243,7 @@ struct Mapping {
 }
 
 impl Mapping {
-    fn new(src_w: usize, src_h: usize, out_w: usize, out_h: usize, rotation: u32) -> Mapping {
+    fn new(src_w: usize, src_h: usize, out_w: usize, out_h: usize, rotation: u32) -> Self {
         let (rot_w, rot_h) = if rotation % 180 == 90 {
             (src_h, src_w)
         } else {
@@ -265,7 +264,7 @@ impl Mapping {
                 .map(|i| (i >= off && i < off + fit).then(|| ((i - off) * rot / fit).min(rot - 1)))
                 .collect()
         };
-        Mapping {
+        Self {
             key: (src_w, src_h, out_w, out_h, rotation),
             cols: axis(out_w, off_x, fit_w, rot_w),
             rows: axis(out_h, off_y, fit_h, rot_h),
@@ -304,7 +303,7 @@ fn fill_black(format: PixelFormat, width: usize, height: usize, dst: &mut [u8]) 
     let luma = width * height;
     match format {
         PixelFormat::Yuy2 => {
-            for pair in dst.chunks_exact_mut(4) {
+            for pair in dst.as_chunks_mut::<4>().0 {
                 pair.copy_from_slice(&[BLACK_Y, BLACK_C, BLACK_Y, BLACK_C]);
             }
         }
@@ -318,7 +317,7 @@ fn fill_black(format: PixelFormat, width: usize, height: usize, dst: &mut [u8]) 
 
 /// Convert one camera image into `dst` (`format`, `out_w` × `out_h`).
 fn convert(
-    src: &Yuv420,
+    src: &Yuv420<'_>,
     map: &Mapping,
     format: PixelFormat,
     out_w: usize,
@@ -406,7 +405,7 @@ fn chroma_pair(first: &mut [u8], second: &mut [u8], at: usize, u: u8, v: u8) {
 }
 
 /// The stream sizes Portal offers, in preference order, from what the camera
-/// can deliver as YUV_420_888.
+/// can deliver as `YUV_420_888`.
 fn offered_sizes(available: &[(u32, u32)]) -> Vec<(u32, u32)> {
     const PREFERRED: [(u32, u32); 4] = [(1280, 720), (640, 480), (1920, 1080), (320, 240)];
     let mut sizes: Vec<_> = PREFERRED
@@ -477,9 +476,9 @@ fn parse_args(argv: &[String]) -> Result<Option<Args>, String> {
                             .parse()
                             .ok()
                             .filter(|&n: &u32| n != 0)
-                            .ok_or_else(|| format!("invalid value for --rate: {value}"))?
+                            .ok_or_else(|| format!("invalid value for --rate: {value}"))?;
                     }
-                    _ => args.preset = value.clone(),
+                    _ => args.preset.clone_from(value),
                 }
                 i += 1;
             }
@@ -497,7 +496,11 @@ fn parse_args(argv: &[String]) -> Result<Option<Args>, String> {
 
 #[cfg(target_os = "android")]
 mod android {
-    use super::*;
+    use super::{
+        convert, fill_black, offered_sizes, spawn_command_reader, upright_rotation, Args,
+        AtomicBool, AtomicU64, Mapping, Mode, Ordering, PixelFormat, Ring, UnsafeCell, Yuv420,
+        PAUSED, PERMISSION, PERMISSION_GRANTED, ROTATION,
+    };
 
     use std::cell::{OnceCell, RefCell};
     use std::ffi::{c_char, c_void, CStr, CString};
@@ -531,7 +534,7 @@ mod android {
             tv_sec: 0,
             tv_nsec: 0,
         };
-        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut now) };
         now.tv_sec * 1_000_000_000 + now.tv_nsec
     }
 
@@ -570,7 +573,7 @@ mod android {
                 ),
                 prop(
                     spa::sys::SPA_PARAM_META_size,
-                    spa::pod::Value::Int(std::mem::size_of::<spa::sys::spa_meta_header>() as i32),
+                    spa::pod::Value::Int(size_of::<spa::sys::spa_meta_header>() as i32),
                 ),
             ],
         }))
@@ -641,7 +644,7 @@ mod android {
             mainloop: &'static pw::main_loop::MainLoopRc,
             period: Duration,
             job: impl FnMut() -> bool + 'static,
-        ) -> Worker {
+        ) -> Self {
             let timer: Rc<OnceCell<pw::loop_::TimerSource<'static>>> = Rc::default();
             let own = Rc::downgrade(&timer);
             let job = RefCell::new(job);
@@ -655,7 +658,7 @@ mod android {
                 }
             });
             let _ = timer.set(source);
-            Worker { timer, period }
+            Self { timer, period }
         }
 
         fn wake(&self) {
@@ -668,11 +671,13 @@ mod android {
     // -- Microphone ----------------------------------------------------------
 
     mod aaudio {
-        use super::*;
+        use super::{c_char, c_void, opt_sym, sym, Library};
 
         pub type Res = i32;
-        pub enum Builder {}
-        pub enum Stream {}
+        #[repr(C)]
+        pub struct Builder([u8; 0]);
+        #[repr(C)]
+        pub struct Stream([u8; 0]);
 
         pub const OK: Res = 0;
         pub const DIRECTION_INPUT: i32 = 1;
@@ -709,11 +714,11 @@ mod android {
         }
 
         impl Api {
-            pub fn load() -> Result<Api, String> {
+            pub fn load() -> Result<Self, String> {
                 unsafe {
                     let lib = Library::new("libaaudio.so")
                         .map_err(|e| format!("failed to dlopen libaaudio.so: {e}"))?;
-                    Ok(Api {
+                    Ok(Self {
                         result_text: sym(&lib, b"AAudio_convertResultToText\0")?,
                         create_builder: sym(&lib, b"AAudio_createStreamBuilder\0")?,
                         builder_delete: sym(&lib, b"AAudioStreamBuilder_delete\0")?,
@@ -742,7 +747,7 @@ mod android {
             }
         }
 
-        /// AAUDIO_INPUT_PRESET_* by name.
+        /// `AAUDIO_INPUT_PRESET`_* by name.
         pub fn preset(name: &str) -> i32 {
             match name {
                 "generic" => 1,
@@ -759,7 +764,7 @@ mod android {
         rate: u32,
         preset: i32,
         package: Option<CString>,
-        /// Channels of the open AAudio stream, read by its callback.
+        /// Channels of the open `AAudio` stream, read by its callback.
         channels: AtomicUsize,
         stream: AtomicPtr<aaudio::Stream>,
         failed: AtomicBool,
@@ -812,7 +817,7 @@ mod android {
             let api = &self.api;
             unsafe {
                 let mut builder: *mut aaudio::Builder = std::ptr::null_mut();
-                if (api.create_builder)(&mut builder) != aaudio::OK {
+                if (api.create_builder)(&raw mut builder) != aaudio::OK {
                     return Err("AAudio_createStreamBuilder failed".into());
                 }
                 (api.set_direction)(builder, aaudio::DIRECTION_INPUT);
@@ -832,7 +837,7 @@ mod android {
                 (api.set_data_callback)(builder, mic_data_callback, std::ptr::null_mut());
                 (api.set_error_callback)(builder, mic_error_callback, std::ptr::null_mut());
                 let mut stream: *mut aaudio::Stream = std::ptr::null_mut();
-                let res = (api.open_stream)(builder, &mut stream);
+                let res = (api.open_stream)(builder, &raw mut stream);
                 (api.builder_delete)(builder);
                 if res != aaudio::OK {
                     let text = CStr::from_ptr((api.result_text)(res)).to_string_lossy();
@@ -892,7 +897,7 @@ mod android {
     }
 
     fn audio_buffers_pod(rate: u32) -> Vec<u8> {
-        let frame = std::mem::size_of::<f32>() as i32;
+        let frame = size_of::<f32>() as i32;
         pod_bytes(&spa::pod::Value::Object(spa::pod::Object {
             type_: spa::utils::SpaTypes::ObjectParamBuffers.as_raw(),
             id: spa::param::ParamType::Buffers.as_raw(),
@@ -920,7 +925,7 @@ mod android {
         let _ = MIC.set(Mic {
             api,
             // 500 ms: the ring only ever holds a few quanta.
-            ring: Ring::new(args.rate as u64 / 2),
+            ring: Ring::new(u64::from(args.rate) / 2),
             rate: args.rate,
             preset: aaudio::preset(&args.preset),
             package: args.package.as_deref().and_then(|p| CString::new(p).ok()),
@@ -1000,12 +1005,16 @@ mod android {
                         } else {
                             capacity.min(1024)
                         };
+                        #[expect(
+                            clippy::cast_ptr_alignment,
+                            reason = "PipeWire maps buffers aligned for their samples"
+                        )]
                         let samples = unsafe {
-                            std::slice::from_raw_parts_mut(bytes.as_mut_ptr() as *mut f32, frames)
+                            std::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<f32>(), frames)
                         };
                         // Keep at most ~2 quanta queued (40 ms floor).
                         mic.ring
-                            .read(samples, (frames as u64 * 2).max(rate as u64 / 25));
+                            .read(samples, (frames as u64 * 2).max(u64::from(rate) / 25));
                         let chunk = data.chunk_mut();
                         *chunk.offset_mut() = 0;
                         *chunk.stride_mut() = 4;
@@ -1085,19 +1094,30 @@ mod android {
     // -- Cameras -------------------------------------------------------------
 
     mod ndk {
-        use super::*;
+        use super::{c_char, c_void, sym, Library};
 
-        pub enum Manager {}
-        pub enum Metadata {}
-        pub enum Device {}
-        pub enum Request {}
-        pub enum OutputContainer {}
-        pub enum SessionOutput {}
-        pub enum OutputTarget {}
-        pub enum Session {}
-        pub enum Window {}
-        pub enum ImageReader {}
-        pub enum Image {}
+        #[repr(C)]
+        pub struct Manager([u8; 0]);
+        #[repr(C)]
+        pub struct Metadata([u8; 0]);
+        #[repr(C)]
+        pub struct Device([u8; 0]);
+        #[repr(C)]
+        pub struct Request([u8; 0]);
+        #[repr(C)]
+        pub struct OutputContainer([u8; 0]);
+        #[repr(C)]
+        pub struct SessionOutput([u8; 0]);
+        #[repr(C)]
+        pub struct OutputTarget([u8; 0]);
+        #[repr(C)]
+        pub struct Session([u8; 0]);
+        #[repr(C)]
+        pub struct Window([u8; 0]);
+        #[repr(C)]
+        pub struct ImageReader([u8; 0]);
+        #[repr(C)]
+        pub struct Image([u8; 0]);
 
         pub const OK: i32 = 0;
         pub const TAG_LENS_FACING: u32 = 0x8_0005;
@@ -1204,7 +1224,7 @@ mod android {
             pub image_pixel_stride: unsafe extern "C" fn(*const Image, i32, *mut i32) -> i32,
         }
 
-        /// Camera results and ImageReader frames arrive as binder calls. An
+        /// Camera results and `ImageReader` frames arrive as binder calls. An
         /// app process gets binder threads from zygote; this executable has
         /// none, so without them the camera streams but no callback runs.
         unsafe fn start_binder_threads() {
@@ -1228,7 +1248,7 @@ mod android {
         }
 
         impl Api {
-            pub fn load() -> Result<Api, String> {
+            pub fn load() -> Result<Self, String> {
                 unsafe {
                     start_binder_threads();
                     let camera = Library::new("libcamera2ndk.so")
@@ -1237,7 +1257,7 @@ mod android {
                         .map_err(|e| format!("failed to dlopen libmediandk.so: {e}"))?;
                     let c = &camera;
                     let m = &media;
-                    Ok(Api {
+                    Ok(Self {
                         manager_create: sym(c, b"ACameraManager_create\0")?,
                         get_camera_id_list: sym(c, b"ACameraManager_getCameraIdList\0")?,
                         delete_camera_id_list: sym(c, b"ACameraManager_deleteCameraIdList\0")?,
@@ -1338,6 +1358,10 @@ mod android {
         listener: UnsafeCell<ndk::ImageListener>,
     }
 
+    #[expect(
+        clippy::non_send_fields_in_send_ty,
+        reason = "the callback tables change only before the camera opens"
+    )]
     unsafe impl Send for Camera {}
     unsafe impl Sync for Camera {}
 
@@ -1364,7 +1388,7 @@ mod android {
             let camera = &*(context as *const Camera);
             let api = api();
             let mut image: *mut ndk::Image = std::ptr::null_mut();
-            if (api.reader_acquire_latest)(reader, &mut image) != 0 || image.is_null() {
+            if (api.reader_acquire_latest)(reader, &raw mut image) != 0 || image.is_null() {
                 return;
             }
             camera.take_image(image);
@@ -1389,17 +1413,17 @@ mod android {
             unsafe {
                 let api = api();
                 let (mut width, mut height) = (0, 0);
-                (api.image_width)(image, &mut width);
-                (api.image_height)(image, &mut height);
+                (api.image_width)(image, &raw mut width);
+                (api.image_height)(image, &raw mut height);
                 let plane = |index: i32| -> Option<(&[u8], usize, usize)> {
                     let (mut data, mut len, mut row, mut pixel) = (std::ptr::null_mut(), 0, 0, 0);
-                    if (api.image_plane_data)(image, index, &mut data, &mut len) != 0
+                    if (api.image_plane_data)(image, index, &raw mut data, &raw mut len) != 0
                         || data.is_null()
                     {
                         return None;
                     }
-                    (api.image_row_stride)(image, index, &mut row);
-                    (api.image_pixel_stride)(image, index, &mut pixel);
+                    (api.image_row_stride)(image, index, &raw mut row);
+                    (api.image_pixel_stride)(image, index, &raw mut pixel);
                     Some((
                         std::slice::from_raw_parts(data, len.max(0) as usize),
                         row.max(0) as usize,
@@ -1425,7 +1449,10 @@ mod android {
                     ROTATION.load(Ordering::Acquire),
                     self.front,
                 );
-                let mut frame = self.frame.lock().unwrap_or_else(|e| e.into_inner());
+                let mut frame = self
+                    .frame
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let Some(format) = frame.format else { return };
                 let key = (src.width, src.height, format.width, format.height, rotation);
                 if frame.map.as_ref().is_none_or(|map| map.key != key) {
@@ -1454,8 +1481,14 @@ mod android {
 
         /// Size the frame buffer for a (re)negotiated format, starting black.
         fn set_format(&self, format: Option<StreamFormat>) {
-            *self.format.lock().unwrap_or_else(|e| e.into_inner()) = format;
-            let mut frame = self.frame.lock().unwrap_or_else(|e| e.into_inner());
+            *self
+                .format
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = format;
+            let mut frame = self
+                .frame
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             frame.format = format;
             frame.map = None;
             if let Some(f) = format {
@@ -1466,7 +1499,7 @@ mod android {
         }
 
         fn is_open(&self) -> bool {
-            self.opened.lock().map(|o| o.is_some()).unwrap_or(false)
+            self.opened.lock().is_ok_and(|o| o.is_some())
         }
 
         fn open_format(&self) -> Option<StreamFormat> {
@@ -1477,11 +1510,15 @@ mod android {
         }
 
         fn open(&'static self, manager: *mut ndk::Manager) -> Result<(), String> {
-            let Some(format) = *self.format.lock().unwrap_or_else(|e| e.into_inner()) else {
+            let Some(format) = *self
+                .format
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+            else {
                 return Err("no negotiated format yet".into());
             };
             let api = api();
-            let context = self as *const Camera as *mut c_void;
+            let context = std::ptr::from_ref(self).cast_mut().cast::<c_void>();
             unsafe {
                 let mut opened = Opened {
                     device: std::ptr::null_mut(),
@@ -1499,7 +1536,7 @@ mod android {
                         format.height as i32,
                         ndk::FORMAT_YUV_420_888,
                         4,
-                        &mut opened.reader,
+                        &raw mut opened.reader,
                     );
                     if status != 0 {
                         return Err(format!("AImageReader_new failed: {status}"));
@@ -1510,7 +1547,7 @@ mod android {
                     };
                     (api.reader_set_listener)(opened.reader, self.listener.get());
                     let mut window: *mut ndk::Window = std::ptr::null_mut();
-                    (api.reader_get_window)(opened.reader, &mut window);
+                    (api.reader_get_window)(opened.reader, &raw mut window);
                     *self.device_callbacks.get() = ndk::DeviceCallbacks {
                         context,
                         on_disconnected,
@@ -1520,7 +1557,7 @@ mod android {
                         manager,
                         self.id.as_ptr(),
                         self.device_callbacks.get(),
-                        &mut opened.device,
+                        &raw mut opened.device,
                     );
                     if status != ndk::OK {
                         return Err(format!("ACameraManager_openCamera failed: {status}"));
@@ -1529,12 +1566,12 @@ mod android {
                         (api.create_request)(
                             opened.device,
                             ndk::TEMPLATE_RECORD,
-                            &mut opened.request,
+                            &raw mut opened.request,
                         ),
                         "createCaptureRequest",
                     )?;
                     check(
-                        (api.target_create)(window, &mut opened.target),
+                        (api.target_create)(window, &raw mut opened.target),
                         "ACameraOutputTarget_create",
                     )?;
                     check(
@@ -1548,11 +1585,11 @@ mod android {
                         self.fps_range.as_ptr(),
                     );
                     check(
-                        (api.container_create)(&mut opened.container),
+                        (api.container_create)(&raw mut opened.container),
                         "ACaptureSessionOutputContainer_create",
                     )?;
                     check(
-                        (api.output_create)(window, &mut opened.output),
+                        (api.output_create)(window, &raw mut opened.output),
                         "ACaptureSessionOutput_create",
                     )?;
                     check(
@@ -1570,7 +1607,7 @@ mod android {
                             opened.device,
                             opened.container,
                             self.session_callbacks.get(),
-                            &mut opened.session,
+                            &raw mut opened.session,
                         ),
                         "createCaptureSession",
                     )?;
@@ -1580,7 +1617,7 @@ mod android {
                             opened.session,
                             std::ptr::null_mut(),
                             1,
-                            &mut request,
+                            &raw mut request,
                             std::ptr::null_mut(),
                         ),
                         "setRepeatingRequest",
@@ -1598,7 +1635,10 @@ mod android {
                             format.format,
                             self.fps_range
                         );
-                        *self.opened.lock().unwrap_or_else(|e| e.into_inner()) = Some(opened);
+                        *self
+                            .opened
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(opened);
                         Ok(())
                     }
                     Err(e) => {
@@ -1610,7 +1650,11 @@ mod android {
         }
 
         fn close(&self) {
-            let opened = self.opened.lock().unwrap_or_else(|e| e.into_inner()).take();
+            let opened = self
+                .opened
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
             if let Some(opened) = opened {
                 self.live.store(false, Ordering::Release);
                 unsafe { release(opened) };
@@ -1668,7 +1712,7 @@ mod android {
                 count: 0,
                 data: std::ptr::null(),
             };
-            ((api.metadata_get)(metadata, tag, &mut entry) == ndk::OK && !entry.data.is_null())
+            ((api.metadata_get)(metadata, tag, &raw mut entry) == ndk::OK && !entry.data.is_null())
                 .then_some(entry)
         }
     }
@@ -1680,29 +1724,27 @@ mod android {
         let mut cameras = Vec::new();
         unsafe {
             let mut list: *mut ndk::IdList = std::ptr::null_mut();
-            if (api.get_camera_id_list)(manager, &mut list) != ndk::OK || list.is_null() {
+            if (api.get_camera_id_list)(manager, &raw mut list) != ndk::OK || list.is_null() {
                 return cameras;
             }
             let ids = std::slice::from_raw_parts((*list).ids, (*list).num.max(0) as usize);
             let (mut fronts, mut backs, mut externals) = (0, 0, 0);
             for &id in ids {
                 let mut metadata: *mut ndk::Metadata = std::ptr::null_mut();
-                if (api.get_characteristics)(manager, id, &mut metadata) != ndk::OK
+                if (api.get_characteristics)(manager, id, &raw mut metadata) != ndk::OK
                     || metadata.is_null()
                 {
                     continue;
                 }
-                let facing = entry(api, metadata, ndk::TAG_LENS_FACING)
-                    .map(|e| *(e.data as *const u8))
-                    .unwrap_or(1);
+                let facing =
+                    entry(api, metadata, ndk::TAG_LENS_FACING).map_or(1, |e| *e.data.cast::<u8>());
                 let orientation = entry(api, metadata, ndk::TAG_SENSOR_ORIENTATION)
-                    .map(|e| *(e.data as *const i32))
-                    .unwrap_or(0)
+                    .map_or(0, |e| *e.data.cast::<i32>())
                     .rem_euclid(360) as u32;
                 let mut available = Vec::new();
                 if let Some(e) = entry(api, metadata, ndk::TAG_STREAM_CONFIGURATIONS) {
-                    let values = std::slice::from_raw_parts(e.data as *const i32, e.count as usize);
-                    for config in values.chunks_exact(4) {
+                    let values = std::slice::from_raw_parts(e.data.cast::<i32>(), e.count as usize);
+                    for config in values.as_chunks::<4>().0 {
                         // (format, width, height, is_input)
                         if config[0] == ndk::FORMAT_YUV_420_888 && config[3] == 0 {
                             available.push((config[1] as u32, config[2] as u32));
@@ -1712,14 +1754,18 @@ mod android {
                 // Prefer a range topping out at 30 fps, as steady as allowed.
                 let mut fps_range = [15, 30];
                 if let Some(e) = entry(api, metadata, ndk::TAG_AE_AVAILABLE_FPS_RANGES) {
-                    let values = std::slice::from_raw_parts(e.data as *const i32, e.count as usize);
+                    let values = std::slice::from_raw_parts(e.data.cast::<i32>(), e.count as usize);
                     if let Some(best) = values
-                        .chunks_exact(2)
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
                         .filter(|r| r[1] == 30)
                         .max_by_key(|r| r[0])
                         .or_else(|| {
                             values
-                                .chunks_exact(2)
+                                .as_chunks::<2>()
+                                .0
+                                .iter()
                                 .filter(|r| r[1] <= 30)
                                 .max_by_key(|r| (r[1], r[0]))
                         })
@@ -1888,7 +1934,7 @@ mod android {
         })
     }
 
-    /// Copy the newest frame into a PipeWire buffer and queue it.
+    /// Copy the newest frame into a `PipeWire` buffer and queue it.
     fn process_camera(stream: &pw::stream::Stream, camera: &Camera) {
         unsafe {
             let raw = stream.as_raw_ptr();
@@ -1899,10 +1945,17 @@ mod android {
             let buffer = (*pw_buffer).buffer;
             if !buffer.is_null() && (*buffer).n_datas > 0 {
                 let data = &mut *(*buffer).datas;
-                let mut frame = camera.frame.lock().unwrap_or_else(|e| e.into_inner());
+                let mut frame = camera
+                    .frame
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let (Some(format), false) = (frame.format, data.data.is_null()) {
                     let size = frame.data.len().min(data.maxsize as usize);
-                    std::ptr::copy_nonoverlapping(frame.data.as_ptr(), data.data as *mut u8, size);
+                    std::ptr::copy_nonoverlapping(
+                        frame.data.as_ptr(),
+                        data.data.cast::<u8>(),
+                        size,
+                    );
                     frame.fresh = false;
                     let chunk = &mut *data.chunk;
                     chunk.offset = 0;
@@ -1914,8 +1967,9 @@ mod android {
                 let header = spa::sys::spa_buffer_find_meta_data(
                     buffer,
                     spa::sys::SPA_META_Header,
-                    std::mem::size_of::<spa::sys::spa_meta_header>(),
-                ) as *mut spa::sys::spa_meta_header;
+                    size_of::<spa::sys::spa_meta_header>(),
+                )
+                .cast::<spa::sys::spa_meta_header>();
                 if !header.is_null() {
                     (*header).flags = 0;
                     (*header).offset = 0;
@@ -1944,7 +1998,7 @@ mod android {
             if !found.is_empty() {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(500));
+            std::thread::sleep(Duration::from_millis(500));
             found = enumerate(manager);
         }
         let cameras: Vec<&'static Camera> = found
@@ -1974,7 +2028,10 @@ mod android {
                     // A renegotiated size needs a new capture session.
                     let stale = open
                         && camera.open_format()
-                            != *camera.format.lock().unwrap_or_else(|e| e.into_inner());
+                            != *camera
+                                .format
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
                     match episode.tick(
                         streaming,
                         open,
@@ -2001,8 +2058,10 @@ mod android {
                             monotonic_ns() - camera.last_frame_ns.load(Ordering::Acquire);
                         if !camera.is_open() || quiet_ns > 500_000_000 {
                             if camera.live.swap(false, Ordering::AcqRel) {
-                                let format =
-                                    *camera.format.lock().unwrap_or_else(|e| e.into_inner());
+                                let format = *camera
+                                    .format
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                                 camera.set_format(format);
                             }
                             if quiet_ns > 200_000_000 {
@@ -2130,7 +2189,7 @@ mod tests {
     #[test]
     fn args_need_a_mode() {
         let parse =
-            |argv: &[&str]| parse_args(&argv.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+            |argv: &[&str]| parse_args(&argv.iter().map(ToString::to_string).collect::<Vec<_>>());
         assert!(parse(&[]).is_err());
         let mic = parse(&["--mic", "--package", "app.polarbear"])
             .unwrap()
@@ -2198,11 +2257,7 @@ mod tests {
         (y, u, v)
     }
 
-    fn image<'a>(
-        width: usize,
-        height: usize,
-        planes: &'a (Vec<u8>, Vec<u8>, Vec<u8>),
-    ) -> Yuv420<'a> {
+    fn image(width: usize, height: usize, planes: &(Vec<u8>, Vec<u8>, Vec<u8>)) -> Yuv420<'_> {
         Yuv420 {
             width,
             height,
