@@ -14,6 +14,7 @@
 //!   first.
 
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 /// One process of the desktop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -274,6 +275,34 @@ impl Recent {
 
     fn of_all<T>(&self, sleeping: &[T], pid: &impl Fn(&T) -> i32) -> f64 {
         sleeping.iter().map(|sleeper| self.of(pid(sleeper))).sum()
+    }
+}
+
+/// How fast this device puts memory back, learned from each return.
+#[derive(Debug)]
+pub struct Pace {
+    /// Bytes a millisecond.
+    speed: u64,
+}
+
+impl Pace {
+    /// What a tablet of 2025 does, for the first return.
+    pub const FIRST: Self = Self { speed: 1_600_000 };
+
+    /// Starting and letting go take up too much of a return with less.
+    const TELLING: u64 = 256 << 20;
+
+    pub fn note(&mut self, bytes: u64, time: Duration) {
+        if bytes >= Self::TELLING {
+            let speed = bytes / (time.as_millis() as u64).max(1);
+            // One slow return, with the device busy, is not the rule.
+            self.speed = u64::midpoint(self.speed, speed).max(1);
+        }
+    }
+
+    /// How long so many bytes will take.
+    pub fn time(&self, bytes: u64) -> Duration {
+        Duration::from_millis(bytes / self.speed)
     }
 }
 
@@ -902,5 +931,21 @@ mod tests {
             runs(0x10000, 0x1000, &entries),
             [(0x11000, 0x13000), (0x15000, 0x16000)]
         );
+    }
+
+    #[test]
+    fn the_wait_follows_what_this_device_does() {
+        let mut pace = Pace::FIRST;
+        assert!(pace.time(1 << 30) < Duration::from_secs(1));
+        assert!(pace.time(4 << 30) > Duration::from_secs(2));
+        // Too little to tell.
+        pace.note(8 << 20, Duration::from_secs(1));
+        assert!(pace.time(1 << 30) < Duration::from_secs(1));
+        for _ in 0..4 {
+            pace.note(1 << 30, Duration::from_secs(4));
+        }
+        assert!(pace.time(1 << 30) > Duration::from_secs(2));
+        pace.note(1 << 30, Duration::ZERO);
+        assert_eq!(pace.time(0), Duration::ZERO);
     }
 }

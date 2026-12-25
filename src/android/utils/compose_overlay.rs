@@ -472,17 +472,17 @@ pub extern "system" fn Java_app_polarbear_DesktopSleep_nativeShowVeil(
     1
 }
 
-/// MB of apps that sleep.
+/// Milliseconds until the apps the user is back for go on.
 #[no_mangle]
-pub extern "system" fn Java_app_polarbear_DesktopSleep_nativeAsleep(
+pub extern "system" fn Java_app_polarbear_DesktopSleep_nativeWaitAhead(
     _env: JNIEnv<'_>,
     _class: JObject<'_>,
 ) -> jni::sys::jlong {
     #[cfg(target_arch = "aarch64")]
-    let asleep = super::hibernate::asleep();
+    let wait = super::hibernate::wait_ahead().as_millis();
     #[cfg(not(target_arch = "aarch64"))]
-    let asleep = 0u64;
-    (asleep >> 20) as jni::sys::jlong
+    let wait = 0u128;
+    wait as jni::sys::jlong
 }
 
 #[no_mangle]

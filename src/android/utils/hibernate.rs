@@ -25,7 +25,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::android::utils::ndk;
 use crate::core::background_memory::{
-    self as memory, Allowed, Blocked, Device, Process, Recent, Room, Wear,
+    self as memory, Allowed, Blocked, Device, Pace, Process, Recent, Room, Wear,
 };
 use crate::core::signal::{self, Signal};
 
@@ -67,6 +67,7 @@ const SVC: u32 = 0xd400_0001;
 static HIDDEN: AtomicBool = AtomicBool::new(false);
 static SPARED: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 static RECENT: Mutex<Option<Recent>> = Mutex::new(None);
+static PACE: Mutex<Pace> = Mutex::new(Pace::FIRST);
 /// Bytes of all sleeping apps.
 static ASLEEP: AtomicU64 = AtomicU64::new(0);
 /// Of those, what is in storage.
@@ -147,8 +148,14 @@ fn with_recent<T>(then: impl FnOnce(&mut Recent) -> T) -> T {
     then(recent.get_or_insert_default())
 }
 
+/// How long the apps the user would be back for now take to be in place.
+pub fn wait_ahead() -> Duration {
+    let pace = PACE.lock().unwrap_or_else(PoisonError::into_inner);
+    pace.time(WANTED.load(Ordering::Relaxed))
+}
+
 /// Bytes of all sleeping apps.
-pub fn asleep() -> u64 {
+fn asleep() -> u64 {
     ASLEEP.load(Ordering::Relaxed)
 }
 
@@ -570,12 +577,21 @@ fn wake(sleeping: &mut Vec<Sleeper>) {
             *sleeper = None;
         }
         let wanted = waiting[..first].iter().any(Option::is_some);
-        if !wanted && WANTED.swap(0, Ordering::Relaxed) > 0 {
+        if wanted {
+            return;
+        }
+        let bytes = WANTED.swap(0, Ordering::Relaxed);
+        if bytes > 0 {
+            let time = started.elapsed();
+            let mut pace = PACE.lock().unwrap_or_else(PoisonError::into_inner);
             log::info!(
-                "[memory] desktop back: {first} processes of {} awake after {} ms",
+                "[memory] desktop back: {first} processes of {} with {} MB awake after {} ms, {} expected",
                 all.len(),
-                started.elapsed().as_millis()
+                bytes >> 20,
+                time.as_millis(),
+                pace.time(bytes).as_millis()
             );
+            pace.note(bytes, time);
         }
     };
     let cores = thread::available_parallelism().map_or(1, usize::from);
