@@ -22,7 +22,6 @@
 #include <linux/filter.h>
 #include <linux/prctl.h>
 #include <linux/seccomp.h>
-#include <sys/mount.h>
 #include <sys/ptrace.h>
 #include <sys/wait.h>
 #include "path.h"
@@ -41,6 +40,12 @@
 #include "syscalls_control.h"
 #include "sysnr.h"
 #include "usercopy.h"
+
+/* MS_* come from tawc_uapi.h. <sys/mount.h> would only add this one, and
+ * newer glibc versions of it clash with <linux/fcntl.h>. */
+#ifndef MNT_DETACH
+#define MNT_DETACH 2
+#endif
 
 #ifndef SIGSYS
 # define SIGSYS 31
