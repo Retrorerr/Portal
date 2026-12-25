@@ -1004,9 +1004,19 @@ impl AnlandSession {
             return;
         }
         self.send_finger_stops();
+        self.release_held_inputs();
+    }
+
+    /// Let go of every key, button and touch `KWin` still sees pressed.
+    fn release_held_inputs(&self) {
         let held = std::mem::take(&mut *self.inner.held_inputs.lock().unwrap());
         for (kind, code) in held {
-            self.send_input(&release_event(kind, code));
+            let release = release_event(kind, code);
+            if kind == INPUT_TYPE_TOUCH {
+                self.send_touch_event(&release);
+            } else {
+                self.send_input(&release);
+            }
         }
         self.send_input(&InputEvent::touch_frame());
         // That frame also closed any batch still waiting for flush_input.
@@ -1096,16 +1106,20 @@ impl AnlandSession {
         send_sample(&self.inner, Some(&axes), &tool, None);
     }
 
-    /// One touch point. The points of one Android batch share the touch frame
-    /// that [`Self::flush_input`] sends; a new contact starts a frame of its
-    /// own, so a lifted id reused in the same batch never shares one.
+    /// One touch point. The motion of one Android batch shares the touch frame
+    /// that [`Self::flush_input`] sends; a press or lift starts a frame of its
+    /// own, see [`InputEvent::starts_touch_frame`].
     pub fn send_touch(&self, action: i32, x: f32, y: f32, id: i32) {
-        if action == INPUT_ACTION_DOWN
+        self.send_touch_event(&InputEvent::touch(action, x, y, id));
+    }
+
+    fn send_touch_event(&self, event: &InputEvent) {
+        if event.starts_touch_frame()
             && self.inner.touch_frame_pending.swap(false, Ordering::AcqRel)
         {
             self.send_input(&InputEvent::touch_frame());
         }
-        self.send_input(&InputEvent::touch(action, x, y, id));
+        self.send_input(event);
         self.inner
             .touch_frame_pending
             .store(true, Ordering::Release);
@@ -1567,15 +1581,7 @@ impl AnlandSession {
         }
         // End scroll streams while the old channel is still valid.
         self.send_finger_stops();
-        let held = std::mem::take(&mut *inner.held_inputs.lock().unwrap());
-        for (kind, code) in held {
-            self.send_input(&release_event(kind, code));
-        }
-        self.send_input(&InputEvent::touch_frame());
-        // That frame also closed any batch still waiting for flush_input.
-        self.inner
-            .touch_frame_pending
-            .store(false, Ordering::Release);
+        self.release_held_inputs();
         let mut request = inner.rebind_request.lock().unwrap();
         inner.rebind_active.store(true, Ordering::Release);
         *request = Some((w, h, gen));

@@ -365,6 +365,15 @@ impl InputEvent {
         )
     }
 
+    /// Whether this ends the touch frame still open before it. Only motion
+    /// shares a frame, so a gesture's fingers move together. A tap's press
+    /// and lift may reach one batch of Android input, but in one frame Qt
+    /// reads them as two points with the same id, and its tap handlers crash.
+    /// Real touchscreens never report them together.
+    pub fn starts_touch_frame(&self) -> bool {
+        self.ev_type == INPUT_TYPE_TOUCH && self.press_edge().is_some()
+    }
+
     pub fn touch_frame() -> Self {
         Self {
             ev_type: INPUT_TYPE_TOUCH_FRAME,
