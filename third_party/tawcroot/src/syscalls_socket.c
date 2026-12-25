@@ -63,6 +63,7 @@
 #include "errno_neg.h"
 #include "fdtab.h"
 #include "fakeown.h"
+#include "handler.h"
 #include "io.h"
 #include "id_beacon.h"
 #include "identity.h"
@@ -501,7 +502,8 @@ static long translate_unix_sockaddr(int fd, const void *guest_addr, long addrlen
 
 /* Common bind/connect translator. `nr` is the syscall to issue
  * (TAWC_SYS_bind or TAWC_SYS_connect); the ABI is identical. */
-static long do_translate_unix_addr(int nr, const tawcroot_syscall_args *args)
+static long do_translate_unix_addr(int nr, const tawcroot_syscall_args *args,
+				   ucontext_t *uc)
 {
 	struct tawc_sockaddr_un un_out;
 	long new_addrlen;
@@ -511,8 +513,10 @@ static long do_translate_unix_addr(int nr, const tawcroot_syscall_args *args)
 		&un_out, &new_addrlen, nr == TAWC_SYS_bind, &close_fd);
 	if (t < 0) return t;
 	if (t == 0)
-		return TAWC_RAW(nr, args->a, args->b, args->c, 0, 0, 0);
-	long rv = TAWC_RAW(nr, args->a, (long)&un_out, new_addrlen, 0, 0, 0);
+		return tawcroot_waiting_syscall(uc, nr, args->a, args->b,
+						args->c, 0);
+	long rv = tawcroot_waiting_syscall(uc, nr, args->a, (long)&un_out,
+					   new_addrlen, 0);
 	if (close_fd >= 0) tawc_close(close_fd);
 	return rv;
 }
@@ -641,21 +645,19 @@ static int guest_family(uint64_t addr, uint64_t len)
  * guest's `bind()` of a sockaddr_nl would fail EINVAL. Answer 0. */
 static long handle_bind(const tawcroot_syscall_args *args, ucontext_t *uc)
 {
-	(void)uc;
 	int fd = (int)args->a;
 	if (guest_family(args->b, args->c) == AF_NETLINK_FAMILY) {
 		if (fd_is_uevent_stub(fd) || tawcroot_rtnl_is_stub(fd))
 			return 0;
 	}
-	return do_translate_unix_addr(TAWC_SYS_bind, args);
+	return do_translate_unix_addr(TAWC_SYS_bind, args, uc);
 }
 
 /* connect() of an rtnl stub to the kernel's sockaddr_nl fails EINVAL
  * on the AF_UNIX socket; the real one would have succeeded. */
 static long handle_connect(const tawcroot_syscall_args *args, ucontext_t *uc)
 {
-	(void)uc;
-	long result = do_translate_unix_addr(TAWC_SYS_connect, args);
+	long result = do_translate_unix_addr(TAWC_SYS_connect, args, uc);
 	if (result < 0 && guest_family(args->b, args->c) ==
 	    AF_NETLINK_FAMILY && tawcroot_rtnl_is_stub((int)args->a))
 		return 0;
@@ -886,14 +888,15 @@ static long handle_sendmsg(const tawcroot_syscall_args *args, ucontext_t *uc)
  * prefix). `nr` is the syscall to issue; for accept4 the return value
  * is the new fd (passed through). guest_addr/guest_lenp are out params;
  * either may be NULL (caller doesn't want the address). */
-static long getname_with_reverse(int nr, long a, long guest_addr_l,
-				 long guest_lenp_l, long d)
+static long getname_with_reverse(const ucontext_t *uc, int nr, long a,
+				 long guest_addr_l, long guest_lenp_l, long d)
 {
 	void *guest_addr = (void *)(uintptr_t)guest_addr_l;
 	void *guest_lenp = (void *)(uintptr_t)guest_lenp_l;
 	if (!guest_addr || !guest_lenp) {
 		/* No address requested (or accept4 with NULL addr): forward. */
-		return TAWC_RAW(nr, a, guest_addr_l, guest_lenp_l, d, 0, 0);
+		return tawcroot_waiting_syscall(uc, nr, a, guest_addr_l,
+						guest_lenp_l, d);
 	}
 	uint32_t guest_cap;
 	long e = tawc_copy_from_guest(&guest_cap, sizeof guest_cap, guest_lenp);
@@ -913,7 +916,7 @@ static long getname_with_reverse(int nr, long a, long guest_addr_l,
 	_Static_assert(sizeof kbuf >= sizeof(struct tawc_sockaddr_un),
 		       "kernel sockaddr buffer must hold a full sockaddr_un");
 	uint32_t klen = sizeof kbuf;
-	long rv = TAWC_RAW(nr, a, (long)&kbuf, (long)&klen, d, 0, 0);
+	long rv = tawcroot_waiting_syscall(uc, nr, a, (long)&kbuf, (long)&klen, d);
 	if (rv < 0) return rv;
 
 	long kern_len = (long)klen;
@@ -956,16 +959,14 @@ static long getname_with_reverse(int nr, long a, long guest_addr_l,
 static long handle_getsockname(const tawcroot_syscall_args *args,
 			       ucontext_t *uc)
 {
-	(void)uc;
-	return getname_with_reverse(TAWC_SYS_getsockname, args->a,
+	return getname_with_reverse(uc, TAWC_SYS_getsockname, args->a,
 				    args->b, args->c, 0);
 }
 
 static long handle_getpeername(const tawcroot_syscall_args *args,
 			       ucontext_t *uc)
 {
-	(void)uc;
-	return getname_with_reverse(TAWC_SYS_getpeername, args->a,
+	return getname_with_reverse(uc, TAWC_SYS_getpeername, args->a,
 				    args->b, args->c, 0);
 }
 
@@ -985,8 +986,7 @@ static long handle_getpeername(const tawcroot_syscall_args *args,
  * accepting server the HOST sun_path. */
 static long handle_accept(const tawcroot_syscall_args *args, ucontext_t *uc)
 {
-	(void)uc;
-	long result = getname_with_reverse(TAWC_SYS_accept4, args->a,
+	long result = getname_with_reverse(uc, TAWC_SYS_accept4, args->a,
 				    args->b, args->c, 0);
 	if (result >= 0) tawcroot_tcp_record((int)result);
 	return result;
@@ -998,8 +998,7 @@ static long handle_accept(const tawcroot_syscall_args *args, ucontext_t *uc)
  * SOCK_CLOEXEC callers. */
 static long handle_accept4(const tawcroot_syscall_args *args, ucontext_t *uc)
 {
-	(void)uc;
-	long result = getname_with_reverse(TAWC_SYS_accept4, args->a,
+	long result = getname_with_reverse(uc, TAWC_SYS_accept4, args->a,
 				    args->b, args->c, args->d);
 	if (result >= 0) tawcroot_tcp_record((int)result);
 	return result;

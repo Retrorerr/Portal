@@ -221,6 +221,19 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext)
 	resume_context(uc);
 }
 
+long tawcroot_waiting_syscall(const ucontext_t *uc, long nr, long a, long b,
+			      long c, long d)
+{
+	uint64_t guest = *(const uint64_t *)&uc->uc_sigmask &
+			 ~((uint64_t)1 << (SIGSYS - 1));
+	uint64_t ours;
+	TAWC_RAW(TAWC_SYS_rt_sigprocmask, SIG_SETMASK, (long)&guest,
+		 (long)&ours, 8, 0, 0);
+	long rv = TAWC_RAW(nr, a, b, c, d, 0, 0);
+	TAWC_RAW(TAWC_SYS_rt_sigprocmask, SIG_SETMASK, (long)&ours, 0, 8, 0, 0);
+	return rv;
+}
+
 #ifdef TAWCROOT_TESTHOST
 void tawcroot_handler_observe(tawcroot_handler_obs *out)
 {

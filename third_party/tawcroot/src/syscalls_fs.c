@@ -1790,6 +1790,15 @@ static long handle_fchmodat2(const tawcroot_syscall_args *args, ucontext_t *uc)
 		long opened = tawc_openat(t.fd, t.is_root ? "." : t.path,
 			O_PATH | O_NOFOLLOW | O_CLOEXEC, 0);
 		if (opened < 0) return opened;
+		if ((flags & AT_SYMLINK_NOFOLLOW) && !t.is_root) {
+			/* An emulated hard link is a regular file to the guest. */
+			long object = open_emulated_leaf(t.fd, t.path,
+				O_PATH | O_NOFOLLOW | O_CLOEXEC, 0);
+			if (object >= 0) {
+				tawc_close((int)opened);
+				opened = object;
+			}
+		}
 		fd = (int)opened;
 		owned = 1;
 	} else if (!(flags & AT_EMPTY_PATH)) return TAWC_ENOENT;
@@ -2707,8 +2716,10 @@ static long handle_inotify_add_watch(const tawcroot_syscall_args *args,
 			      pmode, TAWCROOT_PATH_INTENT_READ, &t);
 	if (e) return e;
 	char *host_path = scratch->buf[2];
+	/* A bare /proc/self/fd/N is a link itself, which IN_DONT_FOLLOW would
+	 * watch instead of the directory. */
 	long bp = tawc_proc_fd_path(host_path, TAWCROOT_PATH_SCRATCH_SIZE,
-				    t.fd, t.path);
+				    t.fd, t.is_root ? "." : t.path);
 	if (bp < 0) return bp;
 	return TAWC_RAW(TAWC_SYS_inotify_add_watch, inotify_fd,
 			(long)host_path, mask, 0, 0, 0);

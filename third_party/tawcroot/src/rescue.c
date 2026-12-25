@@ -107,6 +107,13 @@ static int slot_claim(long tid)
 	return -1;
 }
 
+/* A guest signal handler that ran during a waiting syscall uses, and then
+ * releases, the same slot. */
+static int slot_owned(int idx, long tid)
+{
+	return __atomic_load_n(&g_slot_tid[idx], __ATOMIC_ACQUIRE) == tid;
+}
+
 static void slot_release(int idx)
 {
 	/* Free the slot BEFORE dropping the count. The other order can
@@ -356,10 +363,12 @@ long tawcroot_dispatch_call(const tawcroot_syscall_args *args, ucontext_t *uc)
 	 * shared slot claim and path recording for ordinary desktop syscalls. */
 	if (!tawcroot_identity_may_be_root()) return fn(args, uc);
 
-	int idx = slot_claim(current_tid());
+	long tid = current_tid();
+	int idx = slot_claim(tid);
 	if (idx < 0) return fn(args, uc);
 
 	long rv = fn(args, uc);
+	if (!slot_owned(idx, tid)) return rv;
 	/* Recheck identity before widening modes in case privileges changed. */
 	if (rv == TAWC_EACCES && tawcroot_identity_euid() == 0)
 		rv = rescue_retry(&g_slots[idx], args, fn, uc, rv);

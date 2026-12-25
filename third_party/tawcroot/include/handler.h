@@ -14,6 +14,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <ucontext.h>
 
 typedef struct {
 	uint64_t calls;
@@ -27,6 +28,13 @@ typedef struct {
 
 /* Install the SIGSYS handler. Returns 0 / -errno (raw syscall). */
 long tawcroot_install_handler(void);
+
+/* Issue a raw syscall that may wait for another process. The handler runs
+ * with every signal blocked; this one call runs with the guest's own mask,
+ * so the kernel interrupts or restarts it as it would without tawcroot.
+ * Call it with no lock held. */
+long tawcroot_waiting_syscall(const ucontext_t *uc, long nr, long a, long b,
+			      long c, long d);
 
 /* Read the most-recent observation. Returns a snapshot — the caller may
  * inspect any field. Single-threaded testhost only (one writer, one
