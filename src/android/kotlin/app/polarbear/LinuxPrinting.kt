@@ -110,6 +110,10 @@ internal object LinuxPrinting {
         } catch (error: SecurityException) {
             // Locked with a password, which the print service asks about or not.
             Document(file, name, PrintDocumentInfo.PAGE_COUNT_UNKNOWN, null)
+        } catch (error: IllegalStateException) {
+            // A damaged page.
+            Log.w(TAG, "Could not read a document to print", error)
+            null
         }
     }
 
