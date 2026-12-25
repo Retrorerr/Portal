@@ -28,7 +28,9 @@ mkdir -p "$work/src"
 [[ -e $work/src/meson.build ]] || tar -xf "$SOURCE" -C "$work/src" --strip-components=1
 
 # lfdevs' options for their Debian release. libdisplay-info stays out: not
-# every workspace has it, and Turnip would not load without it.
+# every workspace has it, and Turnip would not load without it. OpenGL ES 1
+# stays in: EGL searches for configs of that version unless told otherwise,
+# and GTK 4 finds no OpenGL when there are none.
 read -ra extra <<< "${MESON_ARGS:-}"
 [[ -e $work/build/build.ninja ]] || meson setup "$work/build" "$work/src" \
     --prefix=/usr \
@@ -48,7 +50,7 @@ read -ra extra <<< "${MESON_ARGS:-}"
     -Dintel-rt=disabled \
     -Dmicrosoft-clc=disabled \
     -Dvalgrind=disabled \
-    -Dgles1=disabled \
+    -Dgles1=enabled \
     -Dfreedreno-kmds=kgsl \
     -Dbuildtype=release \
     -Db_ndebug=true \

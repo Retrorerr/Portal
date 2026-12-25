@@ -98,7 +98,7 @@ modules:
       - -Dintel-rt=disabled
       - -Dmicrosoft-clc=disabled
       - -Dvalgrind=disabled
-      - -Dgles1=disabled
+      - -Dgles1=enabled
       - -Dfreedreno-kmds=kgsl
       - -Dbuildtype=release
       - -Db_ndebug=true
