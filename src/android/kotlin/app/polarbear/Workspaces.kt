@@ -214,26 +214,11 @@ object Workspaces {
      * Open another workspace. The running one's frame is saved first, so its
      * card shows it as it was left. Main thread.
      */
-    suspend fun switchTo(
-        @Suppress("UNUSED_PARAMETER") context: Context,
-        id: String,
-        surface: SurfaceView?,
-        stillOpen: () -> Boolean = { true },
-    ): Boolean {
-        if (!stillOpen()) return false
-        return startSwitch(id, surface, stillOpen)
-    }
-
-    private suspend fun startSwitch(id: String, surface: SurfaceView?, stillOpen: () -> Boolean): Boolean =
+    suspend fun switchTo(id: String, surface: SurfaceView?): Boolean =
         suspendCancellableCoroutine { result ->
             val current = state.value.active
             capture(current, surface) {
                 if (!result.isActive) return@capture
-                // PixelCopy can finish after the guest's panel lost focus or closed.
-                if (!stillOpen()) {
-                    result.resume(false)
-                    return@capture
-                }
                 transferRefusal()?.let { reason ->
                     state.value = state.value.copy(error = reason)
                     result.resume(false)

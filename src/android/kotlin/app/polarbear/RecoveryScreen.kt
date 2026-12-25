@@ -487,7 +487,7 @@ private fun RecoveryWorkspaces(
                         } else {
                             scope.launch {
                                 // No surface: the saved frame is the last one there was.
-                                if (!Workspaces.switchTo(context, workspace.id, null)) onLeaving(null)
+                                if (!Workspaces.switchTo(workspace.id, null)) onLeaving(null)
                             }
                         }
                     }
