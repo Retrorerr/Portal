@@ -23,9 +23,16 @@
 #include "tawc_uapi.h"
 
 
-/* Proctitle staging buffer: path (16 KB) + space-joined argv (64 KB) +
+/* Most title bytes commit() reserves: path (16 KB) + argv (64 KB) +
  * shebang-expansion slack. Matches proctitle.c's bounce sizing. */
-#define EXEC_TITLE_BUF_SIZE  ((16 + 64 + 4) * 1024)
+#define EXEC_TITLE_MAX  ((16 + 64 + 4) * 1024)
+
+/* Filler for the reserved bytes: a string of any length up to this one
+ * is a suffix of it, so commit() needs no memory of its own. */
+#define EXEC_TITLE_PAD  4096
+static const char title_pad[EXEC_TITLE_PAD] = {
+	[0 ... EXEC_TITLE_PAD - 2] = ' ',
+};
 
 struct prepare_scratch {
 	struct tawc_loader_image image;
@@ -37,7 +44,7 @@ struct prepare_scratch {
 	const char *shm_name[TAWCROOT_EXEC_STATE_MAX_SHM];
 	int shm_fd[TAWCROOT_EXEC_STATE_MAX_SHM];
 	char executable_path[16 * 1024];
-	char title[EXEC_TITLE_BUF_SIZE];
+	char host_path[16 * 1024];
 };
 
 /* Validate an exec-probe fd the way execve(2) would validate the file:
@@ -227,8 +234,8 @@ static long prepare(const char *path, int argc,
 		 * directory containing the emulated hardlink's backing inode. */
 		char token[TAWCROOT_LINK_TOKEN_MAX];
 		long host = tawcroot_proc_fd_to_host_path(*executable_fd,
-			scratch->title, sizeof scratch->title);
-		if (host > 0 && tawcroot_link_host_path_token(scratch->title, token, sizeof token))
+			scratch->host_path, sizeof scratch->host_path);
+		if (host > 0 && tawcroot_link_host_path_token(scratch->host_path, token, sizeof token))
 			resolved = tawcroot_path_guest_name(path, executable_path, sizeof scratch->executable_path);
 		extras.guest_exe = resolved >= 0 ? executable_path : path;
 		/* Hardlink-emulation store: ferry the ORIGINAL store path.
@@ -331,17 +338,15 @@ static long prepare(const char *path, int argc,
 	 *   shebang:     interp/arg prepends (title_extra) + path +
 	 *                argv[1..]  (binfmt_script drops caller argv[0])
 	 *   non-shebang: argv[0] + argv[1..]  ("" when argc == 0)
-	 * The execveat argv also carries "--exec-child <fd>", so the title
+	 * The execve argv also carries "--exec-child <fd>", so the title
 	 * is shrunk by that protocol overhead; the region then comes out
 	 * at exactly the target size and the rewrite leaves no trailing
 	 * NUL slack (matters to pkill -fx and anything reading cmdline
 	 * byte-exactly). Cmdlines shorter than the overhead keep a few
 	 * trailing NULs — nothing to shrink below the protocol args.
-	 * Only the LENGTH matters; the content (space-joined guest argv,
-	 * truncated or space-padded to length) is visible only in the µs
-	 * between the execveat and the loader's rewrite, or if the loader
-	 * dies mid-bootstrap. */
-	char *title_buf = scratch->title;
+	 * Only the length is carried: commit() fills the region with
+	 * blanks, visible only in the µs between the execve and the
+	 * loader's rewrite, or if the loader dies mid-bootstrap. */
 	{
 		char fdtmp[24];
 		int fdlen = tawc_int_to_str(fdtmp, sizeof fdtmp, (int)mfd);
@@ -356,18 +361,9 @@ static long prepare(const char *path, int argc,
 		else
 			want += (argc > 0 ? tawc_strlen(argv[0]) : 0) + 1;
 
-		size_t tlen = want > overhead + 1 ? want - 1 - overhead : 0;
-		if (tlen > sizeof scratch->title - 1) tlen = sizeof scratch->title - 1;
-
-		size_t pos = 0;
-		for (int i = 0; i < argc && argv[i] && pos < tlen; i++) {
-			if (i > 0) title_buf[pos++] = ' ';
-			const char *s = argv[i];
-			while (*s && pos < tlen) title_buf[pos++] = *s++;
-		}
-		while (pos < tlen) title_buf[pos++] = ' ';
-		title_buf[pos] = 0;
-		extras.proctitle = title_buf;
+		size_t title = want > overhead + 1 ? want - overhead : 1;
+		if (title > EXEC_TITLE_MAX) title = EXEC_TITLE_MAX;
+		extras.title_bytes = (uint32_t)title;
 	}
 
 	size_t state_size = tawcroot_exec_state_estimate_bytes(path, argc,
@@ -427,7 +423,7 @@ long tawcroot_exec_handler_prepare(const char *path, int argc,
 	return result;
 }
 
-static long commit(int mfd)
+static long commit(int mfd, size_t title_bytes, const char *const *envp)
 {
 	/* Pin ourselves for re-exec. execve through /proc/self/fd keeps the
 	 * pinned inode semantics without execveat, which older Android app
@@ -439,17 +435,6 @@ static long commit(int mfd)
 		return TAWC_ENOEXEC;
 	}
 
-	/* (5) Build the new argv: ["<proctitle>", "--exec-child", "<fdstr>"].
-	 *
-	 * argv[0] is the serialized proctitle (space-joined guest cmdline
-	 * plus shebang slack) so the kernel builds the new process's arg
-	 * region big enough for the loader's in-place cmdline rewrite —
-	 * without it, every guest process's /proc/<pid>/cmdline is stuck
-	 * at "tawcroot --exec-child <fd>" (see proctitle.h). Entry
-	 * classification only looks at argv[1] and argv[2], so argv[0] is
-	 * free payload. The pointer targets the mmap'd state (NOT a shared
-	 * static); the
-	 * kernel copies argv strings before the old mm goes away. */
 	char fdstr[24];
 	if (tawc_int_to_str(fdstr, sizeof fdstr, (int)mfd) <= 0) {
 		tawc_close((int)exe_fd);
@@ -457,116 +442,61 @@ static long commit(int mfd)
 		return TAWC_EFAULT;
 	}
 
-	char arg0_fallback[] = "tawcroot";
-	const char *arg0 = arg0_fallback;
-	/* (5b) envp for the re-exec: the guest's envp, as pointers into
-	 * the mapped state, so the kernel-built env region — what
-	 * /proc/<pid>/environ shows, to the process itself and to ps e —
-	 * carries the guest environment instead of nothing. The
-	 * synthesized guest stack gets its envp from the SAME state, so
-	 * the two views agree byte-for-byte. The new tawcroot incarnation
-	 * never reads config from its environ (Environment rule,
-	 * notes/tawcroot/architecture.md), so inheriting guest payload is
-	 * safe. Fallback on any validation failure: empty env — identical
-	 * to the pre-fix behaviour, and the guest still gets its real env
-	 * from the state. */
-	char *empty_env[1];
-	empty_env[0] = (char *)0;
-	char **envp_for_self = empty_env;
-	long map_rv = -1, env_arr_rv = -1;
-	size_t map_len = 0, env_arr_len = 0;
-	long sz = tawc_lseek((int)mfd, 0, 2 /*SEEK_END*/);
-	if (sz >= (long)sizeof(tawcroot_exec_state_header)) {
-		long mrv = tawc_mmap((void *)0, (size_t)sz, TAWC_MM_PROT_READ,
-		                     TAWC_MM_MAP_PRIVATE, (int)mfd, 0);
-		if (!tawc_loader_mmap_is_err((uintptr_t)mrv)) {
-			map_rv = mrv;
-			map_len = (size_t)sz;
-			const tawcroot_exec_state_header *h =
-				(const tawcroot_exec_state_header *)(uintptr_t)mrv;
-			const char *strings =
-				(const char *)(uintptr_t)mrv + sizeof *h;
-			const char *end;
-			if (h->magic == TAWCROOT_EXEC_STATE_MAGIC &&
-			    h->version == TAWCROOT_EXEC_STATE_VERSION &&
-			    sizeof *h + (size_t)h->string_bytes <= (size_t)sz) {
-				end = strings + h->string_bytes;
-				if (h->proctitle_off != 0 &&
-				    h->proctitle_off < h->string_bytes) {
-					const char *p = strings + h->proctitle_off;
-					const char *q = p;
-					while (q < end && *q) q++;
-					if (q < end) arg0 = p;
-				}
-				/* Each commit owns its environment pointer array. */
-				const uint32_t *vec =
-					tawcroot_exec_state_vec(h, (size_t)sz);
-				if (vec && h->envc <= TAWCROOT_EXEC_STATE_MAX_ENV) {
-					size_t need = ((size_t)h->envc + 1) *
-					              sizeof(char *);
-					long ar = tawc_mmap((void *)0, need,
-					        TAWC_MM_PROT_READ | TAWC_MM_PROT_WRITE,
-					        TAWC_MM_MAP_PRIVATE | TAWC_MM_MAP_ANON,
-					        -1, 0);
-					if (!tawc_loader_mmap_is_err((uintptr_t)ar)) {
-						char **arr = (char **)(uintptr_t)ar;
-						uint32_t i = 0;
-						for (; i < h->envc; i++) {
-							uint32_t off = vec[h->argc + i];
-							if (off >= h->string_bytes)
-								break;
-							const char *q = strings + off;
-							while (q < end && *q) q++;
-							if (q == end) break;
-							arr[i] = (char *)(strings + off);
-						}
-						if (i == h->envc) {
-							arr[i] = (char *)0;
-							envp_for_self = arr;
-							env_arr_rv = ar;
-							env_arr_len = need;
-						} else {
-							(void)tawc_munmap(
-							    (void *)(uintptr_t)ar,
-							    need);
-						}
-					}
-				}
-			}
-		}
-	}
+	/* (5) Build the new argv: [<title>, "--exec-child", "<fdstr>",
+	 * <title>...]. Entry classification only looks at argv[1] and
+	 * argv[2]; the rest is free payload that makes the kernel build the
+	 * new process's arg region big enough for the loader's in-place
+	 * cmdline rewrite — without it, every guest process's
+	 * /proc/<pid>/cmdline is stuck at "tawcroot --exec-child <fd>" (see
+	 * proctitle.h).
+	 *
+	 * Nothing here may be mapped for the exec: a posix_spawn or vfork
+	 * child shares its parent's memory, and a successful exec leaves
+	 * whatever it mapped behind in the parent, once per spawn. */
+	const char *new_argv[3 + EXEC_TITLE_MAX / EXEC_TITLE_PAD + 1];
+	if (title_bytes < 1) title_bytes = 1;
+	if (title_bytes > EXEC_TITLE_MAX) title_bytes = EXEC_TITLE_MAX;
+	size_t full = (title_bytes - 1) / EXEC_TITLE_PAD;
+	size_t rest = title_bytes - full * EXEC_TITLE_PAD;  /* 1..PAD */
+	size_t n = 0;
+	new_argv[n++] = title_pad + EXEC_TITLE_PAD - rest;
+	new_argv[n++] = "--exec-child";
+	new_argv[n++] = fdstr;
+	while (full--) new_argv[n++] = title_pad;
+	new_argv[n] = (const char *)0;
 
-	char *new_argv[4];
-	new_argv[0] = (char *)arg0;
-	new_argv[1] = (char *)"--exec-child";
-	new_argv[2] = fdstr;
-	new_argv[3] = (char *)0;
-
+	/* (5b) envp for the re-exec is the guest's own, so the kernel-built
+	 * env region — what /proc/<pid>/environ shows, to the process itself
+	 * and to ps e — carries the guest environment. The guest's stack
+	 * gets its envp from the state, copied from the same array. The new
+	 * tawcroot incarnation never reads config from its environ
+	 * (Environment rule, notes/tawcroot/architecture.md), so inheriting
+	 * guest payload is safe. */
 	char self_path[64];
 	long er = tawc_proc_fd_path(self_path, sizeof self_path, (int)exe_fd, 0);
 	if (er >= 0)
 		er = TAWC_RAW(TAWC_SYS_execve, (long)self_path, (long)new_argv,
-		              (long)envp_for_self, 0, 0, 0);
+		              (long)envp, 0, 0, 0);
 	/* On success execve does not return. On failure er is -errno. */
-	if (env_arr_rv >= 0)
-		(void)tawc_munmap((void *)(uintptr_t)env_arr_rv, env_arr_len);
-	if (map_rv >= 0)
-		(void)tawc_munmap((void *)(uintptr_t)map_rv, map_len);
 	tawc_close((int)exe_fd);
 	tawc_close((int)mfd);
 	return er;
 }
 
-long tawcroot_exec_handler_commit(int mfd)
+long tawcroot_exec_handler_commit(int mfd, const char *const *envp)
 {
 	/* Read ownership before commit closes the state on an error. On
 	 * success the new loader consumes the pinned executable instead. */
-	uint32_t fd_plus_one = 0;
-	long n = tawc_pread64(mfd, &fd_plus_one, sizeof fd_plus_one,
-		offsetof(tawcroot_exec_state_header, executable_fd_plus_one));
-	int fd = n == sizeof fd_plus_one && fd_plus_one && fd_plus_one <= 0x80000000U
-	         ? (int)(fd_plus_one - 1) : -1;
-	long result = commit(mfd);
+	struct { uint32_t title_bytes, fd_plus_one; } own = { 0, 0 };
+	_Static_assert(offsetof(tawcroot_exec_state_header, executable_fd_plus_one) ==
+	               offsetof(tawcroot_exec_state_header, title_bytes) + 4,
+	               "title_bytes and executable_fd_plus_one are read together");
+	long n = tawc_pread64(mfd, &own, sizeof own,
+		offsetof(tawcroot_exec_state_header, title_bytes));
+	if (n != sizeof own) own.title_bytes = own.fd_plus_one = 0;
+	int fd = own.fd_plus_one && own.fd_plus_one <= 0x80000000U
+	         ? (int)(own.fd_plus_one - 1) : -1;
+	long result = commit(mfd, own.title_bytes, envp);
 	if (fd >= 0) tawc_close(fd);
 	return result;
 }
@@ -577,5 +507,5 @@ long tawcroot_exec_handler_perform(const char *path, int argc,
 {
 	long mfd = tawcroot_exec_handler_prepare(path, argc, argv, envp);
 	if (mfd < 0) return mfd;
-	return tawcroot_exec_handler_commit((int)mfd);
+	return tawcroot_exec_handler_commit((int)mfd, envp);
 }

@@ -297,7 +297,7 @@ static long handle_execve(const tawcroot_syscall_args *args, ucontext_t *uc)
 	 * it widened to get the binary open (a 4111 sudo). Restore first;
 	 * no-op when nothing was widened. */
 	tawcroot_rescue_restore();
-	return tawcroot_exec_handler_commit((int)r);
+	return tawcroot_exec_handler_commit((int)r, (const char *const *)args->c);
 }
 
 /* execveat(dirfd, path, argv, envp, flags). Handles the common fexecve(3)
@@ -369,7 +369,7 @@ static long handle_execveat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	if (r < 0) return r;
 	/* See handle_execve. */
 	tawcroot_rescue_restore();
-	return tawcroot_exec_handler_commit((int)r);
+	return tawcroot_exec_handler_commit((int)r, (const char *const *)args->d);
 }
 
 void tawcroot_exec_register(void)

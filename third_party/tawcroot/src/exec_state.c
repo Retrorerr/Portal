@@ -63,7 +63,6 @@ static size_t string_bytes(const char *path,
 			if (ex->shm_name && ex->shm_name[i])
 				s += strlen(ex->shm_name[i]) + 1;
 		}
-		if (ex->proctitle) s += strlen(ex->proctitle) + 1;
 	}
 	return s;
 }
@@ -183,9 +182,7 @@ long tawcroot_exec_state_write(void *buf, size_t buf_cap,
 			h->has_identity = 1;
 			h->identity     = *ex->identity;
 		}
-		if (ex->proctitle)
-			h->proctitle_off = emit_str(strings, &off,
-			                            ex->proctitle);
+		h->title_bytes = ex->title_bytes;
 		if (ex->namespaces) h->namespaces = *ex->namespaces;
 		h->executable_fd_plus_one = ex->executable_fd_plus_one;
 		h->kern_root_fd_plus_one  = ex->kern_root_fd_plus_one;
@@ -278,7 +275,6 @@ long tawcroot_exec_state_read(const void *buf, size_t buf_size,
 	for (uint32_t i = 0; i < h->n_shm; i++) {
 		CHECK_REQUIRED(h->shm_name_off[i]);
 	}
-	CHECK_OPTIONAL(h->proctitle_off);
 	#undef CHECK_REQUIRED
 	#undef CHECK_OPTIONAL
 
@@ -314,8 +310,6 @@ long tawcroot_exec_state_read(const void *buf, size_t buf_size,
 	}
 	out->executable_fd_plus_one = h->executable_fd_plus_one;
 	out->kern_root_fd_plus_one  = h->kern_root_fd_plus_one;
-	out->proctitle = h->proctitle_off ? strings + h->proctitle_off
-	                                  : (const char *)0;
 	out->has_identity = h->has_identity ? 1 : 0;
 	out->namespaces = h->namespaces;
 	if (h->has_identity) {

@@ -110,7 +110,10 @@ extern "C" {
  * of re-opening every bind source on every guest exec (an openat, a
  * dup into the reserved zone and a close per bind: ~150 syscalls per
  * exec in a desktop session's ~50 binds). 0 = re-open by path. */
-#define TAWCROOT_EXEC_STATE_VERSION 16
+/* v17: title_bytes replaces v7's proctitle string. Only its length ever
+ * mattered, and reading the string back at commit left a mapping in the
+ * parent of every posix_spawn child. */
+#define TAWCROOT_EXEC_STATE_VERSION 17
 
 /* bind_ro[] byte layout (exec state and supervisor args). */
 #define TAWCROOT_BIND_FLAG_RO        0x1
@@ -169,8 +172,10 @@ typedef struct {
 	uint32_t      has_identity;
 	tawc_identity identity;
 	struct tawc_namespace namespaces;
-	/* v7: commit()'s execveat argv[0] (see version note). 0 = absent. */
-	uint32_t proctitle_off;
+	/* v17: bytes commit() reserves in the new process's arg region
+	 * (see version note). Must stay right before
+	 * executable_fd_plus_one: commit() reads both at once. */
+	uint32_t title_bytes;
 	/* v9: pinned executable fd + 1; zero means open by path. */
 	uint32_t executable_fd_plus_one;
 	/* v11: pseudo-fd-bind anchor — the O_PATH fd of the KERNEL root
@@ -237,7 +242,6 @@ typedef struct {
 	int           has_identity;
 	tawc_identity identity;      /* valid iff has_identity */
 	struct tawc_namespace namespaces;
-	const char  *proctitle;      /* may be NULL (v7; commit() argv[0]) */
 	uint32_t executable_fd_plus_one;
 	uint32_t kern_root_fd_plus_one;
 } tawcroot_exec_state;
@@ -259,7 +263,7 @@ typedef struct {
 	const int         *shm_fd;          /* size n_shm */
 	const tawc_identity *identity;      /* may be NULL */
 	const struct tawc_namespace *namespaces;
-	const char        *proctitle;       /* may be NULL */
+	uint32_t           title_bytes;     /* arg-region bytes to reserve */
 	uint32_t executable_fd_plus_one;
 	uint32_t kern_root_fd_plus_one;
 } tawcroot_exec_state_extras;

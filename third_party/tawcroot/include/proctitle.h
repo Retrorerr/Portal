@@ -15,7 +15,7 @@
  *     NUL-joined argv, NUL-filling the tail — the classic unprivileged
  *     setproctitle technique. The region can't be grown without
  *     CAP_SYS_RESOURCE, so the exec handler pre-sizes it EXACTLY:
- *     exec_state's proctitle (the execveat argv[0]) is computed as the
+ *     exec_state's title_bytes (filler in the execve argv) is the
  *     post-shebang NUL-joined argv length minus the "--exec-child <fd>"
  *     protocol overhead, so the rewritten cmdline normally has zero
  *     trailing slack. Residual NULs remain only when the cmdline is

@@ -30,9 +30,12 @@
  *     - Returns the memfd (>= 0) or -errno. Owns temporary mappings
  *       for staging, released before returning.
  *
- *   `tawcroot_exec_handler_commit(mfd)`
- *     - Opens /proc/self/exe, execveat-s self with
- *       `--exec-child <fdstr>`. Touches no shared staging buffers.
+ *   `tawcroot_exec_handler_commit(mfd, envp)`
+ *     - Opens /proc/self/exe, execs self with `--exec-child <fdstr>`
+ *       and the caller's own envp (the untouched guest pointer; NULL
+ *       is an empty environment, as for execve).
+ *     - Maps nothing: a posix_spawn child shares its parent's memory,
+ *       so a mapping still there at the exec would stay in the parent.
  *     - On success: never returns (control transfers to the new
  *       tawcroot incarnation).
  *     - On failure: closes mfd and returns -errno. Caller (the SIGSYS
@@ -72,10 +75,10 @@ long tawcroot_exec_handler_prepare(const char *path, int argc,
                                    const char *const *argv,
                                    const char *const *envp);
 
-/* Phase 2: execveat self as `--exec-child <mfd>`. Never returns on
+/* Phase 2: exec self as `--exec-child <mfd>`. Never returns on
  * success. On failure closes `mfd` and returns -errno (-ENOEXEC when
  * /proc/self/exe couldn't be opened, else the execveat errno). */
-long tawcroot_exec_handler_commit(int mfd);
+long tawcroot_exec_handler_commit(int mfd, const char *const *envp);
 
 /* prepare + commit in one call, for single-threaded callers that don't
  * stage through the SIGSYS dispatch path (testhost --exec-via-handler).
