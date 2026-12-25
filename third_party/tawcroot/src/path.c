@@ -677,6 +677,36 @@ static void cover_binds(const char *dst)
 	}
 }
 
+/* An O_PATH fd to a translated path; "" is what base_fd itself refers to.
+ * "." names that only where the app may search the directory, which
+ * Android denies for some below /dev (/dev/snd). Its own name always does. */
+long tawcroot_path_open_opath(int base_fd, const char *suffix, int flags)
+{
+	flags |= O_PATH | O_CLOEXEC;
+	long fd = tawc_openat(base_fd, *suffix ? suffix : ".", flags, 0);
+	if (fd != TAWC_EACCES || *suffix) return fd;
+	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
+	if (tawcroot_proc_fd_to_host_path(base_fd, scratch->buf[0],
+					  TAWCROOT_PATH_SCRATCH_SIZE) <= 0)
+		return fd;
+	return tawc_openat(AT_FDCWD, scratch->buf[0], flags, 0);
+}
+
+/* fstat for a mount's source or target, of which only the type matters.
+ * SELinux denies apps getattr on some device nodes (/dev/full, which
+ * bwrap's --dev binds) that open O_PATH fine; the kernel needs no stat to
+ * bind them either. */
+static long mount_end_stat(int fd, int base_fd, const char *suffix,
+			   struct stat *st)
+{
+	long e = TAWC_RAW(TAWC_SYS_fstat, fd, (long)st, 0, 0, 0, 0);
+	if (e != TAWC_EACCES) return e;
+	long dir = tawcroot_path_open_opath(base_fd, suffix, O_DIRECTORY);
+	st->st_mode = dir >= 0 ? S_IFDIR : S_IFCHR;
+	if (dir >= 0) tawc_close((int)dir);
+	return 0;
+}
+
 /* Resolve a mount(2) target in the current view to its bind destination
  * ("/dst") in `destination`; *is_dir reports its type. */
 static long mount_target(const char *target, char *name, char *suffix,
@@ -688,11 +718,10 @@ static long mount_target(const char *target, char *name, char *suffix,
 	tawcroot_path_result r = tawcroot_path_translate(name, suffix, 4096,
 		TAWCROOT_PATH_FOLLOW, TAWCROOT_PATH_INTENT_READ);
 	if (r.err) return r.err;
-	long fd = tawc_openat(r.base_fd, *suffix ? suffix : ".",
-		O_PATH | O_CLOEXEC, 0);
+	long fd = tawcroot_path_open_opath(r.base_fd, suffix, 0);
 	if (fd < 0) return fd;
 	struct stat st;
-	e = TAWC_RAW(TAWC_SYS_fstat, fd, (long)&st, 0, 0, 0, 0);
+	e = mount_end_stat((int)fd, r.base_fd, suffix, &st);
 	if (e < 0) { tawc_close((int)fd); return e; }
 	*is_dir = S_ISDIR(st.st_mode) != 0;
 	/* Through /proc (bubblewrap 0.12 mounts onto /proc/self/fd/N) the
@@ -783,6 +812,58 @@ static void materialize_file_bind(const char *src_host, const char *dst_guest)
 	tawc_close((int)sfd);
 }
 
+/* Portal's /dev/dri/renderD128 is a link to the Adreno node, and the
+ * driver behind it also needs the DMA heaps (ION on older kernels) for
+ * shared buffers. A sandbox that asks for the GPU binds /dev/dri, which is
+ * all a GPU is on a PC, so the rest comes along from the same tree. Binds
+ * the sandbox makes itself later replace these. `src` is without its leading
+ * slash, `dst` has one. */
+static void bind_gpu_parts(const char *src, const char *dst)
+{
+	static const char dri[] = "/dev/dri";
+	static const char *const parts[] = {
+		"/dev/kgsl-3d0", "/dev/dma_heap", "/dev/ion",
+	};
+	size_t dl = sizeof dri - 1, sl = tawc_strlen(src), tl = tawc_strlen(dst);
+	if (sl + 1 < dl || tl < dl || !tawc_streq(dst + tl - dl, dri) ||
+	    memcmp(src + sl - (dl - 1), dri + 1, dl - 1) != 0 ||
+	    (sl > dl - 1 && src[sl - dl] != '/'))
+		return;
+	sl = sl > dl - 1 ? sl - dl : 0;
+	tl -= dl;
+	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
+	char *name = scratch->buf[0], *suffix = scratch->buf[1];
+	char *host = scratch->buf[2], *child = scratch->buf[3];
+	for (size_t i = 0; i < sizeof parts / sizeof *parts; ++i) {
+		size_t n = 0;
+		if (sl) {
+			name[n++] = '/';
+			memcpy(name + n, src, sl);
+			n += sl;
+		}
+		if (tawc_str_append(name, 4096, &n, parts[i])) return;
+		tawcroot_path_result r = tawcroot_path_translate(name, suffix,
+			4096, TAWCROOT_PATH_FOLLOW, TAWCROOT_PATH_INTENT_READ);
+		long fd = r.err ? r.err
+				: tawcroot_path_open_opath(r.base_fd, suffix, 0);
+		if (fd < 0) {
+			if (!i) return;  /* not an Adreno GPU */
+			continue;
+		}
+		long hn = tawcroot_proc_fd_to_host_path((int)fd, host, 4096);
+		tawc_close((int)fd);
+		if (hn <= 0) continue;
+		memcpy(child, dst, tl);
+		n = tl;
+		if (tawc_str_append(child, 4096, &n, parts[i])) return;
+		int bound = 0;
+		for (size_t b = 0; b < tawcroot_n_binds && !bound; ++b)
+			bound = tawcroot_binds[b].active &&
+				tawc_streq(tawcroot_binds[b].dst, child + 1);
+		if (!bound) (void)tawcroot_path_add_bind(host, child, 0);
+	}
+}
+
 long tawcroot_path_bind_guest(const char *source, const char *target,
 			      int recursive)
 {
@@ -796,16 +877,11 @@ long tawcroot_path_bind_guest(const char *source, const char *target,
 	tawcroot_path_result r = tawcroot_path_translate(name, suffix, 4096,
 		TAWCROOT_PATH_FOLLOW, TAWCROOT_PATH_INTENT_READ);
 	if (r.err) return r.err;
-	long fd = tawc_openat(r.base_fd, *suffix ? suffix : ".",
-		O_PATH | O_CLOEXEC, 0);
+	long fd = tawcroot_path_open_opath(r.base_fd, suffix, 0);
 	if (fd < 0) return fd;
 	struct stat source_stat;
-	e = TAWC_RAW(TAWC_SYS_fstat, fd, (long)&source_stat, 0, 0, 0, 0);
-	/* SELinux denies apps getattr on some device nodes (/dev/full,
-	 * which bwrap's --dev binds) that open O_PATH fine. Those are no
-	 * directories; the kernel needs no stat to bind them either. */
-	if (e == TAWC_EACCES) source_stat.st_mode = S_IFCHR;
-	else if (e < 0) { tawc_close((int)fd); return e; }
+	e = mount_end_stat((int)fd, r.base_fd, suffix, &source_stat);
+	if (e < 0) { tawc_close((int)fd); return e; }
 	int read_only = r.ro;
 	e = tawcroot_proc_fd_to_host_path((int)fd, host, 4096);
 	/* The source's own place in the view, for an rbind's submounts
@@ -835,7 +911,10 @@ long tawcroot_path_bind_guest(const char *source, const char *target,
 	e = tawcroot_path_add_bind(host, destination, read_only);
 	if (e < 0) return e;
 	fd_name_cover(destination);
-	if (recursive) replicate_below(src_guest, destination + 1, before);
+	if (recursive) {
+		replicate_below(src_guest, destination + 1, before);
+		bind_gpu_parts(src_guest, destination);
+	}
 	return 0;
 }
 

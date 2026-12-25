@@ -252,6 +252,9 @@ long tawcroot_pseudo_root_ensure(void);
 int  tawcroot_pseudo_root_get(void);
 void tawcroot_pseudo_root_adopt(int fd);
 
+/* O_PATH fd to a translated (base_fd, suffix); see path.c. */
+long tawcroot_path_open_opath(int base_fd, const char *suffix, int flags);
+
 /* mount(2) emulation, process-local: no kernel mount or namespace is
  * created. bind_guest binds a guest source (recursive: its submounts
  * too); bind_host a host path (procfs, tmpfs dirs). A new mount covers

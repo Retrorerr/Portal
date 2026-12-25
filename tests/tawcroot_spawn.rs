@@ -1,28 +1,22 @@
-//! Builds tawcroot for the host and starts programs under it: with
-//! `posix_spawn` the child shares its parent's memory until it starts, so
-//! anything tawcroot maps for the start would stay in the parent for good.
+//! Builds tawcroot for the host and runs programs under it.
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-#[test]
-fn starting_programs_leaves_no_mappings_behind() {
-    use std::path::{Path, PathBuf};
-    use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 
-    fn build(command: &mut Command) {
-        let built = command.output().expect("a C compiler is needed");
-        assert!(
-            built.status.success(),
-            "{}",
-            String::from_utf8_lossy(&built.stderr)
-        );
-    }
+fn build(command: &mut Command) {
+    let built = command.output().expect("a C compiler is needed");
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+}
 
+fn build_tawcroot(directory: &Path) -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let engine = root.join("third_party/tawcroot");
-    let directory = tempfile::tempdir().unwrap();
-    let tawcroot = directory.path().join("tawcroot");
-    let program = directory.path().join("spawn_test");
-
+    let tawcroot = directory.join("tawcroot");
     let sources: Vec<PathBuf> = std::fs::read_dir(engine.join("src"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -46,23 +40,79 @@ fn starting_programs_leaves_no_mappings_behind() {
             .arg("-o")
             .arg(&tawcroot),
     );
+    tawcroot
+}
+
+fn build_program(directory: &Path, name: &str) -> PathBuf {
+    let program = directory.join(name);
     build(
         Command::new("cc")
             .args(["-std=gnu11", "-Wall", "-Werror", "-pthread"])
-            .arg(root.join("tests/tawcroot/spawn_test.c"))
+            .arg(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/tawcroot")
+                    .join(name)
+                    .with_extension("c"),
+            )
             .arg("-o")
             .arg(&program),
     );
+    program
+}
 
-    let run = Command::new(&tawcroot)
-        .args(["-r", "/", "--"])
-        .arg(&program)
-        .output()
-        .unwrap();
+fn assert_ok(run: &Output) {
     assert!(
         run.status.success() && run.stdout == b"ok\n",
         "{}: {}",
         run.status,
         String::from_utf8_lossy(&run.stderr)
     );
+}
+
+/// With `posix_spawn` the child shares its parent's memory until it starts,
+/// so anything tawcroot maps for the start would stay in the parent for good.
+#[test]
+fn starting_programs_leaves_no_mappings_behind() {
+    let directory = tempfile::tempdir().unwrap();
+    let tawcroot = build_tawcroot(directory.path());
+    let program = build_program(directory.path(), "spawn_test");
+    let run = Command::new(&tawcroot)
+        .args(["-r", "/", "--"])
+        .arg(&program)
+        .output()
+        .unwrap();
+    assert_ok(&run);
+}
+
+/// `WebKit` and other sandboxes bind `/dev/dri` for the GPU. On Adreno the
+/// driver needs more device nodes, which come along with it.
+#[test]
+fn a_sandbox_with_the_gpu_gets_all_of_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let tawcroot = build_tawcroot(directory.path());
+    let program = build_program(directory.path(), "sandbox_test");
+    for gpu in ["adreno", "other"] {
+        let devices = directory.path().join(gpu).join("dev");
+        let sandbox = directory.path().join(gpu).join("sandbox");
+        for path in ["dri", "shm", "dma_heap"] {
+            std::fs::create_dir_all(devices.join(path)).unwrap();
+        }
+        std::fs::create_dir(&sandbox).unwrap();
+        for file in ["dri/renderD128", "dma_heap/system"] {
+            std::fs::write(devices.join(file), "").unwrap();
+        }
+        if gpu == "adreno" {
+            std::fs::write(devices.join("kgsl-3d0"), "").unwrap();
+        }
+        let run = Command::new(&tawcroot)
+            .args(["-r", "/", "-b"])
+            .arg(format!("{}:/dev", devices.display()))
+            .arg("--")
+            .arg(&program)
+            .arg(&sandbox)
+            .arg(gpu)
+            .output()
+            .unwrap();
+        assert_ok(&run);
+    }
 }

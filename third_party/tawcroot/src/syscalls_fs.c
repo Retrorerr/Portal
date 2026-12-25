@@ -580,6 +580,12 @@ static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
 				 O_NOFOLLOW | O_CLOEXEC)), 0);
 		path_fallback = fd >= 0;
 	}
+	/* A mounted directory the app may not even search (/dev/snd). */
+	if (fd == TAWC_EACCES && (flags & O_PATH) && t.is_root) {
+		fd = tawcroot_path_open_opath(t.fd, "", flags);
+		if (fd >= 0 && !(flags & O_CLOEXEC))
+			TAWC_RAW(TAWC_SYS_fcntl, fd, F_SETFD, 0, 0, 0, 0);
+	}
 
 	/* Reactive O_NOFOLLOW: the kernel just ELOOPed a leaf symlink; if
 	 * it is an emulated name, open the object KEEPING O_NOFOLLOW — a
@@ -829,6 +835,66 @@ static int match_mountinfo_blkdev_line(const char *line, const char *line_end,
 	return 0;
 }
 
+/* Android's SELinux policy denies apps even getattr on most devices
+ * (/dev/udmabuf, /dev/snd, /dev/full), while they can be named and opened
+ * with O_PATH. No Linux system has such files: programs expect to stat what
+ * they can see and to be refused on open. bubblewrap's --dev-bind-try, which
+ * only forgives a missing device, aborted WebKit's sandbox over it.
+ *
+ * After such a stat was refused, describe the device the way an ordinary
+ * user sees one of root's: there, but not to be opened. `path` is relative
+ * to `fd`; "" means `fd` itself. Block devices and sockets keep the error:
+ * their type can't be told from here. */
+static int stat_denied_device(int fd, const char *path, int flags,
+			      struct stat *st)
+{
+	int nofollow = (flags & AT_SYMLINK_NOFOLLOW) ? O_NOFOLLOW : 0;
+	long own = -1;
+	if (*path) {
+		own = tawc_openat(fd, path, O_PATH | O_CLOEXEC | nofollow, 0);
+		if (own < 0) return 0;
+		fd = (int)own;
+	}
+	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
+	char *host = scratch->buf[0];
+	long n = tawcroot_proc_fd_to_host_path(fd, host,
+					       TAWCROOT_PATH_SCRATCH_SIZE);
+	int found = n > 0 && tawc_starts_with(host, "/dev/") &&
+		    !tawc_starts_with(host, "/dev/block/") &&
+		    !tawc_starts_with(host, "/dev/socket/") &&
+		    TAWC_RAW(TAWC_SYS_fstatat, AT_FDCWD, (long)"/dev",
+			     (long)st, 0, 0, 0) == 0;
+	if (found) {
+		char target[8];
+		long dir = tawc_openat(AT_FDCWD, host, O_PATH | O_DIRECTORY |
+				       O_NOFOLLOW | O_CLOEXEC, 0);
+		if (dir >= 0) {
+			tawc_close((int)dir);
+			st->st_mode = S_IFDIR | 0700;
+			st->st_nlink = 2;
+		} else {
+			long link = TAWC_RAW(TAWC_SYS_readlinkat, AT_FDCWD,
+					     (long)host, (long)target,
+					     sizeof target, 0, 0);
+			st->st_mode = link >= 0 ? S_IFLNK | 0777
+						: S_IFCHR | 0600;
+			st->st_nlink = 1;
+		}
+		/* The kernel won't name the inode; any stable number that
+		 * tells two devices apart will do. */
+		unsigned int ino = 2166136261u;
+		for (long i = 0; i < n; i++)
+			ino = (ino ^ (unsigned char)host[i]) * 16777619u;
+		st->st_ino = ino;
+		st->st_uid = st->st_gid = 0;
+		st->st_rdev = 0;
+		st->st_size = 0;
+		st->st_blocks = 0;
+	}
+	if (own >= 0) tawc_close((int)own);
+	return found;
+}
+
 static int stat_mounted_block_dev(const char *guest_path, char *buf,
 			       size_t buf_cap, struct stat *st)
 {
@@ -921,6 +987,9 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 			if (tawcroot_fd_is_reserved(dirfd)) return TAWC_EBADF;
 			long rv = TAWC_RAW(TAWC_SYS_fstatat, dirfd, (long)"",
 					   (long)&local, flags, 0, 0);
+			if (rv == TAWC_EACCES &&
+			    stat_denied_device(dirfd, "", flags, &local))
+				return finish_stat(0, &local, out, NULL, -1, NULL);
 			FD_HOST_MEMO_AUTO(memo);
 			if (rv == 0) {
 				unsigned long c = fd_object_nlink(
@@ -1021,6 +1090,9 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 	if ((rv == TAWC_EACCES || rv == TAWC_ENOENT) &&
 	    stat_mounted_block_dev(scratch->buf[0], scratch->buf[2],
 				TAWCROOT_PATH_SCRATCH_SIZE, &local))
+		return finish_stat(0, &local, out, NULL, -1, NULL);
+	if (rv == TAWC_EACCES &&
+	    stat_denied_device(t.fd, resolved, flags, &local))
 		return finish_stat(0, &local, out, NULL, -1, NULL);
 	/* A namespace the kernel lacks but the emulation provides: lstat
 	 * shows a link like the ones the kernel has (cgroup's, always
@@ -1563,8 +1635,12 @@ static long handle_faccessat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	 * xbps's `xbps_pkgdb_lock`, observed as
 	 * `[pkgdb] rootdir /: No such file or directory`. */
 	const char *p = t.is_root ? "." : t.path;
-	return TAWC_RAW(TAWC_SYS_faccessat, t.fd, (long)p,
-	                mode, 0, 0, 0);
+	long rv = TAWC_RAW(TAWC_SYS_faccessat, t.fd, (long)p,
+			   mode, 0, 0, 0);
+	struct stat dev;  /* there, as stat says */
+	if (rv == TAWC_EACCES && !mode && stat_denied_device(t.fd, p, 0, &dev))
+		return 0;
+	return rv;
 }
 
 static long handle_chdir(const tawcroot_syscall_args *args, ucontext_t *uc)
@@ -2514,6 +2590,12 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 			if (tawcroot_fd_is_reserved(dirfd)) return TAWC_EBADF;
 			long rv = tawc_statx(dirfd, "", flags,
 					   mask, &local);
+			struct stat dev;
+			if (rv == TAWC_EACCES &&
+			    stat_denied_device(dirfd, "", flags, &dev)) {
+				tawcroot_stat_to_statx(&dev, &local);
+				return finish_statx(0, &local, out, NULL, -1, NULL);
+			}
 			FD_HOST_MEMO_AUTO(memo);
 			if (rv == 0) {
 				unsigned long c = fd_object_nlink(
@@ -2618,7 +2700,9 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 	if (rv == TAWC_EACCES || rv == TAWC_ENOENT) {
 		struct stat blk_st;
 		if (stat_mounted_block_dev(scratch->buf[0], scratch->buf[2],
-					TAWCROOT_PATH_SCRATCH_SIZE, &blk_st)) {
+					TAWCROOT_PATH_SCRATCH_SIZE, &blk_st) ||
+		    (rv == TAWC_EACCES &&
+		     stat_denied_device(t.fd, resolved, flags, &blk_st))) {
 			tawcroot_stat_to_statx(&blk_st, &local);
 			return finish_statx(0, &local, out, NULL, -1, NULL);
 		}
@@ -2682,6 +2766,8 @@ static long handle_fstat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	if (!out) return TAWC_EFAULT;
 	struct stat local;
 	long rv = TAWC_RAW(TAWC_SYS_fstat, fd, (long)&local, 0, 0, 0, 0);
+	if (rv == TAWC_EACCES && stat_denied_device(fd, "", 0, &local))
+		return finish_stat(0, &local, out, NULL, -1, NULL);
 	FD_HOST_MEMO_AUTO(memo);
 	if (rv == 0) {
 		unsigned long c = fd_object_nlink(fd, local.st_mode,
