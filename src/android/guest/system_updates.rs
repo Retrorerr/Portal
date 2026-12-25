@@ -33,7 +33,7 @@
 //! is one full upgrade with the same free-space, library and interruption
 //! guards.
 
-use crate::core::signal::Signal;
+use crate::core::signal::{self, Signal};
 use crate::{
     android::{
         app_update::{self, InstallOutcome},
@@ -74,7 +74,7 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, OnceLock},
+    sync::{Arc, LazyLock, Mutex, MutexGuard, Once, OnceLock},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -911,7 +911,13 @@ fn run_check(
         );
     } else if system_due() {
         while still_current() && desktop_ready.elapsed() < APT_REFRESH_DELAY {
-            thread::park_timeout(APT_REFRESH_DELAY.saturating_sub(desktop_ready.elapsed()));
+            let rest = APT_REFRESH_DELAY.saturating_sub(desktop_ready.elapsed());
+            signal::wait(&[&CHECK_WANTED], &[], Some(rest));
+            // This check already serves the workspace that asked. After a
+            // switch the request is the new workspace's, for the next check.
+            if still_current() {
+                CHECK_WANTED.take();
+            }
         }
         if system_due() && still_current() {
             let result = if distro.supports_pacman_updates() {
@@ -996,18 +1002,21 @@ fn retry_delay(failures: u32) -> Duration {
     Duration::from_secs(15 * 60 * (1u64 << failures.saturating_sub(1).min(3)))
 }
 
+/// Raised whenever a desktop appears. A signal rather than unparking the
+/// checker: a check under way (its wait for startup to settle, or the HTTP
+/// client) can use up an unpark meant for the workspace just switched to,
+/// which then went unchecked for [`CHECK_TICK`].
+static CHECK_WANTED: LazyLock<Signal> = LazyLock::new(Signal::new);
+
 /// Check for updates while Portal runs: as soon as the desktop appears, then
 /// whenever the last complete check is older than
 /// [`SOURCE_CHECK_INTERVAL_SECS`] (apt's lists only every six hours),
 /// retrying failures with a growing delay. Results show on the
 /// Return-to-Plasma screen.
 pub fn schedule_background_check(android_app: &AndroidApp) {
-    static CHECKER: OnceLock<thread::Thread> = OnceLock::new();
-    if let Some(checker) = CHECKER.get() {
-        checker.unpark();
-        return;
-    }
-    CHECKER.get_or_init(|| {
+    static CHECKER: Once = Once::new();
+    CHECK_WANTED.raise();
+    CHECKER.call_once(|| {
         let android_app = android_app.clone();
         thread::spawn(move || {
             let mut desktop_ready = Instant::now();
@@ -1015,6 +1024,7 @@ pub fn schedule_background_check(android_app: &AndroidApp) {
             app_update::discard_installed();
             let mut failures = 0u32;
             loop {
+                CHECK_WANTED.take();
                 let active = root();
                 if active != checked_root {
                     checked_root = active;
@@ -1034,22 +1044,21 @@ pub fn schedule_background_check(android_app: &AndroidApp) {
                             if let Some(rest) =
                                 APT_REFRESH_DELAY.checked_sub(desktop_ready.elapsed())
                             {
-                                thread::park_timeout(rest);
+                                signal::wait(&[&CHECK_WANTED], &[], Some(rest));
                                 continue;
                             }
                             failures += 1;
                         }
                     }
                 }
-                thread::park_timeout(if failures > 0 {
+                let pause = if failures > 0 {
                     retry_delay(failures)
                 } else {
                     CHECK_TICK
-                });
+                };
+                signal::wait(&[&CHECK_WANTED], &[], Some(pause));
             }
-        })
-        .thread()
-        .clone()
+        });
     });
 }
 
