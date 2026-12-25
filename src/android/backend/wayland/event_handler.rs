@@ -1023,7 +1023,6 @@ fn maybe_poll_plasma_scale(backend: &mut WaylandBackend) {
             .configure_size();
         for surface in backend.compositor.state.xdg_shell_state.toplevel_surfaces() {
             let serial = configure_toplevel(surface, configure_size);
-
             backend
                 .compositor
                 .state
@@ -1374,7 +1373,6 @@ fn redraw(backend: &mut WaylandBackend) -> Result<(), String> {
                         output.enter(surface.wl_surface());
                     }
                     let serial = configure_toplevel(surface, configure_size);
-
                     backend
                         .compositor
                         .state

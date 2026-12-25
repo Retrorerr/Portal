@@ -1267,8 +1267,8 @@ fn send_sample(
     }
     let started = sys::now_ns();
     let guard = inner.io_lock.lock().unwrap();
-    let genguard = inner.gen.lock().unwrap();
-    let Some(gen) = genguard.as_ref() else {
+    let gen_guard = inner.gen.lock().unwrap();
+    let Some(gen) = gen_guard.as_ref() else {
         return;
     };
     if inner.connected_gen.lock().unwrap().as_ref() != Some(&gen.id) {
@@ -1301,7 +1301,7 @@ fn send_sample(
     let writing = sys::now_ns();
     if sys::send_all(&gen.data, &wire[..len]).is_err() {
         let failed_gen = gen.id;
-        drop(genguard);
+        drop(gen_guard);
         drop(guard);
         enter_fallback(inner, failed_gen, "input send failed");
         return;
@@ -1331,7 +1331,7 @@ fn send_sample(
         notify_input_flush(inner);
     }
     inner.user_input_ns.store(sent, Ordering::Release);
-    drop(genguard);
+    drop(gen_guard);
     drop(guard);
     if ev.ev_type != INPUT_TYPE_TOUCH {
         kick_input(inner);
@@ -1419,8 +1419,8 @@ impl AnlandSession {
             return false;
         }
         let guard = inner.io_lock.lock().unwrap();
-        let genguard = inner.gen.lock().unwrap();
-        let Some(gen) = genguard.as_ref() else {
+        let gen_guard = inner.gen.lock().unwrap();
+        let Some(gen) = gen_guard.as_ref() else {
             return false;
         };
         if inner.connected_gen.lock().unwrap().as_ref() != Some(&gen.id) {
@@ -1432,13 +1432,13 @@ impl AnlandSession {
             || sys::send_all(&gen.data, text.as_bytes()).is_err()
         {
             let failed_gen = gen.id;
-            drop(genguard);
+            drop(gen_guard);
             drop(guard);
             enter_fallback(inner, failed_gen, "text send failed");
             return false;
         }
         inner.user_input_ns.store(sys::now_ns(), Ordering::Release);
-        drop(genguard);
+        drop(gen_guard);
         drop(guard);
         kick_input(inner);
         log::info!("anland.input text committed ({} bytes)", text.len());
@@ -2140,8 +2140,8 @@ fn handshake_waiter(inner: Arc<Inner>, generation: u64, attach_rx: mpsc::Receive
     }
     // Push BUFS_READY: header + infos, fds as SCM_RIGHTS, then infos bytes.
     let guard = inner.io_lock.lock().unwrap();
-    let genguard = inner.gen.lock().unwrap();
-    let Some(gen) = genguard.as_ref() else {
+    let gen_guard = inner.gen.lock().unwrap();
+    let Some(gen) = gen_guard.as_ref() else {
         return;
     };
     if gen.id != generation {
@@ -2171,13 +2171,13 @@ fn handshake_waiter(inner: Arc<Inner>, generation: u64, attach_rx: mpsc::Receive
     };
     drop(buffers);
     if sys::send_fds(&gen.data, &hdr, &fds).is_err() {
-        drop(genguard);
+        drop(gen_guard);
         drop(guard);
         enter_fallback(&inner, generation, "BUFS_READY send failed");
         return;
     }
     if sys::send_all(&gen.data, &infos).is_err() {
-        drop(genguard);
+        drop(gen_guard);
         drop(guard);
         enter_fallback(&inner, generation, "BUFS_READY infos send failed");
         return;
@@ -2186,7 +2186,7 @@ fn handshake_waiter(inner: Arc<Inner>, generation: u64, attach_rx: mpsc::Receive
     // KWin applies it together with their size.
     let transform = display_transform(inner.buffer_transform.load(Ordering::Acquire));
     if send_display_event(&gen.data, INPUT_TYPE_DISPLAY_TRANSFORM, transform).is_err() {
-        drop(genguard);
+        drop(gen_guard);
         drop(guard);
         enter_fallback(&inner, generation, "display transform send failed");
         return;
