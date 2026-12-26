@@ -1,0 +1,224 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Retrorerr <116828772+Retrorerr@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 14:52:30 +0000
+Subject: [PATCH] freedreno/drm: expire cached buffers of idle processes
+
+Freed buffers go to a cache and are dropped after a second, but only when
+the process frees another one. A process that renders a lot and then goes
+idle keeps everything it freed last. The msm kernel driver can take such
+buffers back under memory pressure (madvise), KGSL can't, so the memory was
+gone until the process rendered again: 239 of 319 MB in an idle Chromium.
+
+Expire the caches from a thread as well. It sleeps unless something is
+cached, so an idle process has no wakeups.
+---
+ src/freedreno/drm/freedreno_bo_cache.c | 15 +++++
+ src/freedreno/drm/freedreno_device.c   | 89 ++++++++++++++++++++++++++
+ src/freedreno/drm/freedreno_priv.h     | 16 +++++
+ 3 files changed, 120 insertions(+)
+
+diff --git a/src/freedreno/drm/freedreno_bo_cache.c b/src/freedreno/drm/freedreno_bo_cache.c
+index fc9e35f..343a948 100644
+--- a/src/freedreno/drm/freedreno_bo_cache.c
++++ b/src/freedreno/drm/freedreno_bo_cache.c
+@@ -184,6 +184,19 @@ fd_bo_cache_cleanup(struct fd_bo_cache *cache, time_t time)
+    cache->time = time;
+ }
+ 
++bool
++fd_bo_cache_is_empty(struct fd_bo_cache *cache)
++{
++   bool empty = true;
++
++   simple_mtx_lock(&cache->lock);
++   for (int i = 0; i < cache->num_buckets && empty; i++)
++      empty = list_is_empty(&cache->cache_bucket[i].list);
++   simple_mtx_unlock(&cache->lock);
++
++   return empty;
++}
++
+ static struct fd_bo_bucket *
+ get_bucket(struct fd_bo_cache *cache, uint32_t size)
+ {
+@@ -285,6 +298,7 @@ fd_bo_cache_free(struct fd_bo_cache *cache, struct fd_bo *bo)
+ 
+    /* see if we can be green and recycle: */
+    if (bucket) {
++      struct fd_device *dev = bo->dev;
+       struct timespec time;
+ 
+       bo->funcs->madvise(bo, false);
+@@ -301,6 +315,7 @@ fd_bo_cache_free(struct fd_bo_cache *cache, struct fd_bo *bo)
+ 
+       fd_alloc_log(bo, FD_ALLOC_ACTIVE, FD_ALLOC_CACHE);
+       fd_bo_cache_cleanup(cache, time.tv_sec);
++      fd_device_trim_later(dev);
+ 
+       return 0;
+    }
+diff --git a/src/freedreno/drm/freedreno_device.c b/src/freedreno/drm/freedreno_device.c
+index 141716b..48494c7 100644
+--- a/src/freedreno/drm/freedreno_device.c
++++ b/src/freedreno/drm/freedreno_device.c
+@@ -172,6 +172,8 @@ out:
+    list_inithead(&dev->deferred_submits);
+    simple_mtx_init(&dev->submit_lock, mtx_plain);
+    simple_mtx_init(&dev->suballoc_lock, mtx_plain);
++   mtx_init(&dev->trim.lock, mtx_plain);
++   u_cnd_monotonic_init(&dev->trim.cond);
+ 
+    if (!use_heap) {
+       struct fd_pipe *pipe = fd_pipe_new(dev, FD_PIPE_3D);
+@@ -240,6 +242,80 @@ fd_device_ref(struct fd_device *dev)
+    return dev;
+ }
+ 
++/* Expire what is in the caches.  Returns true if something is left. */
++static bool
++trim(struct fd_device *dev)
++{
++   struct timespec now;
++
++   clock_gettime(CLOCK_MONOTONIC, &now);
++   fd_bo_cache_cleanup(&dev->bo_cache, now.tv_sec);
++   fd_bo_cache_cleanup(&dev->ring_cache, now.tv_sec);
++
++   return !fd_bo_cache_is_empty(&dev->bo_cache) ||
++          !fd_bo_cache_is_empty(&dev->ring_cache);
++}
++
++static int
++trim_thread(void *data)
++{
++   struct fd_device *dev = data;
++
++   u_thread_setname("fdtrim");
++
++   mtx_lock(&dev->trim.lock);
++   while (!dev->trim.stop) {
++      if (!p_atomic_read(&dev->trim.wanted)) {
++         u_cnd_monotonic_wait(&dev->trim.cond, &dev->trim.lock);
++         continue;
++      }
++
++      /* Longer than the caches keep a bo: */
++      struct timespec until;
++      clock_gettime(CLOCK_MONOTONIC, &until);
++      until.tv_sec += 2;
++      while (!dev->trim.stop &&
++             u_cnd_monotonic_timedwait(&dev->trim.cond, &dev->trim.lock,
++                                       &until) != thrd_timedout)
++         ;
++      if (dev->trim.stop)
++         break;
++
++      p_atomic_set(&dev->trim.wanted, 0);
++      mtx_unlock(&dev->trim.lock);
++      bool more = trim(dev);
++      mtx_lock(&dev->trim.lock);
++      if (more)
++         p_atomic_set(&dev->trim.wanted, 1);
++   }
++   mtx_unlock(&dev->trim.lock);
++
++   return 0;
++}
++
++/**
++ * The caches only expire what they hold when something else is freed.  The msm
++ * kernel driver can take that memory back when it needs to, but others can't,
++ * and a process that went idle would keep it for good.
++ */
++void
++fd_device_trim_later(struct fd_device *dev)
++{
++   if (p_atomic_read(&dev->trim.wanted))
++      return;
++
++   mtx_lock(&dev->trim.lock);
++   if (!dev->trim.started && !dev->trim.failed) {
++      if (u_thread_create(&dev->trim.thread, trim_thread, dev) == thrd_success)
++         dev->trim.started = true;
++      else
++         dev->trim.failed = true;
++   }
++   p_atomic_set(&dev->trim.wanted, 1);
++   u_cnd_monotonic_signal(&dev->trim.cond);
++   mtx_unlock(&dev->trim.lock);
++}
++
+ void
+ fd_device_purge(struct fd_device *dev)
+ {
+@@ -253,6 +329,16 @@ fd_device_del(struct fd_device *dev)
+    if (!unref(&dev->refcnt))
+       return;
+ 
++   mtx_lock(&dev->trim.lock);
++   dev->trim.stop = true;
++   u_cnd_monotonic_signal(&dev->trim.cond);
++   mtx_unlock(&dev->trim.lock);
++   if (dev->trim.started)
++      thrd_join(dev->trim.thread, NULL);
++   /* Nothing is left that starts it again: */
++   dev->trim.started = false;
++   dev->trim.failed = true;
++
+    fd_rd_output_fini(&dev->rd);
+ 
+    assert(list_is_empty(&dev->deferred_submits));
+@@ -290,6 +376,9 @@ fd_device_del(struct fd_device *dev)
+          close(dev->control_fd);
+    }
+ 
++   u_cnd_monotonic_destroy(&dev->trim.cond);
++   mtx_destroy(&dev->trim.lock);
++
+    free(dev);
+ }
+ 
+diff --git a/src/freedreno/drm/freedreno_priv.h b/src/freedreno/drm/freedreno_priv.h
+index 8feab99..8d4c3c9 100644
+--- a/src/freedreno/drm/freedreno_priv.h
++++ b/src/freedreno/drm/freedreno_priv.h
+@@ -20,6 +20,7 @@
+ 
+ #include <xf86drm.h>
+ 
++#include "util/cnd_monotonic.h"
+ #include "util/hash_table.h"
+ #include "util/list.h"
+ #include "util/log.h"
+@@ -261,9 +262,23 @@ struct fd_device {
+ 
+    struct util_queue submit_queue;
+ 
++   /**
++    * Lets go of memory that was freed to the caches above once the process
++    * stops allocating, see fd_device_trim_later().
++    */
++   struct {
++      thrd_t thread;
++      mtx_t lock;
++      struct u_cnd_monotonic cond;
++      bool started, failed, stop;
++      uint32_t wanted;
++   } trim;
++
+    struct fd_rd_output rd;
+ };
+ 
++void fd_device_trim_later(struct fd_device *dev);
++
+ static inline bool
+ fd_device_threaded_submit(struct fd_device *dev)
+ {
+@@ -287,6 +302,7 @@ fd_device_threaded_submit(struct fd_device *dev)
+ 
+ void fd_bo_cache_init(struct fd_bo_cache *cache, int coarse, const char *name);
+ void fd_bo_cache_cleanup(struct fd_bo_cache *cache, time_t time);
++bool fd_bo_cache_is_empty(struct fd_bo_cache *cache);
+ struct fd_bo *fd_bo_cache_alloc(struct fd_bo_cache *cache, uint32_t *size,
+                                 uint32_t flags);
+ int fd_bo_cache_free(struct fd_bo_cache *cache, struct fd_bo *bo);
