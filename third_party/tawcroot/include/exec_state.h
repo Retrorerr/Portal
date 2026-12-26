@@ -113,7 +113,10 @@ extern "C" {
 /* v17: title_bytes replaces v7's proctitle string. Only its length ever
  * mattered, and reading the string back at commit left a mapping in the
  * parent of every posix_spawn child. */
-#define TAWCROOT_EXEC_STATE_VERSION 17
+/* v18: the fast-core page (lane.h), the mask to give back when the parent
+ * image kept this program on a fast core for the exec, and whether the
+ * program is part of work in parallel. */
+#define TAWCROOT_EXEC_STATE_VERSION 18
 
 /* bind_ro[] byte layout (exec state and supervisor args). */
 #define TAWCROOT_BIND_FLAG_RO        0x1
@@ -174,10 +177,15 @@ typedef struct {
 	struct tawc_namespace namespaces;
 	/* v17: bytes commit() reserves in the new process's arg region
 	 * (see version note). Must stay right before
-	 * executable_fd_plus_one: commit() reads both at once. */
+	 * executable_fd_plus_one and lane_mask: commit() reads them at
+	 * once. */
 	uint32_t title_bytes;
 	/* v9: pinned executable fd + 1; zero means open by path. */
 	uint32_t executable_fd_plus_one;
+	/* v18: affinity mask to restore; zero means none was changed. */
+	uint64_t lane_mask;
+	uint32_t lane_fd_plus_one;
+	uint32_t lane_parallel;
 	/* v11: pseudo-fd-bind anchor — the O_PATH fd of the KERNEL root
 	 * backing /proc/self/fd/N file binds (path.c). The fd itself is
 	 * non-CLOEXEC and inherited verbatim through the execveat, same
@@ -244,6 +252,9 @@ typedef struct {
 	struct tawc_namespace namespaces;
 	uint32_t executable_fd_plus_one;
 	uint32_t kern_root_fd_plus_one;
+	uint64_t lane_mask;
+	uint32_t lane_fd_plus_one;
+	uint32_t lane_parallel;
 } tawcroot_exec_state;
 
 /* Optional inputs for the writer — may all be NULL/0 to indicate "no
@@ -266,6 +277,9 @@ typedef struct {
 	uint32_t           title_bytes;     /* arg-region bytes to reserve */
 	uint32_t executable_fd_plus_one;
 	uint32_t kern_root_fd_plus_one;
+	uint64_t lane_mask;
+	uint32_t lane_fd_plus_one;
+	uint32_t lane_parallel;
 } tawcroot_exec_state_extras;
 
 /* ---- Writer (handler side) ----

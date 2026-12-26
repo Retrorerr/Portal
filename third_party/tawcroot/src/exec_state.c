@@ -186,6 +186,9 @@ long tawcroot_exec_state_write(void *buf, size_t buf_cap,
 		if (ex->namespaces) h->namespaces = *ex->namespaces;
 		h->executable_fd_plus_one = ex->executable_fd_plus_one;
 		h->kern_root_fd_plus_one  = ex->kern_root_fd_plus_one;
+		h->lane_mask = ex->lane_mask;
+		h->lane_fd_plus_one = ex->lane_fd_plus_one;
+		h->lane_parallel = ex->lane_parallel;
 	}
 
 	h->string_bytes = off;
@@ -310,6 +313,9 @@ long tawcroot_exec_state_read(const void *buf, size_t buf_size,
 	}
 	out->executable_fd_plus_one = h->executable_fd_plus_one;
 	out->kern_root_fd_plus_one  = h->kern_root_fd_plus_one;
+	out->lane_mask = h->lane_mask;
+	out->lane_fd_plus_one = h->lane_fd_plus_one;
+	out->lane_parallel = h->lane_parallel;
 	out->has_identity = h->has_identity ? 1 : 0;
 	out->namespaces = h->namespaces;
 	if (h->has_identity) {

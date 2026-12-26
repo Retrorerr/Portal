@@ -90,6 +90,21 @@ fn starting_programs_leaves_no_mappings_behind() {
     assert_ok(&run);
 }
 
+/// Programs that run one after another share a fast core, and none of them
+/// may notice.
+#[test]
+fn programs_keep_every_core() {
+    let directory = tempfile::tempdir().unwrap();
+    let tawcroot = build_tawcroot(directory.path());
+    let program = build_program(directory.path(), "lane_test");
+    let run = Command::new(&tawcroot)
+        .args(["-r", "/", "--"])
+        .arg(&program)
+        .output()
+        .unwrap();
+    assert_ok(&run);
+}
+
 /// `WebKit` and other sandboxes bind `/dev/dri` for the GPU. On Adreno the
 /// driver needs more device nodes, which come along with it.
 #[test]

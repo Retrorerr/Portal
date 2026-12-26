@@ -21,12 +21,15 @@
 #include <ucontext.h>
 #include <sys/syscall.h>
 
+#include <linux/sched.h>
 #include <linux/seccomp.h>
 
 #include "arch.h"
 #include "chroot.h"
+#include "filter_build.h"
 #include "handler.h"
 #include "io.h"
+#include "lane.h"
 #include "raw_sys.h"
 #include "dispatch.h"
 #include "errno_neg.h"
@@ -195,6 +198,14 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext)
 	 * delivering TRAPs we didn't ask for. The call goes through the
 	 * rescue wrapper (rescue.h), which owns the lazy DAC-override
 	 * retry. Only virtual root needs a slot to record paths. */
+	if (tawcroot_lane_held) tawcroot_lane_wake();
+	if (args.nr == TAWC_SYS_clone && (args.a & CLONE_VM)) {
+		/* The child would run on this frame while its parent is
+		 * suspended, so the guest makes the call itself. */
+		tawcroot_lane_vfork();
+		tawcroot_arch_repeat(uc, args.a | TAWCROOT_VFORK_MARK);
+		resume_context(uc);
+	}
 	long rv = tawcroot_fs_sync();
 	if (!rv) rv = tawcroot_dispatch_call(&args, uc);
 #ifdef TAWCROOT_TRACE

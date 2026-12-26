@@ -48,6 +48,13 @@ static inline uintptr_t tawcroot_arch_resume_pc(const ucontext_t *uc)
 	return (uintptr_t)uc->uc_mcontext.pc;
 }
 
+/* Issue the trapped syscall again on resume, with another first argument. */
+static inline void tawcroot_arch_repeat(ucontext_t *uc, long a)
+{
+	uc->uc_mcontext.regs[0] = (__u64)a;
+	uc->uc_mcontext.pc -= 4;
+}
+
 /* Three-argument syscall issued with SP temporarily at `sp`. The kernel
  * reads the caller's SP for some checks (SELinux execstack). The caller
  * must block signals: nothing may run on `sp`. */

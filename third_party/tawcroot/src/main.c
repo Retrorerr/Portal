@@ -45,6 +45,7 @@
 #include "id_beacon.h"
 #include "identity.h"
 #include "sysnr.h"
+#include "lane.h"
 #include "linkstore.h"
 #include "loader_exec.h"
 #include "path.h"
@@ -378,6 +379,8 @@ static void prod_rootfs_init(const char *rootfs,
 	 * runs per guest exec, and guests from OTHER sessions may still
 	 * hold live temps; see linkstore.h). */
 	tawcroot_linkstore_tmp_sweep();
+
+	tawcroot_lane_setup();
 
 	/* PR_SET_NO_NEW_PRIVS is sticky: set once, inherited by every
 	 * fork+execve descendant including the --exec-child re-exec.

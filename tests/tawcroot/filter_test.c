@@ -49,7 +49,7 @@ static int must_trap(int nr, const uint64_t *arg, int floor)
 	const uint32_t first = (uint32_t)arg[0], second = (uint32_t)arg[1];
 	switch (nr) {
 	case TAWC_SYS_clone:
-		return !(first & CLONE_VM);
+		return !(first & CLONE_VM) || ((first & CLONE_VFORK) && !(arg[0] & TAWCROOT_VFORK_MARK));
 	case TAWC_SYS_close:
 	case TAWC_SYS_write:
 	case TAWC_SYS_dup:
@@ -72,7 +72,7 @@ static void check(const int *traps, size_t n, int floor)
 {
 	static const uint64_t values[] = {
 		0, 1, 2, 3, 14, 15, 16, 17, FLOOR - 1, FLOOR, FLOOR + 1, 1032, 1033, 1034, 1035,
-		CLONE_VM, CLONE_VM | 17, 0x4529, 0x542a, 0x542d, 0x542e, 0x8933, 0x80084502, 0xc0104501,
+		CLONE_VM, CLONE_VM | 17, CLONE_VM | CLONE_VFORK, CLONE_VM | CLONE_VFORK | 17 | TAWCROOT_VFORK_MARK, 0x4529, 0x542a, 0x542d, 0x542e, 0x8933, 0x80084502, 0xc0104501,
 		0x01000000, 0x01000003, 0x100000000ULL, 0x7fffffffffULL, 0x8000000000ULL, UINT32_MAX, UINT64_MAX,
 	};
 	const size_t count = sizeof values / sizeof *values;

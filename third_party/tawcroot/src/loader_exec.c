@@ -13,6 +13,7 @@
 #include "id_beacon.h"
 #include "identity.h"
 #include "io.h"
+#include "lane.h"
 #include "loader_elf.h"
 #include "loader_exec.h"
 #include "loader_jump.h"
@@ -594,6 +595,7 @@ void tawcroot_loader_exec_child(int state_fd, const char *platform)
 	 * list — the dup survived execve, the list did not. */
 	if (st.kern_root_fd_plus_one)
 		tawcroot_pseudo_root_adopt((int)st.kern_root_fd_plus_one - 1);
+	tawcroot_lane_adopt(st.lane_fd_plus_one, st.lane_parallel);
 
 	if (st.rootfs_host) {
 		struct tawcroot_supervisor_args sa = {
@@ -629,6 +631,9 @@ void tawcroot_loader_exec_child(int state_fd, const char *platform)
 	/* Don't bother closing — we're about to hand control to the guest
 	 * and any leftover fd dies on the next execve. */
 	(void)tawc_close(state_fd);
+
+	/* On the fast core and past the exec: the scheduler has it again. */
+	tawcroot_lane_leave(st.lane_mask);
 
 	struct tawc_loader_exec_args ea = {
 		.executable_fd_plus_one = st.executable_fd_plus_one,

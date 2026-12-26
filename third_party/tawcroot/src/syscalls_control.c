@@ -33,6 +33,7 @@
 #include "dispatch.h"
 #include "errno_neg.h"
 #include "identity.h"
+#include "lane.h"
 #include "loader_exec.h"
 #include "namespace.h"
 #include "raw_sys.h"
@@ -714,6 +715,9 @@ static long handle_ptrace(const tawcroot_syscall_args *args, ucontext_t *uc)
 void tawcroot_control_register(void)
 {
 	tawcroot_dispatch_install(TAWC_SYS_ptrace, handle_ptrace);
+	tawcroot_dispatch_install(TAWC_SYS_wait4, tawcroot_lane_wait);
+	tawcroot_dispatch_install(TAWC_SYS_sched_getaffinity, tawcroot_lane_affinity);
+	tawcroot_dispatch_install(TAWC_SYS_sched_setaffinity, tawcroot_lane_affinity);
 	tawcroot_dispatch_install(TAWC_SYS_setrlimit, handle_rttime_limit);
 	tawcroot_dispatch_install(TAWC_SYS_prlimit64, handle_rttime_limit);
 	tawcroot_dispatch_install(TAWC_SYS_mprotect, handle_mprotect);

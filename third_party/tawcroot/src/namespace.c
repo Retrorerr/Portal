@@ -13,6 +13,7 @@
 #include "identity.h"
 #include "fdtab.h"
 #include "io.h"
+#include "lane.h"
 #include "raw_sys.h"
 #include "tawc_string.h"
 #include "tawc_uapi.h"
@@ -311,7 +312,9 @@ static long clone_namespace(const tawcroot_syscall_args *a, ucontext_t *uc)
         long error = tawcroot_fs_share();
         if (error < 0) return error;
     }
+    uint64_t mask = tawcroot_lane_enter_fork();
     long result = TAWC_RAW(TAWC_SYS_clone, flags & ~NS_FLAGS, 0, a->c, a->d, a->e, 0);
+    tawcroot_lane_forked(result, mask);
     if (!result) {
         if (!(flags & CLONE_FS)) tawcroot_fs_detach();
         if ((flags & CLONE_NEWPID) || tawcroot_namespace.pid_pending)

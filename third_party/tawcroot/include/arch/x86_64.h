@@ -47,6 +47,14 @@ static inline uintptr_t tawcroot_arch_resume_pc(const ucontext_t *uc)
 	return (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
 }
 
+/* Issue the trapped syscall again on resume, with another first argument.
+ * The kernel put its number back in rax for the trap. */
+static inline void tawcroot_arch_repeat(ucontext_t *uc, long a)
+{
+	uc->uc_mcontext.gregs[REG_RDI] = a;
+	uc->uc_mcontext.gregs[REG_RIP] -= 2;
+}
+
 /* Three-argument syscall issued with SP temporarily at `sp`. The kernel
  * reads the caller's SP for some checks (SELinux execstack). The caller
  * must block signals: nothing may run on `sp`. */
