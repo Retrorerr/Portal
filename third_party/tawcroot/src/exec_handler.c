@@ -91,7 +91,7 @@ long tawcroot_exec_alloc(size_t bytes)
 	return (long)memory;
 }
 
-static int is_reserve(const void *memory)
+int tawcroot_exec_is_reserve(const void *memory)
 {
 	const unsigned char *at = memory;
 	return at >= reserve.bytes && at < reserve.bytes + RESERVE_BYTES;
@@ -99,7 +99,7 @@ static int is_reserve(const void *memory)
 
 void tawcroot_exec_free(void *memory, size_t bytes)
 {
-	if (!is_reserve(memory)) {
+	if (!tawcroot_exec_is_reserve(memory)) {
 		(void)tawc_munmap(memory, bytes);
 		return;
 	}

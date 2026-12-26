@@ -67,7 +67,9 @@ extern "C" {
  * shares the reserve with its parent. -ENOMEM when neither has room. */
 long tawcroot_exec_alloc(size_t bytes);
 void tawcroot_exec_free(void *memory, size_t bytes);
-/* What one part of a program start may take of the reserve. */
+int tawcroot_exec_is_reserve(const void *memory);
+/* The most argument and environment bytes a start from the reserve takes:
+ * the pointer table and the serialized state must fit beside them. */
 #define TAWCROOT_EXEC_RESERVE_ARGS (512 * 1024)
 
 /* Phase 1 of the re-exec dance: validate the target and serialize the

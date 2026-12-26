@@ -57,6 +57,8 @@ static void set_up_by_root(const char *path)
 	CHECK(chown(path, 0, 6) == 0);
 	CHECK(fchownat(fd, "", 0, 6, AT_EMPTY_PATH) == 0);
 	CHECK(syscall(452 /* fchmodat2 */, fd, "", 0666, AT_EMPTY_PATH) == 0);
+	CHECK(syscall(452, AT_FDCWD, path, 0666, 0) == 0);
+	CHECK(syscall(452, AT_FDCWD, path, 0666, AT_SYMLINK_NOFOLLOW) == 0);
 	close(fd);
 	CHECK(chown("missing", 0, 6) == -1 && errno == ENOENT);
 }
@@ -128,6 +130,8 @@ int main(int argc, char **argv)
 	CHECK(mount(folder, "sandbox/folder", NULL, MS_BIND | MS_REC, NULL) == 0);
 	described("sandbox/node", S_IFCHR);
 	described("sandbox/folder", S_IFDIR);
+	set_up_by_root("sandbox/node");
+	set_up_by_root("sandbox/folder");
 	lists_empty("sandbox/folder");
 	CHECK(mount("locked", "sandbox/locked", NULL, MS_BIND | MS_REC, NULL) == 0);
 	locked("sandbox/locked");

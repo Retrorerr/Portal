@@ -49,6 +49,7 @@
 
 struct collect_reader {
 	long      task;
+	long      full;  /* error when the buffers can't take it all */
 	/* Pointer batch: guest_arr[pbase .. pbase + pcount). */
 	uintptr_t pbatch[COLLECT_PTRS];
 	int       pbase, pcount;
@@ -159,11 +160,11 @@ static long collect_array(struct collect_reader *rd, char *const *guest_arr,
 		/* `ptrs` holds cap+1 slots: exactly `cap` entries plus the
 		 * NULL terminator fit; only a non-NULL entry at index cap
 		 * overflows. */
-		if (i >= cap) return TAWC_E2BIG;
+		if (i >= cap) return rd->full;
 
 		/* Copy the string at p. */
 		size_t avail = strings_cap > off ? strings_cap - off : 0;
-		if (avail == 0) return TAWC_E2BIG;
+		if (avail == 0) return rd->full;
 		size_t want = avail > max_string ? max_string : avail;
 		long n = reader_string(rd, strings + off, want, p);
 		if (n < 0) {
@@ -171,7 +172,8 @@ static long collect_array(struct collect_reader *rd, char *const *guest_arr,
 			 * kernel (MAX_ARG_STRLEN), not the -ENAMETOOLONG our
 			 * string copy returns for a too-long path. Reshape it
 			 * so the guest sees the errno execve(2) really gives. */
-			if (n == TAWC_ENAMETOOLONG) return TAWC_E2BIG;
+			if (n == TAWC_ENAMETOOLONG)
+				return want < max_string ? rd->full : TAWC_E2BIG;
 			return n;
 		}
 		ptrs[i] = strings + off;
@@ -210,49 +212,56 @@ static long do_exec_path(struct exec_scratch *scratch, const char *path,
 	if (limit > 6 * 1024 * 1024) limit = 6 * 1024 * 1024;
 	if (limit < max_string) limit = max_string;
 	size_t budget = (size_t)limit;
-	long too_big = TAWC_E2BIG;
-	long mapping = tawcroot_exec_alloc(budget);
-	if (mapping == TAWC_ENOMEM && budget > TAWCROOT_EXEC_RESERVE_ARGS) {
-		budget = TAWCROOT_EXEC_RESERVE_ARGS;
-		too_big = TAWC_ENOMEM;
+	size_t max_entries, table_bytes;
+	long mapping, table;
+	long full = TAWC_E2BIG;
+	for (;;) {
+		/* Every entry costs at least 9 bytes of the budget (an empty
+		 * string's NUL plus its pointer), so this many fit at most;
+		 * the table pages are only touched as entries arrive. */
+		max_entries = budget / 9;
+		if (max_entries > TAWCROOT_EXEC_MAX_ENTRIES)
+			max_entries = TAWCROOT_EXEC_MAX_ENTRIES;
+		table_bytes = (max_entries + 2) * sizeof(const char *);
 		mapping = tawcroot_exec_alloc(budget);
+		int failed = tawc_loader_mmap_is_err((uintptr_t)mapping);
+		table = failed ? mapping : tawcroot_exec_alloc(table_bytes);
+		int table_failed = tawc_loader_mmap_is_err((uintptr_t)table);
+		int reserve = table == TAWC_ENOMEM ||
+			(!failed && tawcroot_exec_is_reserve((void *)mapping)) ||
+			(!table_failed && tawcroot_exec_is_reserve((void *)table));
+		int retry = reserve && budget > TAWCROOT_EXEC_RESERVE_ARGS;
+		if (!table_failed && !retry) break;
+		if (!table_failed) tawcroot_exec_free((void *)table, table_bytes);
+		if (!failed) tawcroot_exec_free((void *)mapping, budget);
+		if (!retry) return table;
+		budget = TAWCROOT_EXEC_RESERVE_ARGS;
+		full = TAWC_ENOMEM;
 	}
-	if (tawc_loader_mmap_is_err((uintptr_t)mapping)) return mapping;
 	char *strings = (char *)(uintptr_t)mapping;
-	/* Every entry costs at least 9 bytes of the budget (an empty
-	 * string's NUL plus its pointer), so this many fit at most; the
-	 * table pages are only touched as entries arrive. */
-	size_t max_entries = budget / 9;
-	if (max_entries > TAWCROOT_EXEC_MAX_ENTRIES)
-		max_entries = TAWCROOT_EXEC_MAX_ENTRIES;
-	size_t table_bytes = (max_entries + 2) * sizeof(const char *);
-	long table = tawcroot_exec_alloc(table_bytes);
-	if (tawc_loader_mmap_is_err((uintptr_t)table)) {
-		tawcroot_exec_free(strings, budget);
-		return table;
-	}
 	size_t argv_bytes = 0, env_bytes = 0;
 	const char **argv_ptrs = (const char **)(uintptr_t)table;
 	const char **envp_ptrs = argv_ptrs;
 	struct collect_reader *rd = &scratch->reader;
 	rd->task = tawc_usercopy_task();
+	rd->full = full;
 	rd->wlo = 0;
 	rd->wlen = 0;
 	long argc = collect_array(rd, guest_argv, strings, budget,
 	                          argv_ptrs, (int)max_entries, max_string,
 	                          &argv_bytes);
-	if (argc < 0) { rc = argc == TAWC_E2BIG ? too_big : argc; goto done; }
+	if (argc < 0) { rc = argc; goto done; }
 	envp_ptrs = argv_ptrs + argc + 1;
 	long envc = collect_array(rd, guest_envp, strings + argv_bytes,
 	                          budget - argv_bytes, envp_ptrs,
 	                          (int)(max_entries - (size_t)argc),
 	                          max_string, &env_bytes);
-	if (envc < 0) { rc = envc == TAWC_E2BIG ? too_big : envc; goto done; }
+	if (envc < 0) { rc = envc; goto done; }
 	/* Include the pointer charge and AT_EXECFN string, as Linux does. */
 	size_t pointer_bytes = ((size_t)(argc ? argc : 1) + (size_t)envc)
 	                       * sizeof(char *);
 	if (argv_bytes + env_bytes + pointer_bytes + tawc_strlen(path) + 1 > budget) {
-		rc = too_big;
+		rc = full;
 		goto done;
 	}
 	rc = tawcroot_exec_handler_prepare(path, (int)argc, argv_ptrs, envp_ptrs);

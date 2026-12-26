@@ -2,6 +2,7 @@
  * not leave memory mappings behind in the program that starts them, and each
  * started program must see exactly the command line and environment it was
  * given, also when the starting process is over its own memory limit. */
+#include <errno.h>
 #include <pthread.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -55,7 +56,7 @@ static int run_limited(char **argv, char **envp, int shared)
 	pid_t pid = shared ? vfork() : fork();
 	if (!pid) {
 		if (!setrlimit(RLIMIT_AS, &limit)) execve(argv[0], argv, envp);
-		_exit(1);
+		_exit(errno);
 	}
 	if (pid < 0 || waitpid(pid, &status, 0) != pid) return -1;
 	return status;
@@ -91,6 +92,28 @@ static void check_limited(void)
 		if (run_limited(argv, envp, i & 1)) fail("limited, length", (long)length, 0);
 		free(arg);
 	}
+	/* The stack limit decides how much room arguments get. */
+	struct rlimit stack, small;
+	getrlimit(RLIMIT_STACK, &stack);
+	small = stack;
+	for (int mib = 1; mib <= 9; mib++) {
+		small.rlim_cur = (rlim_t)mib << 20;
+		if (setrlimit(RLIMIT_STACK, &small)) fail("stack limit", mib, 0);
+		spawn_limited(NULL);
+	}
+	setrlimit(RLIMIT_STACK, &stack);
+	/* No single argument may exceed 32 pages, memory or not. */
+	size_t big = 33 * (size_t)sysconf(_SC_PAGESIZE);
+	char *arg = malloc(big + 1);
+	char *argv[] = { self, "quit", arg, NULL };
+	char *envp[] = { NULL };
+	memset(arg, 'x', big);
+	arg[big] = 0;
+	for (int i = 0; i < 2; i++) {
+		int status = run_limited(argv, envp, i);
+		if (WEXITSTATUS(status) != E2BIG) fail("long argument", status, E2BIG);
+	}
+	free(arg);
 	for (int i = 0; i < THREADS; i++)
 		if (pthread_create(&t[i], NULL, spawn_limited, NULL)) fail("thread", i, 0);
 	for (int i = 0; i < THREADS; i++) pthread_join(t[i], NULL);

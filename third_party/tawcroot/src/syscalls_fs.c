@@ -1881,6 +1881,10 @@ static long handle_fchmodat2(const tawcroot_syscall_args *args, ucontext_t *uc)
 		if (e) return e;
 		long opened = tawc_openat(t.fd, t.is_root ? "." : t.path,
 			O_PATH | O_NOFOLLOW | O_CLOEXEC, 0);
+		/* "." takes search permission, which a mounted folder that
+		 * Android closes does not give. */
+		if (opened == TAWC_EACCES && t.is_root)
+			opened = tawc_fcntl(t.fd, F_DUPFD_CLOEXEC, 0);
 		if (opened < 0) return opened;
 		if ((flags & AT_SYMLINK_NOFOLLOW) && !t.is_root) {
 			/* An emulated hard link is a regular file to the guest. */
