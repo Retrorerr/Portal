@@ -492,6 +492,12 @@ pub(super) fn sync_portal_runtime_assets(assets: &GuestAssets<'_>) {
         "etc/xdg/autostart/portal-user-services.desktop",
         USER_SERVICES_AUTOSTART,
     );
+    // Portal's one sound output goes when Portal leaves the screen and is back
+    // when it returns; Plasma would announce that each time.
+    assets.text(
+        "etc/xdg/plasmaparc",
+        "[General]\nDefaultOutputDeviceOsd=false\n",
+    );
     if crate::core::config::active_distro().uses_apk_binary_overlays() {
         // Debian Trixie's locked runtime still carries wl-clipboard 2.2.1,
         // which predates KWin's ext-data-control support. Bundle the matching
