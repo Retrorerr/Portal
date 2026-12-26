@@ -196,5 +196,8 @@ if shell_dir ~= "" then
   end
 end
 
+-- After the user's configuration, whose setting it reads.
+pcall(dofile, "/usr/local/lib/portal/portal-hyprland-sleep.lua")
+
 -- Remember this screen, for the first change and after a reload.
 fit_windows("ANLAND-1")

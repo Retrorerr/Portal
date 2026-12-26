@@ -129,8 +129,6 @@ internal fun PortalRevealVeil(
     enterFromAbove: Boolean = false,
     hintPaused: Boolean = false,
     suppressAffordance: Boolean = false,
-    /** The veil lifts by itself soon; a swipe still does it at once. */
-    hideAffordance: Boolean = false,
     dismissSignal: Int = 0,
     dismissGentle: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
@@ -490,7 +488,7 @@ internal fun PortalRevealVeil(
             ) {
                 content()
                 AnimatedVisibility(
-                    visible = eligible && !suppressAffordance && !hideAffordance && !revealCommitting,
+                    visible = eligible && !suppressAffordance && !revealCommitting,
                     enter = fadeIn(tween(520, delayMillis = 60, easing = PortalEmphasizedDecelerate)) +
                         slideInVertically(
                             animationSpec = tween(640, delayMillis = 20, easing = PortalEmphasizedDecelerate),

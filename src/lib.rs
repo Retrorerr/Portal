@@ -110,6 +110,8 @@ mod android {
         pub mod debian;
         pub mod desktop_account;
         pub mod first_look;
+        #[cfg(target_arch = "aarch64")]
+        pub mod hyprland;
         pub mod launch;
         pub mod mesa_layer;
         pub mod network_files;

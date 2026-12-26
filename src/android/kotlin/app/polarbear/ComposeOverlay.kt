@@ -402,10 +402,6 @@ object ComposeOverlay {
     @JvmStatic fun showSession(activity: Activity) {
         activity.runOnUiThread { doShow(activity, returnMode = true, sessionMode = true) }
     }
-    /** The session veil, down from the first frame (see DesktopSleep). */
-    @JvmStatic fun showWaking(activity: Activity) {
-        activity.runOnUiThread { doShow(activity, returnMode = true, sessionMode = true, waking = true) }
-    }
 
     /** System-splash gate: true once an app-owned frame (or the fallback path) exists. */
     @JvmStatic fun isFirstFrameReady(): Boolean = firstFrameReady.get()
@@ -1025,7 +1021,7 @@ object ComposeOverlay {
         }
     }
 
-    private fun doShow(activity: Activity, returnMode: Boolean, sessionMode: Boolean = false, waking: Boolean = false) {
+    private fun doShow(activity: Activity, returnMode: Boolean, sessionMode: Boolean = false) {
         filesAfterReveal = false
         // A recovery dismissal may have been requested before a queued show
         // runnable reached the UI thread. Consume it rather than attaching a
@@ -1066,7 +1062,7 @@ object ComposeOverlay {
             cancelSwitchLiftHandoff()
             dismissGentle.value = false
             dismissSignal.value = 0
-            val enterFromAbove = sessionMode && !waking || (returnMode && Workspaces.switchPending())
+            val enterFromAbove = sessionMode || (returnMode && Workspaces.switchPending())
             val frame = FrameLayout(activity).apply {
                 layoutParams = FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1221,7 +1217,6 @@ object ComposeOverlay {
             portal?.setOverlayHighRefresh(false)
             cancelSwitchLiftHandoff()
             Workspaces.onOverlayRemoved()
-            DesktopSleep.over()
             val reopenFiles = filesAfterReveal && revealCommitted.get()
             filesAfterReveal = false
             container = null

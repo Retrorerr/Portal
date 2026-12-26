@@ -1004,10 +1004,18 @@ fn sync_hyprland_session_files(assets: &GuestAssets<'_>, base: &Path, bin: &str)
     ] {
         assets.script(base.join(name), script);
     }
-    assets.text(
-        base.join("portal-hyprland-windows.lua"),
-        include_str!("../../../assets/portal-hyprland-windows.lua"),
-    );
+    for (name, script) in [
+        (
+            "portal-hyprland-windows.lua",
+            include_str!("../../../assets/portal-hyprland-windows.lua"),
+        ),
+        (
+            "portal-hyprland-sleep.lua",
+            include_str!("../../../assets/portal-hyprland-sleep.lua"),
+        ),
+    ] {
+        assets.text(base.join(name), script);
+    }
     for (name, script) in [
         (
             "loginctl",

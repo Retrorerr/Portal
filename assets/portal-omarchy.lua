@@ -129,6 +129,9 @@ hl.config({
   cursor = { no_hardware_cursors = true },
 })
 
+-- After the user's configuration, whose setting it reads.
+pcall(dofile, "/usr/local/lib/portal/portal-hyprland-sleep.lua")
+
 -- What uwsm does once the compositor is up: connect Portal's Wayland input
 -- method bridge before user services start so Android's keyboard owns the
 -- seat's exclusive input-method-v2 slot, hand the session environment to the

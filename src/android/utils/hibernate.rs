@@ -23,6 +23,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::android::guest::hyprland;
 use crate::android::utils::ndk;
 use crate::core::background_memory::{
     self as memory, Allowed, Blocked, Device, Pace, Process, Recent, Room, Wear,
@@ -80,9 +81,8 @@ static FREED: AtomicU64 = AtomicU64::new(0);
 /// When sleeping memory goes to storage, in seconds of `awake_and_asleep`.
 static MOVES_AT: AtomicU64 = AtomicU64::new(u64::MAX);
 static MOVING: AtomicBool = AtomicBool::new(false);
-/// Bytes of the apps the user is back for, and how many of them are in place.
+/// Bytes of the apps the user is back for, until they all go on.
 static WANTED: AtomicU64 = AtomicU64::new(0);
-static BACK: AtomicU64 = AtomicU64::new(0);
 
 fn changed() -> &'static Signal {
     static CHANGED: OnceLock<Signal> = OnceLock::new();
@@ -197,11 +197,9 @@ pub fn figures(look: bool) -> Option<Figures> {
     })
 }
 
-/// How many bytes of the apps the user is back for are in place again, and of
-/// how many. `None` once they all go on.
-pub fn waking() -> Option<(u64, u64)> {
-    let wanted = WANTED.load(Ordering::Relaxed);
-    (wanted > 0).then(|| (BACK.load(Ordering::Relaxed).min(wanted), wanted))
+/// Whether apps the user is back for still sleep.
+pub fn waking() -> bool {
+    WANTED.load(Ordering::Relaxed) > 0
 }
 
 /// Have the ones the user will want first at the front. Returns how many.
@@ -209,7 +207,6 @@ fn line_up(sleeping: &mut [Sleeper]) -> usize {
     let first = with_recent(|recent| recent.sort(sleeping, |one| one.pid, Sleeper::stored));
     let stored = |sleeping: &[Sleeper]| sleeping.iter().map(Sleeper::stored).sum();
     ASLEEP.store(stored(sleeping), Ordering::Relaxed);
-    BACK.store(0, Ordering::Relaxed);
     WANTED.store(stored(&sleeping[..first]), Ordering::Relaxed);
     first
 }
@@ -238,6 +235,7 @@ fn watch() {
         changed().take();
         if !HIDDEN.load(Ordering::SeqCst) {
             wake(&mut sleeping);
+            hyprland::apps_asleep(false);
             USED.store(0, Ordering::Relaxed);
             STORED.store(0, Ordering::Relaxed);
             MOVES_AT.store(u64::MAX, Ordering::Relaxed);
@@ -501,6 +499,7 @@ fn put_to_sleep(
     if chosen.is_empty() {
         return false;
     }
+    hyprland::apps_asleep(true);
     let started = Instant::now();
     let (mut count, mut stored) = (0, 0);
     for process in chosen {
@@ -632,7 +631,6 @@ impl Stored {
             log::error!("Part of process {} is lost: {error}", self.pid);
             self.failed.store(true, Ordering::Relaxed);
         }
-        BACK.fetch_add(self.pieces[index].length, Ordering::Relaxed);
         self.left.fetch_sub(1, Ordering::Release);
     }
 

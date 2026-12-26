@@ -457,21 +457,6 @@ pub extern "system" fn Java_app_polarbear_SessionControls_nativeOpen(
     1
 }
 
-/// Cover a desktop that comes back to the screen while its apps still sleep.
-/// Unlike a recall this comes before the desktop has a frame to show.
-#[no_mangle]
-pub extern "system" fn Java_app_polarbear_DesktopSleep_nativeShowVeil(
-    _env: JNIEnv<'_>,
-    _class: JObject<'_>,
-) -> jni::sys::jboolean {
-    let app = cached_app().lock().ok().and_then(|app| app.clone());
-    let Some(app) = app.filter(|_| is_hidden()) else {
-        return 0;
-    };
-    show_compose_overlay_with(&app, "showWaking");
-    1
-}
-
 /// Milliseconds until the apps the user is back for go on.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_DesktopSleep_nativeWaitAhead(
@@ -531,20 +516,17 @@ pub extern "system" fn Java_app_polarbear_DesktopSleep_nativeMemory(
     array.unwrap_or(std::ptr::null_mut())
 }
 
-/// MB the user waits for in the upper half and those already back in the
-/// lower; 0 once there is nothing to wait for.
+/// Whether apps the user is back for still sleep.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_DesktopSleep_nativeWaking(
     _env: JNIEnv<'_>,
     _class: JObject<'_>,
-) -> jni::sys::jlong {
+) -> jni::sys::jboolean {
     #[cfg(target_arch = "aarch64")]
     let waking = super::hibernate::waking();
     #[cfg(not(target_arch = "aarch64"))]
-    let waking: Option<(u64, u64)> = None;
-    waking.map_or(0, |(back, wanted)| {
-        ((wanted >> 20).max(1) << 32 | back >> 20) as jni::sys::jlong
-    })
+    let waking = false;
+    waking.into()
 }
 
 fn show_compose_overlay_with(android_app: &AndroidApp, method: &str) {
@@ -600,7 +582,7 @@ fn show_compose_overlay_with(android_app: &AndroidApp, method: &str) {
     }
     crate::android::guest::setup::publish_current_install_state(android_app);
     publish_current_anland_repair_state(android_app);
-    if matches!(method, "showReturn" | "showSession" | "showWaking") {
+    if matches!(method, "showReturn" | "showSession") {
         crate::android::guest::system_updates::publish_current(android_app);
         crate::android::guest::optional_apps::publish_current(android_app);
         crate::android::guest::arch_shell_switch::publish_arch_shell_state();

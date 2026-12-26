@@ -479,7 +479,6 @@ private fun Modifier.veilScroller(state: ScrollableState): Modifier {
 @Composable
 private fun ReturnSubtitle(
     sessionControls: Boolean,
-    waking: Boolean,
     palette: PortalPalette,
 ) {
     val veil = LocalPortalVeil.current
@@ -488,7 +487,6 @@ private fun ReturnSubtitle(
     val logoutBlocked by app.polarbear.Workspaces.logoutBlocked
     val opening = (openingId ?: workspaces.switching)?.let { workspaces.name(it) }
     val subtitle = when {
-        waking -> "Waking your apps"
         logoutBlocked -> "Save or close open apps"
         opening != null -> "Opening $opening…"
         sessionControls -> "Your desktop is running"
@@ -533,7 +531,6 @@ internal fun PortalReturnScreen(
     val workspacesState by app.polarbear.Workspaces.state
     val workspaceOpening by app.polarbear.Workspaces.opening
     val workspaceSwitching = workspaceOpening != null || workspacesState.switching != null
-    val waking = app.polarbear.DesktopSleep.waking.value && ComposeOverlay.activePanel == null
     var returnReady by remember { mutableStateOf(sessionControls || app.polarbear.Workspaces.switchPending()) }
     var repairRequested by remember { mutableStateOf(false) }
     var recoveryRequested by remember { mutableStateOf(false) }
@@ -728,8 +725,7 @@ internal fun PortalReturnScreen(
                         Spacer(modifier = Modifier.height(if (shortScreen) 4.dp else 8.dp))
                         // The line settles from "restoring" to "ready" the moment the
                         // veil may be lifted, dissolving through a soft blur.
-                        ReturnSubtitle(sessionControls = sessionControls, waking = waking, palette = palette)
-                        WakeProgress(visible = waking, palette = palette)
+                        ReturnSubtitle(sessionControls = sessionControls, palette = palette)
                         ReturnAnlandAffordance(
                             phase = repairPhase,
                             progress = repairState.progress,
@@ -752,7 +748,7 @@ internal fun PortalReturnScreen(
                         ReturnUpdatePanel(
                             palette = palette,
                             desktopReady = veil.eligible,
-                            suppressed = repairPhase != ReturnRepairPhase.Hidden || workspaceSwitching || waking,
+                            suppressed = repairPhase != ReturnRepairPhase.Hidden || workspaceSwitching,
                             onBlockedChanged = { updateBlocked = it },
                             onExpandedChanged = { updateCardOpen = it },
                             immediate = sessionControls,
@@ -768,7 +764,7 @@ internal fun PortalReturnScreen(
                 ) {
                     ReturnAppsPanel(
                         palette = palette,
-                        suppressed = repairPhase != ReturnRepairPhase.Hidden || updateBlocked || waking,
+                        suppressed = repairPhase != ReturnRepairPhase.Hidden || updateBlocked,
                         immediate = sessionControls,
                     )
                 }
