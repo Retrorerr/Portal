@@ -630,9 +630,10 @@ pub fn reset_text_context(android_app: &AndroidApp) {
     }
 }
 
-/// Feed a desktop pointer event to the tap recognizer: `Some(true)` down, `Some(false)` up,
-/// `None` moved.
-pub fn note_pointer(android_app: &AndroidApp, id: u64, pressed: Option<bool>, x: f64, y: f64) {
+/// Feed a desktop touch to the tap recognizer: `Some(true)` down, `Some(false)` up, `None`
+/// moved. Not a mouse or touchpad click: the keyboard would come up under the pointer, and
+/// Android then sends the pointer's motion to the keyboard instead of the desktop.
+pub fn note_touch(android_app: &AndroidApp, id: u64, pressed: Option<bool>, x: f64, y: f64) {
     let now = std::time::Instant::now();
     let tapped = {
         let Ok(mut taps) = TAPS.lock() else {
@@ -656,25 +657,6 @@ pub fn note_pointer(android_app: &AndroidApp, id: u64, pressed: Option<bool>, x:
             log::debug!("Software keyboard could not be re-shown: {error}");
         }
     }
-}
-
-/// Mouse and touchpad buttons carry no position: the cursor's last motion stands in for it, so
-/// a quick click-drag (text selection) moves past the slop and is not taken for a tap.
-const MOUSE_POINTER: u64 = u64::MAX;
-static CURSOR: Mutex<(f64, f64)> = Mutex::new((0.0, 0.0));
-
-pub fn note_cursor(x: f64, y: f64) {
-    if let Ok(mut cursor) = CURSOR.lock() {
-        *cursor = (x, y);
-    }
-    if let Ok(mut taps) = TAPS.lock() {
-        taps.moved(MOUSE_POINTER, x, y);
-    }
-}
-
-pub fn note_mouse_button(android_app: &AndroidApp, pressed: bool) {
-    let (x, y) = CURSOR.lock().map_or_default(|cursor| *cursor);
-    note_pointer(android_app, MOUSE_POINTER, Some(pressed), x, y);
 }
 
 /// A desktop touch ended without completing (Android cancelled the gesture).
