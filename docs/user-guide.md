@@ -233,8 +233,9 @@ it can by itself:
   the background, Portal compresses the largest idle ones about 15 seconds after
   you leave. They are paused, with everything in them kept, and go on where they
   were after you return. When there is much to bring back, Portal's mark covers
-  the desktop for a moment, and the apps you used last come back first. Apps that work or download are only paused when that is
-  not enough. Smaller apps and the desktop itself keep running.
+  the desktop for a moment, and the apps you used last come back first. Apps
+  that work or download are only paused when that is not enough. Smaller apps
+  and the desktop itself keep running.
 - When the tablet runs short of memory, Portal compresses every large idle app,
   so that your Android apps have room. A paused app cannot notify you.
 - After 10 minutes, or sooner when memory is low, compressed apps move from

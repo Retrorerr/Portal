@@ -27,6 +27,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 private const val SETTLE_MS = 180
 private const val DIM_MS = 220
 private const val LIFT_MS = 280
+/** Far longer than any desktop takes to wake. */
+private const val WAKE_LIMIT_MS = 30_000L
 /** A desktop that draws nothing by then is not what the veil waits for. */
 private const val FIRST_FRAME_MS = 2_000L
 
@@ -41,7 +43,7 @@ internal fun WakingVeil(left: ImageBitmap?, onGone: () -> Unit) {
     val dimmed = remember { Animatable(0f) }
     LaunchedEffect(Unit) { dimmed.animateTo(1f, tween(DIM_MS, delayMillis = SETTLE_MS)) }
     LaunchedEffect(Unit) {
-        while (DesktopSleep.waking()) withFrameNanos { }
+        withTimeoutOrNull(WAKE_LIMIT_MS) { while (DesktopSleep.waking()) withFrameNanos { } }
         withTimeoutOrNull(FIRST_FRAME_MS) { snapshotFlow { ComposeOverlay.isDesktopReady }.first { it } }
         shown.animateTo(0f, tween(LIFT_MS))
         onGone()
