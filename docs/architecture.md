@@ -108,14 +108,14 @@ Android readings reach the guest as small files under `/run/portal`, replaced in
 
 A foreground service (`SessionService`) keeps the session's process alive, but three things end it anyway:
 
-- **Makers' limits.** OxygenOS samples every background app and ends one whose processes together stay above about 29 % of a 12 GB device's memory (4 GiB at most). It adds up anonymous, shared and graphics memory, and swapped-out memory counts in full, so moving a desktop into swap does not help.
+- **Makers' limits.** OxygenOS looks at every app each two minutes and ends one in the background whose processes together stay above about 29 % of a 12 GB device's memory (4 GiB at most). An app that was above its limit on screen, which is a quarter higher, is ended at the first look after it left. It adds up anonymous, shared and graphics memory, and swapped-out memory counts in full, so moving a desktop into swap does not help.
 - **Android 17's memory limiter**, where the maker turns it on. It counts everything the app ever allocated, including shared memory that no process maps, plus swap. Its limits for an app out of sight start at half of the device's memory.
 - **A shortage of memory.** Android ends cached apps first, so a large hidden desktop costs the user their other apps before it is closed itself.
 
 `android/utils/hibernate.rs` therefore puts the largest apps of a hidden desktop to sleep; `core/background_memory.rs` holds the rules and reads `/proc`:
 
-- It looks after 15 seconds and then every 100, and at once when the device gets short of memory.
-- Idle apps sleep once the desktop holds more than a fifth of the device's memory, and all of them when the device is short. An app counts as working while any process below it does. Working apps are stopped only for a maker's limit; on Google's devices, which have none, they get three eighths of the memory. While music plays only idle apps sleep.
+- It looks after 15 seconds, or 5 when the desktop is above such a limit already, then every 30, and at once when the device gets short of memory.
+- Idle apps sleep once the desktop and all graphics memory in use come to more than a quarter of the device's memory (3.5 GiB at most), and all of them when the device is short. No process may look up another's graphics memory, so the kernel's total (`GPUTotalUsed` and `IonTotalUsed` in `/proc/meminfo`) stands for it; a tenth of the memory does where the kernel does not tell. A sleeping app keeps its graphics memory. An app counts as working while any process below it does. Working apps are stopped only for a maker's limit; on Google's devices, which have none, they get three eighths of the memory. While music plays only idle apps sleep.
 - An app sleeps as a whole, small processes included (`background_memory::app` tells which belong together): Steam's main process ends a page that has not answered for a minute. Parts of an app stay awake while it uses more than two cores, writes more than 256 KB a second, plays music, or another program works below it, such as a build in a terminal.
 - What draws the desktop (`hibernate::spare`), the X server, traced processes, such as those under a debugger or Wine, and memory shared after a fork are left alone.
 

@@ -230,7 +230,7 @@ battery, and that ends the desktop with everything open in it. Portal does what
 it can by itself:
 
 - If your Linux apps together use more memory than the tablet allows one app in
-  the background, Portal compresses the largest idle ones about 15 seconds after
+  the background, Portal compresses the largest idle ones 5 to 15 seconds after
   you leave. They are paused, with everything in them kept, and go on where they
   were after you return. When there is much to bring back, Portal's mark covers
   the desktop for a moment, and the apps you used last come back first. Apps

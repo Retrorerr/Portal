@@ -4,9 +4,11 @@
 //!
 //! Three things end an app in the background, foreground service or not:
 //!
-//! - Phone makers have a limit on what its processes together hold: `OxygenOS`
-//!   ends one after a few minutes above 28 % of a 12 GB phone's memory. Memory
-//!   in Android's compressed swap counts in full.
+//! - Phone makers have a limit on what its processes together hold, graphics
+//!   memory included. Memory in Android's compressed swap counts in full.
+//!   `OxygenOS` looks every two minutes. The time on screen counts as well: an
+//!   app that was over the limit for a while is ended at the first look after
+//!   it left, so there may be only seconds.
 //! - Android 17 can limit everything the app ever asked for, so also memory
 //!   that belongs to no process. Its limits, with swap, start at half of the
 //!   device's memory. Only what is in storage does not count.
@@ -57,6 +59,9 @@ pub struct Device {
     pub available: u64,
     pub swap: u64,
     pub swap_free: u64,
+    /// What all apps have in graphics memory and in buffers shared with it, on
+    /// kernels that tell. It is in none of the apps' own figures.
+    pub graphics: Option<u64>,
 }
 
 impl Device {
@@ -68,6 +73,8 @@ impl Device {
             available: amount("MemAvailable"),
             swap: amount("SwapTotal"),
             swap_free: amount("SwapFree"),
+            graphics: field(meminfo, "GPUTotalUsed")
+                .map(|used| used + field(meminfo, "IonTotalUsed").unwrap_or(0)),
         }
     }
 
@@ -98,18 +105,29 @@ pub struct Room {
     /// While apps that do nothing are among it.
     idle: u64,
     /// Before apps that work are stopped as well.
-    working: u64,
+    pub working: u64,
 }
 
 impl Room {
     /// The makers' limits start at 26 % of the memory and end at 4 GiB,
-    /// however much there is, and count graphics memory, which no process may
-    /// look up, on top. `stock`: the maker is known to have none.
+    /// however much there is. Graphics memory counts, and an app that sleeps
+    /// keeps its own. `stock`: the maker is known to have none.
     pub fn new(device: &Device, stock: bool) -> Self {
-        let limited = (device.total / 5).min(3 * GIB);
+        let limit = (device.total / 4).min(GIB * 7 / 2);
+        let graphics = device.graphics.unwrap_or(device.total / 10);
         Self {
-            idle: if device.short() { 0 } else { limited },
-            working: if stock { device.keeps() } else { limited },
+            idle: if device.short() {
+                0
+            } else {
+                limit.saturating_sub(graphics)
+            },
+            // Much of the graphics memory may be another app's, such as a game
+            // the user plays while Portal builds something.
+            working: if stock {
+                device.keeps()
+            } else {
+                limit - graphics.min(limit / 2)
+            },
         }
     }
 
@@ -605,6 +623,7 @@ mod tests {
             available: total / 2,
             swap: total,
             swap_free: total,
+            graphics: Some(total / 20),
         }
     }
 
@@ -763,6 +782,27 @@ mod tests {
         // Nor is having none.
         (phone.swap, phone.swap_free) = (0, 0);
         assert!(!phone.short());
+    }
+
+    #[test]
+    fn graphics_memory_leaves_less_room() {
+        // A tablet that was ended with half of this asleep.
+        let desktop = [
+            process(1, 2 * GIB, true),
+            process(2, GIB, false),
+            process(3, GIB / 2, true),
+        ];
+        let mut tablet = device(15 * GIB);
+        tablet.graphics = Some(GIB / 2);
+        assert_eq!(chosen_in(&desktop, Room::new(&tablet, false)), [1]);
+        tablet.graphics = Some(GIB * 9 / 4);
+        assert_eq!(chosen_in(&desktop, Room::new(&tablet, false)), [1, 3]);
+        // However much another app has, a small build goes on.
+        tablet.graphics = Some(5 * GIB);
+        assert_eq!(chosen_in(&desktop, Room::new(&tablet, false)), [1, 3]);
+        let meminfo = "MemTotal: 100 kB\nIonTotalUsed: 7 kB\nGPUTotalUsed: 5 kB\n";
+        assert_eq!(Device::read(meminfo).graphics, Some(12));
+        assert_eq!(Device::read("MemTotal: 100 kB\n").graphics, None);
     }
 
     #[test]

@@ -30,10 +30,14 @@ use crate::core::background_memory::{
 };
 use crate::core::signal::{self, Signal};
 
-/// Long enough that a glance at another app costs nothing. `OxygenOS` wants to
-/// see an app over its limit for minutes.
+/// Long enough that a glance at another app costs nothing.
 const FIRST: Duration = Duration::from_secs(15);
-const EVERY: Duration = Duration::from_secs(100);
+/// A desktop above the makers' limits while on screen may be ended at any time
+/// after it left. Long enough to tell which apps work.
+const SOON: Duration = Duration::from_secs(5);
+/// `OxygenOS` looks every two minutes. What was busy at first, or would not
+/// stop, gets more than one chance before that.
+const EVERY: Duration = Duration::from_secs(30);
 /// How soon a shortage of memory is noticed, and a sleeping app that was ended
 /// let go, for whoever waits for it.
 const GLANCE: Duration = Duration::from_secs(5);
@@ -250,7 +254,8 @@ fn watch() {
         FREED.store(0, Ordering::Relaxed);
         let setting = fs::read_to_string(files().join("hibernation")).unwrap_or_default();
         let allowed = Allowed::read(&setting);
-        let mut pause = FIRST;
+        let above = before.held() > Room::new(&device(), stock()).working;
+        let mut pause = if above { SOON } else { FIRST };
         let mut short = false;
         let mut unfit = HashSet::new();
         while !wait_while_hidden(pause, &mut short, &mut sleeping) {
