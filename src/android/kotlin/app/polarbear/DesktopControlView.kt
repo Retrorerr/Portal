@@ -817,6 +817,17 @@ internal object DesktopCursor {
         height = newHeight
     }
 
+    /** A mouse put the cursor here itself; relative motion goes on from there. */
+    fun place(surface: SurfaceView, atX: Float, atY: Float) {
+        if (surface.width <= 1 || surface.height <= 1) return
+        fit(surface.width, surface.height)
+        x = atX.coerceIn(0f, (width - 1).toFloat())
+        y = atY.coerceIn(0f, (height - 1).toFloat())
+    }
+
+    /** Has the desktop draw the cursor, which it hides after a touch. */
+    fun show(host: PortalActivity, surface: SurfaceView) = move(host, surface, 0f, 0f, 0L)
+
     fun move(host: PortalActivity, surface: SurfaceView, dx: Float, dy: Float, timeNs: Long) {
         if (host.pointerCaptureWanted) {
             // A guest pointer lock (games) takes raw relative motion.

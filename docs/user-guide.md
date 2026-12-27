@@ -79,6 +79,15 @@ screen timeout**. Both are on by default. Android handles the idle timeout, and
 an app that requests to keep the display awake can hold it on. Turn the timeout
 off in Portal settings to keep the display on whenever Portal is visible.
 
+**Touch pointer** turns the screen into a touchpad, which makes small buttons
+and window edges easier to hit. Switch it on or off from the pill's menu or in
+Portal settings; it takes effect at once, and Portal remembers it. Drag
+one finger anywhere to move the mouse pointer. Tap to click, tap twice to
+double-click, and tap with two fingers to right-click. Two fingers scroll, and
+pinching zooms in apps that support it. To move a window or select text, tap,
+then touch again and drag. Portal's own controls, a mouse and a pen work as
+before. With Touch pointer off, touches act where your finger is.
+
 <a id="external-display"></a>
 
 **External display** in Portal settings appears when a monitor is connected
@@ -411,7 +420,7 @@ For a physical keyboard without function keys, open Portal's **Settings → Phys
 
 Keys that control the tablet itself (volume, mute, screen and keyboard brightness, power) always stay with Android, whether or not Portal's accessibility service is on.
 
-When no external keyboard, mouse, or touchpad is connected, Portal can present Plasma in tablet mode and allow Android's software keyboard. Attaching desktop input switches the session back to desktop behaviour.
+When no external keyboard, mouse, or touchpad is connected, Portal can present Plasma in tablet mode and allow Android's software keyboard. Attaching desktop input, or switching on **Touch pointer**, switches the session back to desktop behaviour.
 
 To type Chinese, Japanese or another language that needs an input method on a physical keyboard, install one in Linux and select it. For Pinyin with Fcitx 5 on Debian: run `sudo apt install fcitx5 fcitx5-chinese-addons`, open **System Settings → Keyboard → Virtual Keyboard**, choose **Fcitx 5** and apply, then add **Pinyin** in Fcitx 5's own configuration. `Ctrl+Space` switches between English and Chinese. **IBus Wayland** on the same page works the same way. While another input method is selected, tapping a text field no longer opens Android's keyboard by itself; choose **Portal Virtual Keyboard** there to get that back.
 

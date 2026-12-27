@@ -2,7 +2,6 @@ package app.polarbear
 
 import android.graphics.Bitmap
 import android.hardware.input.InputManager
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -105,7 +104,6 @@ import androidx.compose.ui.unit.sp
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import app.polarbear.gaming.Gamepad
 import app.polarbear.setup.LocalPortalPalette
 import app.polarbear.setup.PortalColors
 import app.polarbear.setup.PortalPalette
@@ -138,23 +136,7 @@ internal class PresentedDesktopPad(
     private val host: PortalActivity,
     private val snapshot: DesktopSnapshot?,
 ) : FrameLayout(host) {
-    private var timeNs = 0L
-    private val heldButtons = mutableSetOf<Int>()
-    private val gestures = CapturedTouchpadGestures(
-        move = ::move,
-        button = ::button,
-        scroll = { h, v, finished -> DesktopControlActivity.nativeControlFingerScroll(h, v, finished, timeNs) },
-        pinch = { phase, scale -> DesktopControlActivity.nativeControlPinch(phase.ordinal, scale, timeNs) },
-        screenUnitsPerMm = Gamepad.mmOf(resources.displayMetrics),
-    )
-
-    // A tap holds its press briefly, waiting for a drag or double click.
-    private val gestureTimer = Runnable {
-        val now = SystemClock.uptimeMillis()
-        timeNs = now * 1_000_000L
-        gestures.timeout(now)
-        scheduleGestureTimer()
-    }
+    private val gestures = DesktopTouchpad(host, this)
 
     /** Holds Control desktop for a connected mouse and keyboard; the pad draws its button. */
     private val grab = DesktopControlView(host, host, holdsGrab = true, close = {}, showControls = false)
@@ -531,9 +513,7 @@ internal class PresentedDesktopPad(
         if (leaving) return
         left = done
         leaving = true
-        removeCallbacks(gestureTimer)
         gestures.reset()
-        releaseButtons()
         fingers.lift()
         // A held mouse and keyboard go back to Android at once.
         removeView(grab)
@@ -549,15 +529,9 @@ internal class PresentedDesktopPad(
     // the pad: a mouse goes to the desktop through Use mouse.
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (leaving || !DesktopControlView.isDirectTouch(event)) return true
-        timeNs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) event.eventTimeNanos
-        else event.eventTime * 1_000_000L
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            requestUnbufferedDispatch(event)
-            touched = true
-        }
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) touched = true
         fingers.track(event)
         gestures.dispatch(event)
-        scheduleGestureTimer()
         return true
     }
 
@@ -573,9 +547,7 @@ internal class PresentedDesktopPad(
         super.onWindowFocusChanged(hasWindowFocus)
         focused = hasWindowFocus
         if (!hasWindowFocus) {
-            removeCallbacks(gestureTimer)
             gestures.reset()
-            releaseButtons()
             fingers.lift()
         }
     }
@@ -586,35 +558,9 @@ internal class PresentedDesktopPad(
         if (visibility == VISIBLE) mouseWanted = true
     }
 
-    private fun scheduleGestureTimer() {
-        removeCallbacks(gestureTimer)
-        val deadline = gestures.nextDeadline
-        if (deadline > 0L) postDelayed(gestureTimer, (deadline - SystemClock.uptimeMillis()).coerceAtLeast(0L))
-    }
-
-    private fun move(dx: Float, dy: Float) {
-        val surface = host.desktopSurface()?.takeIf {
-            ComposeOverlay.desktopIsReady() && it.width > 1 && it.height > 1
-        } ?: return
-        DesktopCursor.move(host, surface, dx, dy, timeNs)
-    }
-
-    private fun button(code: Int, pressed: Boolean) {
-        if (if (pressed) heldButtons.add(code) else heldButtons.remove(code)) {
-            DesktopControlActivity.nativeControlButton(code, pressed, timeNs)
-        }
-    }
-
-    private fun releaseButtons() {
-        for (code in heldButtons) DesktopControlActivity.nativeControlButton(code, false, 0L)
-        heldButtons.clear()
-    }
-
     override fun onDetachedFromWindow() {
         inputManager?.unregisterInputDeviceListener(devices)
-        removeCallbacks(gestureTimer)
         gestures.reset()
-        releaseButtons()
         snapshot?.drop()
         controller.detach()
         TouchControls.presentingEnded(this)

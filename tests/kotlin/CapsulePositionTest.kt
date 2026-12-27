@@ -32,7 +32,7 @@ fun main() {
     // A phone on its side (2772x1272 at 3.5, status bar and cutout reserved)
     // keeps the ring, drawn in to fit the height, rather than the compact card.
     val side = UtilityMenuGeometry.Area(141f,141f,2772f,1272f)
-    for (count in 5..6) {
+    for (count in 5..7) {
         val menu = UtilityMenuGeometry.menu(side,UtilityMenuGeometry.Point(2700f,300f),count,3.5f,1f)
         check(!menu.compact)
         menu.offsets.forEach { p ->

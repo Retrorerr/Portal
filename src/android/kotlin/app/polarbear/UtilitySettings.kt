@@ -86,6 +86,17 @@ internal fun PortalSettingsContent(
         SettingsSectionHeading("Desktop", palette)
         SettingsGroup(palette) {
             SettingsToggle(
+                title = "Touch pointer",
+                subtitle = if (host.touchPointer) "Your finger moves the mouse pointer" else "Touches act where your finger is",
+                info = "The screen works like a touchpad. Drag to move the pointer, tap to click and tap twice to " +
+                    "double-click. Two fingers scroll, or tap with both to right-click. To move a window or select " +
+                    "text, tap, then touch again and drag.",
+                checked = host.touchPointer,
+                palette = palette,
+                onChange = host::setTouchPointerEnabled,
+            )
+            SettingsDivider(palette)
+            SettingsToggle(
                 title = "Hide cursor",
                 subtitle = if (host.androidCursorHidden) "Only the Linux cursor shows" else "Android's cursor shows as well",
                 checked = host.androidCursorHidden,

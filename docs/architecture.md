@@ -70,7 +70,7 @@ Android input is normalized before it reaches Wayland:
 - touch and pointer coordinates share the same display transform used by rendering;
 - physical key events map to Linux input codes;
 - Android IME commits are queued and delivered through the supported text-input path;
-- attached keyboard, mouse, and touchpad state informs Plasma's tablet-mode policy;
+- attached keyboard, mouse, and touchpad state and touch pointer mode inform Plasma's tablet-mode policy;
 - clipboard exchange accepts bounded text MIME types and suppresses echo loops.
 
 The optional accessibility service exists because Android can consume hardware shortcuts before the activity receives them. It forwards key events; it does not inspect the Android window hierarchy.

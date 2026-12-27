@@ -159,6 +159,8 @@ open class PortalActivity : GameActivity() {
         useAndroidScreenTimeout = preferences.getBoolean(PREF_USE_ANDROID_SCREEN_TIMEOUT, true)
         usePortalKeyboard = preferences.getBoolean(PREF_USE_PORTAL_KEYBOARD, false)
         SessionControls.replaceAndroidKeyboard = usePortalKeyboard
+        touchPointer = preferences.getBoolean(PREF_TOUCH_POINTER, false)
+        nativeSetTouchPointer(touchPointer)
         val savedModifier = preferences.getInt(PREF_FUNCTION_KEY_MODIFIER, 0)
         functionKeyModifier = FunctionKeyModifier.entries.firstOrNull {
             it.evdevCode == savedModifier
@@ -437,6 +439,7 @@ open class PortalActivity : GameActivity() {
             if (DisplaySetup.blocksInput()) overlayInputChanged() else applyPointerCapture()
             SessionControls.focused()
         } else {
+            screenTouchpad?.reset()
             TouchControls.cancelInput()
             GamepadBridge.releaseAll()
             FunctionKeyStrip.hide()
@@ -513,7 +516,44 @@ open class PortalActivity : GameActivity() {
 
     override fun createSurfaceView(): InputEnabledSurfaceView = DesktopSurfaceView()
 
+    /** The desktop on this screen as its own touchpad, in touch pointer mode. */
+    private var screenTouchpad: DesktopTouchpad? = null
+
     private inner class DesktopSurfaceView : InputEnabledSurfaceView(this@PortalActivity) {
+        // Decided as the first finger lands, so switching modes never splits a touch.
+        private var movesPointer = false
+
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                // A pen, a mouse and injected touches always act where they are.
+                val finger = touchPointer && DesktopControlView.isDirectTouch(event) &&
+                    event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
+                if (movesPointer && !finger) screenTouchpad?.reset()
+                movesPointer = finger
+            }
+            if (!movesPointer) {
+                followMouse(event)
+                return super.dispatchTouchEvent(event)
+            }
+            val touchpad = screenTouchpad ?: DesktopTouchpad(
+                this@PortalActivity, this,
+                speed = { TouchpadGestures.screenSpeed(it.width, it.height) },
+                // As a direct touch does, a tap in a text field brings back a dismissed keyboard.
+                onTap = { SoftKeyboardBridge.reshow(this@PortalActivity) },
+            ).also { screenTouchpad = it }
+            touchpad.dispatch(event)
+            return true
+        }
+
+        override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+            followMouse(event)
+            return super.dispatchGenericMotionEvent(event)
+        }
+
+        private fun followMouse(event: MotionEvent) {
+            if (event.isFromSource(InputDevice.SOURCE_MOUSE)) DesktopCursor.place(this, event.x, event.y)
+        }
+
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             super.onMeasure(widthMeasureSpec, heightMeasureSpec)
             setMeasuredDimension(desktopSurfaceSide(measuredWidth), desktopSurfaceSide(measuredHeight))
@@ -627,6 +667,7 @@ open class PortalActivity : GameActivity() {
         // Only the touchpad's controller may capture input while presenting.
         val fromHere = previous == null
         if (fromHere) {
+            screenTouchpad?.reset()
             val view = window.decorView
             if (view.hasPointerCapture()) view.releasePointerCapture()
         }
@@ -785,6 +826,22 @@ open class PortalActivity : GameActivity() {
     }
 
     /**
+     * Fingers on this screen move the desktop's mouse pointer instead of
+     * touching what is under them. The desktop shows it once the page this
+     * was switched on from has closed ([overlayInputChanged]).
+     */
+    internal var touchPointer by mutableStateOf(false)
+        private set
+
+    internal fun setTouchPointerEnabled(enabled: Boolean) {
+        if (touchPointer == enabled) return
+        touchPointer = enabled
+        getPreferences(MODE_PRIVATE).edit().putBoolean(PREF_TOUCH_POINTER, enabled).apply()
+        if (!enabled) screenTouchpad?.reset()
+        nativeSetTouchPointer(enabled)
+    }
+
+    /**
      * 3.2.1 published a "Portal menu" launcher shortcut for the Linux Portal
      * app's hidden-capsule mode. Both are gone; drop the shortcut so a pinned
      * copy shows as disabled instead of failing to open.
@@ -872,10 +929,13 @@ open class PortalActivity : GameActivity() {
         applyDesktopPointerIcon()
         applyPointerCapture()
         if (SessionControls.blocksDesktopInput()) {
+            screenTouchpad?.reset()
             presentedPad?.releaseMouse()
             DesktopControlActivity.releaseTabletInput()
             // Their releases go to the page from now on, not to the game.
             GamepadBridge.releaseAll()
+        } else if (touchPointer && presentation == null && ComposeOverlay.desktopIsReady()) {
+            mSurfaceView?.takeIf { it.width > 1 && it.height > 1 }?.let { DesktopCursor.show(this, it) }
         }
     }
 
@@ -1192,6 +1252,7 @@ open class PortalActivity : GameActivity() {
         private const val PREF_HIDE_ANDROID_CURSOR = "hide_android_cursor"
         private const val PREF_USE_ANDROID_SCREEN_TIMEOUT = "use_android_screen_timeout"
         private const val PREF_USE_PORTAL_KEYBOARD = "use_portal_keyboard"
+        private const val PREF_TOUCH_POINTER = "touch_pointer"
         private const val PREF_FUNCTION_KEY_MODIFIER = "function_key_modifier"
         private const val EXTRA_DEBUG_DISPLAY = "portal_display"
         private const val EXTRA_DEBUG_DISPLAY_SLOW = "portal_display_slow"
@@ -1208,6 +1269,7 @@ open class PortalActivity : GameActivity() {
         @JvmStatic private external fun nativeEnvironmentChanged()
         @JvmStatic private external fun nativeAudioOutputChanged()
         @JvmStatic private external fun nativeSetFunctionKeyModifier(code: Int)
+        @JvmStatic private external fun nativeSetTouchPointer(enabled: Boolean)
         @JvmStatic private external fun nativeCapturedMotion(dx: Float, dy: Float, timeNs: Long)
         // Also carries mouse side buttons, captured or not.
         @JvmStatic private external fun nativeCapturedButton(code: Int, pressed: Boolean, timeNs: Long)

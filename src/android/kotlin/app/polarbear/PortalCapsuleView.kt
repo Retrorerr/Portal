@@ -98,6 +98,8 @@ internal class PortalCapsuleView(
                     "settings" -> changePage(UtilityPage.Settings)
                     "keyboard" -> changePage(UtilityPage.Keyboard)
                     "controller" -> onToggleController()
+                    // The menu closes, so the pointer is there to use at once.
+                    "pointer" -> { host.setTouchPointerEnabled(!host.touchPointer); dismiss() }
                     "game" -> changePage(UtilityPage.Gaming)
                     "report" -> { app.polarbear.PortalReport.graphicsSnapshot(); handoff { onOpen(action) } }
                     else -> handoff { onOpen(null) }

@@ -30,6 +30,7 @@ static TAPS: Mutex<TapDetector> = Mutex::new(TapDetector::new());
 static EVENT_LOOP_PROXY: Mutex<Option<EventLoopProxy<AppUserEvent>>> = Mutex::new(None);
 static HARDWARE_KEYBOARD_PRESENT: AtomicBool = AtomicBool::new(false);
 static DESKTOP_INPUT_PRESENT: AtomicBool = AtomicBool::new(true);
+static TOUCH_POINTER: AtomicBool = AtomicBool::new(false);
 // -1 hide, 0 unchanged, 1 show, 2 read current focus and keyboard state.
 static VISIBILITY_REQUEST: AtomicI8 = AtomicI8::new(0);
 const REFRESH_VISIBILITY: i8 = 2;
@@ -38,8 +39,19 @@ pub fn is_hardware_keyboard_present() -> bool {
     HARDWARE_KEYBOARD_PRESENT.load(Ordering::Acquire)
 }
 
+/// The desktop is used with a pointer or a keyboard rather than by touch: one is connected, or
+/// fingers move the pointer (touch pointer mode). Plasma leaves tablet mode then.
 pub fn is_desktop_input_present() -> bool {
-    DESKTOP_INPUT_PRESENT.load(Ordering::Acquire)
+    DESKTOP_INPUT_PRESENT.load(Ordering::Acquire) || TOUCH_POINTER.load(Ordering::Acquire)
+}
+
+fn set_desktop_input(source: &AtomicBool, present: bool) {
+    let before = is_desktop_input_present();
+    source.store(present, Ordering::Release);
+    let now = is_desktop_input_present();
+    if before != now {
+        crate::android::tablet_mode_manager::apply_kwin_tablet_mode(now);
+    }
 }
 
 fn commits() -> &'static Mutex<CommitQueue> {
@@ -819,8 +831,15 @@ pub extern "system" fn Java_app_polarbear_SoftKeyboardBridge_nativeOnInputDevice
         refresh_visibility();
     }
 
-    let prev_desktop = DESKTOP_INPUT_PRESENT.swap(has_desktop_input, Ordering::AcqRel);
-    if prev_desktop != has_desktop_input {
-        crate::android::tablet_mode_manager::apply_kwin_tablet_mode(has_desktop_input);
-    }
+    set_desktop_input(&DESKTOP_INPUT_PRESENT, has_desktop_input);
+}
+
+/// Touch pointer mode, from the saved setting at start and whenever it is switched.
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_PortalActivity_nativeSetTouchPointer(
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
+    enabled: jni::sys::jboolean,
+) {
+    set_desktop_input(&TOUCH_POINTER, enabled != 0);
 }

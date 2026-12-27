@@ -103,13 +103,17 @@ internal fun UtilityRoundtable(
     }
     val controllerVisible = TouchControls.controllerVisible
     val gameRunning = TouchControls.gameRunning.value
-    val actions = remember(active, controllerVisible, gameRunning) {
+    val touchPointer = host.touchPointer
+    // On the touchpad page the screen is a touchpad already.
+    val desktopHere = !TouchControls.presenting.value
+    val actions = remember(active, controllerVisible, gameRunning, touchPointer, desktopHere) {
         listOf(
             UtilityAction("report", "Report", PortalGlyph.Report),
             // One way into the veil; Apps, Files and Workspaces are chosen there.
             // A failed copy is shown on the Files pill, where it can be retried.
             UtilityAction("veil", "Veil", PortalGlyph.Veil, if (active > 0) "Copying $active ${if (active == 1) "file" else "files"}" else ""),
             UtilityAction("keyboard", "Keyboard", PortalGlyph.Keyboard),
+            UtilityAction("pointer", "Touch pointer", PortalGlyph.Touchpad, if (touchPointer) "On" else "", available = desktopHere),
             UtilityAction("game", "Game settings", PortalGlyph.Options),
             UtilityAction("settings", "Portal settings", PortalGlyph.Settings),
             UtilityAction("controller", if (controllerVisible) "Hide controls" else "Show controls", PortalGlyph.Controller, available = gameRunning),

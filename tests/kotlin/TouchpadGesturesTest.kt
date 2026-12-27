@@ -236,5 +236,29 @@ fun main() {
         check(gestures.nextDeadline == 0L)
     }
 
+    // On the screen that shows the desktop, the pointer crosses it in the same
+    // finger travel however many pixels it has, and never slower than on a monitor.
+    val crossing = TouchpadGestures.SCREEN_CROSSING_MM * TouchpadGestures.POINTER_PIXELS_PER_MM
+    check(kotlin.math.abs(TouchpadGestures.screenSpeed(1272, 2772) * crossing - 2772f) < 0.5f)
+    check(TouchpadGestures.screenSpeed(2772, 1272) == TouchpadGestures.screenSpeed(1272, 2772))
+    check(TouchpadGestures.screenSpeed(1280, 800) == 1f)
+
+    // Input ends mid-drag (a Portal page opens, or the mode is switched off):
+    // the button goes up at once and the rest of the touch does nothing.
+    Recorder().apply {
+        tap(0)
+        gestures.down(150, Point(10f, 10f), buttonsDown = false)
+        gestures.moveOne(Point(20f, 10f))
+        gestures.reset()
+        expect("L+", "move", "L-")
+        gestures.moveOne(Point(30f, 10f))
+        gestures.secondFinger(500, Point(30f, 10f), Point(40f, 10f))
+        gestures.moveTwo(520, Point(30f, 30f), Point(40f, 30f))
+        gestures.fingerLifted(Point(30f, 30f))
+        gestures.up(600)
+        expect("L+", "move", "L-")
+        check(gestures.nextDeadline == 0L)
+    }
+
     println("TouchpadGestures: all checks passed")
 }

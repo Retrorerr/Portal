@@ -274,5 +274,15 @@ internal class TouchpadGestures(
         const val FAST_SCROLL_PIXELS_PER_MM = 36f
         const val SCROLL_ACCELERATION_START = 65f // mm/s
         const val SCROLL_ACCELERATION = 0.27f
+        /** Finger travel that takes the pointer along the longer side of the screen it is on. */
+        const val SCREEN_CROSSING_MM = 100f
+
+        /**
+         * Pointer speed, times the touchpad's own, for a finger on the screen
+         * that shows the desktop: phones pack in so many pixels that the
+         * pointer would otherwise only keep pace with the finger.
+         */
+        fun screenSpeed(width: Int, height: Int): Float =
+            (maxOf(width, height) / (SCREEN_CROSSING_MM * POINTER_PIXELS_PER_MM)).coerceAtLeast(1f)
     }
 }

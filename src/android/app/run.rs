@@ -1387,6 +1387,16 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
                 return;
             }
             let event = pointer.window_event();
+            // A click can move the caret behind the soft keyboard's back.
+            if matches!(
+                event,
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    ..
+                }
+            ) {
+                ime::reset_text_context(&backend.android_app);
+            }
             if let Some(session) = backend.anland.as_ref() {
                 if session.surface_active() {
                     forward_anland_input(backend, &event, time_ns, None);
