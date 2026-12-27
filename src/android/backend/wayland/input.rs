@@ -162,16 +162,22 @@ pub struct WinitMouseWheelEvent {
 }
 
 impl WinitMouseWheelEvent {
-    /// Preserve the Android pointer backend's explicit encoding: physical
-    /// touchpads emit pixel deltas, while real mouse wheels emit line deltas.
+    /// Preserve the Android pointer backend's explicit encoding: touchpads
+    /// emit pixel deltas, while real mouse wheels emit line deltas. Android's
+    /// touchpad distances run against the fingers, as Wayland's axis does and
+    /// Anland sends them, so they are turned here into the content movement
+    /// that [`Self::amount`] negates.
     pub(crate) fn from_pointer(
         time: u64,
         delta: MouseScrollDelta,
         phase: winit::event::TouchPhase,
     ) -> Self {
-        let axis_source = match delta {
-            MouseScrollDelta::LineDelta(_, _) => AxisSource::Wheel,
-            MouseScrollDelta::PixelDelta(_) => AxisSource::Finger,
+        let (delta, axis_source) = match delta {
+            MouseScrollDelta::LineDelta(_, _) => (delta, AxisSource::Wheel),
+            MouseScrollDelta::PixelDelta(distance) => (
+                MouseScrollDelta::PixelDelta(PhysicalPosition::new(-distance.x, -distance.y)),
+                AxisSource::Finger,
+            ),
         };
         Self {
             time,
