@@ -765,7 +765,7 @@ fn an_app_folder_that_became_too_large_is_left_alone() {
     assert_eq!(guest.read("home/desktop/.config/kwinrc"), "blur=1");
 }
 
-/// Under PRoot a hard-linked document was a symlink to a file in the system.
+/// Under `PRoot` a hard-linked document was a symlink to a file in the system.
 #[test]
 fn documents_that_proot_kept_among_the_system_stay_as_they_are() {
     let guest = Guest::new();
