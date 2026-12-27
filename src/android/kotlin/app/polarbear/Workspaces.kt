@@ -195,6 +195,7 @@ object Workspaces {
         val distroChanged = state.value.activeDistro != next.activeDistro
         state.value = next
         if (changed) FileTransfers.resetWorkspaceBrowser()
+        LinuxApps.open(next.active)
         if (changed || distroChanged) app.polarbear.setup.OptionalAppCatalog.refresh()
     }
 
@@ -491,6 +492,13 @@ object Workspaces {
         } catch (_: UnsatisfiedLinkError) {
             Log.e(TAG, "nativeSetOpenAtLaunch unavailable")
         }
+    }
+
+    /** For a launch that starts now. Null on success, else why this workspace can't open. */
+    fun openNext(id: String): String? = try {
+        ComposeOverlay.nativeOpenWorkspaceNext(id)
+    } catch (_: UnsatisfiedLinkError) {
+        "Portal couldn't open the workspace."
     }
 
     /**

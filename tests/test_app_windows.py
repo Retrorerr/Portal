@@ -1,0 +1,148 @@
+import importlib.util
+import unittest
+from pathlib import Path
+
+ASSETS = Path(__file__).resolve().parents[1] / "assets"
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), ASSETS / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+open_apps = load("portal-open-apps")
+app_windows = load("portal-app-windows")
+
+INSTALLED = [
+    ("org.kde.konsole", "Konsole", None),
+    ("firefox", "Firefox", "firefox"),
+    ("htop", "Htop", None),
+    ("org.gimp.GIMP", "GIMP", None),
+]
+
+
+class OwnerTests(unittest.TestCase):
+    def owner(self, names, app, waiting=False, launched=""):
+        return app_windows.owner(names, 1, app, INSTALLED, open_apps.match, waiting, lambda pid: launched)
+
+    def test_by_its_names(self):
+        self.assertEqual(self.owner(["firefox"], "firefox"), "firefox")
+        self.assertEqual(self.owner(["gimp"], "org.gimp.GIMP"), "org.gimp.GIMP")
+        self.assertEqual(self.owner(["org.kde.konsole"], "firefox"), "org.kde.konsole")
+
+    def test_a_program_in_a_terminal_is_the_app_that_was_asked_for(self):
+        self.assertEqual(self.owner(["org.kde.konsole"], "htop", waiting=True, launched="htop"), "htop")
+        self.assertEqual(self.owner(["org.kde.konsole"], "htop", launched="org.kde.konsole"), "org.kde.konsole")
+
+    def test_a_window_nobody_knows(self):
+        self.assertEqual(self.owner(["", None], "firefox", waiting=True), "firefox")
+        self.assertEqual(self.owner(["", None], "firefox"), "")
+        self.assertEqual(self.owner(["updater"], "firefox", launched="org.gimp.GIMP"), "org.gimp.GIMP")
+
+
+class Desktop:
+    """KWin or Hyprland."""
+
+    def __init__(self):
+        self.saved, self.ids, self.done_with = {}, {}, []
+
+    def show(self, app, run):
+        self.shown = app, run
+        return True
+
+    def done(self, name):
+        self.done_with.append(name)
+
+
+class AppWindowsTests(unittest.TestCase):
+    def setUp(self):
+        self.sent = []
+        self.windows = windows = app_windows.AppWindows.__new__(app_windows.AppWindows)
+        windows.lock = app_windows.threading.RLock()
+        windows.link = self
+        windows.open_apps = self
+        windows.match = open_apps.match
+        windows.desktop = self.desktop = Desktop()
+        windows.app, windows.run, windows.open, windows.waiting = None, 0, 0, False
+        windows.launched, windows.addresses, windows.environment, windows.installed = {}, [], {}, []
+        self.opened = app_windows.threading.Event()
+        self.launches = []
+
+    def send(self, message):
+        self.sent.append((message["app"], message["state"]))
+
+    def installed(self):
+        return INSTALLED
+
+    def launch(self, app, addresses, environment):
+        self.launches.append((app, addresses))
+        self.opened.set()
+
+    def test_an_app_that_is_gone(self):
+        self.windows.show("removed", [], {})
+        self.assertEqual(self.sent, [("removed", "missing")])
+
+    def test_one_that_is_open_is_not_started_again(self):
+        self.windows.show("firefox", [], {})
+        self.assertEqual(self.desktop.shown, ("firefox", 1))
+        self.windows.event({"event": "ready", "run": 1, "open": 1})
+        self.windows.event({"event": "shown", "run": 1})
+        self.assertEqual(self.sent, [("firefox", "shown")])
+        self.assertEqual(self.launches, [])
+
+    def test_an_open_browser_gets_the_link(self):
+        self.windows.show("firefox", ["https://example.com"], {})
+        self.windows.event({"event": "ready", "run": 1, "open": 1})
+        self.assertTrue(self.opened.wait(5))
+        self.assertEqual(self.launches, [("firefox", ["https://example.com"])])
+
+    def test_what_a_replaced_script_still_says_is_ignored(self):
+        self.windows.show("firefox", [], {})
+        self.windows.show("org.gimp.GIMP", [], {})
+        self.windows.event({"event": "shown", "run": 1})
+        self.assertEqual(self.windows.event({"event": "windows", "run": 1, "windows": []}), "[]")
+        self.assertEqual(self.sent, [])
+        # But how a window was before is worth keeping, whoever found out.
+        self.windows.event({"event": "saved", "run": 1, "id": "{1}", "state": {"x": 4}})
+        self.assertEqual(self.desktop.saved, {"{1}": {"x": 4}})
+
+    def test_one_that_closes_its_last_window(self):
+        self.windows.show("firefox", [], {})
+        self.windows.event({"event": "ready", "run": 1, "open": 1})
+        self.windows.event({"event": "shown", "run": 1})
+        self.windows.launched["firefox"] = -1e6
+        running, app_windows.running = app_windows.running, lambda app: False
+        self.addCleanup(setattr, app_windows, "running", running)
+        self.windows.event({"event": "count", "run": 1, "open": 0})
+        deadline = app_windows.time.monotonic() + 5
+        while len(self.sent) < 3 and app_windows.time.monotonic() < deadline:
+            app_windows.time.sleep(0.05)
+        self.assertEqual(self.sent, [("firefox", "shown"), ("firefox", "empty"), ("firefox", "closed")])
+
+    def test_one_that_asks_before_it_closes(self):
+        self.windows.event({"event": "asks", "app": "firefox"})
+        self.assertEqual(self.sent, [("firefox", "asks")])
+        # Opened again meanwhile.
+        self.windows.show("firefox", [], {})
+        self.windows.event({"event": "asks", "app": "firefox"})
+        self.assertEqual(self.sent, [("firefox", "asks")])
+
+    def test_another_app_that_comes_forward(self):
+        self.windows.show("firefox", [], {})
+        self.assertEqual(self.windows.event({"event": "front", "run": 1, "names": ["gimp"], "pid": None}), "")
+        self.assertEqual(self.sent, [("org.gimp.GIMP", "front")])
+        self.windows.waiting = False
+        self.assertEqual(self.windows.event({"event": "front", "run": 1, "names": ["?"], "pid": None}), "yes")
+
+
+class ScriptTests(unittest.TestCase):
+    def test_every_script_takes_its_values(self):
+        values = dict.fromkeys(("bus", "object", "interface", "name", "app", "run", "saved", "ids", "patience"), "1")
+        for script in (app_windows.KWIN, app_windows.KWIN_DESKTOP, app_windows.KWIN_CLOSE):
+            self.assertNotIn("%(", script % values)
+
+
+if __name__ == "__main__":
+    unittest.main()

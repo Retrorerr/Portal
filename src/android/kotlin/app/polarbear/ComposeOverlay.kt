@@ -90,6 +90,8 @@ object ComposeOverlay {
     @JvmStatic external fun nativeRenameWorkspace(id: String, name: String): String?
     /** The workspace to open at launch; empty for the last one used. */
     @JvmStatic external fun nativeSetOpenAtLaunch(id: String): Boolean
+    /** Have the launch that comes now open this workspace; null on success. */
+    @JvmStatic external fun nativeOpenWorkspaceNext(id: String): String?
     /** Make a workspace the next launch opens; null on success, else why not. */
     @JvmStatic external fun nativeCreateWorkspace(name: String, distro: String): String?
     /** Have the next launch resume a workspace's install; null on success. */
@@ -377,6 +379,18 @@ object ComposeOverlay {
             dismissSignal.value++
         }
     }
+
+    /** The screen up now is for a first setup, not on the way into a desktop. */
+    fun setsUp(): Boolean = isShowing() && !returnMode
+
+    /** Take the veil of a ready desktop away at once: something else covers it. */
+    fun skipToDesktop() {
+        if (!isShowing() || setsUp() || removalRequested.get()) return
+        if (!sessionMode && !desktopIsReady()) return
+        acknowledgeRevealCommitted()
+        removeNow()
+    }
+
     fun backFromControls() {
         if (activePanel == "files" && FileTransfers.back()) return
         if (activePanel != null) activePanel = null else requestReturnToDesktop()
@@ -431,6 +445,7 @@ object ComposeOverlay {
         val changed = desktopReadyLatched.getAndSet(ready) != ready
         if (ready && changed) {
             Log.i(TAG, "native desktop READY latched; Compose overlay remains attached")
+            mainHandler.post { AppWindows.overlayChanged() }
         }
         mainHandler.post {
             val isReady = ready && desktopReadyLatched.get()

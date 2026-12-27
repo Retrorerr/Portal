@@ -1336,6 +1336,14 @@ fn sync_screen_inhibition(assets: &GuestAssets<'_>) {
         "portal_open_apps",
         include_str!("../../../assets/portal-open-apps.py"),
     );
+    assets.python_module(
+        "portal_app_windows",
+        include_str!("../../../assets/portal-app-windows.py"),
+    );
+    assets.python_module(
+        "portal_app_catalog",
+        include_str!("../../../assets/portal-app-catalog.py"),
+    );
     let services = assets.join("usr/local/share/dbus-1/services");
     for name in [
         "org.freedesktop.ScreenSaver",

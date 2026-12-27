@@ -189,6 +189,7 @@ object SessionControls {
         if (ComposeOverlay.isShowing() && ComposeOverlay.activePanel == "files") pendingFiles = false
         displaySetupChanged()
         TouchControls.overlayChanged()
+        AppWindows.overlayChanged()
     }
     fun onBackKey(event: KeyEvent): Boolean {
         if (event.keyCode !in BACK_KEYS) return false
@@ -211,7 +212,7 @@ object SessionControls {
     fun open(host: PortalActivity, requireFocus: Boolean = true): Boolean {
         if (requireFocus && !host.hasWindowFocus() || ComposeOverlay.isShowing()) return false
         val opened = try { nativeOpen() } catch (_: UnsatisfiedLinkError) { false }
-        if (opened) host.window.decorView.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+        if (opened) host.desktopWindow.decorView.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
         return opened
     }
 

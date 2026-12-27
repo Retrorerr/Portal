@@ -377,6 +377,30 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetOpenAtLaunch(
     u8::from(saved.is_ok())
 }
 
+/// JNI: have the launch that comes now open the workspace an app is in.
+/// Returns null on success, or the reason it can't.
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeOpenWorkspaceNext(
+    mut env: JNIEnv<'_>,
+    _class: JObject<'_>,
+    id: JString<'_>,
+) -> jstring {
+    let Some(id) = read_string(&mut env, &id) else {
+        return std::ptr::null_mut();
+    };
+    let refusal = workspaces::edit(app_files(), |registry| {
+        registry.request_open(app_files(), &id, &workspaces::system_ready)
+    })
+    .err()
+    .map(|error| match error.downcast_ref() {
+        Some(workspaces::WorkspaceError::Unknown(_)) => {
+            "The workspace this app was in is gone.".to_owned()
+        }
+        _ => refusal(&error, "Portal couldn't open the workspace."),
+    });
+    string_result(&env, refusal)
+}
+
 /// Holds the guest for a restart into another workspace: from here no
 /// session, update or app install starts in this process, which ends soon.
 fn reserve_for_restart(target: &str) -> Result<(), String> {

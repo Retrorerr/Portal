@@ -401,6 +401,32 @@ fn an_unfinished_workspace_reopens_its_installer() {
 }
 
 #[test]
+fn an_app_opens_its_own_workspace_once() {
+    let temp = tempfile::tempdir().unwrap();
+    mark_ready(temp.path(), MAIN_ID);
+    let mut registry = Registry::implicit();
+    let games = registry
+        .add("Games", GuestDistro::Debian13, 1, &|_| false)
+        .unwrap();
+    assert_eq!(
+        registry.request_open(temp.path(), &games.id, &ready),
+        Err(WorkspaceError::NeedsSetup)
+    );
+    assert_eq!(
+        registry.request_open(temp.path(), "gone", &ready),
+        Err(WorkspaceError::Unknown("gone".into()))
+    );
+    assert_eq!(registry.open_next, None);
+    mark_ready(temp.path(), &games.id);
+    registry
+        .request_open(temp.path(), &games.id, &ready)
+        .unwrap();
+    registry.save(temp.path()).unwrap();
+    assert_eq!(activate(temp.path(), 5).id, games.id);
+    assert_eq!(Registry::load(temp.path()).open_next, None);
+}
+
+#[test]
 fn giving_up_goes_back_to_the_workspace_it_was_started_from() {
     let temp = tempfile::tempdir().unwrap();
     mark_ready(temp.path(), MAIN_ID);

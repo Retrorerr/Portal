@@ -22,7 +22,7 @@ After installation, swipe up to enter your workspace. Debian starts KDE Plasma 6
 Portal's return screen, and the veil you can recall over the running desktop, show what is waiting:
 
 - **Updates** covers Portal itself, its graphics driver layer, and the workspace's Debian or Arch packages. ChatGPT and Claude updates arrive with the workspace's package updates. Tap the capsule to see the list, then **Update**. The first time Portal updates itself, Android asks you to let Portal install apps; after that, Android asks to install the new version and closes Portal to finish. Nothing appears when everything is current.
-- The round gear button next to **Workspaces** opens **Workspace settings** for the open workspace. **Apps** there lists the optional apps from setup, such as Steam. Add or remove any of them at any time; installs carry on beside the running desktop. **General** renames the Linux user (see [Diagnostics and recovery](#diagnostics-and-recovery)) and, on Arch, sets up the AUR. On Arch, **Shell** switches the desktop shell.
+- The round gear button next to **Workspaces** opens **Workspace settings** for the open workspace. **Apps** there lists your installed apps (see [Linux apps as Android apps](#linux-apps-as-android-apps)). **Get more apps** has the optional apps from setup, such as Steam. Add or remove any of them at any time; installs carry on beside the running desktop. **General** renames the Linux user (see [Diagnostics and recovery](#diagnostics-and-recovery)) and, on Arch, sets up the AUR. On Arch, **Shell** switches the desktop shell.
 
 Portal 2.4.x predates the updater, so install the current version once by hand from the [latest release](https://github.com/Retrorerr/Portal/releases/latest). Later versions arrive in the app.
 
@@ -57,6 +57,25 @@ Both are in **Workspace settings → Backups** (the gear button on the veil).
 - **Back up** asks where to save it: on the device, a USB drive or a cloud app. You can keep working in the meantime.
 - **Restore** makes a new workspace from such a file and opens it. The others stay as they are. On a new device, tap **Restore a backup** on Portal's first screen.
 - Anyone who has the file can read everything in it, including passwords your apps saved. It is an ordinary `.tar.zst` archive, so a computer can open it as well.
+
+## Linux apps as Android apps
+
+A Linux app can have its own icon on your home screen and its own card among Android's recent apps.
+
+- Open **Workspace settings → Apps** (the gear button on the veil) and tap **Add** beside an app. Android asks you to confirm the icon. Touch and hold the icon to remove it again, as with any other.
+- Tap an app in that list, or its icon, to open it alone on the whole screen, without the desktop's panels. If Linux is not running, the app's icon waits on the screen while it starts.
+- It is the same app as on the desktop, with the same windows, tabs and logins. Open Portal to see it there again.
+- Swipe its card away to close it. An app with unsaved work stays open and asks first; Portal tells you, and you answer on its desktop.
+- Swiping Portal's own card away ends Linux, and with it all of these apps.
+- Only one of them can be live at a time, because they share one Linux desktop. In split screen, the other one shows its last picture until you touch it.
+- An icon belongs to the workspace it was added from. If another workspace is open, Portal asks before it switches.
+
+Portal can also open what other Android apps hand over, with the app your workspace uses for it:
+
+- **Web links.** In **Workspace settings → Apps**, tap **Turn on** at the top of the list and choose Portal as the browser. Links then open as a new tab in Linux's default browser. **Change** opens Android's list of default apps, where you can pick another browser again.
+- **Email addresses and files.** Choose Portal when Android asks what to open them with. A file is copied to the Linux Downloads folder first, so changes you save stay in that copy.
+
+Which Linux app is used is set in Linux, in System Settings → Default Applications on Plasma.
 
 ## Transferring files
 

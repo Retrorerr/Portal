@@ -74,9 +74,10 @@ internal object DesktopBrightness {
     }
 
     private fun apply(activity: Activity, brightness: Float) {
-        val attributes = activity.window.attributes
+        val window = (activity as? PortalActivity)?.desktopWindow ?: activity.window
+        val attributes = window.attributes
         if (attributes.screenBrightness == brightness) return
-        activity.window.attributes = attributes.apply { screenBrightness = brightness }
+        window.attributes = attributes.apply { screenBrightness = brightness }
     }
 
     /** In place: desktops watch these files. */

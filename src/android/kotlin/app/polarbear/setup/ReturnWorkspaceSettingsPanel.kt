@@ -8,7 +8,7 @@ package app.polarbear.setup
 //    and, on Arch Linux ARM, set up AUR (base-devel, git, yay) on demand.
 //  - Shell (Arch): preview and switch desktops.
 //  - Backups: snapshots and backup files (ReturnBackupsTab.kt).
-//  - Apps: install or remove featured apps alongside the running desktop.
+//  - Apps: open an app on its own, add it to the home screen, or install more.
 
 import app.polarbear.setup.components.SPINNER_LOOP_FPS
 import app.polarbear.setup.components.rememberAmbientLoop
@@ -361,7 +361,7 @@ internal fun ReturnWorkspaceSettingsPanel(
                     palette = palette,
                 )
 
-                WorkspaceSettingsTab.Apps -> AppsCatalogBody(
+                WorkspaceSettingsTab.Apps -> WorkspaceAppsTab(
                     catalog = catalog,
                     states = appStates,
                     icons = icons,

@@ -138,5 +138,18 @@ class PictureTests(unittest.TestCase):
         self.assertEqual(BRIDGE.desktop_environment(str(self.directory))["WAYLAND_DISPLAY"], "wayland-1")
 
 
+class IncomingFilesTests(unittest.TestCase):
+    def test_pieces_make_one_file_for_the_app(self):
+        with tempfile.TemporaryDirectory() as directory:
+            files = BRIDGE.IncomingFiles(directory + "/Downloads")
+            files.add(1, "../a report.pdf", b"one ")
+            files.add(1, "../a report.pdf", b"two")
+            files.add(2, "a report.pdf", b"other")
+            self.assertEqual((Path(directory) / "Downloads/a report.pdf").read_bytes(), b"one two")
+            self.assertEqual((Path(directory) / "Downloads/a report (2).pdf").read_bytes(), b"other")
+            self.assertTrue(files.address("portal-file:1").endswith("a%20report.pdf"))
+            self.assertEqual(files.address("https://example.com"), "https://example.com")
+            self.assertIsNone(files.address("portal-file:9"))
+
 if __name__ == "__main__":
     unittest.main()

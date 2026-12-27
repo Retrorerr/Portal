@@ -106,6 +106,16 @@ Linux desktops expect system services that need root, systemd or device access. 
 
 Android readings reach the guest as small files under `/run/portal`, replaced in one step and watched by the service that needs them. Requests go the other way through a watched folder. Nothing in this path gives a guest process more access than the app already has.
 
+## One app as an Android app
+
+A Linux app can have its own icon and its own card among Android's recent apps. There is still one Linux session and one surface; the card in front has it.
+
+- **The card** is an `AppWindowActivity`, one task for each app. `AppWindows` gives the window that is in use the desktop: `PortalActivity.hostDesktop` moves the whole view tree, surface and overlays included, into it. The game activity stays where it was, and native code sees one surface go and another one come, as when Portal leaves the screen and returns. Keys, touches, focus and pointer capture of a card are passed on to `PortalActivity`. A window without the desktop shows its last picture (`DesktopCover`).
+- **The guest side** is `portal-app-windows.py`. On KWin it loads a script that raises the app's windows above the panels, gives them the whole screen and tells them they are maximized, since a browser hides its tabs in fullscreen. Hyprland has that as a window state. Earlier geometry is kept, and restored when the desktop itself is asked for. Which app a window belongs to comes from its names, then from the `.desktop` file its process was launched from.
+- **The list of apps** comes from GIO in the guest (`portal-app-catalog.py`), with icons as PNGs. Android keeps it for each workspace, so icons, links and files work before Linux runs.
+- **A start from an icon** shows the app's splash at once and starts `PortalActivity` behind it. Portal has its own card there too, since Android ends a task that is hidden from the recent apps as soon as another one is used. When the last app is closed and Portal was never opened, the session ends after two minutes.
+- **Links, email addresses and files** come in through activities without a window of their own (`OpenWithLinux`). Each is enabled only while the workspace has an app for it. Files are copied into the guest's Downloads folder over the desktop bridge.
+
 ## In the background
 
 A foreground service (`SessionService`) keeps the session's process alive, but three things end it anyway:

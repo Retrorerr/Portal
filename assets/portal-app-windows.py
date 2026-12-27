@@ -1,0 +1,618 @@
+"""Shows one app as if it were the whole computer, for its icon on Android's
+home screen.
+
+Android asks for an app by the id of its .desktop file. Its window is opened,
+or found if it is open already, and covers the screen, panels included. It is
+told that it is maximized rather than fullscreen, because a browser hides its
+tabs in fullscreen. The app stays the ordinary one of this desktop, and its
+windows go back to where they were once Android shows the desktop again.
+
+Android gets, about the app it asked for:
+    shown      it covers the screen
+    empty      it has no window right now
+    minimized  its own minimize button was pressed
+    closed     its last window closed
+    failed     it did not open a window
+    asks       it was told to close and stayed, as one with unsaved work does
+and `front` with another app's id when that one came forward instead, as a
+browser does for a link.
+"""
+
+import json
+import os
+import socket
+import threading
+import time
+
+
+OBJECT = "/app/polarbear/AppWindows"
+INTERFACE = "app.polarbear.AppWindows"
+SCRIPT = "portal-app-window"
+DESKTOP_SCRIPT = "portal-app-window-desktop"
+CLOSE_SCRIPT = "portal-app-window-close"
+# For a large app's first start on a busy phone.
+PATIENCE = 90
+# An app may close one window just before it opens the next, and an updater or
+# a sign-in window that comes first takes longer to hand over.
+BETWEEN_WINDOWS = 1.5
+STARTING = 60
+BETWEEN_FIRST_WINDOWS = 12
+# By then an app that was told to close is gone, or asks something.
+CLOSING = 4
+
+# Stays loaded while its app is on screen. SAVED holds how the windows were
+# before, by KWin's id for them.
+KWIN = """
+const APP = %(app)s, RUN = %(run)s, saved = %(saved)s;
+const FOCUS_SETTLES = 200;
+const own = new Map(), timers = new Set();
+let shown = false;
+
+function tell(event, more, answer) {
+    const message = JSON.stringify(Object.assign({event: event, run: RUN}, more));
+    if (answer) callDBus(%(bus)s, %(object)s, %(interface)s, "Event", message, answer);
+    else callDBus(%(bus)s, %(object)s, %(interface)s, "Event", message);
+}
+function later(delay, then) {
+    const timer = new QTimer();
+    timers.add(timer);
+    timer.singleShot = true;
+    timer.timeout.connect(() => {
+        timers.delete(timer);
+        then();
+    });
+    timer.start(delay);
+}
+const idOf = w => w.internalId.toString();
+const isMain = w => w.normalWindow && !w.transient && !w.skipTaskbar;
+const about = w => ({
+    id: idOf(w), pid: w.pid,
+    names: [w.desktopFileName, w.resourceClass, w.resourceName].map(name => String(name || "")),
+});
+const near = (a, b) => Math.abs(a.x - b.x) < 2 && Math.abs(a.y - b.y) < 2
+    && Math.abs(a.width - b.width) < 2 && Math.abs(a.height - b.height) < 2;
+
+function keep(w) {
+    if (saved[idOf(w)]) return;
+    const at = w.frameGeometry;
+    saved[idOf(w)] = {
+        x: at.x, y: at.y, width: at.width, height: at.height,
+        maximize: Number(w.maximizeMode) || 0, noBorder: w.noBorder, keepAbove: w.keepAbove,
+    };
+    tell("saved", {id: idOf(w), state: saved[idOf(w)]});
+}
+
+function wanted(w) {
+    const screen = w.output.geometry, at = w.frameGeometry;
+    if (w.resizeable && w.maximizable) {
+        return {x: screen.x, y: screen.y, width: screen.width, height: screen.height};
+    }
+    // One of a fixed size, as a calculator can be.
+    return {
+        x: screen.x + Math.round((screen.width - at.width) / 2),
+        y: screen.y + Math.round((screen.height - at.height) / 2),
+        width: at.width, height: at.height,
+    };
+}
+
+// KWin moves a maximized window back into the space the panels leave whenever
+// that changes. An app that keeps refusing the size is left alone.
+function fit(w) {
+    const state = own.get(idOf(w));
+    if (!state || w.deleted || w.minimized) return;
+    if (w.fullScreen || near(w.frameGeometry, wanted(w))) {
+        state.tries = 0;
+        if (!shown) {
+            shown = true;
+            tell("shown", {id: idOf(w)});
+        }
+        return;
+    }
+    if (++state.tries > 12) return;
+    if (w.resizeable && w.maximizable && Number(w.maximizeMode) !== 3) w.setMaximize(true, true);
+    w.frameGeometry = wanted(w);
+    state.timer.start(state.tries < 4 ? 60 : 400);
+}
+
+function take(w) {
+    if (own.has(idOf(w))) return;
+    keep(w);
+    const state = {tries: 0, timer: new QTimer(), window: w};
+    state.timer.singleShot = true;
+    state.timer.timeout.connect(() => fit(w));
+    own.set(idOf(w), state);
+    const again = () => state.timer.start(30);
+    w.frameGeometryChanged.connect(again);
+    w.fullScreenChanged.connect(again);
+    w.maximizedChanged.connect(again);
+    w.minimizedChanged.connect(() => {
+        if (!w.minimized) return;
+        w.minimized = false;
+        tell("minimized", {});
+    });
+    w.minimized = false;
+    w.noBorder = true;
+    w.keepAbove = true;
+    tell("count", {open: own.size});
+    fit(w);
+}
+
+function forward(w) {
+    if (!w.onAllDesktops && w.desktops.length && w.desktops.indexOf(workspace.currentDesktop) < 0) {
+        workspace.currentDesktop = w.desktops[0];
+    }
+    workspace.raiseWindow(w);
+    workspace.activeWindow = w;
+}
+
+function sort(windows, then) {
+    if (!windows.length) return then([]);
+    tell("windows", {windows: windows.map(about)}, owners => {
+        owners = JSON.parse(owners);
+        then(windows.filter((w, i) => !w.deleted && owners[i] === APP),
+             windows.filter((w, i) => !w.deleted && owners[i] !== APP));
+    });
+}
+
+// A window of another app is a card of its own on Android, or stays with this
+// one when nobody knows whose it is.
+function meet(w, opened) {
+    if (!isMain(w)) {
+        if (w.splash) w.keepAbove = true;
+        return;
+    }
+    if (own.has(idOf(w))) return;
+    sort([w], (mine, others) => {
+        if (mine.length) {
+            take(w);
+            forward(w);
+        } else if (others.length && w.active) {
+            later(FOCUS_SETTLES, () => {
+                // The next window gets the focus when the app's last one closes.
+                if (w.deleted || !w.active || !opened && !own.size) return;
+                tell("front", about(w), adopt => {
+                    if (adopt === "yes" && !w.deleted) {
+                        take(w);
+                        forward(w);
+                    }
+                });
+            });
+        }
+    });
+}
+
+for (const w of workspace.windowList()) {
+    if (saved[idOf(w)] && w.keepAbove && !saved[idOf(w)].keepAbove) w.keepAbove = false;
+}
+sort(workspace.stackingOrder.filter(isMain), mine => {
+    mine.forEach(take);
+    if (mine.length) forward(mine[mine.length - 1]);
+    tell("ready", {open: mine.length});
+    workspace.windowAdded.connect(w => meet(w, true));
+    workspace.windowActivated.connect(w => { if (w) meet(w, false); });
+    workspace.windowRemoved.connect(w => {
+        if (!own.delete(idOf(w))) return;
+        if (!own.size) shown = false;
+        tell("count", {open: own.size});
+    });
+    workspace.virtualScreenGeometryChanged.connect(() => own.forEach(state => {
+        state.tries = 0;
+        state.timer.start(30);
+    }));
+});
+"""
+
+KWIN_DESKTOP = """
+const saved = %(saved)s;
+for (const w of workspace.windowList()) {
+    const was = saved[w.internalId.toString()];
+    if (!was) continue;
+    w.keepAbove = was.keepAbove;
+    w.noBorder = was.noBorder;
+    if (w.fullScreen) continue;
+    w.setMaximize((was.maximize & 1) !== 0, (was.maximize & 2) !== 0);
+    const area = workspace.clientArea(KWin.MaximizeArea, w);
+    if (was.maximize === 3) {
+        w.frameGeometry = {x: area.x, y: area.y, width: area.width, height: area.height};
+        continue;
+    }
+    // The screen may have been turned since.
+    const width = Math.min(was.width, area.width), height = Math.min(was.height, area.height);
+    w.frameGeometry = {
+        x: Math.max(area.x, Math.min(was.x, area.x + area.width - width)),
+        y: Math.max(area.y, Math.min(was.y, area.y + area.height - height)),
+        width: width, height: height,
+    };
+}
+callDBus(%(bus)s, %(object)s, %(interface)s, "Event", JSON.stringify({event: "done", script: %(name)s}));
+"""
+
+KWIN_CLOSE = """
+const ids = %(ids)s;
+const open = () => workspace.windowList().filter(w => ids.indexOf(w.internalId.toString()) >= 0);
+open().forEach(w => w.closeWindow());
+const timer = new QTimer();
+timer.singleShot = true;
+timer.timeout.connect(() => {
+    if (open().length) callDBus(%(bus)s, %(object)s, %(interface)s, "Event", JSON.stringify({event: "asks", app: %(app)s}));
+    callDBus(%(bus)s, %(object)s, %(interface)s, "Event", JSON.stringify({event: "done", script: %(name)s}));
+});
+timer.start(%(patience)s);
+"""
+
+
+def last_part(name):
+    return name.rpartition(".")[2]
+
+
+def plain(name):
+    return str(name or "").lower().removesuffix(".desktop")
+
+
+def launched_by(pid):
+    """The .desktop id GLib started a process, or one of its parents, from."""
+    try:
+        with open(f"/proc/{int(pid)}/environ", "rb") as file:
+            entries = file.read().split(b"\0")
+    except (OSError, ValueError, TypeError):
+        return ""
+    for entry in entries:
+        if entry.startswith(b"GIO_LAUNCHED_DESKTOP_FILE="):
+            return os.path.basename(entry.partition(b"=")[2].decode(errors="replace")).removesuffix(".desktop")
+    return ""
+
+
+def running(app):
+    return any(launched_by(pid) == app for pid in os.listdir("/proc") if pid.isdigit())
+
+
+def owner(names, pid, app, apps, match, waiting, launched=launched_by):
+    """The id of the app a window belongs to, or "".
+
+    `names` are what the desktop calls it, best first. `app` is the one on
+    screen, and `waiting` tells that it has not opened its first window yet.
+    `apps` and `match` are those of portal-open-apps.
+    """
+    ours = next((entry for entry in apps if entry[0] == app), (app, "", None))
+    known = {plain(ours[0]), plain(ours[2]), plain(last_part(ours[0]))} - {""}
+    if known & {plain(name) for name in names}:
+        return app
+    started = launched(pid)
+    if waiting and started == app:
+        return app  # A terminal opened for a command-line program, say.
+    found = match([names], apps)
+    if found:
+        return found[0]["id"]
+    if any(entry[0] == started for entry in apps):
+        return started
+    return app if waiting else ""
+
+
+class KWin:
+    def __init__(self, windows):
+        self.windows = windows
+        self.saved = {}
+        self.ids = {}  # window -> app
+        self.closed = 0
+
+    def call(self, method, *args):
+        windows = self.windows
+        return windows.bus.call_sync(
+            "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", method,
+            windows.GLib.Variant(f"({'s' * len(args)})", args), None, windows.Gio.DBusCallFlags.NO_AUTO_START, 5000,
+            None).unpack()
+
+    def run(self, name, text, *others, **values):
+        """Replace the named script. False on another desktop."""
+        bus = {"bus": self.windows.bus.get_unique_name(), "object": OBJECT, "interface": INTERFACE, "name": name}
+        directory = f"{self.windows.runtime}/portal-app-windows"
+        path = f"{directory}/{name}.js"
+        try:
+            os.makedirs(directory, exist_ok=True)
+            # KWin reads it later.
+            with open(f"{path}.new", "w", encoding="utf-8") as script:
+                script.write(text % {key: json.dumps(value) for key, value in {**bus, **values}.items()})
+            os.replace(f"{path}.new", path)
+            for old in (name, *others):
+                self.call("unloadScript", old)
+            self.call("loadScript", path, name)
+            # Not the script's own `run`: KWin gives a new script the number,
+            # and so the address, of another one once any was unloaded.
+            self.call("start")
+        except (OSError, self.windows.GLib.Error) as error:
+            print(f"portal-app-windows: KWin: {error}", flush=True)
+            return False
+        return True
+
+    def done(self, name):
+        """A script that did all it had to."""
+        self.windows.bus.call("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript",
+                              self.windows.GLib.Variant("(s)", (name,)), None,
+                              self.windows.Gio.DBusCallFlags.NO_AUTO_START, 5000, None, None)
+        if name == DESKTOP_SCRIPT:
+            self.windows.desktop_shows()
+
+    def show(self, app, run):
+        return self.run(SCRIPT, KWIN, app=app, run=run, saved=self.saved)
+
+    def desktop(self):
+        if self.run(DESKTOP_SCRIPT, KWIN_DESKTOP, SCRIPT, saved=self.saved):
+            self.saved = {}
+
+    def close(self, app):
+        # One each, so that closing the next app does not stop it.
+        self.closed = (self.closed + 1) % 16
+        self.run(f"{CLOSE_SCRIPT}-{self.closed}", KWIN_CLOSE, app=app, patience=CLOSING * 1000,
+                 ids=[window for window, of in self.ids.items() if of == app])
+
+
+class Hyprland:
+    """Hyprland reports its windows on one socket and takes commands on another."""
+
+    def __init__(self, windows, directory):
+        self.windows, self.directory = windows, directory
+        self.filled = set()
+        self.ids = {}
+        self.app = self.run = None
+        self.lock = threading.RLock()
+        threading.Thread(target=self.listen, daemon=True).start()
+
+    def ask(self, request):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.settimeout(5)
+            connection.connect(f"{self.directory}/.socket.sock")
+            connection.sendall(request.encode())
+            return b"".join(iter(lambda: connection.recv(65536), b"")).decode(errors="replace")
+
+    def dispatch(self, *calls):
+        answer = self.ask("eval " + " ".join(f"hl.dispatch(hl.dsp.{call})" for call in calls))
+        if answer != "ok":
+            print(f"portal-app-windows: Hyprland: {answer[:200]}", flush=True)
+
+    def list(self):
+        return [window for window in json.loads(self.ask("j/clients")) if window.get("mapped", True)]
+
+    @staticmethod
+    def names(window):
+        return [window.get("class"), window.get("initialClass")]
+
+    def sort(self, windows):
+        for window in windows:
+            self.ids[window["address"]] = self.windows.owner(self.names(window), window.get("pid"))
+        return [window for window in windows if self.ids[window["address"]] == self.app]
+
+    def count(self):
+        self.windows.event({"event": "count", "run": self.run,
+                            "open": sum(of == self.app for of in self.ids.values())})
+
+    def show(self, app, run):
+        with self.lock:
+            self.app, self.run = app, run
+            self.ids.clear()
+            mine = self.sort(self.list())
+            # 0 is the one used last.
+            mine.sort(key=lambda window: window.get("focusHistoryID", 0))
+            if mine:
+                self.take(mine[0]["address"])
+            self.windows.event({"event": "ready", "run": run, "open": len(mine)})
+            if mine:
+                self.windows.event({"event": "shown", "run": run})
+        return True
+
+    def take(self, address):
+        self.filled.add(address)
+        window = f'window = "address:{address}"'
+        # 2 covers the bars. 1 tells the app that it is maximized.
+        self.dispatch(f"focus({{ {window} }})", f"window.fullscreen_state({{ internal = 2, client = 1, {window} }})")
+
+    def desktop(self):
+        with self.lock:
+            self.app = None
+            open_now = {window["address"] for window in self.list()}
+            calls = [f'window.fullscreen_state({{ internal = 0, client = 0, window = "address:{address}" }})'
+                     for address in sorted(self.filled & open_now)]
+            self.filled.clear()
+            if calls:
+                self.dispatch(*calls)
+        self.windows.desktop_shows()
+
+    def close(self, app):
+        with self.lock:
+            closing = [window["address"] for window in self.list() if self.ids.get(window["address"]) == app]
+            if closing:
+                self.dispatch(*(f'window.close({{ window = "address:{address}" }})' for address in closing))
+        timer = threading.Timer(CLOSING, self.check_closed, (app, closing))
+        timer.daemon = True
+        timer.start()
+
+    def check_closed(self, app, closing):
+        try:
+            if any(window["address"] in closing for window in self.list()):
+                self.windows.event({"event": "asks", "app": app})
+        except (OSError, ValueError):
+            pass  # Hyprland ended.
+
+    def listen(self):
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+                connection.connect(f"{self.directory}/.socket2.sock")
+                for line in connection.makefile(encoding="utf-8", errors="replace"):
+                    name, _, data = line.rstrip("\n").partition(">>")
+                    if name in ("openwindow", "activewindowv2", "closewindow"):
+                        try:
+                            self.changed(name, "0x" + data.partition(",")[0])
+                        except (OSError, ValueError, KeyError) as error:
+                            print(f"portal-app-windows: Hyprland: {error}", flush=True)
+        except OSError:
+            pass  # Hyprland ended.
+
+    def changed(self, name, address):
+        if name == "activewindowv2":
+            time.sleep(0.2)
+        with self.lock:
+            if self.app is None:
+                return
+            if name == "closewindow":
+                self.filled.discard(address)
+                if self.ids.pop(address, None) == self.app:
+                    self.count()
+                return
+            window = next((window for window in self.list() if window["address"] == address), None)
+            # Dialogs float above the window they belong to.
+            if window is None or window.get("floating") and name == "openwindow" and self.filled:
+                return
+            if address in self.filled and window.get("fullscreen"):
+                return
+            if name == "activewindowv2" and self.app not in self.ids.values():
+                return  # The next window gets the focus when the app's last one closes.
+            if self.sort([window]) or self.windows.event({
+                    "event": "front", "run": self.run, "pid": window.get("pid"),
+                    "names": self.names(window)}) == "yes":
+                self.ids[address] = self.app
+                self.count()
+                self.take(address)
+                self.windows.event({"event": "shown", "run": self.run})
+
+
+class AppWindows:
+    def __init__(self, open_apps, match):
+        self.bus, self.link, self.runtime = open_apps.bus, open_apps.link, open_apps.runtime
+        self.Gio, self.GLib = open_apps.Gio, open_apps.GLib
+        self.open_apps, self.match = open_apps, match
+        self.lock = threading.RLock()
+        self.desktop = None  # KWin or Hyprland, once one is asked for something.
+        self.app = None
+        self.run = 0
+        self.waiting = False  # Its first window has not opened yet.
+        self.open = 0  # Its windows, without dialogs.
+        self.launched = {}  # app -> when
+        self.addresses, self.environment = [], {}
+        self.installed = []
+        node = self.Gio.DBusNodeInfo.new_for_xml(
+            f'<node><interface name="{INTERFACE}"><method name="Event">'
+            '<arg type="s" direction="in"/><arg type="s" direction="out"/></method></interface></node>')
+        self.bus.register_object(OBJECT, node.interfaces[0], self.called, None, None)
+
+    def called(self, connection, sender, path, interface, method, args, invocation):
+        # In order, on the main loop: nothing here waits for the desktop.
+        try:
+            reply = self.event(json.loads(args.unpack()[0]))
+        except (ValueError, KeyError, TypeError) as error:
+            print(f"portal-app-windows: {error!r}", flush=True)
+            reply = ""
+        invocation.return_value(self.GLib.Variant("(s)", (reply or "",)))
+
+    def compositor(self):
+        if self.desktop is None:
+            self.desktop = self.find_hyprland() or KWin(self)
+        return self.desktop
+
+    def find_hyprland(self):
+        try:
+            with open(f"{self.runtime}/portal-hyprland", encoding="utf-8") as file:
+                directory = f"{self.runtime}/hypr/{file.read().strip()}"
+        except OSError:
+            return None
+        return Hyprland(self, directory) if os.path.exists(f"{directory}/.socket.sock") else None
+
+    def tell(self, state, app=None, **more):
+        self.link.send({"type": "app-window", "app": app or self.app, "state": state, **more})
+
+    def show(self, app, addresses, environment):
+        """Put an app on screen, and open `addresses` in it: files or web pages."""
+        with self.lock:
+            self.run += 1
+            self.app, self.addresses, self.environment = app, addresses, environment
+            self.waiting = True
+            self.installed = self.open_apps.installed()
+            run = self.run
+        if not any(entry[0] == app for entry in self.installed):
+            self.tell("missing", app)
+        elif not self.compositor().show(app, run):
+            self.tell("failed", app)
+
+    def show_desktop(self):
+        with self.lock:
+            if self.app is None:
+                return
+            self.run += 1
+            self.app = None
+        self.compositor().desktop()
+
+    def desktop_shows(self):
+        if self.app is None:
+            self.link.send({"type": "app-window", "app": None, "state": "desktop"})
+
+    def close(self, app):
+        if self.desktop is not None:
+            self.desktop.close(app)
+
+    def owner(self, names, pid):
+        return owner(names, pid, self.app, self.installed, self.match, self.waiting)
+
+    def event(self, message):
+        """Something happened to a window. The answer is for the desktop."""
+        kind = message["event"]
+        if kind == "saved":
+            self.compositor().saved[message["id"]] = message["state"]
+            return ""
+        if kind == "done":
+            self.compositor().done(message["script"])
+            return ""
+        if kind == "asks":
+            if message["app"] != self.app:  # It may be back on screen.
+                self.tell("asks", message["app"])
+            return ""
+        with self.lock:
+            if message["run"] != self.run:
+                return "[]" if kind == "windows" else ""
+            app, run = self.app, self.run
+            if kind == "windows":
+                owners = [self.owner(window["names"], window["pid"]) for window in message["windows"]]
+                for window, of in zip(message["windows"], owners):
+                    self.compositor().ids[window["id"]] = of
+                return json.dumps(owners)
+        if kind == "ready":
+            self.open = message["open"]
+            self.waiting = not self.open
+            if self.waiting or self.addresses:
+                threading.Thread(target=self.launch, args=(app, run), daemon=True).start()
+        elif kind == "shown":
+            self.waiting = False
+            self.tell("shown", app)
+        elif kind == "minimized":
+            self.tell("minimized", app)
+        elif kind == "count":
+            self.open = message["open"]
+            if self.open == 0:
+                self.tell("empty", app)
+                threading.Thread(target=self.emptied, args=(app, run), daemon=True).start()
+        elif kind == "front":
+            other = self.owner(message["names"], message.get("pid"))
+            if not other or other == app:
+                return "yes"
+            self.tell("front", other)
+        return ""
+
+    def emptied(self, app, run):
+        """Its last window closed. Another may follow."""
+        began = time.monotonic()
+        launched = self.launched.get(app)
+        starting = launched is not None and began - launched < STARTING
+        limit = BETWEEN_FIRST_WINDOWS if starting else BETWEEN_WINDOWS
+        while time.monotonic() - began < limit:
+            time.sleep(0.4)
+            if run != self.run or self.open:
+                return
+            if launched is not None and not running(app):
+                break
+        self.tell("closed", app)
+
+    def launch(self, app, run):
+        addresses, self.addresses = self.addresses, []
+        self.waiting = not self.open
+        self.launched[app] = time.monotonic()
+        self.open_apps.launch(app, addresses, self.environment)
+        time.sleep(PATIENCE)
+        if run == self.run and self.waiting:
+            self.tell("failed", app)

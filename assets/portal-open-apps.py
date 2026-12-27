@@ -127,12 +127,16 @@ class OpenApps:
 
     def open(self, wanted, environment):
         """Open the named apps in the desktop that `environment` is for."""
+        for app in wanted[:MAX_APPS]:
+            self.launch(app, [], environment)
+
+    def launch(self, app, addresses, environment):
+        """Open one app, with files or pages if there are `addresses`."""
         context = self.Gio.AppLaunchContext()
         for name in ("WAYLAND_DISPLAY", "DISPLAY"):
             if name in environment:
                 context.setenv(name, environment[name])
-        for app in wanted[:MAX_APPS]:
-            try:
-                self.desktop_app_info().new(f"{app}.desktop").launch([], context)
-            except (TypeError, self.GLib.Error) as error:
-                print(f"portal-desktop-bridge: {app} did not open: {error}", flush=True)
+        try:
+            self.desktop_app_info().new(f"{app}.desktop").launch_uris(addresses, context)
+        except (TypeError, self.GLib.Error) as error:
+            print(f"portal-desktop-bridge: {app} did not open: {error}", flush=True)

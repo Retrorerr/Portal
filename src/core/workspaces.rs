@@ -675,6 +675,22 @@ impl Registry {
         Ok(workspace)
     }
 
+    /// Asks the next launch to open `id`, for an app that is in it.
+    pub fn request_open(
+        &mut self,
+        app_files: &Path,
+        id: &str,
+        system_ready: SystemReady<'_>,
+    ) -> Result<(), WorkspaceError> {
+        self.get(id)
+            .ok_or_else(|| WorkspaceError::Unknown(id.to_owned()))?;
+        if !is_set_up(app_files, id, system_ready) {
+            return Err(WorkspaceError::NeedsSetup);
+        }
+        self.open_next = Some(id.to_owned());
+        Ok(())
+    }
+
     /// Asks the next launch to open `id`, whose install hasn't committed, so
     /// its installer starts or resumes there.
     pub fn request_setup(

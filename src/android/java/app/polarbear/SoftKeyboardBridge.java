@@ -430,10 +430,11 @@ public final class SoftKeyboardBridge {
             ((FrameLayout) editor.getParent()).removeView(editor);
         }
 
-        View root = activity.findViewById(android.R.id.content);
-        if (!(root instanceof FrameLayout)) {
-            throw new IllegalStateException("NativeActivity content is not a FrameLayout");
+        // Among the desktop's own views, which can be in another window than the activity's.
+        if (!(activity instanceof PortalActivity)) {
+            throw new IllegalStateException("the desktop has no activity");
         }
+        FrameLayout root = ((PortalActivity) activity).overlayHost();
 
         BridgeEditText input = new BridgeEditText(activity);
         input.setBackgroundColor(Color.TRANSPARENT);
@@ -450,7 +451,7 @@ public final class SoftKeyboardBridge {
         params.gravity = Gravity.BOTTOM | Gravity.START;
         params.leftMargin = 1;
         params.bottomMargin = 1;
-        ((FrameLayout) root).addView(input, params);
+        root.addView(input, params);
         editor = input;
         editorActivity = activity;
         return input;

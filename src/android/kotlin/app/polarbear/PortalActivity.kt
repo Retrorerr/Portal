@@ -59,6 +59,7 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -153,6 +154,7 @@ open class PortalActivity : GameActivity() {
             ComposeOverlay.markSystemSplashRemoved()
         }
         super.onCreate(savedInstanceState)
+        current = this
         SessionEnds.read(this)
         val preferences = getPreferences(MODE_PRIVATE)
         androidCursorHidden = preferences.getBoolean(PREF_HIDE_ANDROID_CURSOR, true)
@@ -190,14 +192,18 @@ open class PortalActivity : GameActivity() {
         GamepadBridge.attach(this)
         ClipboardWatch.attach(this)
         window.decorView.setOnCapturedPointerListener { _, event -> dispatchCaptured(event) }
+        AppWindows.portalCreated(this)
     }
 
     // Controller keys and sticks go to the guest's evdev pads before the view tree.
     // Volume, brightness and the like return unhandled, so Android's own
     // handling (the window's volume keys, the system's brightness) takes them.
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean = !HardwareKeys.staysWithAndroid(event.keyCode) && (
-        DisplaySetup.dispatchKey(event) || SessionControls.onShortcut(event) || SessionControls.onBackKey(event) || TouchControls.dispatchUtilityKey(event) || dispatchMouseSideButton(event) || TouchControls.onBackKey(event) || GamepadBridge.dispatchKey(event) ||
-            super.dispatchKeyEvent(event))
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean = !HardwareKeys.staysWithAndroid(event.keyCode) &&
+        (interceptKey(event) || super.dispatchKeyEvent(event))
+
+    /** What comes before the views of the window the desktop is in: this one, or an [AppWindowActivity]. */
+    internal fun interceptKey(event: KeyEvent): Boolean = !HardwareKeys.staysWithAndroid(event.keyCode) && (
+        DisplaySetup.dispatchKey(event) || SessionControls.onShortcut(event) || SessionControls.onBackKey(event) || TouchControls.dispatchUtilityKey(event) || dispatchMouseSideButton(event) || TouchControls.onBackKey(event) || GamepadBridge.dispatchKey(event))
 
     /**
      * Android sends a mouse's side buttons as Back/Forward keys rather than
@@ -222,28 +228,91 @@ open class PortalActivity : GameActivity() {
      * events [offerToCursorShield] takes set the arrow's icon from this window.
      */
     override fun setContentView(view: View) {
-        super.setContentView(
-            ArrowHidingFrame(this).apply {
-                addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            },
-        )
+        desktopTree = view as FrameLayout
+        frame = ArrowHidingFrame(this).apply {
+            addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+        super.setContentView(frame)
     }
 
+    // The desktop's views, and where they are while they are in this window.
+    private lateinit var desktopTree: FrameLayout
+    private lateinit var frame: FrameLayout
+
+    /** The Linux app's card the desktop is in, or null while it is in this window. */
+    internal var appWindow: AppWindowActivity? = null
+        private set
+
+    /** The window that shows the desktop on this screen and gets its input. */
+    internal val desktopWindow: Window get() = appWindow?.window ?: window
+
+    /** Over this window while the desktop is in a card. */
+    private val cover by lazy {
+        val blank = View(this).apply { setBackgroundColor(app.polarbear.setup.PortalColors.windowBackgroundArgb(this@PortalActivity)) }
+        DesktopCover(this, blank).also {
+            frame.addView(it, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+    }
+
+    /**
+     * Moves the desktop, all of its views, to a card's window, or back here for
+     * null. Native code sees one surface go and the next one come, as when
+     * Portal leaves the screen and returns.
+     */
+    internal fun hostDesktop(card: AppWindowActivity?) {
+        val from = appWindow
+        if (from === card || card?.isDestroyed == true) return
+        val left = desktopWindow
+        // A mouse held in one window is not held in the other.
+        screenTouchpad?.reset()
+        if (left.decorView.hasPointerCapture()) left.decorView.releasePointerCapture()
+        val leaving = from?.cover ?: cover
+        leaving.show()
+        val focused = desktopTree.findFocus()
+        (desktopTree.parent as ViewGroup).removeView(desktopTree)
+        appWindow = card
+        val whole = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        (card?.frame ?: frame).addView(desktopTree, 0, whole)
+        (focused ?: desktopTree).requestFocus()
+        Log.i(TAG, "the desktop is in ${card?.app?.id ?: "Portal"}")
+        desktopWindow.attributes = desktopWindow.attributes.apply { screenBrightness = left.attributes.screenBrightness }
+        left.attributes = left.attributes.apply {
+            screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            preferredDisplayModeId = 0
+        }
+        applyScreenTimeout()
+        applyHighRefresh()
+        applyPointerCapture()
+        screenChanged()
+        if (desktopWindow.decorView.hasWindowFocus()) desktopFocusChanged(true)
+    }
+
+    /** All of the desktop is in this window again. */
+    internal fun desktopReturned() = cover.lift(::hasLocalDesktopFrame)
+
+    override fun hasWindowFocus(): Boolean =
+        if (appWindow == null) super.hasWindowFocus() else desktopWindow.decorView.hasWindowFocus()
+
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean =
-        offerToCursorShield(event) || dispatchCaptured(event) || GamepadBridge.dispatchMotion(event) ||
-            super.dispatchGenericMotionEvent(event)
+        interceptMotion(event) || super.dispatchGenericMotionEvent(event)
+
+    internal fun interceptMotion(event: MotionEvent): Boolean =
+        offerToCursorShield(event) || dispatchCaptured(event) || GamepadBridge.dispatchMotion(event)
 
     // Debug A/B. Request only for a finger stream, never for the pen or
     // captured pointer. Android resets this request at the end of the stream.
     private var rawFinger = false
 
-    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean =
+        interceptTouch(event, window) || super.dispatchTouchEvent(event)
+
+    internal fun interceptTouch(event: MotionEvent, window: Window): Boolean {
         if (offerToCursorShield(event)) return true
         if (rawFinger && event.actionMasked == MotionEvent.ACTION_DOWN &&
             event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER &&
             !SessionControls.blocksDesktopInput()
         ) window.decorView.requestUnbufferedDispatch(event)
-        return super.dispatchTouchEvent(event)
+        return false
     }
 
     /**
@@ -318,35 +387,43 @@ open class PortalActivity : GameActivity() {
         if (intent.getBooleanExtra(PortalDisplays.EXTRA_RETURN, false)) endPresentation()
     }
 
-    /** Started, so this screen shows Portal: while presenting, the touchpad page. */
+    /** This screen shows Portal or a Linux app's card: while presenting, the touchpad page. */
     internal var onScreen = false
         private set
+    private var started = false
 
     /** The phone's touchpad page is on screen, with its own Control desktop. */
     internal val showsPresentedPad: Boolean get() = onScreen && presentedPad != null
 
     override fun onStart() {
         super.onStart()
-        onScreen = true
-        KeyboardAccessibilityService.setPortalVisible(true)
-        DesktopSleep.returning(this)
-        SessionService.sync(this)
-        SetupService.setPortalVisible(this, true)
-        DesktopMedia.visibilityChanged(this)
-        DesktopWake.visibilityChanged(this)
-        DesktopBridge.clearNotifications(this)
-        DesktopControlActivity.displayChanged()
+        started = true
+        screenChanged()
     }
 
     override fun onStop() {
-        SetupService.setPortalVisible(this, false)
         super.onStop()
-        onScreen = false
-        KeyboardAccessibilityService.setPortalVisible(false)
-        DesktopSleep.over()
-        DesktopBridge.left()
+        started = false
+        screenChanged()
+    }
+
+    /** This window or a card came to the screen or left it. */
+    internal fun screenChanged() {
+        val now = started || AppWindows.visible
+        if (now == onScreen) return
+        onScreen = now
+        KeyboardAccessibilityService.setPortalVisible(now)
+        if (now) {
+            DesktopSleep.returning(this)
+            SessionService.sync(this)
+        } else {
+            DesktopSleep.over()
+            DesktopBridge.left()
+        }
+        SetupService.setPortalVisible(this, now)
         DesktopMedia.visibilityChanged(this)
         DesktopWake.visibilityChanged(this)
+        if (now) DesktopBridge.clearNotifications(this)
         // A presented desktop stays on the monitor; the floating controls take over here.
         DesktopControlActivity.displayChanged()
     }
@@ -362,9 +439,21 @@ open class PortalActivity : GameActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) AppWindows.portalInFront(this)
+        AppUpdateInstaller.onActivityResumed(this)
+        if (appWindow == null) desktopResumed()
+    }
+
+    // In split screen both windows are resumed, and this tells which is in use.
+    override fun onTopResumedActivityChanged(top: Boolean) {
+        super.onTopResumedActivityChanged(top)
+        if (top) AppWindows.portalInFront(this)
+    }
+
+    /** The window the desktop is in was resumed. */
+    internal fun desktopResumed() {
         nativeEnvironmentChanged()
         TouchControls.attach(this)
-        AppUpdateInstaller.onActivityResumed(this)
         CapturePermissions.refresh(this)
         // Back from Android's permission pages, or a revoke.
         portalDisplays.refreshPermissions()
@@ -374,6 +463,10 @@ open class PortalActivity : GameActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (appWindow == null) desktopConfigurationChanged()
+    }
+
+    internal fun desktopConfigurationChanged() {
         updateDisplayMode()
         CapturePermissions.reportRotation(this)
     }
@@ -389,13 +482,20 @@ open class PortalActivity : GameActivity() {
     }
 
     override fun onPause() {
+        AppUpdateInstaller.onActivityPaused(this)
+        if (appWindow == null) {
+            if (presentation == null) cover.remember(mSurfaceView)
+            desktopPaused()
+        }
+        super.onPause()
+    }
+
+    internal fun desktopPaused() {
         SessionControls.reset()
         TouchControls.pause()
         GamepadBridge.releaseAll()
-        AppUpdateInstaller.onActivityPaused(this)
         LinuxPrinting.paused(this)
         DesktopSleep.leaving(desktopSurface())
-        super.onPause()
     }
 
     /**
@@ -427,13 +527,18 @@ open class PortalActivity : GameActivity() {
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
+        if (appWindow == null) desktopFocusChanged(hasFocus)
+    }
+
+    /** The window the desktop is in gained or lost the focus. */
+    internal fun desktopFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         // Android lets only the focused app read a copy made elsewhere.
         if (hasFocus) ClipboardPictures.androidMayHaveCopied(this)
         // Android legitimately clears bar visibility on focus changes;
         // reapply without touching geometry.
         if (hasFocus) {
-            applyImmersive("focus")
+            if (appWindow == null) applyImmersive("focus")
             updateDisplayMode()
             // Android drops pointer capture with window focus; take it back
             // if the guest still holds its pointer lock.
@@ -669,7 +774,7 @@ open class PortalActivity : GameActivity() {
         val fromHere = previous == null
         if (fromHere) {
             screenTouchpad?.reset()
-            val view = window.decorView
+            val view = desktopWindow.decorView
             if (view.hasPointerCapture()) view.releasePointerCapture()
         }
         presentation = shown
@@ -784,7 +889,7 @@ open class PortalActivity : GameActivity() {
 
     private fun applyPointerCapture() {
         if (presentation != null) return
-        val view = window.decorView
+        val view = desktopWindow.decorView
         if (pointerCaptureWanted && !SessionControls.blocksDesktopInput()) {
             if (hasWindowFocus() && !view.hasPointerCapture()) view.requestPointerCapture()
         } else if (view.hasPointerCapture()) {
@@ -912,7 +1017,7 @@ open class PortalActivity : GameActivity() {
         // A stopped desktop has nothing to stay awake for, and may sit there for hours.
         val keepOn = !RecoveryScreen.isShowing() && (!useAndroidScreenTimeout || screenInhibition.active)
         // A presented desktop's window too: after Home it is the only one on screen.
-        for (target in listOfNotNull(window, presentation?.window)) {
+        for (target in listOfNotNull(window, appWindow?.window, presentation?.window)) {
             if (keepOn) target.addFlags(flag) else target.clearFlags(flag)
         }
     }
@@ -948,8 +1053,8 @@ open class PortalActivity : GameActivity() {
     }
 
     /** Captured mouse/touchpad input goes straight to the Anland session. */
-    private fun dispatchCaptured(event: MotionEvent): Boolean {
-        if (presentation != null || DisplaySetup.isShowing() || !window.decorView.hasPointerCapture()) return false
+    internal fun dispatchCaptured(event: MotionEvent): Boolean {
+        if (presentation != null || DisplaySetup.isShowing() || !desktopWindow.decorView.hasPointerCapture()) return false
         capturedTimeNs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             event.eventTimeNanos
         } else event.eventTime * 1_000_000L
@@ -963,10 +1068,10 @@ open class PortalActivity : GameActivity() {
     /**
      * The GameActivity root FrameLayout (created in super.onCreate): first
      * child is the native InputEnabledSurfaceView, and the Compose setup UI
-     * attaches as a normal sibling above it. Never used to reparent, detach
-     * or recreate the SurfaceView.
+     * attaches as a normal sibling above it. All of it moves together, see
+     * [hostDesktop].
      */
-    fun overlayHost(): FrameLayout = findViewById(contentViewId)
+    fun overlayHost(): FrameLayout = desktopTree
 
     /**
      * Native (any thread): the user logged out of the desktop or chose Shut
@@ -977,6 +1082,7 @@ open class PortalActivity : GameActivity() {
         runOnUiThread {
             Log.i(TAG, "Plasma session ended by the user; closing Portal")
             SessionEnds.mark(this, false)
+            AppWindows.desktopEnded()
             finishAndRemoveTask()
             Handler(Looper.getMainLooper()).postDelayed({ Process.killProcess(Process.myPid()) }, 500)
         }
@@ -1078,9 +1184,9 @@ open class PortalActivity : GameActivity() {
 
     private fun requestDisplayMode(modeId: Int, reason: String) {
         try {
-            val attributes = window.attributes
+            val attributes = desktopWindow.attributes
             if (attributes.preferredDisplayModeId != modeId) {
-                window.attributes = attributes.apply { preferredDisplayModeId = modeId }
+                desktopWindow.attributes = attributes.apply { preferredDisplayModeId = modeId }
                 Log.i(TAG, "display mode request: $reason modeId=$modeId")
             }
         } catch (e: Exception) {
@@ -1218,37 +1324,13 @@ open class PortalActivity : GameActivity() {
             }
     }
 
-    private fun applyImmersive(reason: String) {
-        try {
-            // Content always lays out in the full display space; transient
-            // system bars overlay it instead of resizing it.
-            WindowCompat.setDecorFitsSystemWindows(window, false)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val wantedCutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                } else {
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                }
-                val attrs = window.attributes
-                if (attrs.layoutInDisplayCutoutMode != wantedCutout) {
-                    attrs.layoutInDisplayCutoutMode = wantedCutout
-                    window.attributes = attrs
-                }
-            }
-            WindowInsetsControllerCompat(window, window.decorView).apply {
-                hide(
-                    WindowInsetsCompat.Type.statusBars() or
-                        WindowInsetsCompat.Type.navigationBars(),
-                )
-                systemBarsBehavior =
-                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "immersive apply failed ($reason)", e)
-        }
-    }
+    private fun applyImmersive(reason: String) = window.coverScreen(reason)
 
     companion object {
+        /** The one there is in this process. Main thread. */
+        internal var current: PortalActivity? = null
+            private set
+
         private const val TAG = "PortalActivity"
         private const val PREF_HIDE_ANDROID_CURSOR = "hide_android_cursor"
         private const val PREF_USE_ANDROID_SCREEN_TIMEOUT = "use_android_screen_timeout"
@@ -1277,5 +1359,36 @@ open class PortalActivity : GameActivity() {
         // Android axis values: vertical > 0 is wheel up, horizontal > 0 is right.
         @JvmStatic private external fun nativeCapturedWheel(horizontal: Float, vertical: Float, timeNs: Long)
 
+    }
+}
+
+/** The whole display, with Android's bars only by a swipe from its edges. */
+internal fun Window.coverScreen(reason: String) {
+    try {
+        // Content always lays out in the full display space; transient
+        // system bars overlay it instead of resizing it.
+        WindowCompat.setDecorFitsSystemWindows(this, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val wantedCutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+            val attrs = attributes
+            if (attrs.layoutInDisplayCutoutMode != wantedCutout) {
+                attrs.layoutInDisplayCutoutMode = wantedCutout
+                attributes = attrs
+            }
+        }
+        WindowInsetsControllerCompat(this, decorView).apply {
+            hide(
+                WindowInsetsCompat.Type.statusBars() or
+                    WindowInsetsCompat.Type.navigationBars(),
+            )
+            systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+    } catch (e: Exception) {
+        Log.e("PortalActivity", "immersive apply failed ($reason)", e)
     }
 }

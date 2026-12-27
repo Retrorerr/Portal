@@ -40,6 +40,7 @@ internal object DesktopBridge {
     private const val MAX_JSON = 1 shl 20
     private const val MAX_PICTURE = 32 shl 20
     private const val ICON_PIXELS = 256
+    private const val APP_WINDOW = "app-window"
 
     private val main = Handler(Looper.getMainLooper())
     private val writer = Executors.newSingleThreadExecutor { Thread(it, "desktop-bridge-write").apply { isDaemon = true } }
@@ -89,7 +90,7 @@ internal object DesktopBridge {
             if (socket.peerCredentials.uid != Process.myUid()) return
             connection = socket
             ClipboardPictures.desktopStarted(context)
-            sendWaiting()
+            if (!sendWaiting().contains(APP_WINDOW)) main.post { AppWindows.desktopStarted() }
             val input = DataInputStream(socket.inputStream.buffered())
             while (true) {
                 val length = input.readInt()
@@ -130,6 +131,9 @@ internal object DesktopBridge {
                 main.post { DesktopMedia.update(context, player, art) }
             }
             "apps" -> SessionEnds.appsOpen(context, message.optJSONArray("apps"))
+            "linux-apps" -> LinuxApps.received(context, message)
+            "linux-app-icon" -> LinuxApps.iconReceived(context, message, picture)
+            "app-window" -> main.post { AppWindows.received(message) }
             "image" -> ClipboardPictures.copiedInLinux(context, picture)
             "print-data" -> LinuxPrinting.receive(context, message.getLong("job"), picture)
             "print" -> LinuxPrinting.finish(
@@ -154,14 +158,20 @@ internal object DesktopBridge {
 
     fun openApps(ids: List<String>) = whenConnected(JSONObject().put("type", "start").put("apps", JSONArray(ids)))
 
+    /** Shows one app alone and has it open the addresses, or all of the desktop for null. */
+    fun showApp(app: String?, open: List<String>) = whenConnected(
+        JSONObject().put("type", APP_WINDOW).put("app", app ?: JSONObject.NULL).put("open", JSONArray(open)),
+    )
+
     private fun whenConnected(message: JSONObject) {
         synchronized(waiting) { waiting[message.getString("type")] = message }
         if (connected) sendWaiting()
     }
 
-    private fun sendWaiting() {
-        val messages = synchronized(waiting) { waiting.values.toList().also { waiting.clear() } }
-        messages.forEach { send(it) }
+    private fun sendWaiting(): Set<String> {
+        val messages = synchronized(waiting) { waiting.toMap().also { waiting.clear() } }
+        messages.values.forEach { send(it) }
+        return messages.keys
     }
 
     /** Portal left the screen, where Android may end it: note which apps are open. */
@@ -170,6 +180,12 @@ internal object DesktopBridge {
     }
 
     val connected: Boolean get() = connection != null
+
+    /** For a file's pieces, so that a large one is not all in memory. Not on the main thread. */
+    fun sendAndWait(message: JSONObject, data: ByteArray) {
+        send(message, data)
+        writer.submit {}.get()
+    }
 
     fun send(message: JSONObject, picture: ByteArray = ByteArray(0)) {
         if (picture.size > MAX_PICTURE) return

@@ -146,8 +146,11 @@ object RecoveryScreen {
             if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
             Workspaces.onDesktopFailed(activity)
             val workspace = Workspaces.state.value.active
+            val told = container != null && !state.value.retrying && state.value.reason == reason
             val attempts = when {
                 !failedToStart(reason) -> 0
+                // The desktop moved to another window, which shows the same failure.
+                told -> state.value.attempts
                 failed?.first == workspace -> (failed?.second ?: 0) + 1
                 else -> 1
             }
@@ -207,6 +210,7 @@ object RecoveryScreen {
             // without this the system splash would stay over this screen.
             ComposeOverlay.releaseSystemSplash()
             Log.i(TAG, "recovery screen shown kind=$kind")
+            AppWindows.overlayChanged()
         }
     }
 
@@ -226,6 +230,7 @@ object RecoveryScreen {
                 applyScreenTimeout()
             }
             Log.i(TAG, "recovery screen removed")
+            AppWindows.desktopStarts()
         }
     }
 

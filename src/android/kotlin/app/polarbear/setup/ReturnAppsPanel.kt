@@ -367,7 +367,7 @@ private fun SessionActionContent(
     scope.content(target)
 }
 
-/** Featured optional apps catalog body, embedded in Workspace Settings. */
+/** Featured optional apps catalog body, embedded in Workspace Settings (WorkspaceAppsTab.kt). */
 @Composable
 internal fun AppsCatalogBody(
     catalog: List<EssentialApp>,
@@ -560,7 +560,7 @@ private fun ManagedAppRow(
 }
 
 @Composable
-private fun AppActionPill(text: String, primary: Boolean, palette: PortalPalette, onClick: () -> Unit) {
+internal fun AppActionPill(text: String, primary: Boolean, palette: PortalPalette, onClick: () -> Unit) {
     val tap = remember { MutableInteractionSource() }
     val pressed by tap.collectIsPressedAsState()
     val scale = animateFloatAsState(if (pressed) 0.95f else 1f, tween(110), label = "app action press")

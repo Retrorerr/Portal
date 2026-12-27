@@ -585,7 +585,7 @@ fn alternate_arch_shells_are_supervised_and_configured_cleanly() {
     assert!(RETURN_WORKSPACE_SETTINGS_PANEL.contains("ComposeOverlay.switchArchShell"));
     assert!(RETURN_WORKSPACE_SETTINGS_PANEL.contains("ComposeOverlay.renameDesktopUser"));
     assert!(RETURN_WORKSPACE_SETTINGS_PANEL.contains("ComposeOverlay.setupArchAur"));
-    assert!(RETURN_WORKSPACE_SETTINGS_PANEL.contains("AppsCatalogBody"));
+    assert!(RETURN_WORKSPACE_SETTINGS_PANEL.contains("WorkspaceAppsTab"));
     assert!(COMPOSE_OVERLAY.contains("nativeArchShellState()"));
     assert!(COMPOSE_OVERLAY.contains("nativeSwitchArchShell("));
     assert!(COMPOSE_OVERLAY.contains("nativeWorkspaceSettingsState()"));

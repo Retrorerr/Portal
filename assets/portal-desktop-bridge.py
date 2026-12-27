@@ -11,12 +11,21 @@ To Android:   notify (id, app, title, body, critical, progress) and its icon
               player (null, or what plays: title, artist, album, status, ...) and its art
               image, a picture copied in Linux
               apps (apps), those with a window open: see portal-open-apps
+              linux-apps (apps, defaults), what is installed: see portal-app-catalog
+              linux-app-icon (id, icon) and its picture
+              app-window (app, state): see portal-app-windows
               print-data (job) and a piece of a PDF, then print (job, title, whole)
 From Android: media (command, and position_ms for a seek)
               image, a picture copied in Android, always PNG
               open (address), a web page shared with Portal
               windows, asks for apps
               start (apps), the ids of apps to open
+              linux-app-icons (apps), asks for the pictures of these
+              open-file (id, name) and a piece of it, which open below names
+              portal-file:id
+              app-window (app, open), the app to show alone with what it is to
+              open, or null for the desktop
+              close-app (app), closes its windows as their own buttons would
 
 Copied text travels separately: see localdesktop-clipboard-sync.
 
@@ -500,6 +509,45 @@ class Pictures:
                 stdin=file, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
 
 
+class IncomingFiles:
+    """Files another Android app opens with Portal, kept in Downloads.
+
+    Android sends one in pieces, then its number as the address of what an app
+    is to open.
+    """
+
+    def __init__(self, directory):
+        self.directory = directory
+        self.paths = {}
+
+    def add(self, number, name, data):
+        path = self.paths.get(number)
+        if path is None:
+            name = os.path.basename(name).lstrip(".").replace("\0", "")[:200] or "File"
+            stem, dot, kind = name.rpartition(".")
+            os.makedirs(self.directory, exist_ok=True)
+            for copy in range(1, 1000):
+                again = name if copy == 1 else f"{stem or kind} ({copy}){dot if stem else ''}{kind if stem else ''}"
+                path = os.path.join(self.directory, again)
+                try:
+                    os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+                    break
+                except FileExistsError:
+                    continue
+            else:
+                return
+            self.paths[number] = path
+        with open(path, "ab") as file:
+            file.write(data)
+
+    def address(self, address):
+        kind, _, number = address.partition(":")
+        if kind != "portal-file":
+            return address
+        path = self.paths.pop(int(number), None)
+        return path and "file://" + urllib.parse.quote(path)
+
+
 def main():
     address = os.environ.get("PORTAL_DESKTOP_BRIDGE_SOCKET")
     if not address:
@@ -523,8 +571,14 @@ def main():
 
     runtime = os.environ["XDG_RUNTIME_DIR"]
     pictures = Pictures(link, runtime)
-    from portal_open_apps import OpenApps
+    from portal_app_catalog import Catalog
+    from portal_app_windows import AppWindows
+    from portal_open_apps import OpenApps, match
     open_apps = OpenApps(bus, link, runtime, Gio, GLib)
+    app_windows = AppWindows(open_apps, match)
+    incoming = IncomingFiles(GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD)
+                             or os.path.expanduser("~/Downloads"))
+    catalog = Catalog(open_apps)
 
     def in_background(work, *arguments):
         threading.Thread(target=work, args=arguments, daemon=True).start()
@@ -550,6 +604,22 @@ def main():
             elif message.get("type") == "start":
                 apps = [str(app) for app in message.get("apps", ())]
                 in_background(when_desktop_is_up, runtime, lambda desktop, apps=apps: open_apps.open(apps, desktop))
+            elif message.get("type") == "linux-app-icons":
+                in_background(catalog.send_icons, [str(app) for app in message.get("apps", ())])
+            elif message.get("type") == "open-file":
+                try:
+                    incoming.add(message.get("id"), str(message.get("name")), picture)
+                except OSError as error:
+                    print(f"portal-desktop-bridge: a file was not kept: {error}", flush=True)
+            elif message.get("type") == "app-window":
+                if message.get("app"):
+                    addresses = [incoming.address(str(address)) for address in message.get("open", ())]
+                    in_background(when_desktop_is_up, runtime, lambda desktop, app=str(message["app"]), addresses=addresses:
+                                  app_windows.show(app, [address for address in addresses if address], desktop))
+                else:
+                    in_background(app_windows.show_desktop)
+            elif message.get("type") == "close-app":
+                in_background(app_windows.close, str(message.get("app")))
 
     def print_with_android():
         from portal_printer import serve
@@ -560,6 +630,7 @@ def main():
             print(f"portal-desktop-bridge: no printer: {error}", flush=True)
 
     in_background(print_with_android)
+    in_background(when_desktop_is_up, runtime, lambda _: catalog.send())
     for work in (listen, pictures.watch):
         in_background(until_closed, work)
     GLib.MainLoop().run()
