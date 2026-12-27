@@ -44,6 +44,8 @@ pub const MAIN_NAME: &str = "Main";
 pub const ROOTFS_DIR: &str = "runtime-B";
 /// Where later workspaces live, and the registry beside them.
 pub const WORKSPACES_DIR: &str = "workspaces";
+/// Snapshots of a workspace, in its directory (see [`crate::core::snapshots`]).
+pub const SNAPSHOTS_DIR: &str = "snapshots";
 pub const REGISTRY_FILE: &str = "registry.json";
 /// Longest name the veil has room for, in characters.
 pub const MAX_NAME_CHARS: usize = 40;
@@ -179,6 +181,7 @@ const MAIN_INSTALL_ENTRIES: &[&str] = &[
     "portal-arch-runtime.tar.zst",
     "tawcroot",
     ".tawcroot-tmpfs",
+    SNAPSHOTS_DIR,
     crate::core::install_plan::INSTALL_PLAN_FILE,
     DEFERRED_OPTIONAL_APPS_FILE,
     ARCH_AUR_SETUP_FILE,
@@ -1193,7 +1196,8 @@ fn delete_main_files(app_files: &Path) -> anyhow::Result<()> {
     remove_tree(&trash)
 }
 
-fn remove_tree(dir: &Path) -> anyhow::Result<()> {
+/// Deletes a folder with everything in it, if it is there.
+pub(crate) fn remove_tree(dir: &Path) -> anyhow::Result<()> {
     if fs::symlink_metadata(dir).is_err() || fs::remove_dir_all(dir).is_ok() {
         return Ok(());
     }

@@ -154,7 +154,7 @@ xz2 = { version = "0.1.7", features = ["static"] }
 zip = { version = "0.6.3", default-features = false, features = ["deflate"] }
 # Runtime images from debian13-arm64-2026.10.08 on are zstd: it decodes an
 # order of magnitude faster than xz on phone cores. xz stays for older images.
-zstd = { version = "0.13", default-features = false }
+zstd = { version = "0.13", default-features = false, features = ["zstdmt"] }
 
 [build-dependencies]
 cc = "1.2"

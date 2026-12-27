@@ -1434,8 +1434,8 @@ pub(crate) fn download_response_end(
 }
 
 /// Bytes this process may still write to the file system holding `path`.
-#[cfg(target_os = "android")]
-fn available_bytes(path: &Path) -> anyhow::Result<u64> {
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn available_bytes(path: &Path) -> anyhow::Result<u64> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
     let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();

@@ -53,6 +53,8 @@ pub mod core {
     pub mod setup_failure;
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub mod signal;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub mod snapshots;
     pub mod startup;
     pub mod steam_processes;
     pub mod stylus;
