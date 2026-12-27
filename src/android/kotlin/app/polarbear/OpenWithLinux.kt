@@ -11,11 +11,14 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
 import android.util.Log
 import android.webkit.MimeTypeMap
 import android.widget.Toast
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONObject
 
 /**
@@ -27,6 +30,8 @@ internal object OpenWithLinux {
     private const val TAG = "OpenWithLinux"
     private const val CHUNK = 1 shl 20
     private const val START_PATIENCE_MS = 180_000L
+    /** Room a file has to leave, for Android and for Linux itself. */
+    private const val KEEP_FREE = 512L shl 20
 
     /** The app for a link's scheme, or for a file's type. */
     fun appFor(catalog: LinuxApps.Catalog, scheme: String?, type: String?): LinuxApps.App? {
@@ -82,41 +87,54 @@ internal object OpenWithLinux {
      * main thread.
      */
     fun bring(context: Context, addresses: List<String>): List<String> = addresses.mapNotNull { address ->
-        if (!address.startsWith("content:")) return@mapNotNull address
-        try {
-            bringFile(context, Uri.parse(address))
-        } catch (error: IOException) {
-            Log.w(TAG, "could not read a file", error)
-            null
-        } catch (error: SecurityException) {
-            Log.w(TAG, "may not read a file", error)
-            null
-        }
+        if (address.startsWith("content:")) bringFile(context, Uri.parse(address)) else address
     }
 
-    private var lastFile = 0
+    private val lastFile = AtomicInteger()
 
-    @Synchronized
     private fun bringFile(context: Context, uri: Uri): String? {
         val until = System.currentTimeMillis() + START_PATIENCE_MS
         while (!DesktopBridge.connected) {
             if (System.currentTimeMillis() > until) return null
             Thread.sleep(200)
         }
-        val id = ++lastFile
-        val name = nameOf(context, uri)
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            val buffer = ByteArray(CHUNK)
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                DesktopBridge.sendAndWait(piece(id, name), buffer.copyOf(read))
+        val id = lastFile.incrementAndGet()
+        return try {
+            send(piece(id).put("name", nameOf(context, uri)))
+            val input = context.contentResolver.openInputStream(uri) ?: throw IOException("nothing to read")
+            input.use {
+                val buffer = ByteArray(CHUNK)
+                while (true) {
+                    val read = it.read(buffer)
+                    if (read < 0) break
+                    if (context.filesDir.usableSpace < KEEP_FREE) throw StorageFull()
+                    send(piece(id), buffer.copyOf(read))
+                }
             }
-        } ?: return null
-        return "portal-file:$id"
+            "portal-file:$id"
+        } catch (error: Exception) {
+            // The file is another app's to give, which can fail in any way there is.
+            Log.w(TAG, "could not bring a file", error)
+            DesktopBridge.send(piece(id).put("broken", true))
+            if (error is StorageFull) say(context, "There is not enough storage left to open this file.") else couldNotOpen(context)
+            null
+        }
     }
 
-    private fun piece(id: Int, name: String) = JSONObject().put("type", "open-file").put("id", id).put("name", name)
+    private class StorageFull : IOException("storage is full")
+
+    private fun piece(id: Int) = JSONObject().put("type", "open-file").put("id", id)
+
+    private fun send(piece: JSONObject, data: ByteArray = ByteArray(0)) {
+        if (!DesktopBridge.sendAndWait(piece, data)) throw IOException("the desktop has gone")
+    }
+
+    /** Any thread. */
+    fun couldNotOpen(context: Context) = say(context, "The file could not be opened.")
+
+    private fun say(context: Context, text: String) {
+        Handler(Looper.getMainLooper()).post { Toast.makeText(context.applicationContext, text, Toast.LENGTH_LONG).show() }
+    }
 
     private fun nameOf(context: Context, uri: Uri): String {
         val named = runCatching {
@@ -147,10 +165,13 @@ abstract class OpenWithLinuxActivity : Activity() {
             LinuxApps.from(this, intent)?.let { AppWindows.open(this, it) }
             return
         }
-        val type = if (scheme == "content") intent.type ?: contentResolver.getType(address) else null
-        val app = LinuxApps.active(this)?.let { OpenWithLinux.appFor(it, scheme, type) }
+        val type = if (scheme == "content") intent.type ?: runCatching { contentResolver.getType(address) }.getOrNull() else null
+        val catalog = LinuxApps.active(this)
+        val app = catalog?.let { OpenWithLinux.appFor(it, scheme, type) }
         if (app == null) {
-            Toast.makeText(applicationContext, "No Linux app in this workspace opens this.", Toast.LENGTH_LONG).show()
+            val reason = if (catalog == null) "Open Portal once first, so that it knows this workspace’s apps."
+            else "No Linux app in this workspace opens this."
+            Toast.makeText(applicationContext, reason, Toast.LENGTH_LONG).show()
             return
         }
         val card = AppWindowActivity.intent(this, app, listOf(address.toString()))

@@ -77,8 +77,9 @@ android:
           window_soft_input_mode: adjustNothing
           exported: false
           theme: "@style/PortalAppWindowTheme"
-        # What other apps open with Portal: see OpenWithLinux.kt.
+        # What other apps open with Portal, off until there is a Linux app for it: see OpenWithLinux.kt.
         - name: app.polarbear.OpenLinkActivity
+          enabled: false
           task_affinity: app.polarbear.share
           exclude_from_recents: true
           exported: true
@@ -93,6 +94,7 @@ android:
                 - scheme: http
                 - scheme: https
         - name: app.polarbear.OpenMailActivity
+          enabled: false
           task_affinity: app.polarbear.share
           exclude_from_recents: true
           exported: true
@@ -107,6 +109,7 @@ android:
               data:
                 - scheme: mailto
         - name: app.polarbear.OpenFileActivity
+          enabled: false
           task_affinity: app.polarbear.share
           exclude_from_recents: true
           exported: true

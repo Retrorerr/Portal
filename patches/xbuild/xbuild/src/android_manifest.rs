@@ -115,6 +115,8 @@ pub struct Activity {
     pub window_soft_input_mode: Option<String>,
     #[serde(rename(serialize = "android:exported"))]
     pub exported: Option<bool>,
+    #[serde(rename(serialize = "android:enabled"))]
+    pub enabled: Option<bool>,
     #[serde(rename(serialize = "android:hardwareAccelerated"))]
     pub hardware_accelerated: Option<bool>,
     #[serde(rename(serialize = "meta-data"))]

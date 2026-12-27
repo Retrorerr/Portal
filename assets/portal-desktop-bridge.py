@@ -14,6 +14,7 @@ To Android:   notify (id, app, title, body, critical, progress) and its icon
               linux-apps (apps, defaults), what is installed: see portal-app-catalog
               linux-app-icon (id, icon) and its picture
               app-window (app, state): see portal-app-windows
+              file-lost, one Android sent to be opened could not be kept
               print-data (job) and a piece of a PDF, then print (job, title, whole)
 From Android: media (command, and position_ms for a seek)
               image, a picture copied in Android, always PNG
@@ -21,8 +22,8 @@ From Android: media (command, and position_ms for a seek)
               windows, asks for apps
               start (apps), the ids of apps to open
               linux-app-icons (apps), asks for the pictures of these
-              open-file (id, name) and a piece of it, which open below names
-              portal-file:id
+              open-file (id), a file from Android: its name, then its pieces,
+              or broken when no more of them come. Below it is portal-file:id
               app-window (app, open), the app to show alone with what it is to
               open, or null for the desktop
               close-app (app), closes its windows as their own buttons would
@@ -34,12 +35,14 @@ calls made to it, so every desktop and every app is covered the same way.
 """
 
 import base64
+import contextlib
 import glob
 import hashlib
 import html
 import json
 import os
 import re
+import shutil
 import socket
 import struct
 import subprocess
@@ -509,43 +512,81 @@ class Pictures:
                 stdin=file, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
 
 
+def remove(path):
+    with contextlib.suppress(OSError):
+        os.unlink(path)
+
+
 class IncomingFiles:
     """Files another Android app opens with Portal, kept in Downloads.
 
-    Android sends one in pieces, then its number as the address of what an app
-    is to open.
+    Android sends a name, then the file in pieces, then its number as the
+    address of what an app is to open. Only a whole file gets to Downloads.
     """
 
-    def __init__(self, directory):
+    def __init__(self, directory, parts):
         self.directory = directory
-        self.paths = {}
+        self.parts = parts
+        self.names = {}
+        # Of a desktop that ended while one arrived.
+        shutil.rmtree(parts, ignore_errors=True)
 
-    def add(self, number, name, data):
-        path = self.paths.get(number)
-        if path is None:
-            name = os.path.basename(name).lstrip(".").replace("\0", "")[:200] or "File"
-            stem, dot, kind = name.rpartition(".")
-            os.makedirs(self.directory, exist_ok=True)
-            for copy in range(1, 1000):
-                again = name if copy == 1 else f"{stem or kind} ({copy}){dot if stem else ''}{kind if stem else ''}"
-                path = os.path.join(self.directory, again)
-                try:
-                    os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
-                    break
-                except FileExistsError:
-                    continue
-            else:
-                return
-            self.paths[number] = path
-        with open(path, "ab") as file:
-            file.write(data)
+    def part(self, number):
+        return os.path.join(self.parts, str(number))
+
+    def receive(self, message, data):
+        number = int(message["id"])
+        if message.get("broken"):
+            self.drop(number)
+        elif "name" in message:
+            os.makedirs(self.parts, exist_ok=True)
+            open(self.part(number), "wb").close()
+            self.names[number] = os.path.basename(str(message["name"])).lstrip(".").replace("\0", "")[:200] or "File"
+        elif number in self.names:
+            try:
+                with open(self.part(number), "ab") as file:
+                    file.write(data)
+            except OSError:
+                self.drop(number)
+                raise
+
+    def drop(self, number):
+        if self.names.pop(number, None) is not None:
+            remove(self.part(number))
 
     def address(self, address):
+        """What an app is to open, or None for a file that did not arrive."""
         kind, _, number = address.partition(":")
         if kind != "portal-file":
             return address
-        path = self.paths.pop(int(number), None)
+        name = self.names.get(int(number))
+        if name is None:
+            return None
+        path = None
+        try:
+            path = self.free_name(name)
+            # Downloads can be a link to Android's storage, which has no Linux permissions.
+            shutil.move(self.part(number), path, copy_function=shutil.copyfile)
+        except OSError as error:
+            print(f"portal-desktop-bridge: a file was not kept: {error}", flush=True)
+            if path:
+                remove(path)
+            path = None
+        self.drop(int(number))
         return path and "file://" + urllib.parse.quote(path)
+
+    def free_name(self, name):
+        stem, dot, kind = name.rpartition(".")
+        os.makedirs(self.directory, exist_ok=True)
+        for copy in range(1, 1000):
+            again = name if copy == 1 else f"{stem or kind} ({copy}){dot if stem else ''}{kind if stem else ''}"
+            path = os.path.join(self.directory, again)
+            try:
+                os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+                return path
+            except FileExistsError:
+                continue
+        raise FileExistsError(name)
 
 
 def main():
@@ -577,7 +618,8 @@ def main():
     open_apps = OpenApps(bus, link, runtime, Gio, GLib)
     app_windows = AppWindows(open_apps, match)
     incoming = IncomingFiles(GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD)
-                             or os.path.expanduser("~/Downloads"))
+                             or os.path.expanduser("~/Downloads"),
+                             os.path.join(GLib.get_user_cache_dir(), "portal-incoming-files"))
     catalog = Catalog(open_apps)
 
     def in_background(work, *arguments):
@@ -608,12 +650,14 @@ def main():
                 in_background(catalog.send_icons, [str(app) for app in message.get("apps", ())])
             elif message.get("type") == "open-file":
                 try:
-                    incoming.add(message.get("id"), str(message.get("name")), picture)
+                    incoming.receive(message, picture)
                 except OSError as error:
                     print(f"portal-desktop-bridge: a file was not kept: {error}", flush=True)
             elif message.get("type") == "app-window":
                 if message.get("app"):
                     addresses = [incoming.address(str(address)) for address in message.get("open", ())]
+                    if None in addresses:
+                        link.send({"type": "file-lost"})
                     in_background(when_desktop_is_up, runtime, lambda desktop, app=str(message["app"]), addresses=addresses:
                                   app_windows.show(app, [address for address in addresses if address], desktop))
                 else:

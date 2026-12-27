@@ -17,6 +17,7 @@ import android.util.Log
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
+import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 import org.json.JSONArray
@@ -134,6 +135,7 @@ internal object DesktopBridge {
             "linux-apps" -> LinuxApps.received(context, message)
             "linux-app-icon" -> LinuxApps.iconReceived(context, message, picture)
             "app-window" -> main.post { AppWindows.received(message) }
+            "file-lost" -> OpenWithLinux.couldNotOpen(context)
             "image" -> ClipboardPictures.copiedInLinux(context, picture)
             "print-data" -> LinuxPrinting.receive(context, message.getLong("job"), picture)
             "print" -> LinuxPrinting.finish(
@@ -181,28 +183,32 @@ internal object DesktopBridge {
 
     val connected: Boolean get() = connection != null
 
-    /** For a file's pieces, so that a large one is not all in memory. Not on the main thread. */
-    fun sendAndWait(message: JSONObject, data: ByteArray) {
-        send(message, data)
-        writer.submit {}.get()
-    }
+    /**
+     * For a file's pieces, so that a large one is not all in memory. False when
+     * the desktop has gone. Not on the main thread.
+     */
+    fun sendAndWait(message: JSONObject, data: ByteArray = ByteArray(0)): Boolean =
+        writer.submit(Callable { write(message, data) }).get()
 
     fun send(message: JSONObject, picture: ByteArray = ByteArray(0)) {
-        if (picture.size > MAX_PICTURE) return
-        writer.execute {
-            val socket = connection ?: return@execute
-            try {
-                val data = message.toString().toByteArray()
-                DataOutputStream(socket.outputStream).apply {
-                    writeInt(data.size)
-                    writeInt(picture.size)
-                    write(data)
-                    write(picture)
-                    flush()
-                }
-            } catch (_: IOException) {
-                // The reader notices the closed connection.
+        if (picture.size <= MAX_PICTURE) writer.execute { write(message, picture) }
+    }
+
+    private fun write(message: JSONObject, picture: ByteArray): Boolean {
+        val socket = connection ?: return false
+        return try {
+            val data = message.toString().toByteArray()
+            DataOutputStream(socket.outputStream).apply {
+                writeInt(data.size)
+                writeInt(picture.size)
+                write(data)
+                write(picture)
+                flush()
             }
+            true
+        } catch (_: IOException) {
+            // The reader notices the closed connection.
+            false
         }
     }
 

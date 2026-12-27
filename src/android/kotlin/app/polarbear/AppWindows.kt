@@ -37,17 +37,28 @@ internal object AppWindows {
     private var showing: String? = null
 
     /**
-     * Portal was started for an app and never opened itself. Its card is among
-     * the recent apps all the same: Android ends a task that is hidden there as
-     * soon as another one is used.
+     * Portal was started for an app, and nothing is on its desktop that needs
+     * Portal opened. Its card is among the recent apps all the same: Android
+     * ends a task that is hidden there as soon as another one is used.
      */
     private var behind = false
 
     private val endUnseen = Runnable {
-        if (windows.isEmpty() && behind) PortalActivity.current?.let {
-            Log.i(TAG, "no app is left and the desktop was never opened; ending it")
-            it.closeAfterLogout()
+        if (windows.isEmpty() && behind) thread(name = "unseen-desktop", isDaemon = true) {
+            val working = ComposeOverlay.nativeWorkGoingOn()
+            main.post { endUnless(working || Snapshots.transfer != null || FileTransfers.busy) }
         }
+    }
+
+    /** Ends the desktop nobody looks at, unless Portal is [working], as on an update started from a card. */
+    private fun endUnless(working: Boolean) {
+        if (windows.isNotEmpty() || !behind) return
+        if (working) {
+            main.postDelayed(endUnseen, KEEP_DESKTOP_MS)
+            return
+        }
+        Log.i(TAG, "no app is left and the desktop was never opened; ending it")
+        PortalActivity.current?.closeAfterLogout()
     }
 
     /** Any card is on screen. */
@@ -230,7 +241,8 @@ internal object AppWindows {
                 window?.couldNotOpen(missing = state == "missing")
             }
             "asks" -> if (window == null) PortalActivity.current?.let {
-                // Unsaved work, most likely: Linux must not end with it.
+                // Unsaved work, most likely: Linux must not end with it, whichever app closes next.
+                behind = false
                 main.removeCallbacks(endUnseen)
                 val name = LinuxApps.find(app)?.name ?: app
                 Toast.makeText(it.applicationContext, "$name is still open. Open Portal to see why.", Toast.LENGTH_LONG).show()

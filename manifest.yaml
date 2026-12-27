@@ -1,4 +1,4 @@
-icon: assets/portal-icon.png
+icon: assets/portal-debug-icon.png
 android:
   assets:
     - assets/ld-linux-aarch64.so.1
@@ -25,15 +25,15 @@ android:
     - "androidx.games:games-activity:4.4.0"
     - "androidx.appcompat:appcompat:1.7.0"
   manifest:
-    package: app.polarbear.portal
+    package: app.polarbear
     # Newer than the target, for the activity's assetsPaths entry.
     compile_sdk_version: 36
     sdk:
       min_sdk_version: 26
       target_sdk_version: 35
     application:
-      label: "Portal"
-      extract_native_libs: true # tawcroot and the helpers are executed from nativeLibraryDir
+      label: "Portal Debug"
+      extract_native_libs: true
       # Android backup and phone-to-phone transfer would copy a partial
       # multi-GB guest rootfs and device-specific state (renderer-mode).
       allow_backup: false
@@ -49,7 +49,7 @@ android:
         - name: app.polarbear.DesktopControlActivity
           launch_mode: singleTask
           # Its own task on the tablet, never Portal's task on the monitor.
-          task_affinity: app.polarbear.portal.tabletcontrols
+          task_affinity: app.polarbear.tabletcontrols
           exclude_from_recents: true
           # Rotation or attaching a keyboard must not end a grab.
           config_changes: "orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|uiMode"
@@ -57,7 +57,7 @@ android:
           theme: "@style/PortalDesktopControlTheme"
         - name: app.polarbear.ShareActivity
           # Android's share sheet. Never in Portal's own task.
-          task_affinity: app.polarbear.portal.share
+          task_affinity: app.polarbear.share
           exclude_from_recents: true
           exported: true
           theme: "@android:style/Theme.NoDisplay"
@@ -72,14 +72,15 @@ android:
         - name: app.polarbear.AppWindowActivity
           # One Linux app, a task each: see AppWindows.kt.
           launch_mode: singleTop
-          task_affinity: app.polarbear.portal.app
+          task_affinity: app.polarbear.app
           config_changes: "orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|uiMode"
           window_soft_input_mode: adjustNothing
           exported: false
           theme: "@style/PortalAppWindowTheme"
-        # What other apps open with Portal: see OpenWithLinux.kt.
+        # What other apps open with Portal, off until there is a Linux app for it: see OpenWithLinux.kt.
         - name: app.polarbear.OpenLinkActivity
-          task_affinity: app.polarbear.portal.share
+          enabled: false
+          task_affinity: app.polarbear.share
           exclude_from_recents: true
           exported: true
           theme: "@android:style/Theme.NoDisplay"
@@ -93,7 +94,8 @@ android:
                 - scheme: http
                 - scheme: https
         - name: app.polarbear.OpenMailActivity
-          task_affinity: app.polarbear.portal.share
+          enabled: false
+          task_affinity: app.polarbear.share
           exclude_from_recents: true
           exported: true
           theme: "@android:style/Theme.NoDisplay"
@@ -107,7 +109,8 @@ android:
               data:
                 - scheme: mailto
         - name: app.polarbear.OpenFileActivity
-          task_affinity: app.polarbear.portal.share
+          enabled: false
+          task_affinity: app.polarbear.share
           exclude_from_recents: true
           exported: true
           theme: "@android:style/Theme.NoDisplay"
@@ -136,7 +139,7 @@ android:
           exported: false
         - name: app.polarbear.KeyboardAccessibilityService
           permission: android.permission.BIND_ACCESSIBILITY_SERVICE
-          label: "@string/keyboard_service_label"
+          label: "Portal Debug"
           enabled: true
           exported: false
           intent_filters:

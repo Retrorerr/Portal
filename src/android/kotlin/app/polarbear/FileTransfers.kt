@@ -34,7 +34,7 @@ internal val TransferPhase.inProgress: Boolean
 internal val TransferPhase.failed: Boolean
     get() = this == TransferPhase.Failed || this == TransferPhase.Interrupted
 
-private const val MAIN_WORKSPACE = "main"
+internal const val MAIN_WORKSPACE = "main"
 
 data class TransferItem(
     val id: String = UUID.randomUUID().toString(), val name: String,

@@ -85,7 +85,7 @@ internal object LinuxApps {
         val workspace = address.authority ?: return null
         val id = address.lastPathSegment ?: return null
         val known = catalog.takeIf { it.workspace == workspace } ?: read(context, workspace)
-        return known.apps.firstOrNull { it.id == id }
+        return known?.apps?.firstOrNull { it.id == id }
             ?: App(workspace, id, intent.getStringExtra(EXTRA_NAME) ?: id)
     }
 
@@ -96,18 +96,23 @@ internal object LinuxApps {
         val app = context.applicationContext
         this.context = app
         io.execute {
-            val known = active(app) ?: Catalog("")
-            OpenWithLinux.catalogChanged(app, known)
+            active(app)?.let { known ->
+                OpenWithLinux.catalogChanged(app, known)
+                main.post { if (catalog.workspace.isEmpty()) catalog = known }
+            }
             forgetRemoved(app)
-            main.post { if (catalog.workspace.isEmpty()) catalog = known }
         }
         refreshPinned(app)
     }
 
-    /** The list of the workspace Portal opens next, also before Portal runs. Reads files. */
+    /**
+     * The list of the workspace Portal opens next, also before Portal runs, or
+     * null until its desktop has run once. Reads files.
+     */
     fun active(context: Context): Catalog? {
-        catalog.takeIf { it.workspace.isNotEmpty() }?.let { return it }
-        return registry(context) { read(context, it.getString("active")) }
+        catalog.takeIf { it.workspace.isNotEmpty() }?.let { open -> return open.takeIf { it.apps.isNotEmpty() } }
+        // There is no registry until something is not as it was installed.
+        return read(context, registry(context) { it.getString("active") } ?: MAIN_WORKSPACE)
     }
 
     private fun <T> registry(context: Context, read: (JSONObject) -> T): T? = try {
@@ -132,8 +137,9 @@ internal object LinuxApps {
         val app = context ?: return
         if (workspace.isEmpty()) return
         if (catalog.workspace != workspace) io.execute {
-            val read = read(app, workspace)
-            OpenWithLinux.catalogChanged(app, read)
+            // Android keeps what it was offered until there is a list to go by.
+            // Without that, opening a new workspace would cost Portal its role as browser.
+            val read = read(app, workspace)?.also { OpenWithLinux.catalogChanged(app, it) } ?: Catalog(workspace)
             main.post { if (catalog.workspace != workspace) catalog = read }
         }
     }
@@ -251,13 +257,14 @@ internal object LinuxApps {
         return File(directory(context, app.workspace), "$name.png")
     }
 
-    private fun read(context: Context, workspace: String): Catalog = try {
+    /** The list the workspace's desktop sent last, or null. */
+    private fun read(context: Context, workspace: String): Catalog? = try {
         parse(workspace, JSONObject(File(directory(context, workspace), "catalog.json").readText()))
     } catch (_: IOException) {
-        Catalog(workspace)
+        null
     } catch (error: JSONException) {
         Log.w(TAG, "unreadable list of apps", error)
-        Catalog(workspace)
+        null
     }
 
     private fun parse(workspace: String, message: JSONObject): Catalog {

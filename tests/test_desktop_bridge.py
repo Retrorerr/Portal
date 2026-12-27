@@ -139,17 +139,62 @@ class PictureTests(unittest.TestCase):
 
 
 class IncomingFilesTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.downloads = Path(directory.name) / "Downloads"
+        self.parts = Path(directory.name) / "parts"
+        self.files = BRIDGE.IncomingFiles(str(self.downloads), str(self.parts))
+
+    def send(self, number, *pieces, name="a report.pdf"):
+        self.files.receive({"id": number, "name": name}, b"")
+        for piece in pieces:
+            self.files.receive({"id": number}, piece)
+
+    def kept(self):
+        return {file.name: file.read_bytes() for file in self.downloads.glob("*")}
+
     def test_pieces_make_one_file_for_the_app(self):
-        with tempfile.TemporaryDirectory() as directory:
-            files = BRIDGE.IncomingFiles(directory + "/Downloads")
-            files.add(1, "../a report.pdf", b"one ")
-            files.add(1, "../a report.pdf", b"two")
-            files.add(2, "a report.pdf", b"other")
-            self.assertEqual((Path(directory) / "Downloads/a report.pdf").read_bytes(), b"one two")
-            self.assertEqual((Path(directory) / "Downloads/a report (2).pdf").read_bytes(), b"other")
-            self.assertTrue(files.address("portal-file:1").endswith("a%20report.pdf"))
-            self.assertEqual(files.address("https://example.com"), "https://example.com")
-            self.assertIsNone(files.address("portal-file:9"))
+        self.send(1, b"one ", b"two", name="../a report.pdf")
+        self.send(2, b"other")
+        self.assertEqual(self.kept(), {})
+        self.assertTrue(self.files.address("portal-file:1").endswith("a%20report.pdf"))
+        self.assertTrue(self.files.address("portal-file:2").endswith("a%20report%20%282%29.pdf"))
+        self.assertEqual(self.kept(), {"a report.pdf": b"one two", "a report (2).pdf": b"other"})
+        self.assertEqual(list(self.parts.iterdir()), [])
+        self.assertEqual(self.files.address("https://example.com"), "https://example.com")
+        self.assertIsNone(self.files.address("portal-file:1"))
+
+    def test_an_empty_file_is_a_file(self):
+        self.send(1, name="empty.txt")
+        self.assertTrue(self.files.address("portal-file:1").endswith("empty.txt"))
+        self.assertEqual(self.kept(), {"empty.txt": b""})
+
+    def test_a_file_that_breaks_off_leaves_nothing(self):
+        self.send(1, b"half")
+        self.files.receive({"id": 1, "broken": True}, b"")
+        self.assertIsNone(self.files.address("portal-file:1"))
+        self.assertEqual((self.kept(), list(self.parts.iterdir())), ({}, []))
+
+    def test_the_rest_of_a_file_from_before_this_desktop(self):
+        self.send(1, b"half")
+        files = self.files = BRIDGE.IncomingFiles(str(self.downloads), str(self.parts))
+        self.assertFalse(self.parts.exists())
+        files.receive({"id": 1}, b"the other half")
+        self.assertIsNone(files.address("portal-file:1"))
+        files.receive({"id": 1, "broken": True}, b"")
+        self.assertEqual(self.kept(), {})
+
+    def test_a_full_disk(self):
+        self.send(1, b"half")
+        with unittest.mock.patch("builtins.open", side_effect=OSError), self.assertRaises(OSError):
+            self.files.receive({"id": 1}, b"more")
+        self.files.receive({"id": 1}, b"even more")
+        self.assertIsNone(self.files.address("portal-file:1"))
+        with unittest.mock.patch.object(BRIDGE.shutil, "move", side_effect=OSError):
+            self.send(2, b"whole")
+            self.assertIsNone(self.files.address("portal-file:2"))
+        self.assertEqual((self.kept(), list(self.parts.iterdir())), ({}, []))
 
 if __name__ == "__main__":
     unittest.main()

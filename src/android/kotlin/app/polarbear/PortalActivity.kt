@@ -263,8 +263,10 @@ open class PortalActivity : GameActivity() {
         val from = appWindow
         if (from === card || card?.isDestroyed == true) return
         val left = desktopWindow
-        // A mouse held in one window is not held in the other.
+        // What is held in one window is not held in the other. The old one's
+        // own loss of the focus comes later, or never in split screen.
         screenTouchpad?.reset()
+        if (left.decorView.hasWindowFocus()) desktopFocusChanged(false)
         if (left.decorView.hasPointerCapture()) left.decorView.releasePointerCapture()
         val leaving = from?.cover ?: cover
         leaving.show()

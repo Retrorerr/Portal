@@ -377,6 +377,15 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetOpenAtLaunch(
     u8::from(saved.is_ok())
 }
 
+/// JNI: whether something is running that ending Portal would cut off.
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeWorkGoingOn(
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
+) -> jboolean {
+    jboolean::from(in_progress() || blocker().is_some())
+}
+
 /// JNI: have the launch that comes now open the workspace an app is in.
 /// Returns null on success, or the reason it can't.
 #[no_mangle]
