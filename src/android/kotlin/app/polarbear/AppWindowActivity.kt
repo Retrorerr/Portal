@@ -161,6 +161,8 @@ class AppWindowActivity : AppCompatActivity() {
 
     internal fun ask(text: String, button: String, agreed: () -> Unit) = splash.ask(text, button, agreed)
 
+    internal fun withdrawQuestion() = splash.withdraw()
+
     internal fun endWithApp() {
         appGone = true
         finishAndRemoveTask()

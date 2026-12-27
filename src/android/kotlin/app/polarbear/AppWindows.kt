@@ -103,7 +103,10 @@ internal object AppWindows {
             portal.hostDesktop(window)
             return true
         }
-        if (state.active == wanted || state.active.isEmpty()) return false
+        if (state.active == wanted || state.active.isEmpty()) {
+            window.withdrawQuestion()
+            return false
+        }
         val name = state.name(wanted)
         if (name == null) {
             window.say("The workspace ${window.app.name} was in is gone")
@@ -273,8 +276,9 @@ internal object AppWindows {
     /** The desktop ended or was replaced, and shows itself when it starts. */
     fun desktopStarted() {
         showing = null
-        val window = PortalActivity.current?.appWindow ?: return
         val active = Workspaces.state.value.active
+        windows.filter { it.app.workspace == active }.forEach(AppWindowActivity::withdrawQuestion)
+        val window = PortalActivity.current?.appWindow ?: return
         if (active.isNotEmpty() && active != window.app.workspace) {
             // Another workspace was opened from this card.
             openPortal(window)

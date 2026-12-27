@@ -272,10 +272,15 @@ open class PortalActivity : GameActivity() {
         leaving.show()
         val focused = desktopTree.findFocus()
         (desktopTree.parent as ViewGroup).removeView(desktopTree)
+        val surface = mSurfaceView
+        surface?.visibility = View.INVISIBLE
         appWindow = card
         val whole = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         (card?.frame ?: frame).addView(desktopTree, 0, whole)
-        (focused ?: desktopTree).requestFocus()
+        onceLeft(left) {
+            surface?.visibility = View.VISIBLE
+            (focused ?: desktopTree).requestFocus()
+        }
         Log.i(TAG, "the desktop is in ${card?.app?.id ?: "Portal"}")
         desktopWindow.attributes = desktopWindow.attributes.apply { screenBrightness = left.attributes.screenBrightness }
         left.attributes = left.attributes.apply {
@@ -287,6 +292,32 @@ open class PortalActivity : GameActivity() {
         applyPointerCapture()
         screenChanged()
         if (desktopWindow.decorView.hasWindowFocus()) desktopFocusChanged(true)
+    }
+
+    private var moves = 0
+
+    /**
+     * Runs [then] once [window] has drawn without the desktop. Its first frame
+     * without a SurfaceView makes Android hide the surface that view has by
+     * then, so the view must not have its next one yet.
+     */
+    private fun onceLeft(window: Window, then: () -> Unit) {
+        val move = ++moves
+        val view = window.decorView
+        val once = Runnable {
+            if (move != moves) return@Runnable
+            moves++
+            then()
+        }
+        // One that is off the screen gave up all it had drawn as it left.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || view.windowVisibility != View.VISIBLE) {
+            once.run()
+            return
+        }
+        val main = Handler(Looper.getMainLooper())
+        view.viewTreeObserver.registerFrameCommitCallback { main.post(once) }
+        view.invalidate()
+        main.postDelayed(once, LEAVING_MS)
     }
 
     /** All of the desktop is in this window again. */
@@ -1343,6 +1374,8 @@ open class PortalActivity : GameActivity() {
         private const val EXTRA_DEBUG_DISPLAY_SLOW = "portal_display_slow"
         private const val EXTRA_DEBUG_DISPLAY_SETUP = "portal_display_setup"
         private const val IDLE_REFRESH_CHECK_MS = 1000L
+        /** For a window that draws nothing more, as one that closes. */
+        private const val LEAVING_MS = 100L
         /** Context.CONTENT_CAPTURE_MANAGER_SERVICE, which the SDK hides. */
         private const val CONTENT_CAPTURE_SERVICE = "content_capture"
         const val REFRESH_RELEASED = 0

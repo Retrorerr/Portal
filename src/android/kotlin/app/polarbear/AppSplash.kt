@@ -102,11 +102,17 @@ internal class AppSplash(context: Context, app: LinuxApps.App) : FrameLayout(con
         choice.text = button
         choice.visibility = VISIBLE
         choice.setOnClickListener {
-            choice.visibility = GONE
-            line.text = name
-            glow.breathe(true)
+            withdraw()
             agreed()
         }
+    }
+
+    /** The question is answered, here or by another card. */
+    fun withdraw() {
+        if (choice.visibility != VISIBLE) return
+        choice.visibility = GONE
+        line.text = name
+        glow.breathe(true)
     }
 
     fun still() = glow.breathe(false)
