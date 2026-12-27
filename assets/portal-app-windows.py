@@ -343,7 +343,7 @@ class KWin:
         # One each, so that closing the next app does not stop it.
         self.closed = (self.closed + 1) % 16
         self.run(f"{CLOSE_SCRIPT}-{self.closed}", KWIN_CLOSE, app=app, patience=CLOSING * 1000,
-                 ids=[window for window, of in self.ids.items() if of == app])
+                 ids=[window for window, of in list(self.ids.items()) if of == app])
 
 
 class Hyprland:

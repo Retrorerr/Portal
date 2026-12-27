@@ -271,8 +271,12 @@ internal object AppWindows {
         val portal = PortalActivity.current ?: return
         val had = portal.appWindow === window
         if (had) portal.hostDesktop(null)
-        if (window.isFinishing && showing == window.app.id) showing = null
         if (window.closesApp) DesktopBridge.send(JSONObject().put("type", "close-app").put("app", window.app.id))
+        if (window.isFinishing && showing == window.app.id) {
+            // One that stays open to ask something is an ordinary window of the desktop again.
+            showing = null
+            DesktopBridge.showApp(null, emptyList())
+        }
         if (windows.isEmpty() && behind) main.postDelayed(endUnseen, KEEP_DESKTOP_MS)
     }
 }
