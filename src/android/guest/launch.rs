@@ -90,6 +90,11 @@ pub fn take_restart_request() -> bool {
     recent
 }
 
+/// Raised when the current session ends.
+pub fn session_signal() -> Option<Arc<Signal>> {
+    launch_state().lock().ok()?.cancel.clone()
+}
+
 /// Consume a failure reported by the guest-session monitor.
 pub fn take_failure() -> Option<String> {
     launch_failure()
@@ -349,6 +354,12 @@ pub fn is_running() -> bool {
 fn prepare_session_runtime() -> Result<(bool, Vec<BindMount>), &'static str> {
     let _trace = crate::android::anland::trace::section(c"portal.prepareDesktop");
     clear_failure_markers();
+    if let Err(error) = super::snapshots::finish_interrupted() {
+        log::error!("Going back to a snapshot could not be finished: {error:#}");
+        return Err(
+            "Portal was going back to a snapshot and could not finish: reason=startup-snapshot",
+        );
+    }
     // A refreshed graphics driver that keeps failing to draw a desktop is
     // swapped back for the previous one before this session starts.
     if crate::android::anland::is_anland_requested()
@@ -425,6 +436,7 @@ pub fn launch() {
     if let Ok(mut failure) = launch_failure().lock() {
         *failure = None;
     }
+    super::snapshots::session_starts();
     // Claim foreground importance while the launch is still eligible, and
     // publish cancellation before releasing the registry lock to stop().
     let cancel = Arc::new(Signal::new());

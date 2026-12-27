@@ -8,10 +8,10 @@
 //! added again at the end, and unpacking takes the last one.
 
 use super::{
-    at, flush_storage, open_any,
+    at, ensure_room, flush_storage, open_any,
     restore::{make_pipe, recount_links, set_modified},
     tree::{find, scan, Extent, Kind, Node, Tree, TOKEN_PREFIX},
-    Place, Work,
+    PackagesChanged, Place, Work,
 };
 use crate::core::distro::GuestDistro;
 use anyhow::Context;
@@ -32,6 +32,8 @@ const HEADER: &str = "portal-backup.json";
 const CONTENT: &[u8] = b"workspace/";
 const FORMAT: u32 = 1;
 const COMPRESSION: i32 = 3;
+/// Free storage that unpacking leaves.
+const RESERVE: u64 = 1 << 30;
 /// How often files that keep changing are added again.
 const CATCH_UPS: usize = 2;
 
@@ -44,6 +46,8 @@ pub struct Header {
     pub distro: GuestDistro,
     /// Seconds since 1970.
     pub created: u64,
+    /// Unpacked.
+    size: u64,
 }
 
 impl Header {
@@ -53,6 +57,7 @@ impl Header {
             name,
             distro,
             created,
+            size: 0,
         }
     }
 }
@@ -75,25 +80,31 @@ impl std::fmt::Display for Unreadable {
     }
 }
 
-/// Writes a backup of the workspace to `out`.
+/// Writes a backup of the workspace to `out`. Its desktop may be running: what
+/// changes meanwhile is added again.
 pub fn write(
     place: &Place,
-    header: &Header,
+    mut header: Header,
     out: impl Write,
     work: &Work<'_>,
 ) -> anyhow::Result<()> {
+    let packages = place.packages();
+    let mut tree = scan(place, Extent::Everything, work)?;
+    header.size = tree.files().map(Node::size).sum();
     let mut compressed = zstd::Encoder::new(out, COMPRESSION)?;
     compressed.include_checksum(true)?;
     compressed.multithread(work.threads as u32)?;
     let mut archive = tar::Builder::new(compressed);
-    let description = serde_json::to_vec_pretty(header)?;
+    let description = serde_json::to_vec_pretty(&header)?;
     let mut entry = entry(tar::EntryType::Regular, 0o644, header.created);
     entry.set_size(description.len() as u64);
     archive.append_data(&mut entry, HEADER, description.as_slice())?;
 
     let mut written = Tree::default();
     for round in 0..=CATCH_UPS {
-        let tree = scan(place, Extent::Everything, work)?;
+        if round > 0 {
+            tree = scan(place, Extent::Everything, work)?;
+        }
         let changed: Vec<&Node> = tree
             .nodes
             .iter()
@@ -112,8 +123,9 @@ pub fn write(
                 (work.progress)(done as f32 / total.max(1) as f32);
             }
         }
-        written = tree;
+        written = std::mem::take(&mut tree);
     }
+    anyhow::ensure!(packages == place.packages(), PackagesChanged);
     archive.into_inner()?.finish()?.flush()?;
     Ok(())
 }
@@ -244,12 +256,14 @@ impl<R: Read> Read for Counting<'_, R> {
 }
 
 /// Unpacks a backup of `size` bytes, if known, into a workspace directory
-/// without a system. What an error leaves there is of no use.
+/// without a system, unless `accept` says no. What an error leaves there is of
+/// no use.
 pub fn read(
     backup: impl Read,
     size: Option<u64>,
     place: &Place,
     work: &Work<'_>,
+    accept: impl Fn(&Header) -> anyhow::Result<()>,
 ) -> anyhow::Result<Header> {
     let counting = Counting {
         inner: backup,
@@ -264,7 +278,13 @@ pub fn read(
         work.proceed()?;
         let mut entry = entry.map_err(|error| unreadable(error, header.is_some()))?;
         if header.is_none() {
-            header = Some(read_header(&mut entry)?);
+            let found = read_header(&mut entry)?;
+            accept(&found)?;
+            ensure_room(
+                place.rootfs.parent().unwrap_or(&place.rootfs),
+                found.size + RESERVE,
+            )?;
+            header = Some(found);
             continue;
         }
         unpacking.add(&mut entry)?;

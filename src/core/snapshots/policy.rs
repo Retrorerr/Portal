@@ -63,24 +63,105 @@ pub struct Fallback {
 
 /// What to try after `tried` tries for a desktop that does not start with the
 /// system `broken`: first undo the last change to the system, then go back to
-/// when the desktop surely worked, settings included. None when that did not
-/// help either, or when the system did not change, so it is not the cause.
+/// when the desktop surely worked, settings included. That comes first if it
+/// had this very system then, since only a setting can be the cause. None when
+/// nothing is left to try.
 pub fn fallback(snapshots: &[Snapshot], broken: Hash, tried: usize) -> Option<Fallback> {
-    let mut other = snapshots
+    let mut newest_first = snapshots
         .iter()
         .rev()
-        .filter(|snapshot| snapshot.system != broken && snapshot.reason != Reason::BeforeRestore);
+        .filter(|snapshot| snapshot.reason != Reason::BeforeRestore);
+    let same = |snapshot: &&Snapshot| snapshot.system == broken;
+    if let Some(proof) = newest_first.clone().find(|it| same(it) && it.works) {
+        return (tried == 0).then_some(Fallback {
+            snapshot: proof.id,
+            scope: Scope::SystemAndSettings,
+        });
+    }
     match tried {
-        0 => other.next().map(|snapshot| Fallback {
+        0 => newest_first.find(|it| !same(it)).map(|snapshot| Fallback {
             snapshot: snapshot.id,
             scope: Scope::System,
         }),
-        1 => other
-            .find(|snapshot| snapshot.works)
+        1 => newest_first
+            .find(|it| !same(it) && it.works)
             .map(|snapshot| Fallback {
                 snapshot: snapshot.id,
                 scope: Scope::SystemAndSettings,
             }),
         _ => None,
+    }
+}
+
+/// How far Portal is with a desktop that did not start. Kept beside the
+/// snapshots, so it carries on where it was after Portal is closed.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Recovery {
+    /// Why the desktop did not start.
+    pub reason: String,
+    pub stage: Stage,
+    /// The workspace as it was then.
+    pub broken: Option<u64>,
+    /// When the snapshot was made that it went back to last, in seconds since
+    /// 1970.
+    pub went_back_to: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Stage {
+    /// It has not started once.
+    #[default]
+    Failed,
+    /// It was started again as it was. A desktop can fail for reasons that are
+    /// gone the next time, and then nothing has to be given up.
+    StartedAgain,
+    /// It went back to a snapshot, for the first or the second time.
+    WentBack(usize),
+    /// The desktop runs since it went back. Kept until the user has seen it.
+    Recovered,
+    /// Going back does not help, or the user does not want it: Portal does
+    /// nothing by itself until the desktop runs again.
+    LeftToUser,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Step {
+    StartAgain,
+    /// Keep the workspace as it is in a snapshot, then ask [`fallback`], with
+    /// how often it went back already.
+    GoBack(usize),
+    /// Show the user what is wrong.
+    AskUser,
+}
+
+impl Recovery {
+    /// What to do about a desktop that did not start because of `reason`.
+    /// `previous` is what the last failure left, if it is not over.
+    pub fn after(previous: Option<Self>, reason: &str) -> Self {
+        previous
+            .filter(|previous| previous.stage != Stage::Recovered)
+            .unwrap_or_else(|| Self {
+                reason: reason.to_owned(),
+                ..Self::default()
+            })
+    }
+
+    pub const fn next(&self) -> Step {
+        match self.stage {
+            Stage::Failed | Stage::Recovered => Step::StartAgain,
+            Stage::StartedAgain => Step::GoBack(0),
+            Stage::WentBack(times) => Step::GoBack(times),
+            Stage::LeftToUser => Step::AskUser,
+        }
+    }
+
+    /// What is left of this once the desktop runs: what to tell the user, if
+    /// it went back.
+    pub fn over(self) -> Option<Self> {
+        matches!(self.stage, Stage::WentBack(_) | Stage::Recovered).then_some(Self {
+            stage: Stage::Recovered,
+            ..self
+        })
     }
 }

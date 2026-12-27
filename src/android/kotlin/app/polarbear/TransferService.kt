@@ -36,6 +36,7 @@ class TransferService : Service() {
     override fun onTimeout(startId: Int, fgsType: Int) {
         wanted = false
         FileTransfers.cancelAll()
+        if (Snapshots.transfer != null) Snapshots.cancel()
         finish()
     }
     private fun finish() {
@@ -51,8 +52,8 @@ class TransferService : Service() {
         private var instance: TransferService? = null
         fun sync(context: Context, running: Boolean) {
             val wasWanted = wanted
-            wanted = running
-            if (!running) { instance?.finish(); return }
+            wanted = running || Snapshots.transfer != null
+            if (!wanted) { instance?.finish(); return }
             if (wasWanted) return
             try {
                 val app = context.applicationContext
@@ -86,11 +87,17 @@ class TransferService : Service() {
             }
             val open = Intent(context, PortalActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                .putExtra("portal_open_files", true)
+            val backup = when (Snapshots.transfer) {
+                Snapshots.Job.BackUp -> "Backing up a workspace"
+                Snapshots.Job.OpenBackup -> "Restoring a workspace"
+                else -> null
+            }
+            if (backup == null) open.putExtra("portal_open_files", true)
             val pending = PendingIntent.getActivity(context, ID, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             val builder = Notification.Builder(context, CHANNEL)
             return builder.setSmallIcon(portalNotificationSmallIcon(context))
-                .setContentTitle("Transferring files").setContentText("Tap to open Portal Files")
+                .setContentTitle(backup ?: "Transferring files")
+                .setContentText(if (backup == null) "Tap to open Portal Files" else "Tap to open Portal")
                 .setContentIntent(pending)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)

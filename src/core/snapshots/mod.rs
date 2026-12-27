@@ -23,8 +23,8 @@
 //!
 //! Three rules keep this simple, and safe wherever Portal is killed:
 //!
-//! * Nothing is ever edited. A snapshot is new files, then the one that makes
-//!   them count. Whatever no snapshot names is swept away.
+//! * No contents are ever edited. A snapshot is new files, then the one that
+//!   makes them count. Whatever no snapshot names is swept away.
 //! * A restore unpacks and checks everything it needs first. Only then does it
 //!   touch the workspace, by moving finished files into place, and doing that
 //!   again from any point gives the same result.
@@ -73,6 +73,16 @@ impl Place {
             links: workspace_dir.join(LINK_STORE_DIR),
             snapshots: workspace_dir.join(crate::core::workspaces::SNAPSHOTS_DIR),
         }
+    }
+
+    /// When package managers last wrote down what is installed. Different once
+    /// they did it again.
+    pub(crate) fn packages(&self) -> [Option<i64>; 2] {
+        ["var/lib/dpkg/status", "var/lib/pacman/local"].map(|record| {
+            fs::symlink_metadata(self.rootfs.join(record))
+                .ok()
+                .map(|metadata| tree::modified(&metadata))
+        })
     }
 
     /// Where tawcroot keeps the hard-linked files.
@@ -208,8 +218,20 @@ pub(crate) fn open_any(path: &Path) -> io::Result<fs::File> {
 pub(crate) fn flush_storage(path: &Path) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     let directory = fs::File::open(path)?;
-    // SAFETY: an open descriptor.
-    if unsafe { libc::syncfs(directory.as_raw_fd()) } != 0 {
+    // SAFETY: a symbol of this process.
+    let syncfs = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"syncfs".as_ptr()) };
+    if syncfs.is_null() {
+        // Android has it since version 9. This flushes every storage.
+        // SAFETY: has no arguments and can't fail.
+        unsafe { libc::sync() };
+        return Ok(());
+    }
+    // SAFETY: `int syncfs(int fd)`, with an open descriptor.
+    let failed = unsafe {
+        let syncfs: extern "C" fn(libc::c_int) -> libc::c_int = std::mem::transmute(syncfs);
+        syncfs(directory.as_raw_fd()) != 0
+    };
+    if failed {
         return Err(io::Error::last_os_error());
     }
     Ok(())

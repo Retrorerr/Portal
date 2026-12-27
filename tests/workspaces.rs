@@ -3,9 +3,9 @@
 
 use localdesktop::core::distro::GuestDistro;
 use localdesktop::core::workspaces::{
-    abandon_setup, activate, active_dir, delete, delete_files, delete_running, edit,
-    finish_deletes, normalise_name, registry_path, workspace_dir, workspace_rootfs, AfterDelete,
-    Registry, WorkspaceError, MAIN_ID, MAX_NAME_CHARS,
+    abandon_setup, activate, active_dir, adopt, delete, delete_files, delete_running, edit,
+    finish_deletes, make_incoming, normalise_name, registry_path, workspace_dir, workspace_rootfs,
+    AfterDelete, Registry, WorkspaceError, MAIN_ID, MAX_NAME_CHARS,
 };
 use std::{
     fs,
@@ -1043,4 +1043,52 @@ fn delayed_maintenance_checks_the_install_again_before_recording_a_step() {
             assert!(!original.ready(&first, &original.root, after, false));
         }
     }
+}
+
+#[test]
+fn an_unpacked_backup_becomes_a_workspace() {
+    let files = tempfile::tempdir().unwrap();
+    let files = files.path();
+    let unpack = || {
+        let incoming = make_incoming(files).unwrap();
+        fs::create_dir_all(incoming.join("runtime-B")).unwrap();
+        fs::create_dir_all(incoming.join("tawcroot")).unwrap();
+        fs::write(incoming.join("runtime-B/ready"), "").unwrap();
+        incoming
+    };
+    let restore = |name: &str, replace| {
+        adopt(files, &unpack(), name, GuestDistro::ArchArm, 5, replace).unwrap()
+    };
+    // On a new device it takes the place of the first setup, and of what that
+    // got done already.
+    fs::create_dir_all(files.join("runtime-B/half")).unwrap();
+    fs::write(files.join("portal-runtime.tar.xz.part"), "").unwrap();
+    fs::write(files.join("renderer-mode"), "").unwrap();
+    let first = restore("Uni", true);
+    assert_eq!(
+        (&*first.id, &*first.name, first.distro),
+        (MAIN_ID, "Uni", GuestDistro::ArchArm)
+    );
+    assert!(files.join("runtime-B/ready").exists() && files.join("tawcroot").exists());
+    assert!(!files.join("runtime-B/half").exists());
+    assert!(!files.join("portal-runtime.tar.xz.part").exists());
+    assert!(files.join("renderer-mode").exists());
+    // Later it is one more workspace.
+    let second = restore("Uni", false);
+    let third = restore(&"x".repeat(200), false);
+    assert_eq!((&*second.name, &*third.name), ("Uni 2", "Backup"));
+    assert!(workspace_rootfs(files, &second.id).join("ready").exists());
+    assert!(workspace_dir(files, &second.id).join("tawcroot").exists());
+    assert_eq!(Registry::load(files).active, MAIN_ID);
+    // The setup of a workspace the user made and named.
+    edit(files, |registry| {
+        registry.active.clone_from(&second.id);
+        registry.rename(&second.id, "Exams")
+    })
+    .unwrap();
+    assert_eq!(restore("Uni", true).name, "Exams");
+    // What was being unpacked when Portal was closed goes.
+    unpack();
+    assert_eq!(finish_deletes(files), 1);
+    assert_eq!(fs::read_dir(files.join("workspaces")).unwrap().count(), 3);
 }

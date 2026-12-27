@@ -109,6 +109,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
+import app.polarbear.Snapshots
 import app.polarbear.Workspaces
 import app.polarbear.setup.components.ArchShellControls
 import app.polarbear.setup.components.ArchShellDetails
@@ -168,6 +169,8 @@ private val PictureMaxWidth = 440.dp
 // ---------------------------------------------------------------------------
 // The stages.
 
+private enum class WelcomeAction { Start, Leave, Restoring }
+
 /**
  * Hello, and what this is. For a new workspace: its name, and what a
  * workspace is, with the way back to the one Portal came from.
@@ -181,6 +184,7 @@ internal fun StageScope.WelcomeStage(
     onContinue: () -> Unit,
 ) {
     var leaving by remember { mutableStateOf(false) }
+    val backups = Snapshots.state
     val centered = !metrics.split
     StageLayout(
         centered = centered,
@@ -215,12 +219,18 @@ internal fun StageScope.WelcomeStage(
         },
         actions = {
             AnimatedContent(
-                targetState = leaving && workspace != null,
+                targetState = when {
+                    backups.job == Snapshots.Job.OpenBackup -> WelcomeAction.Restoring
+                    leaving && workspace != null -> WelcomeAction.Leave
+                    else -> WelcomeAction.Start
+                },
                 transitionSpec = { actionSwap() },
                 contentAlignment = Alignment.BottomCenter,
                 label = "welcome action",
-            ) { confirming ->
-                if (confirming && workspace != null) {
+            ) { action ->
+                if (action == WelcomeAction.Restoring) {
+                    SnapshotProgress(palette, Modifier.widthIn(max = PictureMaxWidth))
+                } else if (action == WelcomeAction.Leave && workspace != null) {
                     LeaveSetup(workspace = workspace, preview = preview, onStay = { leaving = false })
                 } else {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -235,6 +245,12 @@ internal fun StageScope.WelcomeStage(
                         } else {
                             QuietNote("Choose a system and apps to see how much space you need")
                         }
+                        SetupLinkButton(
+                            text = "Restore a backup",
+                            palette = palette,
+                            onClick = { if (!preview) Snapshots.chooseBackup() },
+                        )
+                        ErrorLine(backups.error)
                     }
                 }
             }

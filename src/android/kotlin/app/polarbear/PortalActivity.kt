@@ -182,6 +182,7 @@ open class PortalActivity : GameActivity() {
         SessionControls.attach(this)
         DesktopControlActivity.bindDesktop(this)
         FileTransfers.attach(this)
+        Snapshots.attach(this)
         if (intent.getBooleanExtra("portal_open_files", false)) SessionControls.requestFiles(this)
         ShareActivity.receive(this, intent)
         applyImmersive("onCreate")

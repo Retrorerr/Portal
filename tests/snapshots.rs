@@ -7,7 +7,7 @@ use localdesktop::core::{
     distro::GuestDistro,
     snapshots::{
         archive::{self, Header, Unreadable},
-        policy::{expired, fallback},
+        policy::{expired, fallback, Recovery, Stage, Step},
         restore::{finish_interrupted, is_interrupted, restore, Scope},
         store::{delete, list, storage_used, take, Reason, Request, Snapshot},
         Cancelled, NoRoom, Place, Work,
@@ -365,19 +365,46 @@ fn a_restore_that_cannot_work_changes_nothing() {
     assert_eq!(guest.read("usr/bin/kwin"), "kwin 1");
 }
 
-#[test]
-fn a_snapshot_stores_only_what_no_earlier_one_has() {
-    let guest = Guest::new();
-    // Contents that don't compress.
-    let mut state = 1u32;
-    let noise: String = (0..2_000_000)
+/// Contents that don't compress.
+fn noise(length: usize, mut state: u32) -> String {
+    (0..length)
         .map(|_| {
             state ^= state << 13;
             state ^= state >> 17;
             state ^= state << 5;
             char::from(b'!' + (state >> 16) as u8 % 90)
         })
+        .collect()
+}
+
+#[test]
+fn an_update_that_was_undone_is_not_stored_twice() {
+    let guest = Guest::new();
+    let mesa = [noise(20 << 20, 1), noise(20 << 20, 2)];
+    for version in &mesa {
+        guest.write("usr/lib/libgallium.so", version);
+        guest.take(Reason::BeforeUpdate);
+    }
+    let used = storage_used(&guest.place);
+    let mut snapshots = Vec::new();
+    for version in &mesa {
+        guest.write("usr/lib/libgallium.so", version);
+        snapshots.push(guest.take(Reason::BeforeRestore));
+    }
+    assert!(storage_used(&guest.place) < used + 100_000);
+    let earlier: Vec<u64> = list(&guest.place).unwrap()[..2]
+        .iter()
+        .map(|snapshot| snapshot.id)
         .collect();
+    delete(&guest.place, &earlier).unwrap();
+    restore(&guest.place, snapshots[0].id, Scope::System, &WORK).unwrap();
+    assert!(guest.read("usr/lib/libgallium.so") == mesa[0]);
+}
+
+#[test]
+fn a_snapshot_stores_only_what_no_earlier_one_has() {
+    let guest = Guest::new();
+    let noise = noise(2_000_000, 1);
     guest.write("usr/lib/noise", &noise);
     let first = guest.take(Reason::Working);
     let used = storage_used(&guest.place);
@@ -456,7 +483,13 @@ fn nothing_is_taken_while_the_system_stays_the_same() {
 fn a_snapshot_knows_whether_its_system_ever_worked() {
     let guest = Guest::new();
     assert!(!guest.take(Reason::Manual).works);
-    assert!(guest.take(Reason::Working).works);
+    // Found out later, without another snapshot.
+    let request = Request {
+        unless_since: Some(0),
+        ..because(Reason::Working)
+    };
+    assert!(take(&guest.place, request, &WORK).unwrap().is_none());
+    assert!(list(&guest.place).unwrap()[0].works);
     assert!(guest.take(Reason::BeforeUpdate).works);
     guest.write("usr/bin/kwin", "kwin 2");
     assert!(!guest.take(Reason::BeforeRestore).works);
@@ -480,8 +513,12 @@ fn large_app_data_and_caches_are_left_out_and_left_alone() {
         "Signature: 8a477f597d28d172789f06886806bc55\n",
     );
     guest.write("home/desktop/.config/browser/Cache/page", "old");
+    // What tawcroot knows about the programs that run.
+    guest.write(".tawcroot-shm-v1", "1 segment");
     let snapshot = guest.take(Reason::Working);
     assert!(storage_used(&guest.place) < 5 << 20);
+    guest.write(".tawcroot-shm-v1", "2 segments");
+    assert_eq!(guest.take(Reason::Working).system, snapshot.system);
 
     guest.write("home/desktop/.local/share/Steam/save", "level 2");
     guest.write("home/desktop/.local/share/konsole/profile", "light");
@@ -498,6 +535,7 @@ fn large_app_data_and_caches_are_left_out_and_left_alone() {
         "dark"
     );
     assert_eq!(guest.read("home/desktop/.config/browser/Cache/page"), "new");
+    assert_eq!(guest.read(".tawcroot-shm-v1"), "2 segments");
     assert!(guest.path("home/desktop/.local/share/later/game").exists());
     assert!(!guest.path("home/desktop/.local/share/small").exists());
 }
@@ -641,9 +679,54 @@ fn a_broken_desktop_first_loses_the_last_change_only() {
         (1, Scope::SystemAndSettings)
     );
     assert_eq!(fallback(&snapshots, system(9), 2), None);
-    // Nothing changed since it worked: the system is not to blame.
-    assert_eq!(fallback(&snapshots[..1], system(1), 0), None);
+    // It worked with this system, so that is not to blame.
+    let settings = fallback(&snapshots, system(1), 0).unwrap();
+    assert_eq!(
+        (settings.snapshot, settings.scope),
+        (1, Scope::SystemAndSettings)
+    );
+    assert_eq!(fallback(&snapshots, system(1), 1), None);
     assert_eq!(fallback(&[], system(1), 0), None);
+}
+
+#[test]
+fn portal_starts_a_desktop_again_before_it_goes_back() {
+    let mut recovery = Recovery::after(None, "kwin-crash");
+    let mut steps = Vec::new();
+    // Each start fails.
+    for _ in 0..4 {
+        let step = recovery.next();
+        steps.push(step);
+        recovery.stage = match step {
+            Step::StartAgain => Stage::StartedAgain,
+            Step::GoBack(times) if times < 2 => Stage::WentBack(times + 1),
+            _ => Stage::LeftToUser,
+        };
+        recovery = Recovery::after(Some(recovery), "startup-timeout");
+    }
+    assert_eq!(
+        steps,
+        [
+            Step::StartAgain,
+            Step::GoBack(0),
+            Step::GoBack(1),
+            Step::GoBack(2)
+        ]
+    );
+    assert_eq!(recovery.next(), Step::AskUser);
+    assert_eq!(recovery.reason, "kwin-crash");
+    // Until the desktop runs again: then the next failure is a new one.
+    assert_eq!(recovery.clone().over(), None);
+    let back = Recovery {
+        stage: Stage::WentBack(1),
+        ..recovery
+    };
+    let told = back.over().unwrap();
+    assert_eq!(told.stage, Stage::Recovered);
+    assert_eq!(
+        Recovery::after(Some(told), "another").next(),
+        Step::StartAgain
+    );
 }
 
 fn header() -> Header {
@@ -652,7 +735,7 @@ fn header() -> Header {
 
 fn backup_of(guest: &Guest) -> Vec<u8> {
     let mut backup = Vec::new();
-    archive::write(&guest.place, &header(), &mut backup, &WORK).unwrap();
+    archive::write(&guest.place, header(), &mut backup, &WORK).unwrap();
     backup
 }
 
@@ -666,7 +749,7 @@ fn a_backup_brings_everything_back_elsewhere() {
     let backup = backup_of(&guest);
     let other = Guest::empty();
     let size = Some(backup.len() as u64);
-    let read = archive::read(backup.as_slice(), size, &other.place, &WORK).unwrap();
+    let read = archive::read(backup.as_slice(), size, &other.place, &WORK, |_| Ok(())).unwrap();
     assert_eq!(
         (read.name.as_str(), read.distro),
         ("Uni work", GuestDistro::ArchArm)
@@ -711,7 +794,7 @@ fn an_incomplete_or_foreign_file_is_refused() {
     let backup = backup_of(&Guest::new());
     let refused = |content: &[u8]| {
         let other = Guest::empty();
-        let error = archive::read(content, None, &other.place, &WORK).unwrap_err();
+        let error = archive::read(content, None, &other.place, &WORK, |_| Ok(())).unwrap_err();
         *error
             .downcast_ref::<Unreadable>()
             .unwrap_or_else(|| panic!("{error:?}"))
@@ -779,7 +862,7 @@ fn a_backup_cannot_write_outside_its_workspace() {
         let packed = zstd::encode_all(archive.into_inner().unwrap().as_slice(), 1).unwrap();
         let other = Guest::empty();
         assert!(
-            archive::read(packed.as_slice(), None, &other.place, &WORK).is_err(),
+            archive::read(packed.as_slice(), None, &other.place, &WORK, |_| Ok(())).is_err(),
             "{entries:?}"
         );
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);

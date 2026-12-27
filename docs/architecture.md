@@ -135,10 +135,25 @@ All pages of an app are back before its threads go on. Interrupted system calls 
 
 `DesktopWake` holds a partial wake lock while there is a reason to work with the screen off: the user's setting, a Linux app that inhibits sleep, or music. `SessionEnds` reads Android's record of how the last process ended, and the Portal screen explains it when Android ended a running desktop.
 
+## Snapshots and backups
+
+`core/snapshots/` is the engine, `android/guest/snapshots.rs` decides when to use it, and `Snapshots.kt` with `setup/ReturnBackupsTab.kt` shows it. The engine knows nothing of Android, so `tests/snapshots.rs` covers all of it, killed restores included.
+
+- **A snapshot** lists every file of the system and of the user's settings (`tree`). Contents are cut into pieces named by their hash and kept in packs of about 8 MB; a piece an earlier snapshot has is not stored again. The first one takes 10 to 20 seconds and about a quarter of the system's size, a later one one or two seconds. The layout on disk, and why it is safe to be killed at any point, is in the module's description.
+- **Left out** are documents, caches, logs, tawcroot's running state and app folders above a limit (`tree::contents_of`, `app_folder_limit`). A restore does not touch what a snapshot left out.
+- **Fingerprint.** `Snapshot::system` is equal for the same programs and configuration, whatever happened to state and times. It tells whether a new snapshot is worth taking, which snapshots are of a system that worked, and whether an update can be to blame for a broken desktop.
+- **Restoring** first unpacks and checks all it needs, then stops at nothing: `snapshots/restoring` names the snapshot until it is done, and a start of Portal that finds it finishes first.
+- **A desktop that does not start** arrives in `handle_session_failure`. `policy::Recovery` is the plan, kept in `recovery.json` across restarts: start it again as it is; go back to the last different system, or with the same system to the settings it last worked with; go back to when it surely worked, settings included; then leave it to the user on the recovery screen. A desktop that ran for a minute works. When Portal itself crashed or a new graphics driver is on trial, their own guards act instead.
+- **Before a change.** Whatever changes the guest's system calls `snapshots::before_change` while the session is stopped. A new kind of update has to do the same.
+- **A backup** (`archive`) is a `.tar.zst` stream of the whole workspace with `portal-backup.json` in front, written to a document the user picked. Restoring one unpacks into `workspaces/.deleting-incoming`, which any start of Portal clears, and `workspaces::adopt` makes it a workspace in one step once it is complete.
+
+A change to either format needs a new number (`FORMAT` in `store` and `archive`). Backups of older formats have to stay readable; snapshots of an unknown one are ignored.
+
 ## Failure and recovery
 
 Every recovery path should preserve evidence and user data.
 
+- a desktop that stopped starting goes back to a snapshot by itself (see [Snapshots and backups](#snapshots-and-backups));
 - setup failures remain on the local progress UI and can export diagnostics;
 - early Plasma failures enter a graphical native-Wayland recovery session;
 - host and guest logs rotate within bounded storage;

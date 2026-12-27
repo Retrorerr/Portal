@@ -262,6 +262,13 @@ impl Tree {
         self.nodes.iter().chain(&self.shared)
     }
 
+    pub fn chunks(&self) -> impl Iterator<Item = &Chunk> {
+        self.files().flat_map(|node| match &node.kind {
+            Kind::File { chunks, .. } => chunks.as_slice(),
+            _ => &[],
+        })
+    }
+
     pub fn shared(&self, token: &str) -> Option<&Node> {
         find(&self.shared, token.as_bytes())
     }
@@ -477,6 +484,11 @@ pub fn scan(place: &Place, extent: Extent, work: &Work<'_>) -> anyhow::Result<Tr
                 path.push(b'/');
             }
             path.extend_from_slice(name.as_bytes());
+            // What tawcroot knows about the programs that run, as files and
+            // folders beside the guest's own.
+            if path.starts_with(b".tawcroot-") {
+                continue;
+            }
             let Ok(metadata) = entry.metadata() else {
                 continue;
             };
@@ -589,6 +601,7 @@ pub fn is_program(path: &[u8]) -> bool {
     part_of(path) == Part::System
         && !path.starts_with(b"var/")
         && !path.starts_with(b"root/")
+        && !path.starts_with(b".cache/")
         && !components(path).contains(&b"__pycache__".as_slice())
         && !FOLLOWS_ANDROID.contains(&path)
 }

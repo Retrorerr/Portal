@@ -22,7 +22,7 @@ fn jobs() -> &'static Mutex<HashMap<String, Arc<Signal>>> {
     JOBS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn duplicate(fd: jint) -> std::io::Result<Option<File>> {
+pub(crate) fn duplicate(fd: jint) -> std::io::Result<Option<File>> {
     if fd < 0 {
         return Ok(None);
     }

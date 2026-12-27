@@ -27,6 +27,9 @@ const CHUNK_SIZE: usize = 4 << 20;
 /// Pieces are packed together up to this size.
 const PACK_SIZE: usize = 8 << 20;
 const COMPRESSION: i32 = 3;
+/// With this much to store, an older snapshot may have some of it: an update
+/// that was undone and is now installed again.
+const MUCH: u64 = 2 * PACK_SIZE as u64;
 /// Files this small could make a batch of a million.
 const BATCH_FILES: usize = 4096;
 
@@ -251,13 +254,9 @@ impl Base {
     /// anew, or snapshots would keep more and more that is long gone.
     fn outdated(&self, tree: &Tree) -> HashSet<u32> {
         let mut used = vec![0u64; self.packs.len()];
-        for node in tree.files() {
-            if let Kind::File { chunks, .. } = &node.kind {
-                for chunk in chunks {
-                    if let Some(used) = used.get_mut(chunk.pack as usize) {
-                        *used += u64::from(chunk.size);
-                    }
-                }
+        for chunk in tree.chunks() {
+            if let Some(used) = used.get_mut(chunk.pack as usize) {
+                *used += u64::from(chunk.size);
             }
         }
         (0..)
@@ -269,12 +268,7 @@ impl Base {
 
     fn chunks_by_hash(&self) -> HashMap<Hash, Chunk> {
         self.tree
-            .files()
-            .filter_map(|node| match &node.kind {
-                Kind::File { chunks, .. } => Some(chunks),
-                _ => None,
-            })
-            .flatten()
+            .chunks()
             .map(|chunk| (chunk.hash, *chunk))
             .collect()
     }
@@ -423,6 +417,38 @@ impl Capture<'_> {
         }
     }
 
+    /// Knows what older snapshots than the base have, too.
+    fn know_all(&mut self, snapshots: &[Snapshot]) {
+        let mut numbers: HashMap<String, u32> = (0..)
+            .zip(&self.base.packs)
+            .map(|(number, pack)| (pack.name.clone(), number))
+            .collect();
+        for snapshot in snapshots.iter().rev().skip(1) {
+            let Ok(tree) = read_tree(self.place, snapshot.id) else {
+                continue;
+            };
+            let numbers: Vec<u32> = snapshot
+                .packs
+                .iter()
+                .map(|pack| {
+                    *numbers.entry(pack.name.clone()).or_insert_with(|| {
+                        self.base.packs.push(pack.clone());
+                        self.base.packs.len() as u32 - 1
+                    })
+                })
+                .collect();
+            for chunk in tree.chunks() {
+                let Some(pack) = numbers.get(chunk.pack as usize) else {
+                    continue;
+                };
+                self.known.entry(chunk.hash).or_insert(Chunk {
+                    pack: *pack,
+                    ..*chunk
+                });
+            }
+        }
+    }
+
     /// Reads and stores these files.
     fn store(
         &mut self,
@@ -568,15 +594,6 @@ impl Capture<'_> {
     }
 }
 
-/// When package managers last wrote down what is installed.
-fn package_records(place: &Place) -> [Option<i64>; 2] {
-    ["var/lib/dpkg/status", "var/lib/pacman/local"].map(|record| {
-        fs::symlink_metadata(place.rootfs.join(record))
-            .ok()
-            .map(|metadata| tree::modified(&metadata))
-    })
-}
-
 /// Takes a snapshot. None when [`Request::unless_since`] says there is no need
 /// for one.
 pub fn take(place: &Place, request: Request, work: &Work<'_>) -> anyhow::Result<Option<Snapshot>> {
@@ -593,7 +610,7 @@ pub(super) fn take_locked(
     fs::create_dir_all(place.snapshots.join("trees"))?;
     sweep(place)?;
     let earlier = list(place)?;
-    let packages = package_records(place);
+    let packages = place.packages();
     let started = tree::now_ns();
     let now = started as u64 / 1_000_000_000;
     let mut capture = Capture {
@@ -619,6 +636,9 @@ pub(super) fn take_locked(
             Slot::Shared(_) => true,
         });
     let total = capture.size(&programs) + capture.size(&others);
+    if total > MUCH {
+        capture.know_all(&earlier);
+    }
     // Programs and settings shrink to well under half.
     ensure_room(&place.snapshots, total / 2 + request.reserve)?;
     let done = AtomicU64::new(0);
@@ -628,9 +648,20 @@ pub(super) fn take_locked(
     let is_known = |snapshot: &Snapshot| {
         snapshot.system == system && Some(snapshot.created) >= request.unless_since
     };
-    if request.unless_since.is_some() && earlier.iter().any(is_known) {
-        sweep(place)?;
-        return Ok(None);
+    if let Some(known) = earlier.iter().rfind(|snapshot| is_known(snapshot)) {
+        if request.unless_since.is_some() {
+            if request.reason == Reason::Working && !known.works {
+                write_info(
+                    place,
+                    &Snapshot {
+                        works: true,
+                        ..known.clone()
+                    },
+                )?;
+            }
+            sweep(place)?;
+            return Ok(None);
+        }
     }
     capture.store(&others, work, &done, total)?;
     let outdated = capture.base.outdated(&capture.tree);
@@ -645,10 +676,7 @@ pub(super) fn take_locked(
     // Before an update or a restore the guest is stopped, and the state is
     // worth keeping whatever it is.
     let may_run = matches!(request.reason, Reason::Working | Reason::Manual);
-    anyhow::ensure!(
-        !may_run || packages == package_records(place),
-        PackagesChanged
-    );
+    anyhow::ensure!(!may_run || packages == place.packages(), PackagesChanged);
     let packs = capture.finish();
     let system = capture.tree.fingerprint();
     let snapshot = Snapshot {
@@ -669,11 +697,15 @@ pub(super) fn take_locked(
     })?;
     work.proceed()?;
     flush_storage(&place.snapshots)?;
+    write_info(place, &snapshot)?;
+    Ok(Some(snapshot))
+}
+
+fn write_info(place: &Place, snapshot: &Snapshot) -> anyhow::Result<()> {
     write_atomic(
         &info_path(place, snapshot.id),
-        &serde_json::to_vec(&snapshot)?,
-    )?;
-    Ok(Some(snapshot))
+        &serde_json::to_vec(snapshot)?,
+    )
 }
 
 /// Hands every needed piece of `files` to `write`, unpacking each pack once.

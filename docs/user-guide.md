@@ -34,10 +34,29 @@ Each workspace has its own Linux install, home folder, apps and desktop settings
 - To make one, tap **+ New**, type a name and tap **Create workspace**. Portal closes the running desktop, restarts and opens setup for the new workspace. Choose the system and apps before starting the download. Your other workspaces stay as they are.
 - Until its setup finishes, the workspace shows **Not set up yet**; tapping it carries on with the setup. On its setup screen, **Back to …** deletes the unfinished workspace and returns to the one you came from.
 - Tap a workspace's name to rename it.
-- To delete a workspace, touch and hold it, then tap **Delete** in the strip under the workspaces. Its apps, files and settings are removed for good. Any workspace can be deleted, Main included; Portal's own settings stay. Deleting the one that is open closes it and switches to the workspace you used most recently. Deleting your only workspace starts setup from the beginning.
+- To delete a workspace, touch and hold it, then tap **Delete** in the strip under the workspaces. Its apps, files, settings and snapshots are removed for good. Any workspace can be deleted, Main included; Portal's own settings stay. Deleting the one that is open closes it and switches to the workspace you used most recently. Deleting your only workspace starts setup from the beginning.
 - If a workspace can't start, Portal says so and lists your other workspaces. Tap one to open it, or **Try again**. The workspace and its files stay as they are.
 - **When Portal starts** chooses whether Portal opens the last workspace used or always the same one.
 - On **Choose your desktop**, you can also select [Arch Linux](#arch-linux-workspaces) or [Omarchy](#omarchy-workspaces). Both are experimental and require a Snapdragon device with an Adreno GPU. Arch lets you start with a terminal or choose a desktop and apps. Omarchy comes with its own Hyprland setup.
+
+## Snapshots and backups
+
+Both are in **Workspace settings → Backups** (the gear button on the veil).
+
+**Snapshots** let a workspace go back to how it was. They hold its system, apps and settings, not your files, and stay on this device.
+
+- Portal takes one a few minutes after the desktop starts, then once a day, and before it updates the system or changes the shell. A new one takes up only what changed since the last, and old ones are deleted by themselves. **Automatic snapshots** turns all this off.
+- **If the desktop stops starting, Portal repairs it.** It tries once more, then goes back to the last snapshot by itself. The veil tells you when that happened. **Undo** there puts everything back as it was.
+- To go back yourself, tap a snapshot, then **Go back**. Apps you added since are gone and your files stay as they are. Turn on **Settings too** to bring back the settings of your apps and desktop as well. Portal takes a snapshot of the present first, so you can change your mind for a week.
+- **Take one now** makes one that stays until you delete it: tap it, then **Delete**.
+- The recovery screen lists the snapshots too, under **Go back to a snapshot**.
+- What an app keeps in large folders, such as games in Steam, is not in a snapshot. Going back leaves it as it is.
+
+**A backup file** is the whole workspace in one file, your files included. Use it to move to another device, or to be safe if this one breaks.
+
+- **Back up** asks where to save it: on the device, a USB drive or a cloud app. You can keep working in the meantime.
+- **Restore** makes a new workspace from such a file and opens it. The others stay as they are. On a new device, tap **Restore a backup** on Portal's first screen.
+- Anyone who has the file can read everything in it, including passwords your apps saved. It is an ordinary `.tar.zst` archive, so a computer can open it as well.
 
 ## Transferring files
 
@@ -326,7 +345,7 @@ An Omarchy workspace (experimental) is [Omarchy](https://omarchy.org) as it inst
 
 - **Using it.** Connect an external keyboard and enable **Portal** in Android **Accessibility** for shortcuts. You can open Accessibility directly from the keyboard notice in setup. **Super+Space** opens the Omarchy menu, **Super+Return** a terminal and **Super+K** lists the shortcuts.
 - **Updates.** Omarchy updates itself: run `omarchy update` (or **Update** in the Omarchy menu). Portal's **Updates** list doesn't include Omarchy's packages. Release channels (`omarchy-channel-set stable|rc|edge`) and Omarchy's migrations work as on a laptop. If an update brings a Hyprland that this Portal can't draw yet, Portal starts the last one that worked and goes back to the updated one once it runs. Your updates stay installed. Hyprland desktops on Arch do the same.
-- **What Android does instead.** Android boots the device, so the workspace has no kernel, boot loader, disk encryption or snapshots, and `omarchy update` skips the snapshot step. Android also owns Wi-Fi, Bluetooth, power, the firewall and the lock screen, so Omarchy's controls for them have nothing to manage. `sudo` works without a password.
+- **What Android does instead.** Android boots the device, so the workspace has no kernel, boot loader or disk encryption. `omarchy update` skips its snapshot step, as Portal [takes its own](#snapshots-and-backups). Android also owns Wi-Fi, Bluetooth, power, the firewall and the lock screen, so Omarchy's controls for them have nothing to manage. `sudo` works without a password.
 - **Graphics.** Hyprland draws through Portal's GPU path. Portal keeps its Snapdragon graphics driver in `/usr/local/lib/portal`, outside pacman, so Omarchy's own packages stay as Omarchy ships them.
 
 ### Portable applications

@@ -701,6 +701,24 @@ impl PolarBearApp {
         self.enter_runtime_error_with_mode(reason.into(), true);
     }
 
+    /// The session of an installed workspace failed. Portal brings the desktop
+    /// back by itself if it can, behind the veil, else the user sees why it
+    /// failed.
+    fn handle_session_failure(&mut self, reason: String) {
+        use crate::android::guest::snapshots;
+        if !snapshots::can_recover(&reason) {
+            self.enter_committed_install_runtime_error(reason);
+            return;
+        }
+        log::warn!("The desktop did not start: {reason}");
+        stop();
+        compose_overlay::notify_desktop_suspended(&self.frontend.android_app);
+        if compose_overlay::is_hidden() {
+            compose_overlay::show_compose_return(&self.frontend.android_app);
+        }
+        snapshots::recover(reason);
+    }
+
     /// Runtime launch failure after the installer has committed. The durable
     /// marker remains untouched and the recovery screen offers Retry Plasma;
     /// it must not be represented as setup failure.
@@ -902,6 +920,11 @@ impl PolarBearApp {
             crate::android::workspace_switch::SwitchResult::Switched(workspace) => {
                 crate::android::utils::application_context::refresh_active_username();
                 workspace.name
+            }
+            crate::android::workspace_switch::SwitchResult::Broken(reason) => {
+                self.enter_committed_install_runtime_error(reason);
+                crate::android::workspace_switch::publish();
+                return true;
             }
             crate::android::workspace_switch::SwitchResult::Failed(reason) => {
                 log::error!("Workspace switch did not complete: {reason}");
@@ -1223,7 +1246,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
             if matches!(&self.backend, PolarBearBackend::Wayland(_)) {
                 let runtime = crate::android::runtime::guest::GuestRuntime::active();
                 if crate::core::provisioning::RuntimeArtifact::is_installed(runtime.rootfs_path()) {
-                    self.enter_committed_install_runtime_error(reason);
+                    self.handle_session_failure(reason);
                 } else {
                     crate::android::guest::setup::fail_initial_preferences_handoff(&reason);
                     self.enter_initial_preferences_error(reason);
@@ -1335,7 +1358,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
             if matches!(&self.backend, PolarBearBackend::Wayland(_)) {
                 let runtime = crate::android::runtime::guest::GuestRuntime::active();
                 if crate::core::provisioning::RuntimeArtifact::is_installed(runtime.rootfs_path()) {
-                    self.enter_committed_install_runtime_error(reason);
+                    self.handle_session_failure(reason);
                 } else {
                     crate::android::guest::setup::fail_initial_preferences_handoff(&reason);
                     self.enter_initial_preferences_error(reason);

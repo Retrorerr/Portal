@@ -1084,6 +1084,10 @@ pub fn begin_update(include_app: bool) -> bool {
         log::warn!("Ignoring update while an app is being installed or removed");
         return false;
     }
+    if super::snapshots::busy() {
+        log::warn!("Ignoring update during a backup or snapshot");
+        return false;
+    }
     let packages_busy = package_work_busy();
     let plan = {
         let Ok(mut coordinator) = coordinator().lock() else {
@@ -1274,6 +1278,9 @@ fn run_update(plan: &Plan, fs_root: &Path) -> RunReport {
     if plan.debian {
         let step = steps.next().expect("a step per planned update");
         set_step("debian", StepState::Active, String::new());
+        super::snapshots::before_change(&|done| {
+            step.report(1, format!("Saving a snapshot… {:.0}%", done * 100.0));
+        });
         let distro = crate::core::config::active_distro();
         let result = if distro.supports_pacman_updates() {
             run_arch(&step, fs_root)

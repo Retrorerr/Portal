@@ -176,6 +176,8 @@ pub fn request_rename_user(raw_name: &str) -> bool {
         Some("Wait for AUR setup to finish first.")
     } else if crate::android::guest::optional_apps::is_busy() {
         Some("Wait for optional app installs to finish first.")
+    } else if super::snapshots::busy() {
+        Some("Wait for the backup or snapshot to finish first.")
     } else {
         None
     };

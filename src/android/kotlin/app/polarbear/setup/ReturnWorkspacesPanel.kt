@@ -1231,9 +1231,9 @@ private fun DeleteStrip(state: Workspaces.State, selection: WorkspaceSelection, 
             deleting && open -> "Closing it, then Portal starts setup again…"
             deleting -> "Removing its apps, files and settings…"
             open && next != null ->
-                "It’s open now: Portal switches to “$next”. Its apps, files and settings are removed for good."
-            open -> "It’s your only workspace. Its apps, files and settings are removed for good, and Portal starts setup again."
-            else -> "Its apps, files and settings are removed for good."
+                "It’s open now: Portal switches to “$next”. Its apps, files, settings and snapshots are removed for good."
+            open -> "It’s your only workspace. Its apps, files, settings and snapshots are removed for good, and Portal starts setup again."
+            else -> "Its apps, files, settings and snapshots are removed for good."
         }
         val shape = RoundedCornerShape(TileCorner)
         BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 12.dp)) {

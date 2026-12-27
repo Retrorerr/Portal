@@ -338,16 +338,45 @@ private fun PortalRecoveryScreen(
             Spacer(modifier = Modifier.height(if (short) 18.dp else 28.dp))
             val buttonModifier = Modifier.fillMaxWidth().widthIn(max = PortalDimens.BeginMaxWidth)
             var leaving by remember(state.reason, state.attempts) { mutableStateOf<String?>(null) }
-            val busy = state.retrying || leaving != null
+            val snapshots = Snapshots.state
+            val repairing = app.polarbear.setup.snapshotActivity()
+            val busy = state.retrying || leaving != null || snapshots.job != null
             if (runtime) {
                 BeginInstallButton(
                     palette = palette,
                     centered = false,
                     onBeginInstall = onRetry,
                     enabled = !busy,
-                    label = if (state.retrying) "Starting $desktop…" else "Try again",
+                    label = repairing ?: if (state.retrying) "Starting $desktop…" else "Try again",
                     modifier = buttonModifier,
                 )
+                if (snapshots.snapshots.isNotEmpty()) {
+                    var choosing by remember { mutableStateOf(false) }
+                    Spacer(modifier = Modifier.height(if (short) 6.dp else 10.dp))
+                    QuietAction(
+                        text = "Go back to a snapshot",
+                        enabled = !busy,
+                        palette = palette,
+                        onClick = { choosing = !choosing },
+                    )
+                    if (choosing && !busy) {
+                        app.polarbear.setup.SnapshotList(
+                            enabled = true,
+                            palette = palette,
+                            modifier = Modifier.padding(top = 6.dp).widthIn(max = 440.dp),
+                        )
+                    }
+                }
+                snapshots.error?.let { error ->
+                    Text(
+                        text = error,
+                        modifier = Modifier.padding(top = 10.dp).widthIn(max = 460.dp),
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        color = palette.accentText,
+                        textAlign = TextAlign.Center,
+                    )
+                }
                 Spacer(modifier = Modifier.height(if (short) 18.dp else 28.dp))
                 RecoveryWorkspaces(
                     palette = palette,

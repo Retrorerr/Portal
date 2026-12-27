@@ -20,6 +20,8 @@ pub enum SwitchResult {
     Switched(workspaces::Workspace),
     /// The old workspace is still the active one.
     Failed(String),
+    /// The open workspace's desktop does not start, and this is why.
+    Broken(String),
 }
 
 #[derive(Default)]
@@ -50,6 +52,16 @@ pub fn in_progress() -> bool {
 
 /// Why a switch can't start now, in words for the card.
 fn blocker() -> Option<&'static str> {
+    if crate::android::guest::snapshots::busy() {
+        Some("Wait for the backup or snapshot to finish first.")
+    } else {
+        other_work()
+    }
+}
+
+/// What besides snapshots and switches has the workspace right now, in words
+/// for the user.
+pub fn other_work() -> Option<&'static str> {
     if crate::android::guest::system_updates::update_in_progress() {
         Some("Wait for the update to finish first.")
     } else if crate::android::guest::system_updates::package_work_busy() {
@@ -220,6 +232,15 @@ pub fn begin_in_place_reconfigure(
 pub fn finish_in_place_reconfigure(active: workspaces::Workspace) {
     if let Ok(mut state) = STATE.lock() {
         state.result = Some(SwitchResult::Switched(active));
+    }
+    webview_handoff::wake_event_loop();
+}
+
+/// As [`finish_in_place_reconfigure`], for a desktop that is not worth starting
+/// again because of `reason`.
+pub fn give_up_reconfigure(reason: String) {
+    if let Ok(mut state) = STATE.lock() {
+        state.result = Some(SwitchResult::Broken(reason));
     }
     webview_handoff::wake_event_loop();
 }
@@ -420,7 +441,7 @@ fn string_result(env: &JNIEnv<'_>, refusal: Option<String>) -> jstring {
 /// Make a new workspace: an empty folder the next launch opens, where the
 /// first-run installer sets up a fresh system for `distro`.
 /// Why this device can't run `distro`'s desktop, if it can't.
-fn distro_unavailable(distro: crate::core::distro::GuestDistro) -> Option<&'static str> {
+pub fn distro_unavailable(distro: crate::core::distro::GuestDistro) -> Option<&'static str> {
     if !crate::core::provisioning::RuntimeArtifact::for_distro(distro).is_published() {
         return Some("This build of Portal has no image for it yet.");
     }

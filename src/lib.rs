@@ -121,6 +121,7 @@ mod android {
         pub mod overlays;
         pub mod payload;
         pub mod session_files;
+        pub mod snapshots;
         pub mod setup;
         pub mod steam;
         pub mod system_updates;

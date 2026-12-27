@@ -486,8 +486,10 @@ private fun ReturnSubtitle(
     val openingId by app.polarbear.Workspaces.opening
     val logoutBlocked by app.polarbear.Workspaces.logoutBlocked
     val opening = (openingId ?: workspaces.switching)?.let { workspaces.name(it) }
+    val snapshots = snapshotActivity()
     val subtitle = when {
         logoutBlocked -> "Save or close open apps"
+        snapshots != null -> snapshots
         opening != null -> "Opening $opening…"
         sessionControls -> "Your desktop is running"
         veil.eligible -> "Your desktop is ready"
@@ -565,6 +567,7 @@ internal fun PortalReturnScreen(
     val checklistPending = remember { !sessionControls && setupChecklistPending(context) }
     val tipsPending = remember { !sessionControls && !checklistPending && usageTipsPending(context) }
     val sessionEnd = if (sessionControls) null else app.polarbear.SessionEnds.notice
+    val wentBack = app.polarbear.Snapshots.state.wentBackToUnix != null && !workspaceSwitching
     LaunchedEffect(repairBlocked, updateBlocked) {
         currentRepairBlocked(repairBlocked || updateBlocked)
     }
@@ -784,12 +787,13 @@ internal fun PortalReturnScreen(
                     .fillMaxWidth()
                     .veilScrollRegion(cardScroll)
                     .verticalScroll(cardScroll)
+                WentBackCard(visible = wentBack && !anyCardOpen, palette = palette, modifier = cardModifier)
                 SessionEndCard(
-                    end = sessionEnd.takeIf { !anyCardOpen },
+                    end = sessionEnd.takeIf { !wentBack && !anyCardOpen },
                     palette = palette,
                     modifier = cardModifier,
                 )
-                AnimatedVisibility(checklistPending && sessionEnd == null && !anyCardOpen,
+                AnimatedVisibility(checklistPending && sessionEnd == null && !wentBack && !anyCardOpen,
                     enter = expandIn(PortalPanelSizeSpring, expandFrom = Alignment.Center) + fadeIn(tween(300)),
                     exit = shrinkOut(PortalPanelSizeSpring, shrinkTowards = Alignment.Center) + fadeOut(tween(140))) {
                     SetupChecklist(
@@ -798,7 +802,7 @@ internal fun PortalReturnScreen(
                         modifier = cardModifier,
                     )
                 }
-                AnimatedVisibility(tipsPending && sessionEnd == null && !anyCardOpen,
+                AnimatedVisibility(tipsPending && sessionEnd == null && !wentBack && !anyCardOpen,
                     enter = expandIn(PortalPanelSizeSpring, expandFrom = Alignment.Center) + fadeIn(tween(300)),
                     exit = shrinkOut(PortalPanelSizeSpring, shrinkTowards = Alignment.Center) + fadeOut(tween(140))) {
                     UsageTips(

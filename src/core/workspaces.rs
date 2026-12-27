@@ -520,6 +520,24 @@ impl Registry {
         })
     }
 
+    /// `name` as it is, or with a number that no other workspace has.
+    fn free_name(&self, name: &str, for_id: Option<&String>) -> String {
+        let name = normalise_name(name).unwrap_or_else(|_| "Backup".into());
+        let except = for_id.map(String::as_str);
+        let numbered = |n| {
+            let suffix = format!(" {n}");
+            let room = MAX_NAME_CHARS - suffix.len();
+            let base: String = name.chars().take(room).collect();
+            base.trim_end().to_owned() + &suffix
+        };
+        // One more than there are workspaces, so one of these is free.
+        let numbers = 2..=self.workspaces.len() + 2;
+        std::iter::once(name.clone())
+            .chain(numbers.map(numbered))
+            .find(|name| !self.name_taken(name, except))
+            .unwrap_or(name)
+    }
+
     fn unique_id(&self, name: &str, also_taken: &dyn Fn(&str) -> bool) -> String {
         let base = slug(name);
         let mut id = base.clone();
@@ -901,6 +919,67 @@ pub fn set_active_distro(distro: crate::core::distro::GuestDistro) {
     *ACTIVE_DISTRO
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = distro;
+}
+
+/// An empty folder to unpack a workspace into. Portal deletes what it still
+/// finds there when it starts, so nothing half-unpacked is ever used or kept.
+pub fn make_incoming(app_files: &Path) -> anyhow::Result<PathBuf> {
+    let incoming = trash_dir(app_files, "incoming");
+    let _guard = DELETE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    remove_tree(&incoming)?;
+    fs::create_dir_all(&incoming)?;
+    Ok(incoming)
+}
+
+/// Makes the system unpacked in `incoming` a workspace called `name`, or that
+/// with a number if there is one: a new one, or with `replace_running` the
+/// running one, whose unfinished setup is deleted for it. That keeps a name
+/// the user gave it, as they did if it is not the first.
+pub fn adopt(
+    app_files: &Path,
+    incoming: &Path,
+    name: &str,
+    distro: crate::core::distro::GuestDistro,
+    now_unix: u64,
+    replace_running: bool,
+) -> anyhow::Result<Workspace> {
+    let active = Registry::read(app_files)?.active;
+    if replace_running {
+        delete_files(app_files, &active)?;
+        let dir = workspace_dir(app_files, &active);
+        fs::create_dir_all(&dir)?;
+        for entry in fs::read_dir(incoming)? {
+            let entry = entry?;
+            // The system goes last: with it, the workspace is set up.
+            if entry.file_name() != ROOTFS_DIR {
+                fs::rename(entry.path(), dir.join(entry.file_name()))?;
+            }
+        }
+    }
+    let (_, workspace) = edit(app_files, |registry| {
+        let name = registry.free_name(name, replace_running.then_some(&active));
+        if replace_running {
+            if active == MAIN_ID {
+                registry.rename(&active, &name)?;
+            }
+            return registry.set_distro(app_files, &active, distro, &system_ready);
+        }
+        let workspace = registry.add(&name, distro, now_unix, &|id| {
+            fs::symlink_metadata(workspace_dir(app_files, id)).is_ok()
+        })?;
+        fs::rename(incoming, workspace_dir(app_files, &workspace.id))
+            .map_err(|_| WorkspaceError::FolderUnavailable)?;
+        Ok(workspace)
+    })?;
+    if replace_running {
+        fs::rename(
+            incoming.join(ROOTFS_DIR),
+            workspace_rootfs(app_files, &active),
+        )?;
+    }
+    Ok(workspace)
 }
 
 /// Serialises registry edits within this process: the veil and the switch

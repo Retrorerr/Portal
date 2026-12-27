@@ -45,6 +45,7 @@ pub const STATE_ERROR: &str = "Error";
 
 /// Dotted class name used with the Activity class loader (see [`overlay_class`]).
 const OVERLAY_DOTTED_CLASS: &str = "app.polarbear.ComposeOverlay";
+const SNAPSHOTS_DOTTED_CLASS: &str = "app.polarbear.Snapshots";
 
 /// Explicit native-side overlay lifecycle.
 ///
@@ -214,20 +215,28 @@ fn cached_app() -> &'static Mutex<Option<AndroidApp>> {
     &CACHED_APP
 }
 
-/// Resolve the overlay class through the Activity's class loader.
+fn overlay_class<'local>(
+    env: &mut JNIEnv<'local>,
+    activity: &JObject<'_>,
+) -> jni::errors::Result<JClass<'local>> {
+    app_class(env, activity, OVERLAY_DOTTED_CLASS)
+}
+
+/// Resolve one of Portal's classes through the Activity's class loader.
 ///
 /// The winit event-loop thread is attached to the JVM manually, so plain
 /// `FindClass` only sees the system class loader and throws
 /// `ClassNotFoundException` for app classes. Going through
 /// `Activity.getClassLoader().loadClass()` uses the APK loader instead.
-fn overlay_class<'local>(
+fn app_class<'local>(
     env: &mut JNIEnv<'local>,
     activity: &JObject<'_>,
+    dotted: &str,
 ) -> jni::errors::Result<JClass<'local>> {
     let loader = env
         .call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
         .l()?;
-    let name = env.new_string(OVERLAY_DOTTED_CLASS)?;
+    let name = env.new_string(dotted)?;
     let class = env
         .call_method(
             &loader,
@@ -701,146 +710,68 @@ pub fn request_app_install(android_app: &AndroidApp, apk: &std::path::Path) -> b
     )
 }
 
+/// Hand a state (text or JSON) to one of the UI's objects.
+fn publish_text(android_app: AndroidApp, class: &str, method: &str, text: &str) {
+    super::ndk::run_in_jvm(
+        |env, app| {
+            let activity = activity_object(app);
+            let mut publish = || -> jni::errors::Result<()> {
+                let class = app_class(env, &activity, class)?;
+                let value = env.new_string(text)?;
+                env.call_static_method(
+                    class,
+                    method,
+                    "(Ljava/lang/String;)V",
+                    &[JValue::Object(&value)],
+                )?;
+                Ok(())
+            };
+            if let Err(error) = publish() {
+                log::error!("{class}.{method} failed: {error}");
+                clear_exception(env, method);
+            }
+        },
+        android_app,
+    );
+}
+
+/// [`publish_text`] with the activity cached at overlay request time.
+fn publish_text_cached(class: &str, method: &str, text: &str) {
+    let app = cached_app().lock().ok().and_then(|app| app.clone());
+    if let Some(app) = app {
+        publish_text(app, class, method, text);
+    }
+}
+
 /// Publish the app manager's per-app state: one `id<TAB>state<TAB>progress<TAB>message`
 /// line per app (state codes in `optional_apps::AppState`).
 pub fn publish_optional_apps_state(android_app: &AndroidApp, text: &str) {
-    let text = text.to_owned();
-    super::ndk::run_in_jvm(
-        move |env, app| {
-            let activity = activity_object(app);
-            let class = match overlay_class(env, &activity) {
-                Ok(class) => class,
-                Err(error) => {
-                    log::error!("Compose overlay class is unavailable: {error}");
-                    clear_exception(env, "find ComposeOverlay for optional app state");
-                    return;
-                }
-            };
-            let Ok(value) = env.new_string(text) else {
-                log::error!("Failed to allocate optional app state string");
-                clear_exception(env, "allocate optional app state");
-                return;
-            };
-            if let Err(error) = env.call_static_method(
-                class,
-                "updateOptionalAppsState",
-                "(Ljava/lang/String;)V",
-                &[JValue::Object(&value)],
-            ) {
-                log::error!("Compose overlay updateOptionalAppsState failed: {error}");
-                clear_exception(env, "updateOptionalAppsState");
-            }
-        },
+    publish_text(
         android_app.clone(),
+        OVERLAY_DOTTED_CLASS,
+        "updateOptionalAppsState",
+        text,
     );
 }
 
 /// Publish the Workspaces card's state (JSON from `workspace_switch`).
 pub fn publish_workspaces_state(text: &str) {
-    let Some(android_app) = cached_app().lock().ok().and_then(|app| app.clone()) else {
-        return;
-    };
-    let text = text.to_owned();
-    super::ndk::run_in_jvm(
-        move |env, app| {
-            let activity = activity_object(app);
-            let class = match overlay_class(env, &activity) {
-                Ok(class) => class,
-                Err(error) => {
-                    log::error!("Compose overlay class is unavailable: {error}");
-                    clear_exception(env, "find ComposeOverlay for workspace state");
-                    return;
-                }
-            };
-            let Ok(value) = env.new_string(text) else {
-                log::error!("Failed to allocate workspace state string");
-                clear_exception(env, "allocate workspace state");
-                return;
-            };
-            if let Err(error) = env.call_static_method(
-                class,
-                "updateWorkspacesState",
-                "(Ljava/lang/String;)V",
-                &[JValue::Object(&value)],
-            ) {
-                log::error!("Compose overlay updateWorkspacesState failed: {error}");
-                clear_exception(env, "updateWorkspacesState");
-            }
-        },
-        android_app,
-    );
+    publish_text_cached(OVERLAY_DOTTED_CLASS, "updateWorkspacesState", text);
 }
 
 /// Publish the unified Workspace Settings state (JSON from `optional_apps`).
 pub fn publish_workspace_settings_state(text: &str) {
-    let Some(android_app) = cached_app().lock().ok().and_then(|app| app.clone()) else {
-        return;
-    };
-    let text = text.to_owned();
-    super::ndk::run_in_jvm(
-        move |env, app| {
-            let activity = activity_object(app);
-            let class = match overlay_class(env, &activity) {
-                Ok(class) => class,
-                Err(error) => {
-                    log::error!("Compose overlay class is unavailable: {error}");
-                    clear_exception(env, "find ComposeOverlay for workspace settings state");
-                    return;
-                }
-            };
-            let Ok(value) = env.new_string(text) else {
-                log::error!("Failed to allocate workspace settings state string");
-                clear_exception(env, "allocate workspace settings state");
-                return;
-            };
-            if let Err(error) = env.call_static_method(
-                class,
-                "updateWorkspaceSettingsState",
-                "(Ljava/lang/String;)V",
-                &[JValue::Object(&value)],
-            ) {
-                log::error!("Compose overlay updateWorkspaceSettingsState failed: {error}");
-                clear_exception(env, "updateWorkspaceSettingsState");
-            }
-        },
-        android_app,
-    );
+    publish_text_cached(OVERLAY_DOTTED_CLASS, "updateWorkspaceSettingsState", text);
 }
 
 /// Publish the Arch desktop shell switcher state (JSON from `optional_apps`).
 pub fn publish_arch_shell_state(text: &str) {
-    let Some(android_app) = cached_app().lock().ok().and_then(|app| app.clone()) else {
-        return;
-    };
-    let text = text.to_owned();
-    super::ndk::run_in_jvm(
-        move |env, app| {
-            let activity = activity_object(app);
-            let class = match overlay_class(env, &activity) {
-                Ok(class) => class,
-                Err(error) => {
-                    log::error!("Compose overlay class is unavailable: {error}");
-                    clear_exception(env, "find ComposeOverlay for arch shell state");
-                    return;
-                }
-            };
-            let Ok(value) = env.new_string(text) else {
-                log::error!("Failed to allocate arch shell state string");
-                clear_exception(env, "allocate arch shell state");
-                return;
-            };
-            if let Err(error) = env.call_static_method(
-                class,
-                "updateArchShellState",
-                "(Ljava/lang/String;)V",
-                &[JValue::Object(&value)],
-            ) {
-                log::error!("Compose overlay updateArchShellState failed: {error}");
-                clear_exception(env, "updateArchShellState");
-            }
-        },
-        android_app,
-    );
+    publish_text_cached(OVERLAY_DOTTED_CLASS, "updateArchShellState", text);
+}
+
+/// Publish what the Snapshots page and the veil show (JSON from `snapshots`).
+pub fn publish_snapshots_state(text: &str) {
+    publish_text_cached(SNAPSHOTS_DOTTED_CLASS, "update", text);
 }
 
 /// Update the small overlay state text (`Idle` / `Starting` / `Desktop ready` / `Error`).
@@ -970,6 +901,7 @@ pub fn notify_desktop_ready(android_app: &AndroidApp) {
         crate::android::guest::mesa_layer::trial_after_desktop_ready();
     }
     crate::android::guest::system_updates::schedule_background_check(android_app);
+    crate::android::guest::snapshots::desktop_shows();
 }
 
 /// Invalidate readiness when Android destroys the native window. If the

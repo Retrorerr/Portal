@@ -392,7 +392,7 @@ object Workspaces {
      * task is queued before this process ends, and Android starts it in a
      * new one; the guest's processes end with this one.
      */
-    private fun relaunch(context: Context) {
+    internal fun relaunch(context: Context) {
         Log.i(TAG, "restarting Portal into another workspace")
         val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
             ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)

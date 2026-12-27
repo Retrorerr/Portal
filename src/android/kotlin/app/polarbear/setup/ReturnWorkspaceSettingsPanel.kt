@@ -7,6 +7,7 @@ package app.polarbear.setup
 //  - General: rename the Linux user account (login, display name and /home)
 //    and, on Arch Linux ARM, set up AUR (base-devel, git, yay) on demand.
 //  - Shell (Arch): preview and switch desktops.
+//  - Backups: snapshots and backup files (ReturnBackupsTab.kt).
 //  - Apps: install or remove featured apps alongside the running desktop.
 
 import app.polarbear.setup.components.SPINNER_LOOP_FPS
@@ -82,6 +83,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.polarbear.ComposeOverlay
 import app.polarbear.FileTransfers
+import app.polarbear.Snapshots
 import app.polarbear.Workspaces
 import app.polarbear.setup.components.ArchShellSelector
 import app.polarbear.setup.components.KeepDesktopScreenshots
@@ -106,6 +108,7 @@ private enum class WorkspaceSettingsTab(val label: String) {
     General("General"),
     Shell("Shell"),
     Apps("Apps"),
+    Backups("Backups"),
 }
 
 private val RESERVED_LINUX_USERS = setOf(
@@ -222,17 +225,20 @@ internal fun ReturnWorkspaceSettingsPanel(
             add(WorkspaceSettingsTab.General)
             if (showShell) add(WorkspaceSettingsTab.Shell)
             if (catalog.isNotEmpty()) add(WorkspaceSettingsTab.Apps)
+            add(WorkspaceSettingsTab.Backups)
         }
     }
     var activeTab by remember {
         mutableStateOf(
             when {
+                Snapshots.pageWanted || Snapshots.transfer != null -> WorkspaceSettingsTab.Backups
                 showShell && shellState.busy -> WorkspaceSettingsTab.Shell
                 catalog.isNotEmpty() && appStates.values.any { it.busy } && !settings.anyBusy -> WorkspaceSettingsTab.Apps
                 else -> WorkspaceSettingsTab.General
             },
         )
     }
+    LaunchedEffect(Unit) { Snapshots.pageWanted = false }
     LaunchedEffect(tabs) {
         if (activeTab !in tabs) activeTab = WorkspaceSettingsTab.General
     }
@@ -341,6 +347,11 @@ internal fun ReturnWorkspaceSettingsPanel(
                 WorkspaceSettingsTab.General -> WorkspaceGeneralTab(
                     settings = settings,
                     otherBusy = shellState.busy || appStates.values.any { it.busy },
+                    palette = palette,
+                )
+
+                WorkspaceSettingsTab.Backups -> WorkspaceBackupsTab(
+                    otherBusy = settings.anyBusy || shellState.busy || appStates.values.any { it.busy },
                     palette = palette,
                 )
 
@@ -747,7 +758,7 @@ private fun WorkspaceShellTab(
 }
 
 @Composable
-private fun WorkspaceProgressBar(
+internal fun WorkspaceProgressBar(
     message: String,
     progress: Int,
     palette: PortalPalette,

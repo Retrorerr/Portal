@@ -120,6 +120,8 @@ pub fn request_arch_shell_switch(shell_id: &str) -> bool {
         Some("Wait for AUR setup to finish first.")
     } else if queue_busy() {
         Some("Wait for optional app installs to finish first.")
+    } else if super::snapshots::busy() {
+        Some("Wait for the backup or snapshot to finish first.")
     } else {
         None
     };
@@ -189,6 +191,9 @@ fn run_arch_shell_switch(target: ArchDesktopShell) {
         )?;
         let needs_install = !target.is_installed(&fs_root);
         let had_plasma = crate::core::distro::arch_has_plasma(&fs_root);
+        super::snapshots::before_change(&|done| {
+            update_arch_shell_progress(4, format!("Saving a snapshot… {:.0}%", done * 100.0));
+        });
         if needs_install {
             let progress: SetupAppsProgress = Arc::new(|frac, msg| {
                 let pct = (4.0 + frac.clamp(0.0, 1.0) * 84.0).round() as u16;
