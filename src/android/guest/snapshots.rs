@@ -540,7 +540,7 @@ fn go_back_to_a_desktop_that_starts(
     let Some(fallback) = policy::fallback(&snapshots, broken.system, times) else {
         if times > 0 {
             continue_with(Job::PutBack);
-            restore::restore(place, broken.id, Scope::SystemAndSettings, &UNSTOPPABLE)?;
+            restore_whole(place, broken.id, Scope::SystemAndSettings)?;
         }
         return Ok(false);
     };
@@ -550,7 +550,7 @@ fn go_back_to_a_desktop_that_starts(
     // First: Portal may be closed before it is done.
     write_recovery(place, Some(recovery));
     continue_with(Job::GoBack(made));
-    restore::restore(place, fallback.snapshot, fallback.scope, &UNSTOPPABLE)?;
+    restore_whole(place, fallback.snapshot, fallback.scope)?;
     Ok(true)
 }
 
@@ -559,6 +559,12 @@ const UNSTOPPABLE: Work<'static> = Work {
     cancelled: &|| false,
     ..WORK
 };
+
+fn restore_whole(place: &Place, id: u64, scope: Scope) -> anyhow::Result<()> {
+    restore::restore(place, id, scope, &UNSTOPPABLE)?;
+    super::system_updates::system_went_back(&place.rootfs);
+    Ok(())
+}
 
 fn find(place: &Place, id: u64) -> Option<Snapshot> {
     store::list(place)
@@ -587,6 +593,9 @@ pub fn finish_interrupted() -> anyhow::Result<()> {
     }
     begin(Job::GoBack(None))?;
     let finished = restore::finish_interrupted(&place, &UNSTOPPABLE);
+    if finished.is_ok() {
+        super::system_updates::system_went_back(&place.rootfs);
+    }
     end(finished.as_ref().err());
     finished
 }
@@ -603,8 +612,7 @@ fn go_back(id: u64, scope: Scope, undo: Option<Recovery>) {
         let workspace = workspace_switch::begin_in_place_reconfigure("snapshots", "go back")
             .map_err(Refused)?;
         settle_links(&place);
-        let went =
-            keep_current(&place).and_then(|_| restore::restore(&place, id, scope, &UNSTOPPABLE));
+        let went = keep_current(&place).and_then(|_| restore_whole(&place, id, scope));
         if went.is_ok() {
             write_recovery(&place, undo.as_ref());
         }

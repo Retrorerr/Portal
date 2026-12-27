@@ -591,6 +591,22 @@ fn ensure_loaded(coordinator: &mut Coordinator, fs_root: &Path) {
     coordinator.snapshot = snapshot;
 }
 
+/// The system became an older one of itself, so what was installed since is
+/// an update again, and the next check is due.
+pub fn system_went_back(fs_root: &Path) {
+    let cache = CachedUpdateSources {
+        checked_at: 0,
+        ..read_host_cache(fs_root)
+    };
+    if let Err(error) = write_host_cache(fs_root, &cache) {
+        log::warn!("updates: could not ask for a new check: {error:#}");
+    }
+    if let Ok(mut coordinator) = coordinator().lock() {
+        coordinator.loaded_root = None;
+        coordinator.runs += 1;
+    }
+}
+
 pub fn ui_snapshot() -> Option<UpdateSnapshot> {
     let mut coordinator = coordinator().lock().ok()?;
     ensure_loaded(&mut coordinator, &root());
