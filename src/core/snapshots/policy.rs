@@ -96,6 +96,7 @@ pub fn fallback(snapshots: &[Snapshot], broken: Hash, tried: usize) -> Option<Fa
 /// How far Portal is with a desktop that did not start. Kept beside the
 /// snapshots, so it carries on where it was after Portal is closed.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Recovery {
     /// Why the desktop did not start.
     pub reason: String,
@@ -105,6 +106,8 @@ pub struct Recovery {
     /// When the snapshot was made that it went back to last, in seconds since
     /// 1970.
     pub went_back_to: Option<u64>,
+    /// When it was started again, in seconds since 1970.
+    pub started_again_at: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -137,10 +140,17 @@ pub enum Step {
 
 impl Recovery {
     /// What to do about a desktop that did not start because of `reason`.
-    /// `previous` is what the last failure left, if it is not over.
-    pub fn after(previous: Option<Self>, reason: &str) -> Self {
+    /// `previous` is what the last failure left, if it is not over. After a
+    /// start long ago, this one has nothing to do with it.
+    pub fn after(previous: Option<Self>, reason: &str, now: u64) -> Self {
+        const SOON: u64 = 15 * 60;
+        let is_over = |previous: &Self| match previous.stage {
+            Stage::Recovered => true,
+            Stage::StartedAgain => now.saturating_sub(previous.started_again_at) > SOON,
+            _ => false,
+        };
         previous
-            .filter(|previous| previous.stage != Stage::Recovered)
+            .filter(|previous| !is_over(previous))
             .unwrap_or_else(|| Self {
                 reason: reason.to_owned(),
                 ..Self::default()

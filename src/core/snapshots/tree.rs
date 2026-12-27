@@ -269,6 +269,15 @@ impl Tree {
         })
     }
 
+    /// The folders whose contents are not listed.
+    pub(super) fn left_alone(&self) -> HashSet<&[u8]> {
+        self.nodes
+            .iter()
+            .filter(|node| node.is_left_alone())
+            .map(|node| node.path.as_slice())
+            .collect()
+    }
+
     pub fn shared(&self, token: &str) -> Option<&Node> {
         find(&self.shared, token.as_bytes())
     }
@@ -594,6 +603,13 @@ const FOLLOWS_ANDROID: &[&[u8]] = &[
     b"etc/timezone",
 ];
 
+/// Where `PRoot`, which Portal used until December 2026, kept files with several
+/// names. Those names are symlinks to here, in the user's documents, too.
+/// Package managers never change such a file, only its names.
+pub fn is_proot_link(path: &[u8]) -> bool {
+    path.starts_with(b".proot.l2s/")
+}
+
 /// Programs and their configuration: what an update changes and a desktop can
 /// fail over. State, logs and what programs cache beside themselves change all
 /// the time.
@@ -602,6 +618,7 @@ pub fn is_program(path: &[u8]) -> bool {
         && !path.starts_with(b"var/")
         && !path.starts_with(b"root/")
         && !path.starts_with(b".cache/")
+        && !is_proot_link(path)
         && !components(path).contains(&b"__pycache__".as_slice())
         && !FOLLOWS_ANDROID.contains(&path)
 }
@@ -635,6 +652,12 @@ impl Tree {
         }
         Hash::from_digest(&digest.finalize())
     }
+}
+
+/// Whether `path` is inside `folder`.
+pub(crate) fn is_below(path: &[u8], folder: &[u8]) -> bool {
+    path.strip_prefix(folder)
+        .is_some_and(|rest| rest.first() == Some(&b'/'))
 }
 
 /// Whether `path` is inside one of `folders`.

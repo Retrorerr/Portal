@@ -4,8 +4,8 @@ use super::{
     at, ensure_room, flush_storage, open_any, parallel,
     store::{self, lock, read_contents, read_tree, Snapshot},
     tree::{
-        self, find, is_inside, part_of, scan, token_in, Extent, Hash, Kind, Node, Part, Tree,
-        TOKEN_PREFIX,
+        self, find, is_inside, is_proot_link, part_of, scan, token_in, Extent, Hash, Kind, Node,
+        Part, Tree, TOKEN_PREFIX,
     },
     Place, Work,
 };
@@ -212,10 +212,17 @@ impl<'a> Plan<'a> {
         home: Option<&HomeMove>,
         work: &Work<'_>,
     ) -> anyhow::Result<Self> {
+        // An app's folder that became too large since is not in the snapshot of
+        // now either: nothing could bring back what was overwritten in there.
+        let left_alone = live.left_alone();
+        let stays = |node: &Node| {
+            is_inside(&node.path, &left_alone)
+                || is_proot_link(&node.path) && find(&live.nodes, &node.path).is_some()
+        };
         let nodes: Vec<&Node> = wanted
             .nodes
             .iter()
-            .filter(|node| scope.includes(&node.path))
+            .filter(|node| scope.includes(&node.path) && !stays(node))
             .collect();
         let mut plan = Self {
             remove: Self::extra(scope, wanted, live),
@@ -308,12 +315,7 @@ impl<'a> Plan<'a> {
     /// What the workspace has and the snapshot does not, except for folders
     /// that either of them leaves alone.
     fn extra(scope: Scope, wanted: &'a Tree, live: &'a Tree) -> Vec<&'a Node> {
-        let left_alone: HashSet<&[u8]> = wanted
-            .nodes
-            .iter()
-            .filter(|node| node.is_left_alone())
-            .map(|node| node.path.as_slice())
-            .collect();
+        let left_alone = wanted.left_alone();
         let extra: Vec<&Node> = live
             .nodes
             .iter()
@@ -321,6 +323,7 @@ impl<'a> Plan<'a> {
                 scope.includes(&node.path)
                     && find(&wanted.nodes, &node.path).is_none()
                     && !is_inside(&node.path, &left_alone)
+                    && !is_proot_link(&node.path)
             })
             .collect();
         // A folder stays while one that is left alone is in it.

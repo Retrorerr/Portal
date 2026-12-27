@@ -62,6 +62,7 @@ internal fun snapshotActivity(): String? {
         Job.Check -> "Finding out what stopped your desktop…"
         Job.GoBack -> "Going back to ${state.toUnix?.let { Snapshots.time(context, it) } ?: "a snapshot"}…"
         Job.PutBack -> "Putting everything back…"
+        Job.Wait -> "Waiting for apps to finish installing…"
         else -> null
     }
 }
@@ -267,7 +268,9 @@ internal fun WentBackCard(visible: Boolean, palette: PortalPalette, modifier: Mo
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ChecklistButton("OK", emphasized = true, palette = palette, onClick = Snapshots::forgetRecovery)
-                ChecklistButton("Undo", emphasized = false, palette = palette, onClick = Snapshots::undoRecovery)
+                if (Snapshots.state.canUndo) {
+                    ChecklistButton("Undo", emphasized = false, palette = palette, onClick = Snapshots::undoRecovery)
+                }
             }
         }
     }

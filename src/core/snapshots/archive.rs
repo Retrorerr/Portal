@@ -5,19 +5,22 @@
 //! that knows nothing of Portal unpacks it, hard links and all.
 //!
 //! The desktop may stay open during a backup. Files that change meanwhile are
-//! added again at the end, and unpacking takes the last one.
+//! added again at the end, and unpacking takes the last one. [`REMOVED`] ends
+//! it with what was deleted meanwhile: a database that finds a journal it had
+//! already deleted would undo its last changes.
 
 use super::{
     at, ensure_room, flush_storage, open_any,
     restore::{make_pipe, recount_links, set_modified},
-    tree::{find, scan, Extent, Kind, Node, Tree, TOKEN_PREFIX},
+    store::is_gone,
+    tree::{find, is_below, scan, Extent, Kind, Node, Tree, TOKEN_PREFIX},
     PackagesChanged, Place, Work,
 };
-use crate::core::distro::GuestDistro;
+use crate::core::{distro::GuestDistro, workspaces::remove_tree};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     ffi::OsStr,
     fs,
     io::{self, Read, Write},
@@ -30,10 +33,16 @@ use std::{
 
 const HEADER: &str = "portal-backup.json";
 const CONTENT: &[u8] = b"workspace/";
+/// Paths that are in the archive but no longer in the workspace, each followed
+/// by a zero byte.
+const REMOVED: &str = "portal-removed";
 const FORMAT: u32 = 1;
 const COMPRESSION: i32 = 3;
 /// Free storage that unpacking leaves.
 const RESERVE: u64 = 1 << 30;
+/// How much is unpacked before looking at the free storage again. What a backup
+/// says about its size may be wrong.
+const UNCHECKED: u64 = 256 << 20;
 /// How often files that keep changing are added again.
 const CATCH_UPS: usize = 2;
 
@@ -101,9 +110,14 @@ pub fn write(
     archive.append_data(&mut entry, HEADER, description.as_slice())?;
 
     let mut written = Tree::default();
+    let mut removed: BTreeSet<Vec<u8>> = BTreeSet::new();
     for round in 0..=CATCH_UPS {
         if round > 0 {
             tree = scan(place, Extent::Everything, work)?;
+            removed.extend(written.nodes.iter().map(|node| node.path.clone()));
+            for node in &tree.nodes {
+                removed.remove(&node.path);
+            }
         }
         let changed: Vec<&Node> = tree
             .nodes
@@ -126,6 +140,15 @@ pub fn write(
         written = std::mem::take(&mut tree);
     }
     anyhow::ensure!(packages == place.packages(), PackagesChanged);
+    if !removed.is_empty() {
+        let list: Vec<u8> = removed
+            .iter()
+            .flat_map(|path| [CONTENT, path, b"\0"].concat())
+            .collect();
+        let mut entry = self::entry(tar::EntryType::Regular, 0o644, header.created);
+        entry.set_size(list.len() as u64);
+        archive.append_data(&mut entry, REMOVED, list.as_slice())?;
+    }
     archive.into_inner()?.finish()?.flush()?;
     Ok(())
 }
@@ -184,13 +207,17 @@ fn append<'a>(
         entry(kind, node.mode, seconds)
     };
     let mut append_file = |file: &Path, node: &Node| -> anyhow::Result<bool> {
+        // It may have gone, or become something else, after it was listed.
         let file = match open_any(file) {
             Ok(file) => file,
-            // It went away after it was listed.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) if is_gone(&error) => return Ok(false),
             Err(error) => return Err(error.into()),
         };
-        let size = file.metadata()?.len();
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Ok(false);
+        }
+        let size = metadata.len();
         let mut header = header(tar::EntryType::Regular, node);
         header.set_size(size);
         // The archive has to get the length it was promised, whatever happens
@@ -287,7 +314,11 @@ pub fn read(
             header = Some(found);
             continue;
         }
-        unpacking.add(&mut entry)?;
+        if entry.path_bytes().as_ref() == REMOVED.as_bytes() {
+            unpacking.remove_listed(&mut entry)?;
+        } else {
+            unpacking.add(&mut entry)?;
+        }
     }
     let header = header.context(Unreadable::NotABackup)?;
     // The archive ends before the file does. Only the end of the file proves
@@ -336,6 +367,8 @@ struct Unpacking<'a> {
     /// Paths that are names of hard-linked files.
     shared: HashMap<Vec<u8>, String>,
     tokens: u64,
+    /// Written since the last look at the free storage.
+    unchecked: u64,
 }
 
 impl<'a> Unpacking<'a> {
@@ -348,6 +381,7 @@ impl<'a> Unpacking<'a> {
             folders: HashMap::from([(Vec::new(), (0o755, 0))]),
             shared: HashMap::new(),
             tokens: 0,
+            unchecked: 0,
         })
     }
 
@@ -362,31 +396,76 @@ impl<'a> Unpacking<'a> {
         Ok(path.to_vec())
     }
 
+    /// Whether the folder of `path` is one this made. Otherwise the way there
+    /// may lead through a link to anywhere.
+    fn is_reachable(&self, path: &[u8]) -> bool {
+        let end = path.iter().rposition(|byte| *byte == b'/').unwrap_or(0);
+        self.folders.contains_key(&path[..end])
+    }
+
+    /// Leaves room on the device for `size` more bytes, whatever the backup said.
+    fn make_sure_of_room(&mut self, size: u64) -> anyhow::Result<()> {
+        // Something small takes up storage, too.
+        self.unchecked += size + 4096;
+        if self.unchecked > UNCHECKED {
+            self.unchecked = 0;
+            ensure_room(&self.place.rootfs, size + RESERVE)?;
+        }
+        Ok(())
+    }
+
+    /// Deletes what an earlier entry put at `path`.
+    fn clear(&mut self, path: &[u8]) -> anyhow::Result<()> {
+        let file = at(&self.place.rootfs, path);
+        if self.folders.remove(path).is_some() {
+            self.folders.retain(|other, _| !is_below(other, path));
+            self.shared.retain(|other, _| !is_below(other, path));
+            return remove_tree(&file);
+        }
+        self.shared.remove(path);
+        match fs::remove_file(&file) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(()),
+        }
+    }
+
+    fn remove_listed(&mut self, entry: &mut impl Read) -> anyhow::Result<()> {
+        const MOST: u64 = 64 << 20;
+        let mut list = Vec::new();
+        entry
+            .take(MOST)
+            .read_to_end(&mut list)
+            .map_err(|error| unreadable(error, true))?;
+        for path in list
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty())
+        {
+            let path = Self::inside(path)?;
+            if self.is_reachable(&path) {
+                self.clear(&path)?;
+            }
+        }
+        Ok(())
+    }
+
     fn add(&mut self, entry: &mut tar::Entry<'_, impl Read>) -> anyhow::Result<()> {
         let kind = entry.header().entry_type();
         let path = Self::inside(&entry.path_bytes())?;
-        let folder = path
-            .iter()
-            .rposition(|byte| *byte == b'/')
-            .map_or(&b""[..], |end| &path[..end]);
-        anyhow::ensure!(self.folders.contains_key(folder), Unreadable::Damaged);
+        anyhow::ensure!(self.is_reachable(&path), Unreadable::Damaged);
+        self.make_sure_of_room(if kind.is_file() { entry.size() } else { 0 })?;
         let mode = entry.header().mode()? & 0o7777;
         let mtime = i64::try_from(entry.header().mtime()?)?.saturating_mul(1_000_000_000);
         let file = at(&self.place.rootfs, &path);
+        // An entry replaces an earlier one of the same name.
         if kind.is_dir() {
-            if self.folders.insert(path, (mode, mtime)).is_none() {
+            if !self.folders.contains_key(&path) {
+                self.clear(&path)?;
                 fs::create_dir(&file)?;
             }
+            self.folders.insert(path, (mode, mtime));
             return Ok(());
         }
-        anyhow::ensure!(!self.folders.contains_key(&path), Unreadable::Damaged);
-        // An entry replaces an earlier one of the same name.
-        match fs::remove_file(&file) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
-            _ => {
-                self.shared.remove(&path);
-            }
-        }
+        self.clear(&path)?;
         let target = entry.link_name_bytes().map(std::borrow::Cow::into_owned);
         if kind.is_symlink() {
             let target = target.context(Unreadable::Damaged)?;
@@ -420,7 +499,8 @@ impl<'a> Unpacking<'a> {
             return Ok(token.clone());
         }
         let file = at(&self.place.rootfs, path);
-        let is_file = fs::symlink_metadata(&file).is_ok_and(|metadata| metadata.is_file());
+        let is_file = self.is_reachable(path)
+            && fs::symlink_metadata(&file).is_ok_and(|metadata| metadata.is_file());
         anyhow::ensure!(is_file, Unreadable::Damaged);
         self.tokens += 1;
         let token = self.tokens.to_string();

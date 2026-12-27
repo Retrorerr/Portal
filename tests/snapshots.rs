@@ -398,7 +398,9 @@ fn an_update_that_was_undone_is_not_stored_twice() {
         .collect();
     delete(&guest.place, &earlier).unwrap();
     restore(&guest.place, snapshots[0].id, Scope::System, &WORK).unwrap();
-    assert!(guest.read("usr/lib/libgallium.so") == mesa[0]);
+    // Not in the message, being 20 MB.
+    let is_back = guest.read("usr/lib/libgallium.so") == mesa[0];
+    assert!(is_back);
 }
 
 #[test]
@@ -691,18 +693,22 @@ fn a_broken_desktop_first_loses_the_last_change_only() {
 
 #[test]
 fn portal_starts_a_desktop_again_before_it_goes_back() {
-    let mut recovery = Recovery::after(None, "kwin-crash");
+    let now = 1_800_000_000;
+    let mut recovery = Recovery::after(None, "kwin-crash", now);
     let mut steps = Vec::new();
     // Each start fails.
     for _ in 0..4 {
         let step = recovery.next();
         steps.push(step);
         recovery.stage = match step {
-            Step::StartAgain => Stage::StartedAgain,
+            Step::StartAgain => {
+                recovery.started_again_at = now;
+                Stage::StartedAgain
+            }
             Step::GoBack(times) if times < 2 => Stage::WentBack(times + 1),
             _ => Stage::LeftToUser,
         };
-        recovery = Recovery::after(Some(recovery), "startup-timeout");
+        recovery = Recovery::after(Some(recovery), "startup-timeout", now + 60);
     }
     assert_eq!(
         steps,
@@ -724,9 +730,78 @@ fn portal_starts_a_desktop_again_before_it_goes_back() {
     let told = back.over().unwrap();
     assert_eq!(told.stage, Stage::Recovered);
     assert_eq!(
-        Recovery::after(Some(told), "another").next(),
+        Recovery::after(Some(told), "another", now).next(),
         Step::StartAgain
     );
+    // One the user left before it had run for long, and a failure much later.
+    let started = Recovery {
+        stage: Stage::StartedAgain,
+        started_again_at: now,
+        ..Recovery::default()
+    };
+    let next = |later| Recovery::after(Some(started.clone()), "kwin-crash", now + later).next();
+    assert_eq!(next(60), Step::GoBack(0));
+    assert_eq!(next(86_400), Step::StartAgain);
+}
+
+/// Nothing could bring back what a restore overwrote in such a folder.
+#[test]
+fn an_app_folder_that_became_too_large_is_left_alone() {
+    let guest = Guest::new();
+    let profile = "home/desktop/.config/browser";
+    guest.write(&format!("{profile}/bookmarks"), "old");
+    guest.write(&format!("{profile}/gone"), "old");
+    let snapshot = guest.take(Reason::Manual);
+    guest.write(&format!("{profile}/bookmarks"), "new");
+    fs::remove_file(guest.path(&format!("{profile}/gone"))).unwrap();
+    let large = fs::File::create(guest.path(&format!("{profile}/history"))).unwrap();
+    large.set_len(300 << 20).unwrap();
+    guest.write("home/desktop/.config/kwinrc", "blur=0");
+    guest.take(Reason::BeforeRestore);
+    restore(&guest.place, snapshot.id, Scope::SystemAndSettings, &WORK).unwrap();
+    assert_eq!(guest.read(&format!("{profile}/bookmarks")), "new");
+    assert!(!guest.path(&format!("{profile}/gone")).exists());
+    assert!(guest.path(&format!("{profile}/history")).exists());
+    assert_eq!(guest.read("home/desktop/.config/kwinrc"), "blur=1");
+}
+
+/// Under PRoot a hard-linked document was a symlink to a file in the system.
+#[test]
+fn documents_that_proot_kept_among_the_system_stay_as_they_are() {
+    let guest = Guest::new();
+    let names = [
+        ".proot.l2s/thesis0001",
+        ".proot.l2s/old0001",
+        ".proot.l2s/new0001",
+    ];
+    guest.write(names[0], "chapter 1");
+    guest.write(names[1], "deleted since");
+    let snapshot = guest.take(Reason::Manual);
+    guest.write(names[0], "chapter 2");
+    fs::remove_file(guest.path(names[1])).unwrap();
+    guest.write(names[2], "made since");
+    restore(&guest.place, snapshot.id, Scope::SystemAndSettings, &WORK).unwrap();
+    assert_eq!(
+        names.map(|name| guest.read(name)),
+        ["chapter 2", "deleted since", "made since"]
+    );
+}
+
+#[test]
+fn a_cancelled_snapshot_leaves_nothing_stored() {
+    let guest = Guest::new();
+    guest.write("usr/lib/large", &noise(48 << 20, 7));
+    let steps = std::sync::atomic::AtomicU32::new(0);
+    let work = Work {
+        threads: 1,
+        cancelled: &|| steps.load(std::sync::atomic::Ordering::Relaxed) > 3,
+        progress: &|_| {
+            steps.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        },
+    };
+    let error = take(&guest.place, because(Reason::Manual), &work).unwrap_err();
+    assert!(error.is::<Cancelled>(), "{error:?}");
+    assert_eq!(storage_used(&guest.place), 0);
 }
 
 fn header() -> Header {
@@ -830,12 +905,62 @@ fn an_incomplete_or_foreign_file_is_refused() {
     ));
 }
 
+/// Runs `change` at the first sign of progress, in the middle of a backup.
+fn backup_while(guest: &Guest, change: impl Fn() + Sync) -> Vec<u8> {
+    let once = std::sync::Once::new();
+    let mut backup = Vec::new();
+    let work = Work {
+        threads: 1,
+        cancelled: &|| false,
+        progress: &|_| once.call_once(&change),
+    };
+    archive::write(&guest.place, header(), &mut backup, &work).unwrap();
+    backup
+}
+
+#[test]
+fn a_backup_of_a_desktop_in_use_is_what_there_was_at_its_end() {
+    let guest = Guest::new();
+    let home = "home/desktop";
+    guest.write(&format!("{home}/data-journal"), "undo this");
+    guest.write(&format!("{home}/folder/inside"), "x");
+    guest.write(&format!("{home}/file"), "x");
+    guest.write(&format!("{home}/moved"), "x");
+    let backup = backup_while(&guest, || {
+        fs::remove_file(guest.path(&format!("{home}/data-journal"))).unwrap();
+        fs::remove_dir_all(guest.path(&format!("{home}/folder"))).unwrap();
+        guest.link("moved", &format!("{home}/folder"));
+        fs::remove_file(guest.path(&format!("{home}/file"))).unwrap();
+        guest.write(&format!("{home}/file/inside"), "y");
+        guest.write(&format!("{home}/new"), "y");
+    });
+    let other = Guest::empty();
+    archive::read(backup.as_slice(), None, &other.place, &WORK, |_| Ok(())).unwrap();
+    let home = Path::new(home);
+    let mut expected = guest.seen();
+    expected.retain(|path, _| path.starts_with(home));
+    let mut seen = other.seen();
+    seen.retain(|path, _| path.starts_with(home));
+    // When a folder last changed is not the same after files were replaced.
+    let without_times = |seen: BTreeMap<PathBuf, String>| -> BTreeMap<PathBuf, String> {
+        seen.into_iter()
+            .map(|(path, what)| match what.strip_prefix("folder ") {
+                Some(_) => (path, "folder".into()),
+                None => (path, what),
+            })
+            .collect()
+    };
+    let (seen, mut expected) = (without_times(seen), without_times(expected));
+    expected.remove(&home.join(".cache/thumbnail"));
+    assert_eq!(seen, expected);
+}
+
 /// A backup may come from anyone.
 #[test]
 fn a_backup_cannot_write_outside_its_workspace() {
     let outside = tempfile::tempdir().unwrap();
     use tar::EntryType::{Directory, Link, Regular, Symlink};
-    let escape = |entries: &[(tar::EntryType, &str, &str)]| {
+    let unpack = |entries: &[(tar::EntryType, &str, &str)]| {
         let mut archive = tar::Builder::new(Vec::new());
         let add = |archive: &mut tar::Builder<Vec<u8>>, kind, name: &str, content: &str| {
             let mut entry = tar::Header::new_gnu();
@@ -861,10 +986,10 @@ fn a_backup_cannot_write_outside_its_workspace() {
         }
         let packed = zstd::encode_all(archive.into_inner().unwrap().as_slice(), 1).unwrap();
         let other = Guest::empty();
-        assert!(
-            archive::read(packed.as_slice(), None, &other.place, &WORK, |_| Ok(())).is_err(),
-            "{entries:?}"
-        );
+        archive::read(packed.as_slice(), None, &other.place, &WORK, |_| Ok(()))
+    };
+    let escape = |entries: &[(tar::EntryType, &str, &str)]| {
+        assert!(unpack(entries).is_err(), "{entries:?}");
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
     };
     let target = outside.path().to_str().unwrap();
@@ -878,14 +1003,30 @@ fn a_backup_cannot_write_outside_its_workspace() {
     escape(&[
         (Directory, "workspace/out", ""),
         (Symlink, "workspace/out", target),
-    ]);
-    escape(&[
-        (Symlink, "workspace/out", target),
-        (Directory, "workspace/out", ""),
+        (Regular, "workspace/out/evil", "x"),
     ]);
     escape(&[(Link, "workspace/passwd", "/etc/passwd")]);
     escape(&[
         (Symlink, "workspace/out", target),
         (Link, "workspace/file", "workspace/out"),
     ]);
+    // The target of a hard link may be a file of Portal's own.
+    let secret = outside.path().join("secret");
+    fs::write(&secret, "x").unwrap();
+    let other = unpack(&[
+        (Symlink, "workspace/out", target),
+        (Link, "workspace/file", "workspace/out/secret"),
+    ]);
+    assert!(other.is_err());
+    assert_eq!(fs::read_to_string(&secret).unwrap(), "x");
+    // Neither may the list of what to delete lead out.
+    let _ = unpack(&[
+        (Symlink, "workspace/out", target),
+        (
+            Regular,
+            "portal-removed",
+            "workspace/out/secret\0workspace/../secret\0",
+        ),
+    ]);
+    assert_eq!(fs::read_to_string(&secret).unwrap(), "x");
 }

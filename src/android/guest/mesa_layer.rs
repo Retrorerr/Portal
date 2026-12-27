@@ -660,9 +660,12 @@ fn end_trial(base: &Path) {
     let _ = fs::remove_file(base.join(TRIAL_FILE));
 }
 
-/// Whether a refreshed layer has yet to draw a desktop.
+/// Whether the open workspace uses a refreshed layer that has yet to draw a
+/// desktop.
 pub fn is_on_trial() -> bool {
-    crate::android::anland::is_anland_requested() && read_trial(&files_root()).is_some()
+    crate::android::anland::is_anland_requested()
+        && crate::core::config::active_distro().uses_host_mesa_layer()
+        && read_trial(&files_root()).is_some()
 }
 
 /// Before a hardware session starts: count the launches of a refreshed

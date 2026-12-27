@@ -54,6 +54,7 @@ object Snapshots {
         BackUp("back-up"),
         OpenBackup("open-backup"),
         Check("check"),
+        Wait("wait"),
         PutBack("put-back"),
     }
 
@@ -71,6 +72,8 @@ object Snapshots {
         val error: String? = null,
         /** Portal went back to this by itself, and the user has not said they know. */
         val wentBackToUnix: Long? = null,
+        /** What there was before that is still kept. */
+        val canUndo: Boolean = false,
     )
 
     var state by mutableStateOf(State())
@@ -137,6 +140,7 @@ object Snapshots {
             progress = root.getInt("progress"),
             error = root.optString("error").takeIf { !root.isNull("error") },
             wentBackToUnix = root.optLong("wentBackTo").takeIf { it > 0 },
+            canUndo = root.getBoolean("canUndo"),
         )
     } catch (error: JSONException) {
         Log.e(TAG, "unreadable snapshot state", error)

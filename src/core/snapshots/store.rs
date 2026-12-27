@@ -374,9 +374,12 @@ impl Packer<'_> {
     }
 }
 
-fn is_gone(error: &io::Error) -> bool {
+pub(super) fn is_gone(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound
-        || matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENXIO))
+        || matches!(
+            error.raw_os_error(),
+            Some(libc::ELOOP | libc::ENXIO | libc::ENOTDIR)
+        )
 }
 
 fn write_compressed(
@@ -598,7 +601,12 @@ impl Capture<'_> {
 /// for one.
 pub fn take(place: &Place, request: Request, work: &Work<'_>) -> anyhow::Result<Option<Snapshot>> {
     let _lock = lock();
-    take_locked(place, request, work)
+    let taken = take_locked(place, request, work);
+    if taken.is_err() {
+        // What it had stored so far. The next one does this if it fails.
+        let _ = sweep(place);
+    }
+    taken
 }
 
 pub(super) fn take_locked(

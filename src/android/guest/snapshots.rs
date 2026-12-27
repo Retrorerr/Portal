@@ -65,6 +65,8 @@ enum Job {
     OpenBackup,
     /// Finding out what changed since the desktop last started.
     Check,
+    /// Apps are being installed or updated.
+    Wait,
     /// Going back did not help: the workspace gets its last state again.
     PutBack,
 }
@@ -78,6 +80,7 @@ impl Job {
             Self::BackUp => "back-up",
             Self::OpenBackup => "open-backup",
             Self::Check => "check",
+            Self::Wait => "wait",
             Self::PutBack => "put-back",
         }
     }
@@ -357,7 +360,10 @@ fn take_and_tidy(place: &Place, reason: Reason, work: &Work<'_>) -> anyhow::Resu
     let now = workspaces::now_unix();
     let tidy = || -> anyhow::Result<()> {
         let short = provisioning::available_bytes(&place.rootfs)? < RESERVE + GB;
-        let expired = policy::expired(&store::list(place)?, now, short);
+        let mut expired = policy::expired(&store::list(place)?, now, short);
+        // The user can still undo that.
+        let broken = read_recovery(place).and_then(|recovery| recovery.broken);
+        expired.retain(|id| Some(*id) != broken);
         if !expired.is_empty() {
             store::delete(place, &expired)?;
         }
@@ -440,7 +446,8 @@ pub fn can_recover(reason: &str) -> bool {
         && can_show
         && is_automatic()
         && !busy()
-        && Recovery::after(read_recovery(&place), reason).next() != Step::AskUser
+        && Recovery::after(read_recovery(&place), reason, workspaces::now_unix()).next()
+            != Step::AskUser
         && store::list(&place).is_ok_and(|snapshots| !snapshots.is_empty())
 }
 
@@ -465,17 +472,25 @@ pub fn recover(reason: String) {
 /// Whether there is another way to try to start the desktop, which is then
 /// ready to be tried.
 fn try_again(place: &Place, reason: &str) -> bool {
-    let mut recovery = Recovery::after(read_recovery(place), reason);
-    // A new graphics driver gets its chances, and is replaced, on its own.
-    if super::mesa_layer::is_on_trial() {
+    let now = workspaces::now_unix();
+    let mut recovery = Recovery::after(read_recovery(place), reason, now);
+    // A new graphics driver gets its chances, and is replaced, on its own. That
+    // counts starts, and there is none before an interrupted restore is done.
+    if super::mesa_layer::is_on_trial() && !restore::is_interrupted(place) {
         return true;
     }
     let Step::GoBack(times) = recovery.next() else {
         recovery.stage = Stage::StartedAgain;
+        recovery.started_again_at = now;
         write_recovery(place, Some(&recovery));
         diagnostics::host_event("snapshots", "starting the desktop again as it is");
         return true;
     };
+    // Packages that are half installed may be why. The system must not change
+    // under them, and may be fine once they are done.
+    if workspace_switch::other_work().is_some() {
+        return wait_for_other_work();
+    }
     let went = begin(Job::Check).and_then(|()| {
         let went = go_back_to_a_desktop_that_starts(place, &mut recovery, times);
         end(went.as_ref().err());
@@ -487,6 +502,26 @@ fn try_again(place: &Place, reason: &str) -> bool {
     recovery.stage = Stage::LeftToUser;
     write_recovery(place, Some(&recovery));
     false
+}
+
+/// Whether apps that are being installed or updated were done in time.
+fn wait_for_other_work() -> bool {
+    const LONGEST: u64 = 30 * MINUTE;
+    if begin(Job::Wait).is_err() {
+        return false;
+    }
+    let until = workspaces::now_unix() + LONGEST;
+    let is_over = loop {
+        if workspace_switch::other_work().is_none() {
+            break true;
+        }
+        if workspaces::now_unix() >= until {
+            break false;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    };
+    end(None);
+    is_over
 }
 
 fn go_back_to_a_desktop_that_starts(
@@ -568,12 +603,8 @@ fn go_back(id: u64, scope: Scope, undo: Option<Recovery>) {
         let workspace = workspace_switch::begin_in_place_reconfigure("snapshots", "go back")
             .map_err(Refused)?;
         settle_links(&place);
-        let went = match undo {
-            // What there is now is a snapshot already.
-            Some(_) => Ok(()),
-            None => keep_current(&place).map(|_| ()),
-        }
-        .and_then(|()| restore::restore(&place, id, scope, &UNSTOPPABLE));
+        let went =
+            keep_current(&place).and_then(|_| restore::restore(&place, id, scope, &UNSTOPPABLE));
         if went.is_ok() {
             write_recovery(&place, undo.as_ref());
         }
@@ -704,6 +735,10 @@ fn state_json() -> String {
         },
         "progress": state.progress,
         "error": state.error,
+        "canUndo": recovery
+            .as_ref()
+            .and_then(|recovery| recovery.broken)
+            .is_some_and(|broken| snapshots.iter().any(|snapshot| snapshot.id == broken)),
         "wentBackTo": recovery.and_then(|recovery| recovery.went_back_to),
     })
     .to_string()
