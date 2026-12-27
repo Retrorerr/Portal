@@ -95,6 +95,11 @@ class AppWindowActivity : AppCompatActivity() {
 
     internal fun takeAddresses(): List<String> = addresses.also { addresses = emptyList() }
 
+    /** What to open once the app is in front again. */
+    internal fun openLater(more: List<String>) {
+        addresses = more + addresses
+    }
+
     override fun onStart() {
         super.onStart()
         started = true

@@ -658,10 +658,10 @@ def main():
                     addresses = [incoming.address(str(address)) for address in message.get("open", ())]
                     if None in addresses:
                         link.send({"type": "file-lost"})
-                    in_background(when_desktop_is_up, runtime, lambda desktop, app=str(message["app"]), addresses=addresses:
-                                  app_windows.show(app, [address for address in addresses if address], desktop))
+                    run = app_windows.want(str(message["app"]), [address for address in addresses if address])
+                    in_background(when_desktop_is_up, runtime, lambda desktop, run=run: app_windows.show(run, desktop))
                 else:
-                    in_background(app_windows.show_desktop)
+                    in_background(app_windows.show_desktop, app_windows.want(None))
             elif message.get("type") == "close-app":
                 in_background(app_windows.close, str(message.get("app")))
 

@@ -37,6 +37,8 @@ PATIENCE = 90
 BETWEEN_WINDOWS = 1.5
 STARTING = 60
 BETWEEN_FIRST_WINDOWS = 12
+# A desktop that starts opens its Wayland socket before it takes requests.
+DESKTOP_STARTS = 30
 # By then an app that was told to close is gone, or asks something.
 CLOSING = 4
 
@@ -480,13 +482,14 @@ class AppWindows:
         self.Gio, self.GLib = open_apps.Gio, open_apps.GLib
         self.open_apps, self.match = open_apps, match
         self.lock = threading.RLock()
+        self.turn = threading.Lock()  # The desktop does one thing after another.
         self.desktop = None  # KWin or Hyprland, once one is asked for something.
         self.app = None
         self.run = 0
         self.waiting = False  # Its first window has not opened yet.
         self.open = 0  # Its windows, without dialogs.
         self.launched = {}  # app -> when
-        self.addresses, self.environment = [], {}
+        self.addresses, self.environment = [], {}  # Files or web pages it has yet to open.
         self.installed = []
         node = self.Gio.DBusNodeInfo.new_for_xml(
             f'<node><interface name="{INTERFACE}"><method name="Event">'
@@ -503,9 +506,26 @@ class AppWindows:
         invocation.return_value(self.GLib.Variant("(s)", (reply or "",)))
 
     def compositor(self):
+        """KWin or Hyprland, or None while neither is there."""
         if self.desktop is None:
-            self.desktop = self.find_hyprland() or KWin(self)
+            self.desktop = self.find_hyprland() or (KWin(self) if self.kwin_runs() else None)
         return self.desktop
+
+    def kwin_runs(self):
+        return self.bus.call_sync(
+            "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner",
+            self.GLib.Variant("(s)", ("org.kde.KWin",)), None, self.Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+
+    def put_on_screen(self, app, run):
+        """False when no desktop took it. A newer request ends the wait."""
+        until = time.monotonic() + DESKTOP_STARTS
+        while True:
+            desktop = self.compositor()
+            if desktop is not None and desktop.show(app, run) or run != self.run:
+                return True
+            if time.monotonic() > until:
+                return False
+            time.sleep(0.3)
 
     def find_hyprland(self):
         try:
@@ -518,26 +538,43 @@ class AppWindows:
     def tell(self, state, app=None, **more):
         self.link.send({"type": "app-window", "app": app or self.app, "state": state, **more})
 
-    def show(self, app, addresses, environment):
-        """Put an app on screen, and open `addresses` in it: files or web pages."""
-        with self.lock:
-            self.run += 1
-            self.app, self.addresses, self.environment = app, addresses, environment
-            self.waiting = True
-            self.installed = self.open_apps.installed()
-            run = self.run
-        if not any(entry[0] == app for entry in self.installed):
-            self.tell("missing", app)
-        elif not self.compositor().show(app, run):
-            self.tell("failed", app)
+    def want(self, app, addresses=()):
+        """An app, or None for the desktop, is to be on screen next.
 
-    def show_desktop(self):
+        Called in the order Android asks. Returns the number for `show` or
+        `show_desktop`, which take their time and leave it to a newer one.
+        """
         with self.lock:
-            if self.app is None:
-                return
+            if app != self.app:
+                self.addresses = []
             self.run += 1
-            self.app = None
-        self.compositor().desktop()
+            self.app = app
+            self.addresses = [*self.addresses, *addresses]
+            self.waiting = True
+            return self.run
+
+    def show(self, run, environment):
+        """Put the app on screen, and have it open its addresses."""
+        with self.turn:
+            with self.lock:
+                if run != self.run:
+                    return
+                app, self.environment = self.app, environment
+                self.installed = self.open_apps.installed()
+            if not any(entry[0] == app for entry in self.installed):
+                self.addresses = []
+                self.tell("missing", app)
+            elif not self.put_on_screen(app, run):
+                self.tell("failed", app)
+
+    def show_desktop(self, run):
+        with self.turn:
+            if run != self.run:
+                return
+            if self.desktop is None:
+                self.desktop_shows()  # No app was on it yet.
+            else:
+                self.desktop.desktop()
 
     def desktop_shows(self):
         if self.app is None:
@@ -609,7 +646,8 @@ class AppWindows:
         self.tell("closed", app)
 
     def launch(self, app, run):
-        addresses, self.addresses = self.addresses, []
+        with self.lock:
+            addresses, self.addresses = self.addresses, []
         self.waiting = not self.open
         self.launched[app] = time.monotonic()
         self.open_apps.launch(app, addresses, self.environment)

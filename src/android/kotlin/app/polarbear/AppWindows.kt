@@ -43,6 +43,9 @@ internal object AppWindows {
      */
     private var behind = false
 
+    /** Apps with files on their way to Linux, once for each time. */
+    private val bringing = mutableListOf<String>()
+
     private val endUnseen = Runnable {
         if (windows.isEmpty() && behind) thread(name = "unseen-desktop", isDaemon = true) {
             val working = ComposeOverlay.nativeWorkGoingOn()
@@ -120,19 +123,26 @@ internal object AppWindows {
     }
 
     private fun show(window: AppWindowActivity) {
+        val app = window.app.id
         val open = window.takeAddresses()
-        if (showing == window.app.id && open.isEmpty()) {
+        if (showing == app && open.isEmpty()) {
             window.desktopShows()
             return
         }
-        showing = window.app.id
+        showing = app
         if (open.none { it.startsWith("content:") }) {
-            DesktopBridge.showApp(window.app.id, open)
+            // It starts with the files that are on their way, not before them.
+            if (open.isNotEmpty() || app !in bringing) DesktopBridge.showApp(app, open)
             return
         }
+        bringing += app
         thread(name = "open-with-linux", isDaemon = true) {
             val brought = OpenWithLinux.bring(window, open)
-            main.post { if (showing == window.app.id) DesktopBridge.showApp(window.app.id, brought) }
+            main.post {
+                bringing -= app
+                // Another app may have come in front meanwhile. This one opens them when it is back.
+                if (showing == app) DesktopBridge.showApp(app, brought) else window.openLater(brought)
+            }
         }
     }
 

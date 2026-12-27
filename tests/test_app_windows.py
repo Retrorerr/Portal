@@ -61,6 +61,7 @@ class AppWindowsTests(unittest.TestCase):
         self.sent = []
         self.windows = windows = app_windows.AppWindows.__new__(app_windows.AppWindows)
         windows.lock = app_windows.threading.RLock()
+        windows.turn = app_windows.threading.Lock()
         windows.link = self
         windows.open_apps = self
         windows.match = open_apps.match
@@ -80,12 +81,15 @@ class AppWindowsTests(unittest.TestCase):
         self.launches.append((app, addresses))
         self.opened.set()
 
+    def ask(self, app, addresses=()):
+        self.windows.show(self.windows.want(app, addresses), {})
+
     def test_an_app_that_is_gone(self):
-        self.windows.show("removed", [], {})
+        self.ask("removed")
         self.assertEqual(self.sent, [("removed", "missing")])
 
     def test_one_that_is_open_is_not_started_again(self):
-        self.windows.show("firefox", [], {})
+        self.ask("firefox")
         self.assertEqual(self.desktop.shown, ("firefox", 1))
         self.windows.event({"event": "ready", "run": 1, "open": 1})
         self.windows.event({"event": "shown", "run": 1})
@@ -93,14 +97,54 @@ class AppWindowsTests(unittest.TestCase):
         self.assertEqual(self.launches, [])
 
     def test_an_open_browser_gets_the_link(self):
-        self.windows.show("firefox", ["https://example.com"], {})
+        self.ask("firefox", ["https://example.com"])
         self.windows.event({"event": "ready", "run": 1, "open": 1})
         self.assertTrue(self.opened.wait(5))
         self.assertEqual(self.launches, [("firefox", ["https://example.com"])])
 
+    def test_a_desktop_that_is_not_ready_yet(self):
+        answers = [None, False, True]
+        self.windows.compositor = lambda: self.desktop if answers[0] is not None else answers.pop(0)
+        show, self.desktop.show = self.desktop.show, lambda app, run: answers.pop(0) and show(app, run)
+        self.ask("firefox")
+        self.assertEqual(self.desktop.shown, ("firefox", 1))
+        self.assertEqual(self.sent, [])
+
+    def test_a_desktop_that_never_answers(self):
+        self.addCleanup(setattr, app_windows, "DESKTOP_STARTS", app_windows.DESKTOP_STARTS)
+        app_windows.DESKTOP_STARTS = 0
+        self.desktop.show = lambda app, run: False
+        self.ask("firefox")
+        self.assertEqual(self.sent, [("firefox", "failed")])
+
+    def test_asked_again_before_it_started(self):
+        # Both wait for the desktop, and either may be first when it is up.
+        with_file = self.windows.want("firefox", ["file:///a.html"])
+        without = self.windows.want("firefox")
+        self.windows.show(without, {})
+        self.windows.show(with_file, {})
+        self.assertEqual(self.desktop.shown, ("firefox", 2))
+        self.windows.event({"event": "ready", "run": 2, "open": 0})
+        self.assertTrue(self.opened.wait(5))
+        self.assertEqual(self.launches, [("firefox", ["file:///a.html"])])
+
+    def test_what_was_for_one_app_is_not_opened_by_another(self):
+        self.windows.want("firefox", ["file:///a.html"])
+        self.ask("org.gimp.GIMP")
+        self.windows.event({"event": "ready", "run": 2, "open": 0})
+        self.assertTrue(self.opened.wait(5))
+        self.assertEqual(self.launches, [("org.gimp.GIMP", [])])
+
+    def test_the_desktop_instead_of_an_app_still_on_its_way(self):
+        late = self.windows.want("firefox")
+        self.windows.desktop = None
+        self.windows.show_desktop(self.windows.want(None))
+        self.windows.show(late, {})
+        self.assertEqual(self.sent, [(None, "desktop")])
+
     def test_what_a_replaced_script_still_says_is_ignored(self):
-        self.windows.show("firefox", [], {})
-        self.windows.show("org.gimp.GIMP", [], {})
+        self.ask("firefox")
+        self.ask("org.gimp.GIMP")
         self.windows.event({"event": "shown", "run": 1})
         self.assertEqual(self.windows.event({"event": "windows", "run": 1, "windows": []}), "[]")
         self.assertEqual(self.sent, [])
@@ -109,7 +153,7 @@ class AppWindowsTests(unittest.TestCase):
         self.assertEqual(self.desktop.saved, {"{1}": {"x": 4}})
 
     def test_one_that_closes_its_last_window(self):
-        self.windows.show("firefox", [], {})
+        self.ask("firefox")
         self.windows.event({"event": "ready", "run": 1, "open": 1})
         self.windows.event({"event": "shown", "run": 1})
         self.windows.launched["firefox"] = -1e6
@@ -125,12 +169,12 @@ class AppWindowsTests(unittest.TestCase):
         self.windows.event({"event": "asks", "app": "firefox"})
         self.assertEqual(self.sent, [("firefox", "asks")])
         # Opened again meanwhile.
-        self.windows.show("firefox", [], {})
+        self.ask("firefox")
         self.windows.event({"event": "asks", "app": "firefox"})
         self.assertEqual(self.sent, [("firefox", "asks")])
 
     def test_another_app_that_comes_forward(self):
-        self.windows.show("firefox", [], {})
+        self.ask("firefox")
         self.assertEqual(self.windows.event({"event": "front", "run": 1, "names": ["gimp"], "pid": None}), "")
         self.assertEqual(self.sent, [("org.gimp.GIMP", "front")])
         self.windows.waiting = False
