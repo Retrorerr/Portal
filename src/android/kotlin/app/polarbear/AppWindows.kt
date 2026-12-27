@@ -35,6 +35,13 @@ internal object AppWindows {
 
     /** The app the desktop was asked to show alone, or null for all of it. */
     private var showing: String? = null
+        set(app) {
+            field = app
+            onScreen = false
+        }
+
+    /** Linux said that [showing] is there. */
+    private var onScreen = false
 
     /**
      * Portal was started for an app, and nothing is on its desktop that needs
@@ -42,6 +49,9 @@ internal object AppWindows {
      * ends a task that is hidden there as soon as another one is used.
      */
     private var behind = false
+
+    /** The veil goes away for an app that came in front of it, whose card must not open up for it. */
+    private var veilLeaves = false
 
     /** Apps with files on their way to Linux, once for each time. */
     private val bringing = mutableListOf<String>()
@@ -89,9 +99,13 @@ internal object AppWindows {
         if (elsewhere(window, portal)) return
         // The veil was opened over another app, or the desktop.
         val veil = portal.appWindow !== window && ComposeOverlay.isShowing() && ComposeOverlay.sessionMode
+        if (veil) veilLeaves = true
         portal.hostDesktop(window)
         show(window)
-        if (veil) main.post { ComposeOverlay.skipToDesktop() } else overlayChanged()
+        if (veil) main.post {
+            ComposeOverlay.skipToDesktop()
+            veilLeaves = false
+        } else overlayChanged()
     }
 
     /** The app is in a workspace that is not open. True when the user has to agree first. */
@@ -129,7 +143,7 @@ internal object AppWindows {
         val app = window.app.id
         val open = window.takeAddresses()
         if (showing == app && open.isEmpty()) {
-            window.desktopShows()
+            if (onScreen) window.desktopShows()
             return
         }
         showing = app
@@ -224,7 +238,7 @@ internal object AppWindows {
         when {
             RecoveryScreen.isShowing() -> window.reveal()
             !ComposeOverlay.isShowing() -> Unit
-            ComposeOverlay.sessionMode -> if (showing == window.app.id) window.reveal()
+            ComposeOverlay.sessionMode -> if (showing == window.app.id && !veilLeaves) window.reveal()
             ComposeOverlay.setsUp() -> {
                 window.startingPortal = false
                 openPortal(window)
@@ -242,8 +256,14 @@ internal object AppWindows {
         val window = windows.firstOrNull { it.app.id == app }
         when (state) {
             "desktop" -> if (showing == null) PortalActivity.current?.desktopReturned()
-            "shown" -> window?.desktopShows()
-            "empty" -> window?.waitForApp()
+            "shown" -> {
+                if (showing == app) onScreen = true
+                window?.desktopShows()
+            }
+            "empty" -> {
+                if (showing == app) onScreen = false
+                window?.waitForApp()
+            }
             "minimized" -> window?.moveTaskToBack(true)
             "closed" -> {
                 if (showing == app) showing = null

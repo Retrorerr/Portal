@@ -153,13 +153,24 @@ class AppWindowActivity : AppCompatActivity() {
     /** Portal has something to say in this window. */
     internal fun reveal() = cover.lift { true }
 
-    internal fun couldNotOpen(missing: Boolean) = splash.say(
-        if (missing) "${app.name} is not installed in this workspace any more" else "${app.name} did not open",
-    )
+    internal fun couldNotOpen(missing: Boolean) =
+        say(if (missing) "${app.name} is not installed in this workspace any more" else "${app.name} did not open")
 
-    internal fun say(text: String) = splash.say(text)
+    internal fun say(text: String) {
+        showSplash()
+        splash.say(text)
+    }
 
-    internal fun ask(text: String, button: String, agreed: () -> Unit) = splash.ask(text, button, agreed)
+    internal fun ask(text: String, button: String, agreed: () -> Unit) {
+        showSplash()
+        splash.ask(text, button, agreed)
+    }
+
+    /** Words would be behind the last picture of the app. */
+    private fun showSplash() {
+        cover.forget()
+        cover.show()
+    }
 
     internal fun withdrawQuestion() = splash.withdraw()
 

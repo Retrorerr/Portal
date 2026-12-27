@@ -109,19 +109,24 @@ internal class AppSplash(context: Context, app: LinuxApps.App) : FrameLayout(con
 
     /** The question is answered, here or by another card. */
     fun withdraw() {
-        if (choice.visibility != VISIBLE) return
-        choice.visibility = GONE
-        line.text = name
-        glow.breathe(true)
+        if (choice.visibility == VISIBLE) moving()
     }
 
-    fun still() = glow.breathe(false)
+    /** Nobody sees it. */
+    fun still() = wait(false)
 
-    fun moving() = glow.breathe(true)
+    /** The app is on its way. */
+    fun moving() = wait(true)
+
+    private fun wait(breathing: Boolean) {
+        choice.visibility = GONE
+        line.text = name
+        glow.breathe(breathing)
+    }
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
-        still()
+        glow.breathe(false)
     }
 
     /** The most telling colour of an icon. */
