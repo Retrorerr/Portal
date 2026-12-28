@@ -401,3 +401,77 @@ impl Scrolling {
         }
     }
 }
+
+/// How much further apart (or closer) the fingers must get before a pinch
+/// zooms, as a natural logarithm: about 16%. Two fingers that scroll drift by
+/// less.
+const PINCH_FROM: f64 = 0.15;
+/// The same right after a scroll, about 35%: Android at times takes the rest
+/// of a scroll for a pinch.
+const PINCH_FROM_SCROLL: f64 = 0.3;
+/// The change must come within this time; fingers drift slowly on a long scroll.
+const PINCH_WITHIN_NS: i64 = 500_000_000;
+/// A scroll this recent makes a pinch doubtful.
+const PINCH_AFTER_SCROLL_NS: i64 = 400_000_000;
+
+/// Keeps a pinch back until the fingers clearly pinch. Android reports one from
+/// its first sample, also for two fingers that scroll and drift a little.
+#[derive(Default)]
+pub struct PinchGate {
+    from: f64,
+    /// Time and logarithm of the scale, back to [`PINCH_WITHIN_NS`] ago.
+    recent: VecDeque<(i64, f64)>,
+    /// The scale at which zooming began, once it has.
+    base: Option<f64>,
+}
+
+impl PinchGate {
+    /// A pinch was reported. `last_scroll_ns` is when the page last scrolled.
+    pub fn start(&mut self, time_ns: i64, last_scroll_ns: Option<i64>) {
+        let doubtful = last_scroll_ns.is_some_and(|last| time_ns - last < PINCH_AFTER_SCROLL_NS);
+        self.from = if doubtful {
+            PINCH_FROM_SCROLL
+        } else {
+            PINCH_FROM
+        };
+        self.base = None;
+        self.recent.clear();
+        // The first sample already carries some of the change.
+        self.recent.push_back((time_ns, 0.0));
+    }
+
+    /// The zoom at `scale` and whether it begins here, or `None` while it is
+    /// not clear yet. It begins at 1, without a jump over the threshold.
+    pub fn feed(&mut self, scale: f64, time_ns: i64) -> Option<(f64, bool)> {
+        if let Some(base) = self.base {
+            return Some((scale / base, false));
+        }
+        let now = scale.ln();
+        if !now.is_finite() {
+            return None;
+        }
+        while self.recent.len() > 1
+            && self
+                .recent
+                .front()
+                .is_some_and(|(time, _)| time_ns - time > PINCH_WITHIN_NS)
+        {
+            self.recent.pop_front();
+        }
+        let clear = self
+            .recent
+            .iter()
+            .any(|(_, before)| (now - before).abs() >= self.from);
+        self.recent.push_back((time_ns, now));
+        clear.then(|| {
+            self.base = Some(scale);
+            (1.0, true)
+        })
+    }
+
+    /// The fingers lifted at `scale`: the last zoom, or `None` when there was none.
+    pub fn end(&mut self, scale: f64) -> Option<f64> {
+        self.recent.clear();
+        self.base.take().map(|base| scale / base)
+    }
+}

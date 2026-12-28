@@ -282,6 +282,9 @@ internal class TouchpadGestures(
         val start = origin.midpoint(this.second)
         val travel = center.distance(start)
         val spread = abs(first.distance(second) - startSpan)
+        // More of a pinch than a scroll. A scroll whose fingers start one after
+        // the other looks like this too, until the second one follows.
+        val pinching = spread > travel * PINCH_SHARE
         val firstTravel = first.distance(origin)
         val secondTravel = second.distance(this.second)
         if (besideThumb && firstTravel < secondTravel * THUMB_SHARE) {
@@ -297,11 +300,11 @@ internal class TouchpadGestures(
             } else releaseTap()
             previous = first
             previousSecond = past(this.second, second, TAP_SLOP_MM)
-        } else if (spread > PINCH_SLOP_MM && spread > travel * 1.6f) {
+        } else if (pinching && spread > if (opposed(first, second)) PINCH_SLOP_MM else ONE_FINGER_PINCH_SLOP_MM) {
             gesture = Gesture.Pinch
             releaseTap()
             pinch(PinchPhase.Begin, 1f)
-        } else if (travel > SCROLL_SLOP_MM) {
+        } else if (!pinching && travel > SCROLL_SLOP_MM) {
             gesture = Gesture.Scroll
             releaseTap()
             // From where the fingers passed the threshold, as if it were not there.
@@ -314,6 +317,13 @@ internal class TouchpadGestures(
             return
         }
         tapButton = null
+    }
+
+    /** Both fingers moved, against each other. */
+    private fun opposed(first: Point, second: Point): Boolean {
+        val one = first - origin
+        val two = second - this.second
+        return minOf(one.distance(), two.distance()) > MOTION_SLOP_MM && one.x * two.x + one.y * two.y < 0f
     }
 
     /** A finger lifted and [remaining] (one contact) stays down. */
@@ -423,7 +433,11 @@ internal class TouchpadGestures(
         /** Travel that moves the pointer: more than the contact shifts as a finger settles. */
         const val MOTION_SLOP_MM = 0.3f
         const val SCROLL_SLOP_MM = 1f
-        const val PINCH_SLOP_MM = 1.2f
+        const val PINCH_SLOP_MM = 1.5f
+        /** Change in the fingers' distance that zooms while only one of them moves. */
+        const val ONE_FINGER_PINCH_SLOP_MM = 3f
+        /** How much more the distance must change than the fingers travel together. */
+        const val PINCH_SHARE = 1.6f
         /** A finger that stays within [REST_MM] for [REST_MS] is resting. */
         const val REST_MM = 0.15f
         const val REST_MS = 80L

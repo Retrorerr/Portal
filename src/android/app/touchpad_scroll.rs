@@ -1,10 +1,11 @@
 //! Two-finger scrolling on its way to the desktop, from every touchpad path
 //! and for both renderers: axis lock and momentum come from
-//! [`crate::core::touchpad::Scrolling`].
+//! [`crate::core::touchpad::Scrolling`]. A pinch passes once
+//! [`crate::core::touchpad::PinchGate`] is sure of it.
 
 use crate::android::backend::wayland::WaylandBackend;
 use crate::android::utils::pointer_capture;
-use crate::core::touchpad::{pixels_per_point, ScrollStep, Scrolling};
+use crate::core::touchpad::{pixels_per_point, PinchGate, ScrollStep, Scrolling};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use winit::dpi::PhysicalPosition;
 use winit::event::{
@@ -18,6 +19,9 @@ pub struct TouchpadScroll {
     device: Option<DeviceId>,
     /// A press that only stopped the page; its release is kept back too.
     kept_back: Option<(DeviceId, MouseButton)>,
+    /// When the fingers last scrolled.
+    scrolled_ns: Option<i64>,
+    pinch: PinchGate,
 }
 
 /// A key went down since the last display frame. Keys reach the desktop from
@@ -64,6 +68,8 @@ pub fn filter(
         scrolling,
         device,
         kept_back,
+        scrolled_ns,
+        pinch,
     } = &mut backend.touchpad_scroll;
     match &mut event {
         WindowEvent::MouseWheel {
@@ -74,6 +80,7 @@ pub fn filter(
             *device = Some(*device_id);
             let moved = delta.x != 0.0 || delta.y != 0.0;
             if moved {
+                *scrolled_ns = Some(time_ns);
                 let size = backend.compositor.state.size;
                 let per_point = pixels_per_point(size.w.max(1) as u32, size.h.max(1) as u32);
                 KEY_PRESSED.store(false, Ordering::Relaxed);
@@ -126,12 +133,23 @@ pub fn filter(
             *kept_back = None;
             return None;
         }
-        WindowEvent::MouseWheel { .. }
-        | WindowEvent::AndroidTouchpadPinch {
-            phase: TouchPhase::Started,
-            ..
-        }
-        | WindowEvent::Touch(_) => scrolling.stop_glide(),
+        WindowEvent::AndroidTouchpadPinch { phase, scale, .. } => match phase {
+            TouchPhase::Started | TouchPhase::Moved => {
+                if *phase == TouchPhase::Started {
+                    pinch.start(time_ns, *scrolled_ns);
+                }
+                let (zoom, begins) = pinch.feed(*scale, time_ns)?;
+                *scale = zoom;
+                *phase = if begins {
+                    scrolling.stop_glide();
+                    TouchPhase::Started
+                } else {
+                    TouchPhase::Moved
+                };
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => *scale = pinch.end(*scale)?,
+        },
+        WindowEvent::MouseWheel { .. } | WindowEvent::Touch(_) => scrolling.stop_glide(),
         WindowEvent::CursorMoved { position, .. }
         | WindowEvent::AndroidPointerMoved { position, .. } => {
             scrolling.pointer_at(position.x, position.y);

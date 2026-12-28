@@ -207,6 +207,32 @@ fun main() {
         expect("pinch-Begin", "pinch-Update", "pinch-End")
     }
 
+    // A scroll whose second finger follows late stays a scroll.
+    Recorder().apply {
+        gestures.down(0, Point(10f, 10f), buttonsDown = false)
+        gestures.secondFinger(20, Point(10f, 10f), Point(30f, 10f))
+        gestures.moveTwo(Point(10f, 10f), Point(32f, 10f))
+        gestures.moveTwo(Point(10.5f, 10f), Point(32.5f, 10f))
+        gestures.moveTwo(Point(14f, 10f), Point(35f, 10f))
+        check(log.isNotEmpty() && log.all { it == "scroll" }) { "a late finger should scroll: $log" }
+    }
+
+    // So does one whose fingers drift apart on the way.
+    Recorder().apply {
+        gestures.down(0, Point(10f, 10f), buttonsDown = false)
+        gestures.secondFinger(20, Point(10f, 10f), Point(30f, 10f))
+        for (i in 1..20) gestures.moveTwo(Point(10f - i * 0.1f, 10f + i), Point(30f + i * 0.1f, 10f + i))
+        check(log.isNotEmpty() && log.all { it == "scroll" }) { "drifting fingers should scroll: $log" }
+    }
+
+    // One finger spreading away from a still one pinches too.
+    Recorder().apply {
+        gestures.down(0, Point(10f, 10f), buttonsDown = false)
+        gestures.secondFinger(20, Point(10f, 10f), Point(20f, 10f))
+        for (i in 1..12) gestures.moveTwo(Point(10f, 10f), Point(20f + i, 10f))
+        check(log.first() == "pinch-Begin") { "one finger should pinch: $log" }
+    }
+
     // A tap followed by two fingers finishes the click before scrolling.
     Recorder().apply {
         tap(0)

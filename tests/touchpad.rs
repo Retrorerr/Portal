@@ -1,7 +1,7 @@
 //! The motion and scroll model every trackpad path shares.
 
 use localdesktop::core::touchpad::{
-    pixels_per_point, pointer_gain, scroll_gain, FingerMotion, ScrollStep, Scrolling,
+    pixels_per_point, pointer_gain, scroll_gain, FingerMotion, PinchGate, ScrollStep, Scrolling,
 };
 
 const MS: i64 = 1_000_000;
@@ -328,4 +328,68 @@ fn a_cancelled_scroll_ends_at_once() {
     assert!(scrolling.cancel());
     assert!(!scrolling.needs_steps());
     assert_eq!(scrolling.step(last + 500 * MS), ScrollStep::None);
+}
+
+/// Feeds a pinch whose scale goes evenly to `scale` over `time`, and returns
+/// when it began to zoom and the last zoom.
+fn pinch(last_scroll: Option<i64>, scale: f64, time: i64) -> (Option<i64>, Option<f64>) {
+    let mut gate = PinchGate::default();
+    gate.start(0, last_scroll);
+    let mut began = None;
+    let mut last = 1.0;
+    let mut now = 0;
+    while now <= time {
+        last = scale.powf(now as f64 / time as f64);
+        if let Some((zoom, begins)) = gate.feed(last, now) {
+            assert_eq!(begins, began.is_none(), "it begins once");
+            if begins {
+                assert_eq!(zoom, 1.0, "no jump over the threshold");
+                began = Some(now);
+            }
+        }
+        now += REPORT;
+    }
+    (began, gate.end(last))
+}
+
+#[test]
+fn a_clear_pinch_zooms_soon() {
+    // Fingers from 20 to 50 mm apart, and back.
+    for scale in [2.5, 0.4] {
+        let (began, zoom) = pinch(None, scale, 300 * MS);
+        assert!(began.unwrap() < 70 * MS, "{began:?}");
+        let zoom = zoom.unwrap();
+        assert!(
+            (zoom > 2.0) == (scale > 1.0) && (zoom < 0.5) == (scale < 1.0),
+            "{zoom}"
+        );
+    }
+    // A slow, careful one: half as far apart again in a second.
+    assert!(pinch(None, 1.5, 1000 * MS).0.unwrap() < 450 * MS);
+}
+
+#[test]
+fn scrolling_fingers_that_drift_do_not_zoom() {
+    // 3 mm on 25 mm during a flick, and a slow drift over a long scroll.
+    assert_eq!(pinch(None, 1.12, 150 * MS), (None, None));
+    assert_eq!(pinch(None, 1.4, 2000 * MS), (None, None));
+}
+
+#[test]
+fn the_rest_of_a_scroll_does_not_zoom() {
+    assert_eq!(pinch(Some(-20 * MS), 1.3, 200 * MS), (None, None));
+    assert!(pinch(Some(-20 * MS), 2.5, 300 * MS).0.is_some());
+    // Some time after the scroll it is a pinch like any other.
+    assert!(pinch(Some(-600 * MS), 1.3, 200 * MS).0.is_some());
+}
+
+#[test]
+fn a_pinch_starts_over_after_the_last() {
+    let mut gate = PinchGate::default();
+    gate.start(0, None);
+    assert!(gate.feed(1.5, 50 * MS).is_some());
+    assert!(gate.end(1.5).is_some());
+    assert_eq!(gate.end(1.5), None);
+    gate.start(200 * MS, None);
+    assert_eq!(gate.feed(1.02, 210 * MS), None);
 }
