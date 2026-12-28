@@ -5,9 +5,13 @@ import kotlin.math.hypot
 
 /**
  * Touchpad gestures for contacts Android hands over raw (pointer capture
- * bypasses its own touchpad recognizer). Positions are millimetres and times
- * milliseconds, so it behaves the same on every touchpad. Free of Android
- * types so the host tests drive it directly.
+ * bypasses its own touchpad recognizer). Positions and travel are millimetres
+ * and times milliseconds, so it behaves the same on every touchpad; how far
+ * that takes the pointer or a page is in src/core/touchpad.rs. Free of
+ * Android types so the host tests drive it directly.
+ *
+ * A gesture starts from where it passed its threshold, never with a jump over
+ * the threshold's own distance.
  *
  * Taps follow libinput, the recognizer Plasma uses on Linux touchpads. A tap
  * presses the primary button and holds it for [TAP_GAP_MS]. A touch in that gap
@@ -16,21 +20,32 @@ import kotlin.math.hypot
  * by a fresh press, which Plasma would read as a double click.
  */
 internal class TouchpadGestures(
+    /** Finger travel that moves the pointer. */
     private val move: (Float, Float) -> Unit,
     private val button: (Int, Boolean) -> Unit,
+    /** Finger travel that scrolls, or true once the scroll is over. */
     private val scroll: (Float, Float, Boolean) -> Unit,
     private val pinch: (PinchPhase, Float) -> Unit,
-    private val motionSlopMm: Float = TAP_SLOP_MM,
+    /** The first finger touched the pad. */
+    private val land: () -> Unit = {},
 ) {
     enum class PinchPhase { Begin, Update, End, Cancel }
 
     class Point(val x: Float, val y: Float) {
+        operator fun plus(other: Point) = Point(x + other.x, y + other.y)
         operator fun minus(other: Point) = Point(x - other.x, y - other.y)
         fun midpoint(other: Point) = Point((x + other.x) / 2f, (y + other.y) / 2f)
         fun distance(other: Point = ORIGIN) = hypot(x - other.x, y - other.y)
     }
 
-    private enum class Gesture { Idle, OneFinger, Move, TwoFingers, Scroll, Pinch, WaitForLift }
+    private enum class Gesture {
+        Idle, OneFinger, Move, TwoFingers, Scroll, Pinch,
+        /** Two fingers, one of them resting or holding a button: the other points. */
+        PointBeside,
+        /** One finger is left of a scroll or pinch. */
+        AfterTwo,
+        WaitForLift,
+    }
 
     /** The primary button a tap holds down. */
     private enum class Tap { None, Held, SecondTouch, Dragging }
@@ -42,8 +57,18 @@ internal class TouchpadGestures(
     private var startTime = 0L
     private var origin = ORIGIN
     private var previous = ORIGIN
-    private var previousScrollTime = 0L
+    private var second = ORIGIN
+    private var previousSecond = ORIGIN
+    private var secondTime = 0L
     private var startSpan = 1f
+
+    /** Where the finger last came to rest, and since when. */
+    private var rest = ORIGIN
+    private var restTime = 0L
+    /** When it left there, while it is still close by; 0 otherwise. */
+    private var leftRestTime = 0L
+    /** The first finger had been resting when the second came: a thumb, most likely. */
+    private var besideThumb = false
     private var pinchScale = 1f
     private var earliestTap = 0L
     private val physicalButtons = mutableSetOf<Int>()
@@ -75,10 +100,20 @@ internal class TouchpadGestures(
     }
 
     fun physicalButton(code: Int, pressed: Boolean) {
+        if (gesture == Gesture.Move) {
+            // Pressing and letting go shift the finger a little; that is not a drag.
+            origin = previous
+            gesture = Gesture.OneFinger
+        }
         if (pressed) {
             // A physical click ends any tap; the click itself is reported by the caller.
             physicalButtons.add(code)
             releaseTap()
+            if (gesture == Gesture.TwoFingers || gesture == Gesture.Scroll) {
+                // One finger holds the button and the other drags.
+                endGesture()
+                gesture = Gesture.PointBeside
+            }
             tapButton = null
         } else {
             physicalButtons.remove(code)
@@ -87,9 +122,9 @@ internal class TouchpadGestures(
 
     fun down(time: Long, at: Point, buttonsDown: Boolean) {
         endGesture(cancelled = true)
+        land()
         startTime = time
-        origin = at
-        previous = at
+        startAt(time, at)
         gesture = Gesture.OneFinger
         val allowTap = time >= earliestTap && !buttonsDown && physicalButtons.isEmpty()
         tapButton = if (allowTap) PRIMARY else null
@@ -105,16 +140,35 @@ internal class TouchpadGestures(
 
     fun secondFinger(time: Long, first: Point, second: Point) {
         val wasTap = tapButton == PRIMARY
-        val canTrackTwo = gesture == Gesture.OneFinger || gesture == Gesture.Move
+        val wasPointing = gesture == Gesture.OneFinger || gesture == Gesture.Move
+        val rested = wasPointing && leftRestTime == 0L && time - restTime >= THUMB_REST_MS
+        val canTrackTwo = wasPointing || gesture == Gesture.AfterTwo
+        val dragging = physicalButtons.isNotEmpty()
+        if (gesture == Gesture.AfterTwo) land()
         endGesture(cancelled = true)
-        releaseTap()
-        if (canTrackTwo && physicalButtons.isEmpty()) {
-            origin = first.midpoint(second)
-            previous = origin
-            previousScrollTime = time
+        // A thumb rests below the finger that works beside it.
+        val besideTap = rested && !dragging && first.y - second.y > THUMB_BELOW_MM
+        if (besideTap && tap == Tap.Held && time <= deadline) {
+            tap = Tap.SecondTouch
+            deadline = time + DRAG_HOLD_MS
+        } else if (!rested || tap == Tap.Held) {
+            releaseTap()
+        }
+        if (canTrackTwo) {
+            origin = first
+            this.second = second
+            previous = first
+            previousSecond = second
+            secondTime = time
             startSpan = first.distance(second).coerceAtLeast(1f)
-            tapButton = if (wasTap) SECONDARY else null
-            gesture = Gesture.TwoFingers
+            besideThumb = rested
+            tapButton = when {
+                dragging -> null
+                besideTap -> PRIMARY
+                wasTap && !rested -> SECONDARY
+                else -> null
+            }
+            gesture = if (dragging) Gesture.PointBeside else Gesture.TwoFingers
         } else {
             gesture = Gesture.WaitForLift
         }
@@ -127,91 +181,188 @@ internal class TouchpadGestures(
         gesture = Gesture.WaitForLift
     }
 
-    fun moveOne(at: Point) {
+    fun moveOne(time: Long, at: Point) {
         when (gesture) {
-            Gesture.OneFinger, Gesture.Move -> {
-                if (gesture == Gesture.OneFinger || tapButton != null) {
-                    val travel = at.distance(origin)
-                    if (travel > TAP_SLOP_MM) tapButton = null
-                    if (gesture == Gesture.OneFinger) {
-                        val slop = when {
-                            physicalButtons.isNotEmpty() -> 0f
-                            tap == Tap.SecondTouch -> TAP_SLOP_MM
-                            else -> motionSlopMm
-                        }
-                        if (travel <= slop) return
-                        gesture = Gesture.Move
-                        if (tap == Tap.SecondTouch) {
-                            tap = Tap.Dragging
-                            deadline = 0L
-                        }
-                    }
+            Gesture.OneFinger -> {
+                val travel = at.distance(origin)
+                if (travel > TAP_SLOP_MM) tapButton = null
+                val slop = if (tap == Tap.SecondTouch) TAP_SLOP_MM else MOTION_SLOP_MM
+                if (travel <= slop) return
+                gesture = Gesture.Move
+                if (tap == Tap.SecondTouch) {
+                    tap = Tap.Dragging
+                    deadline = 0L
                 }
-                val dx = (at.x - previous.x) * POINTER_PIXELS_PER_MM
-                val dy = (at.y - previous.y) * POINTER_PIXELS_PER_MM
-                previous = at
-                if (dx != 0f || dy != 0f) move(dx, dy)
+                previous = past(origin, at, slop)
+                rest = previous
+                restTime = time
+                point(time, at)
             }
-            Gesture.WaitForLift -> {
-                if (tapButton != null && (at - origin).distance() > TAP_SLOP_MM) tapButton = null
+            Gesture.Move -> {
+                if (at.distance(origin) > TAP_SLOP_MM) tapButton = null
+                point(time, at)
             }
+            Gesture.AfterTwo -> {
+                // The fingers of a scroll rarely lift together. One that stays
+                // stops the page and points again.
+                if (time - secondTime < AFTER_TWO_MS) return
+                land()
+                startAt(time, at)
+                gesture = Gesture.OneFinger
+            }
+            Gesture.WaitForLift -> if (at.distance(origin) > TAP_SLOP_MM) tapButton = null
             else -> Unit
         }
     }
 
-    fun moveTwo(time: Long, first: Point, second: Point) {
-        if (gesture != Gesture.TwoFingers && gesture != Gesture.Scroll && gesture != Gesture.Pinch) return
-        val center = first.midpoint(second)
-        val span = first.distance(second)
-        if (gesture == Gesture.TwoFingers) {
-            val travel = (center - origin).distance()
-            val spread = abs(span - startSpan)
-            if (spread > TAP_SLOP_MM && spread > travel * 1.6f) {
-                gesture = Gesture.Pinch
-                pinch(PinchPhase.Begin, 1f)
-            } else if (travel > TAP_SLOP_MM) {
-                gesture = Gesture.Scroll
+    private fun startAt(time: Long, at: Point) {
+        origin = at
+        previous = at
+        rest = at
+        restTime = time
+        leftRestTime = 0L
+    }
+
+    private fun point(time: Long, at: Point) {
+        val delta = at - previous
+        previous = at
+        val away = at.distance(rest)
+        if (away > LIFT_ROLL_MM || (leftRestTime != 0L && time - leftRestTime > LIFT_ROLL_MS)) {
+            rest = at
+            restTime = time
+            leftRestTime = 0L
+        } else if (away > REST_MM && leftRestTime == 0L) {
+            if (time - restTime >= REST_MS) {
+                leftRestTime = time
             } else {
+                rest = at
+                restTime = time
+            }
+        }
+        if (delta.x != 0f || delta.y != 0f) move(delta.x, delta.y)
+    }
+
+    /**
+     * A finger rolls a little as it lifts. When it had been resting and only
+     * just began to move, the pointer goes back to where it rested, so a drop
+     * or the next click lands there.
+     */
+    private fun undoLiftRoll(time: Long) {
+        if (gesture != Gesture.Move || leftRestTime == 0L || time - leftRestTime > LIFT_ROLL_MS) return
+        val back = rest - previous
+        previous = rest
+        leftRestTime = 0L
+        if (back.x != 0f || back.y != 0f) move(back.x, back.y)
+    }
+
+    fun moveTwo(first: Point, second: Point) {
+        if (gesture == Gesture.TwoFingers) startTwo(first, second)
+        val delta = when (gesture) {
+            Gesture.Scroll -> first.midpoint(second) - previous.midpoint(previousSecond)
+            // Only one of them points; the other's own small movements don't count.
+            Gesture.PointBeside -> maxOf(first - previous, second - previousSecond, compareBy { it.distance() })
+            Gesture.Pinch -> {
+                pinchScale = (first.distance(second) / startSpan).coerceIn(0.05f, 20f)
+                pinch(PinchPhase.Update, pinchScale)
                 return
             }
-            tapButton = null
+            else -> return
         }
-        if (gesture == Gesture.Pinch) {
-            pinchScale = (span / startSpan).coerceIn(0.05f, 20f)
-            pinch(PinchPhase.Update, pinchScale)
-        } else {
-            val elapsed = (time - previousScrollTime).coerceAtLeast(1L)
-            val delta = center - previous
-            if (delta.x != 0f || delta.y != 0f) {
-                // Slow movements stay precise; fast flicks travel further.
-                val speed = delta.distance() * 1000f / elapsed
-                val gain = (SLOW_SCROLL_PIXELS_PER_MM + (speed - SCROLL_ACCELERATION_START).coerceAtLeast(0f) *
-                    SCROLL_ACCELERATION).coerceAtMost(FAST_SCROLL_PIXELS_PER_MM)
-                // Signed like Android's own two-finger scroll distance, which
-                // runs against the fingers, so both ways in scroll alike.
-                scroll(-delta.x * gain, -delta.y * gain, false)
+        previous = first
+        previousSecond = second
+        if (delta.x == 0f && delta.y == 0f) return
+        // Signed like Android's own two-finger scroll distance, which runs
+        // against the fingers, so both ways in scroll alike.
+        if (gesture == Gesture.Scroll) scroll(-delta.x, -delta.y, false) else move(delta.x, delta.y)
+    }
+
+    /** What two fingers are doing, once they have moved enough to tell. */
+    private fun startTwo(first: Point, second: Point) {
+        val center = first.midpoint(second)
+        val start = origin.midpoint(this.second)
+        val travel = center.distance(start)
+        val spread = abs(first.distance(second) - startSpan)
+        val firstTravel = first.distance(origin)
+        val secondTravel = second.distance(this.second)
+        if (besideThumb && firstTravel < secondTravel * THUMB_SHARE) {
+            if (secondTravel <= TAP_SLOP_MM) {
+                previous = first
+                previousSecond = second
+                return
             }
-            previousScrollTime = time
+            gesture = Gesture.PointBeside
+            if (tap == Tap.SecondTouch) {
+                tap = Tap.Dragging
+                deadline = 0L
+            } else releaseTap()
+            previous = first
+            previousSecond = past(this.second, second, TAP_SLOP_MM)
+        } else if (spread > PINCH_SLOP_MM && spread > travel * 1.6f) {
+            gesture = Gesture.Pinch
+            releaseTap()
+            pinch(PinchPhase.Begin, 1f)
+        } else if (travel > SCROLL_SLOP_MM) {
+            gesture = Gesture.Scroll
+            releaseTap()
+            // From where the fingers passed the threshold, as if it were not there.
+            val skipped = past(start, center, SCROLL_SLOP_MM) - center
+            previous = first + skipped
+            previousSecond = second + skipped
+        } else {
+            previous = first
+            previousSecond = second
+            return
         }
-        previous = center
+        tapButton = null
     }
 
     /** A finger lifted and [remaining] (one contact) stays down. */
-    fun fingerLifted(remaining: Point) {
-        // A two-finger tap waits for the last finger; a scroll or pinch ends
-        // here, and the remaining finger must lift before it points again.
-        val click = tapButton.takeIf { gesture == Gesture.TwoFingers }
-        endGesture()
-        tapButton = click
-        origin = remaining
-        gesture = Gesture.WaitForLift
+    fun fingerLifted(time: Long, remaining: Point) {
+        when (gesture) {
+            Gesture.TwoFingers -> {
+                // A tap beside a resting thumb clicks now; a two-finger tap
+                // waits for the last finger.
+                val rightClick = tapButton.takeIf { it == SECONDARY && time - startTime <= TAP_TIME_MS }
+                if (besideThumb) {
+                    if (remaining.distance(origin) > remaining.distance(second)) tapButton = null
+                    finishTouch(time, secondTime)
+                }
+                endGesture()
+                startAt(time, remaining)
+                tapButton = rightClick
+                gesture = if (rightClick != null) Gesture.WaitForLift else Gesture.OneFinger
+            }
+            Gesture.PointBeside -> {
+                if (tap == Tap.Dragging) releaseTap()
+                endGesture()
+                startAt(time, remaining)
+                gesture = Gesture.OneFinger
+            }
+            Gesture.Scroll, Gesture.Pinch -> {
+                endGesture()
+                origin = remaining
+                secondTime = time
+                gesture = Gesture.AfterTwo
+            }
+            else -> {
+                endGesture()
+                origin = remaining
+                gesture = Gesture.WaitForLift
+            }
+        }
     }
 
     fun up(time: Long) {
+        undoLiftRoll(time)
+        finishTouch(time, startTime)
+        endGesture()
+    }
+
+    /** The touch that began at [since] lifted: a click, the end of a drag, or neither. */
+    private fun finishTouch(time: Long, since: Long) {
         // ACTION_UP can beat the timer even after the second touch became a drag.
         timeout(time)
-        val quick = time - startTime in 0..TAP_TIME_MS
-        val click = tapButton.takeIf { quick }
+        val click = tapButton.takeIf { time - since in 0..TAP_TIME_MS }
         when (tap) {
             Tap.SecondTouch -> {
                 // Lifted without moving: the first tap's click ends and, when
@@ -231,7 +382,6 @@ internal class TouchpadGestures(
                 else -> Unit
             }
         }
-        endGesture()
     }
 
     private fun holdTap(time: Long) {
@@ -268,21 +418,31 @@ internal class TouchpadGestures(
         /** A second touch resting this long drags without moving. */
         const val DRAG_HOLD_MS = 200L
         const val ACTIVATION_SETTLE_MS = 110L
+        /** Travel that ends a tap, or starts a drag after one. */
         const val TAP_SLOP_MM = 1.5f
-        const val POINTER_PIXELS_PER_MM = 19f
-        const val SLOW_SCROLL_PIXELS_PER_MM = 11f
-        const val FAST_SCROLL_PIXELS_PER_MM = 36f
-        const val SCROLL_ACCELERATION_START = 65f // mm/s
-        const val SCROLL_ACCELERATION = 0.27f
-        /** Finger travel that takes the pointer along the longer side of the screen it is on. */
-        const val SCREEN_CROSSING_MM = 100f
+        /** Travel that moves the pointer: more than the contact shifts as a finger settles. */
+        const val MOTION_SLOP_MM = 0.3f
+        const val SCROLL_SLOP_MM = 1f
+        const val PINCH_SLOP_MM = 1.2f
+        /** A finger that stays within [REST_MM] for [REST_MS] is resting. */
+        const val REST_MM = 0.15f
+        const val REST_MS = 80L
+        /** The most a resting finger rolls as it lifts, and how long that takes. */
+        const val LIFT_ROLL_MM = 0.8f
+        const val LIFT_ROLL_MS = 60L
+        /** A finger resting this long before another comes may be a thumb... */
+        const val THUMB_REST_MS = 300L
+        /** ...and is one when it moves less than this share of the other's travel. */
+        const val THUMB_SHARE = 0.25f
+        const val THUMB_BELOW_MM = 15f
+        /** The finger left from a scroll does nothing for this long. */
+        const val AFTER_TWO_MS = 150L
 
-        /**
-         * Pointer speed, times the touchpad's own, for a finger on the screen
-         * that shows the desktop: phones pack in so many pixels that the
-         * pointer would otherwise only keep pace with the finger.
-         */
-        fun screenSpeed(width: Int, height: Int): Float =
-            (maxOf(width, height) / (SCREEN_CROSSING_MM * POINTER_PIXELS_PER_MM)).coerceAtLeast(1f)
+        /** The point [slop] from [origin] towards [at]. */
+        private fun past(origin: Point, at: Point, slop: Float): Point {
+            val travel = at.distance(origin)
+            if (travel <= slop) return at
+            return Point(origin.x + (at.x - origin.x) * slop / travel, origin.y + (at.y - origin.y) * slop / travel)
+        }
     }
 }

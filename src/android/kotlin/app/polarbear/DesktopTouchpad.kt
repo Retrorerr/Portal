@@ -1,9 +1,7 @@
 package app.polarbear
 
-import android.os.Build
 import android.os.SystemClock
 import android.view.MotionEvent
-import android.view.SurfaceView
 import android.view.View
 import app.polarbear.gaming.Gamepad
 
@@ -15,8 +13,6 @@ import app.polarbear.gaming.Gamepad
 internal class DesktopTouchpad(
     private val host: PortalActivity,
     private val view: View,
-    /** Pointer speed on a desktop this size, times the touchpad's own. */
-    private val speed: (SurfaceView) -> Float = { 1f },
     /** A tap has just pressed the primary button. */
     private val onTap: () -> Unit = {},
 ) {
@@ -25,8 +21,7 @@ internal class DesktopTouchpad(
     private val gestures = CapturedTouchpadGestures(
         move = ::move,
         button = ::button,
-        scroll = { h, v, finished -> DesktopControlActivity.nativeControlFingerScroll(h, v, finished, timeNs) },
-        pinch = { phase, scale -> DesktopControlActivity.nativeControlPinch(phase.ordinal, scale, timeNs) },
+        across = { DesktopCursor.across(host) },
         screenUnitsPerMm = Gamepad.mmOf(view.resources.displayMetrics),
     )
 
@@ -39,8 +34,7 @@ internal class DesktopTouchpad(
     }
 
     fun dispatch(event: MotionEvent) {
-        timeNs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) event.eventTimeNanos
-        else event.eventTime * 1_000_000L
+        timeNs = eventTimeNs(event)
         if (event.actionMasked == MotionEvent.ACTION_DOWN) view.requestUnbufferedDispatch(event)
         gestures.dispatch(event)
         schedule()
@@ -60,12 +54,11 @@ internal class DesktopTouchpad(
         if (deadline > 0L) view.postDelayed(timer, (deadline - SystemClock.uptimeMillis()).coerceAtLeast(0L))
     }
 
-    private fun move(dx: Float, dy: Float) {
+    private fun move(dxMm: Float, dyMm: Float, timeNs: Long) {
         val surface = host.desktopSurface()?.takeIf {
             ComposeOverlay.desktopIsReady() && it.width > 1 && it.height > 1
         } ?: return
-        val speed = speed(surface)
-        DesktopCursor.move(host, surface, dx * speed, dy * speed, timeNs)
+        DesktopCursor.follow(host, surface, dxMm, dyMm, timeNs)
     }
 
     private fun button(code: Int, pressed: Boolean) {

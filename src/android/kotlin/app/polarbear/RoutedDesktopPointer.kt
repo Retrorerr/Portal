@@ -20,6 +20,8 @@ internal class RoutedDesktopPointer(
     private val wheel: (Float, Float) -> Unit,
     private val fingerScroll: (Float, Float, Boolean) -> Unit,
     private val pinch: (PinchPhase, Float) -> Unit,
+    /** Fingers came back to the touchpad after a scroll. */
+    private val land: () -> Unit,
 ) {
     private var scrolling = false
     private var pinchScale = Float.NaN
@@ -46,6 +48,8 @@ internal class RoutedDesktopPointer(
                     scrolling = true
                     fingerScroll(hSum, vSum, false)
                 }
+                // Android's sign for fingers landing while a page may still glide.
+                if (action == MotionEvent.ACTION_CANCEL && !scrolling) land()
                 if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) endScroll()
                 return
             }

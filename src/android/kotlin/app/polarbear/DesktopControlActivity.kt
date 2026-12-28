@@ -269,6 +269,11 @@ class DesktopControlActivity : ComponentActivity() {
         @JvmStatic external fun nativeControlButton(code: Int, pressed: Boolean, timeNs: Long)
         @JvmStatic external fun nativeControlWheel(horizontal: Float, vertical: Float, timeNs: Long)
         @JvmStatic external fun nativeControlFingerScroll(horizontal: Float, vertical: Float, finished: Boolean, timeNs: Long)
+        /** Two fingers' travel in millimetres, against their direction. */
+        @JvmStatic external fun nativeTouchpadScroll(dxMm: Float, dyMm: Float, across: Int, finished: Boolean, timeNs: Long)
+        @JvmStatic external fun nativeTouchpadLanded(timeNs: Long)
+        /** Pointer travel for a finger's, as two floats in one long. */
+        @JvmStatic external fun nativeTouchpadTravel(dxMm: Float, dyMm: Float, across: Int, timeNs: Long): Long
         @JvmStatic external fun nativeControlPinch(phase: Int, scale: Float, timeNs: Long)
         @JvmStatic external fun nativeControlKey(code: Int, scan: Int, metaState: Int, pressed: Boolean)
     }

@@ -5,26 +5,28 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import app.polarbear.TouchpadGestures.Point
 
-// Let a finger steer the cursor as soon as it moves past touchscreen jitter.
-private const val SCREEN_MOTION_SLOP_MM = 0.3f
-
 /**
  * Android's raw pointer capture bypasses its touchpad gesture recognizer. This
  * feeds those contacts to [TouchpadGestures] in millimetres, so tap slop and
- * motion stay consistent across touchpads. Mouse capture still uses Android's
- * processed events. A touchscreen used as the touchpad gives
- * [screenUnitsPerMm], its pixels per millimetre.
+ * motion stay consistent across touchpads, with the time Android sampled each.
+ * Mouse capture still uses Android's processed events. A touchscreen used as
+ * the touchpad gives [screenUnitsPerMm], its pixels per millimetre.
  */
 internal class CapturedTouchpadGestures(
-    move: (Float, Float) -> Unit,
+    /** Finger travel in millimetres that moves the pointer, and when. */
+    move: (Float, Float, Long) -> Unit,
     button: (Int, Boolean) -> Unit,
-    scroll: (Float, Float, Boolean) -> Unit,
-    pinch: (TouchpadGestures.PinchPhase, Float) -> Unit,
+    /** The longer side of the desktop in pixels. */
+    across: () -> Int,
     private val screenUnitsPerMm: Float = 0f,
 ) {
+    private var timeNs = 0L
     private val gestures = TouchpadGestures(
-        move, button, scroll, pinch,
-        motionSlopMm = if (screenUnitsPerMm > 0f) SCREEN_MOTION_SLOP_MM else TouchpadGestures.TAP_SLOP_MM,
+        move = { dx, dy -> move(dx, dy, timeNs) },
+        button = button,
+        scroll = { dx, dy, finished -> DesktopControlActivity.nativeTouchpadScroll(dx, dy, across(), finished, timeNs) },
+        pinch = { phase, scale -> DesktopControlActivity.nativeControlPinch(phase.ordinal, scale, timeNs) },
+        land = { DesktopControlActivity.nativeTouchpadLanded(timeNs) },
     )
     // Null until a contact arrives: injected input (adb, accessibility) has device id -1.
     private var primaryDevice: Int? = null
@@ -49,6 +51,7 @@ internal class CapturedTouchpadGestures(
     fun physicalButton(code: Int, pressed: Boolean) = gestures.physicalButton(code, pressed)
 
     fun dispatch(event: MotionEvent) {
+        timeNs = eventTimeNs(event)
         if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
             gestures.cancel()
             return
@@ -86,7 +89,7 @@ internal class CapturedTouchpadGestures(
             }
             MotionEvent.ACTION_POINTER_UP ->
                 if (event.pointerCount == 2) {
-                    gestures.fingerLifted(position(event, 1 - event.actionIndex))
+                    gestures.fingerLifted(event.eventTime, position(event, 1 - event.actionIndex))
                 } else {
                     gestures.extraFinger()
                 }
@@ -96,10 +99,10 @@ internal class CapturedTouchpadGestures(
     }
 
     private fun track(event: MotionEvent, history: Int?) {
-        val time = if (history != null) event.getHistoricalEventTime(history) else event.eventTime
+        timeNs = if (history != null) historicalTimeNs(event, history) else eventTimeNs(event)
         when (event.pointerCount) {
-            1 -> gestures.moveOne(position(event, 0, history))
-            2 -> gestures.moveTwo(time, position(event, 0, history), position(event, 1, history))
+            1 -> gestures.moveOne(timeNs / 1_000_000L, position(event, 0, history))
+            2 -> gestures.moveTwo(position(event, 0, history), position(event, 1, history))
         }
     }
 
@@ -108,6 +111,10 @@ internal class CapturedTouchpadGestures(
         val y = if (history != null) event.getHistoricalY(index, history) else event.getY(index)
         return Point(x / xUnitsPerMm, y / yUnitsPerMm)
     }
+
+    private fun historicalTimeNs(event: MotionEvent, sample: Int): Long =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) event.getHistoricalEventTimeNanos(sample)
+        else event.getHistoricalEventTime(sample) * 1_000_000L
 
     private fun unitsPerMm(device: InputDevice?, axis: Int, fallbackMm: Float): Float {
         val range = device?.getMotionRange(axis, InputDevice.SOURCE_TOUCHPAD) ?: return 1f
@@ -118,3 +125,8 @@ internal class CapturedTouchpadGestures(
         }
     }
 }
+
+/** When Android sampled [event], on CLOCK_MONOTONIC, the clock KWin's input times use. */
+internal fun eventTimeNs(event: MotionEvent): Long =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) event.eventTimeNanos
+    else event.eventTime * 1_000_000L

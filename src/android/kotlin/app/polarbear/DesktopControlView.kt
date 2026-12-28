@@ -13,6 +13,7 @@ import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceView
+import android.view.View
 import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -113,10 +114,9 @@ internal class DesktopControlView(
         }
     }
     private val touchpad = CapturedTouchpadGestures(
-        move = ::move,
+        move = { dxMm, dyMm, timeNs -> withSurface { DesktopCursor.follow(host, it, dxMm, dyMm, timeNs) } },
         button = ::button,
-        scroll = { h, v, finished -> DesktopControlActivity.nativeControlFingerScroll(h, v, finished, timeNs) },
-        pinch = { phase, scale -> DesktopControlActivity.nativeControlPinch(phase.ordinal, scale, timeNs) },
+        across = { DesktopCursor.across(host) },
     )
     private val pointer = CapturedDesktopPointer(
         ::move, ::button, { h, v -> DesktopControlActivity.nativeControlWheel(h, v, timeNs) }, touchpad,
@@ -126,6 +126,7 @@ internal class DesktopControlView(
             ::move, ::button,
             wheel = { h, v -> DesktopControlActivity.nativeControlWheel(h, v, timeNs) },
             fingerScroll = { h, v, finished -> DesktopControlActivity.nativeControlFingerScroll(h, v, finished, timeNs) },
+            land = { DesktopControlActivity.nativeTouchpadLanded(timeNs) },
             pinch = { phase, scale -> DesktopControlActivity.nativeControlPinch(phase.ordinal, scale, timeNs) },
         )
     } else null
@@ -646,15 +647,24 @@ internal class DesktopControlView(
         return true
     }
 
-    private fun eventTimeNs(event: MotionEvent): Long =
-        // Android's event clock is CLOCK_MONOTONIC, the clock KWin's input times use.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) event.eventTimeNanos
-        else event.eventTime * 1_000_000L
-
     private fun requestCaptureWhenFocused() {
         if (!waiting || routed || !hasWindowFocus() || hasPointerCapture()) return
         // Captured events and keys reach the focused view's ancestors only.
         if (!hasFocus()) requestFocus()
+        requestRawPointerCapture()
+    }
+
+    /**
+     * From Android 17 a captured touchpad acts as a mouse, without taps or
+     * scrolling, unless its fingers are asked for.
+     */
+    private fun requestRawPointerCapture() {
+        if (Build.VERSION.SDK_INT > 36) {
+            runCatching {
+                View::class.java.getMethod("requestPointerCapture", Int::class.javaPrimitiveType)
+                    .invoke(this, View::class.java.getField("POINTER_CAPTURE_MODE_ABSOLUTE").getInt(null))
+            }.onSuccess { return }.onFailure { Log.w(TAG, "Touchpad fingers unavailable", it) }
+        }
         requestPointerCapture()
     }
 
@@ -725,13 +735,11 @@ internal class DesktopControlView(
         }
     }
 
-    private fun move(dx: Float, dy: Float) {
+    private fun move(dx: Float, dy: Float) = withSurface { DesktopCursor.move(host, it, dx, dy, timeNs) }
+
+    private inline fun withSurface(action: (SurfaceView) -> Unit) {
         val surface = readySurface()
-        if (surface == null) {
-            release("desktop unavailable")
-            return
-        }
-        DesktopCursor.move(host, surface, dx, dy, timeNs)
+        if (surface == null) release("desktop unavailable") else action(surface)
     }
 
     internal companion object {
@@ -809,6 +817,9 @@ internal object DesktopCursor {
     private var width = 0
     private var height = 0
 
+    /** The longer side of the desktop in pixels. */
+    fun across(host: PortalActivity): Int = host.desktopSurface()?.let { maxOf(it.width, it.height) } ?: 0
+
     /** Keeps the cursor at the same relative place when the desktop's size changes. */
     fun fit(newWidth: Int, newHeight: Int) {
         if (newWidth == width && newHeight == height) return
@@ -828,6 +839,23 @@ internal object DesktopCursor {
 
     /** Has the desktop draw the cursor, which it hides after a touch. */
     fun show(host: PortalActivity, surface: SurfaceView) = move(host, surface, 0f, 0f, 0L)
+
+    /** A finger moved this many millimetres on a touchpad: slow is precise, fast goes far. */
+    fun follow(host: PortalActivity, surface: SurfaceView, dxMm: Float, dyMm: Float, timeNs: Long) {
+        val across = maxOf(surface.width, surface.height)
+        if (host.pointerCaptureWanted) {
+            // Games turn the view by the finger's own travel, at one speed.
+            val gain = if (host.presentedDisplay == null) maxOf(across / LOCKED_CROSSING_MM, LOCKED_PIXELS_PER_MM)
+            else LOCKED_PIXELS_PER_MM
+            host.moveLockedDesktopPointer(dxMm * gain, dyMm * gain, timeNs)
+            return
+        }
+        val travel = DesktopControlActivity.nativeTouchpadTravel(dxMm, dyMm, across, timeNs)
+        move(host, surface, Float.fromBits((travel shr 32).toInt()), Float.fromBits(travel.toInt()), timeNs)
+    }
+
+    private const val LOCKED_PIXELS_PER_MM = 19f
+    private const val LOCKED_CROSSING_MM = 100f
 
     fun move(host: PortalActivity, surface: SurfaceView, dx: Float, dy: Float, timeNs: Long) {
         if (host.pointerCaptureWanted) {

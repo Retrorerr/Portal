@@ -676,7 +676,6 @@ open class PortalActivity : GameActivity() {
             }
             val touchpad = screenTouchpad ?: DesktopTouchpad(
                 this@PortalActivity, this,
-                speed = { TouchpadGestures.screenSpeed(it.width, it.height) },
                 // As a direct touch does, a tap in a text field brings back a dismissed keyboard.
                 onTap = { SoftKeyboardBridge.reshow(this@PortalActivity) },
             ).also { screenTouchpad = it }

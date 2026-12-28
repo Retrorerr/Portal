@@ -1,15 +1,26 @@
 package app.polarbear
 
 import app.polarbear.TouchpadGestures.Point
+import kotlin.math.abs
 
-private class Recorder(motionSlopMm: Float = TouchpadGestures.TAP_SLOP_MM) {
+private class Recorder {
     val log = mutableListOf<String>()
+    /** Where the pointer is, in finger millimetres from its start. */
+    var x = 0f
+    var y = 0f
+    var scrolled = 0f
     val gestures = TouchpadGestures(
-        move = { _, _ -> if (log.lastOrNull() != "move") log += "move" },
+        move = { dx, dy ->
+            x += dx
+            y += dy
+            if (log.lastOrNull() != "move") log += "move"
+        },
         button = { code, pressed -> log += (if (code == TouchpadGestures.PRIMARY) "L" else "R") + if (pressed) "+" else "-" },
-        scroll = { _, _, finished -> log += if (finished) "scroll-end" else "scroll" },
+        scroll = { dx, dy, finished ->
+            scrolled += Point(dx, dy).distance()
+            log += if (finished) "scroll-end" else "scroll"
+        },
         pinch = { phase, _ -> log += "pinch-$phase" },
-        motionSlopMm = motionSlopMm,
     )
 
     fun tap(at: Long, length: Long = 80) {
@@ -19,8 +30,8 @@ private class Recorder(motionSlopMm: Float = TouchpadGestures.TAP_SLOP_MM) {
 
     fun drag(from: Long, to: Long) {
         gestures.down(from, Point(10f, 10f), buttonsDown = false)
-        gestures.moveOne(Point(14f, 10f))
-        gestures.moveOne(Point(20f, 12f))
+        gestures.moveOne(from + 10, Point(14f, 10f))
+        gestures.moveOne(from + 20, Point(20f, 12f))
         gestures.up(to)
     }
 
@@ -98,8 +109,8 @@ fun main() {
         gestures.down(150, Point(10f, 10f), buttonsDown = false)
         gestures.timeout(150 + TouchpadGestures.DRAG_HOLD_MS)
         expect("L+")
-        gestures.moveOne(Point(10.5f, 10f))
-        gestures.moveOne(Point(18f, 10f))
+        gestures.moveOne(400, Point(10.5f, 10f))
+        gestures.moveOne(410, Point(18f, 10f))
         gestures.up(1200)
         expect("L+", "move", "L-")
     }
@@ -129,25 +140,25 @@ fun main() {
     }
 
     // Touchscreen motion starts before the tap threshold, and still filters tiny jitter.
-    Recorder(motionSlopMm = 0.3f).apply {
+    Recorder().apply {
         gestures.down(0, Point(10f, 10f), buttonsDown = false)
-        gestures.moveOne(Point(10.1f, 10f))
+        gestures.moveOne(200, Point(10.1f, 10f))
         expect()
-        gestures.moveOne(Point(10.5f, 10f))
+        gestures.moveOne(200, Point(10.5f, 10f))
         expect("move")
-        gestures.moveOne(Point(12f, 10f))
+        gestures.moveOne(200, Point(12f, 10f))
         gestures.up(80)
         expect("move")
     }
 
     // A little movement still permits a tap, including the second tap of a double click.
-    Recorder(motionSlopMm = 0.3f).apply {
+    Recorder().apply {
         gestures.down(0, Point(10f, 10f), buttonsDown = false)
-        gestures.moveOne(Point(10.5f, 10f))
+        gestures.moveOne(200, Point(10.5f, 10f))
         gestures.up(80)
         expect("move", "L+")
         gestures.down(150, Point(10f, 10f), buttonsDown = false)
-        gestures.moveOne(Point(10.5f, 10f))
+        gestures.moveOne(200, Point(10.5f, 10f))
         gestures.up(230)
         expect("move", "L+", "L-", "L+")
     }
@@ -156,7 +167,7 @@ fun main() {
     Recorder().apply {
         gestures.down(0, Point(10f, 10f), buttonsDown = false)
         gestures.secondFinger(20, Point(10f, 10f), Point(30f, 10f))
-        gestures.fingerLifted(Point(10f, 10f))
+        gestures.fingerLifted(100, Point(10f, 10f))
         gestures.up(120)
         expect("R+", "R-")
     }
@@ -165,9 +176,9 @@ fun main() {
     Recorder().apply {
         gestures.down(0, Point(10f, 10f), buttonsDown = false)
         gestures.secondFinger(20, Point(10f, 10f), Point(30f, 10f))
-        gestures.moveTwo(40, Point(10f, 14f), Point(30f, 14f))
-        gestures.moveTwo(60, Point(10f, 20f), Point(30f, 20f))
-        gestures.fingerLifted(Point(10f, 20f))
+        gestures.moveTwo(Point(10f, 14f), Point(30f, 14f))
+        gestures.moveTwo(Point(10f, 20f), Point(30f, 20f))
+        gestures.fingerLifted(100, Point(10f, 20f))
         gestures.up(300)
         expect("scroll", "scroll", "scroll-end")
     }
@@ -181,8 +192,8 @@ fun main() {
         )
         gestures.down(0, Point(10f, 10f), buttonsDown = false)
         gestures.secondFinger(20, Point(10f, 10f), Point(30f, 10f))
-        gestures.moveTwo(40, Point(10f, 14f), Point(30f, 14f))
-        gestures.moveTwo(60, Point(6f, 20f), Point(26f, 20f))
+        gestures.moveTwo(Point(10f, 14f), Point(30f, 14f))
+        gestures.moveTwo(Point(6f, 20f), Point(26f, 20f))
         check(deltas.isNotEmpty() && deltas.all { it.second < 0f }) { "fingers down should scroll negative: $deltas" }
         check(deltas.last().first > 0f) { "fingers left should scroll positive: $deltas" }
     }
@@ -191,8 +202,8 @@ fun main() {
     Recorder().apply {
         gestures.down(0, Point(10f, 10f), buttonsDown = false)
         gestures.secondFinger(20, Point(10f, 10f), Point(20f, 10f))
-        gestures.moveTwo(40, Point(5f, 10f), Point(25f, 10f))
-        gestures.fingerLifted(Point(5f, 10f))
+        gestures.moveTwo(Point(5f, 10f), Point(25f, 10f))
+        gestures.fingerLifted(100, Point(5f, 10f))
         expect("pinch-Begin", "pinch-Update", "pinch-End")
     }
 
@@ -230,34 +241,147 @@ fun main() {
     Recorder().apply {
         tap(0)
         gestures.down(150, Point(10f, 10f), buttonsDown = false)
-        gestures.moveOne(Point(20f, 10f))
+        gestures.moveOne(200, Point(20f, 10f))
         gestures.cancel()
         expect("L+", "move", "L-")
         check(gestures.nextDeadline == 0L)
     }
-
-    // On the screen that shows the desktop, the pointer crosses it in the same
-    // finger travel however many pixels it has, and never slower than on a monitor.
-    val crossing = TouchpadGestures.SCREEN_CROSSING_MM * TouchpadGestures.POINTER_PIXELS_PER_MM
-    check(kotlin.math.abs(TouchpadGestures.screenSpeed(1272, 2772) * crossing - 2772f) < 0.5f)
-    check(TouchpadGestures.screenSpeed(2772, 1272) == TouchpadGestures.screenSpeed(1272, 2772))
-    check(TouchpadGestures.screenSpeed(1280, 800) == 1f)
 
     // Input ends mid-drag (a Portal page opens, or the mode is switched off):
     // the button goes up at once and the rest of the touch does nothing.
     Recorder().apply {
         tap(0)
         gestures.down(150, Point(10f, 10f), buttonsDown = false)
-        gestures.moveOne(Point(20f, 10f))
+        gestures.moveOne(200, Point(20f, 10f))
         gestures.reset()
         expect("L+", "move", "L-")
-        gestures.moveOne(Point(30f, 10f))
+        gestures.moveOne(200, Point(30f, 10f))
         gestures.secondFinger(500, Point(30f, 10f), Point(40f, 10f))
-        gestures.moveTwo(520, Point(30f, 30f), Point(40f, 30f))
-        gestures.fingerLifted(Point(30f, 30f))
+        gestures.moveTwo(Point(30f, 30f), Point(40f, 30f))
+        gestures.fingerLifted(100, Point(30f, 30f))
         gestures.up(600)
         expect("L+", "move", "L-")
         check(gestures.nextDeadline == 0L)
+    }
+
+    // A stroke starts where it passed the threshold: no jump, and nothing lost after.
+    Recorder().apply {
+        gestures.down(0, Point(10f, 10f), buttonsDown = false)
+        for (step in 1..50) gestures.moveOne(step * 8L, Point(10f + step * 0.1f, 10f))
+        check(abs(x - (5f - TouchpadGestures.MOTION_SLOP_MM)) < 0.01f && y == 0f) { "$x $y" }
+    }
+
+    // The same for a scroll.
+    Recorder().apply {
+        gestures.down(0, Point(10f, 10f), buttonsDown = false)
+        gestures.secondFinger(20, Point(10f, 10f), Point(30f, 10f))
+        for (step in 1..50) gestures.moveTwo(Point(10f, 10f + step * 0.1f), Point(30f, 10f + step * 0.1f))
+        check(abs(scrolled - (5f - TouchpadGestures.SCROLL_SLOP_MM)) < 0.01f) { "$scrolled" }
+    }
+
+    // A finger that came to rest and rolls as it lifts leaves the pointer where it was.
+    Recorder().apply {
+        gestures.down(0, Point(10f, 10f), buttonsDown = false)
+        for (step in 1..20) gestures.moveOne(step * 8L, Point(10f + step, 10f))
+        for (step in 21..60) gestures.moveOne(step * 8L, Point(30f, 10f))
+        val (restX, restY) = x to y
+        gestures.moveOne(490, Point(30.2f, 10.2f))
+        gestures.moveOne(500, Point(30.3f, 10.5f))
+        check(y > restY)
+        gestures.up(508)
+        check(abs(x - restX) < 0.01f && abs(y - restY) < 0.01f) { "$x $y after resting at $restX $restY" }
+    }
+
+    // A finger that lifts while moving keeps all of its travel.
+    Recorder().apply {
+        gestures.down(0, Point(10f, 10f), buttonsDown = false)
+        for (step in 1..30) gestures.moveOne(step * 8L, Point(10f + step * 0.5f, 10f))
+        val end = x
+        gestures.up(248)
+        check(x == end)
+    }
+
+    // A thumb resting on the pad doesn't turn pointing into scrolling.
+    Recorder().apply {
+        gestures.down(0, Point(30f, 60f), buttonsDown = false)
+        gestures.secondFinger(400, Point(30f, 60f), Point(50f, 20f))
+        for (step in 1..40) gestures.moveTwo(Point(30f, 60.05f), Point(50f + step * 0.5f, 20f))
+        expect("move")
+        check(abs(x - (20f - TouchpadGestures.TAP_SLOP_MM)) < 0.1f) { "$x" }
+        // It lifts, comes back and points on.
+        gestures.fingerLifted(900, Point(30f, 60f))
+        gestures.secondFinger(1300, Point(30f, 60f), Point(50f, 20f))
+        val before = x
+        for (step in 1..10) gestures.moveTwo(Point(30f, 60f), Point(50f + step, 20f))
+        check(x > before + 8f)
+        expect("move")
+    }
+
+    // A tap beside a resting thumb is a click.
+    Recorder().apply {
+        gestures.down(0, Point(30f, 60f), buttonsDown = false)
+        gestures.secondFinger(400, Point(30f, 60f), Point(50f, 20f))
+        gestures.fingerLifted(480, Point(30f, 60f))
+        expect("L+")
+        gestures.timeout(480 + gap)
+        gestures.up(2000)
+        expect("L+", "L-")
+    }
+
+    // Lifting the thumb instead clicks nothing.
+    Recorder().apply {
+        gestures.down(0, Point(30f, 60f), buttonsDown = false)
+        gestures.secondFinger(400, Point(30f, 60f), Point(50f, 20f))
+        gestures.fingerLifted(480, Point(50f, 20f))
+        gestures.up(2000)
+        expect()
+    }
+
+    // A finger that pointed, then rests while another joins to scroll, scrolls.
+    Recorder().apply {
+        gestures.down(0, Point(10f, 10f), buttonsDown = false)
+        for (step in 1..20) gestures.moveOne(step * 8L, Point(10f + step, 10f))
+        gestures.moveOne(800, Point(30f, 10f))
+        gestures.secondFinger(900, Point(30f, 10f), Point(50f, 10f))
+        for (step in 1..20) gestures.moveTwo(Point(30f, 10f + step * 0.4f), Point(50f, 10f + step * 0.5f))
+        check(log.first() == "move" && log.last() == "scroll")
+    }
+
+    // One finger holds the button down and another drags.
+    Recorder().apply {
+        gestures.down(0, Point(30f, 60f), buttonsDown = false)
+        gestures.physicalButton(TouchpadGestures.PRIMARY, true)
+        gestures.secondFinger(100, Point(30f, 60f), Point(50f, 20f))
+        for (step in 1..10) gestures.moveTwo(Point(30f, 60f), Point(50f + step, 20f))
+        expect("move")
+        check(abs(x - 10f) < 0.01f) { "$x" }
+    }
+
+    // The same when the button goes down with both fingers already there.
+    Recorder().apply {
+        gestures.down(0, Point(30f, 60f), buttonsDown = false)
+        gestures.secondFinger(20, Point(30f, 60f), Point(50f, 20f))
+        gestures.moveTwo(Point(30f, 60f), Point(50.5f, 20f))
+        gestures.physicalButton(TouchpadGestures.PRIMARY, true)
+        for (step in 1..10) gestures.moveTwo(Point(30f, 60f), Point(50.5f + step, 20f))
+        expect("move")
+        check(abs(x - 10f) < 0.01f) { "$x" }
+    }
+
+    // Fingers lifting one after the other from a scroll don't nudge the
+    // pointer; one that stays points again.
+    Recorder().apply {
+        gestures.down(0, Point(10f, 10f), buttonsDown = false)
+        gestures.secondFinger(20, Point(10f, 10f), Point(30f, 10f))
+        gestures.moveTwo(Point(10f, 14f), Point(30f, 14f))
+        gestures.fingerLifted(60, Point(10f, 14f))
+        gestures.moveOne(70, Point(10f, 16f))
+        gestures.moveOne(100, Point(10f, 18f))
+        expect("scroll", "scroll-end")
+        gestures.moveOne(300, Point(10f, 18f))
+        gestures.moveOne(320, Point(12f, 18f))
+        expect("scroll", "scroll-end", "move")
+        check(x < 2f && y == 0f)
     }
 
     println("TouchpadGestures: all checks passed")
