@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -42,9 +43,14 @@ import androidx.compose.ui.unit.sp
 import app.polarbear.SettingsToggle
 import app.polarbear.setup.PortalPalette
 import app.polarbear.setup.components.SlidingSegmentedControl
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun KeyboardPanelContent(model: KeyboardModel, palette: PortalPalette, active: State<Boolean>) {
@@ -109,6 +115,7 @@ private fun PanelFoot(model: KeyboardModel, palette: PortalPalette, active: Stat
 // --- Emoji -----------------------------------------------------------------
 
 internal val EmojiSize = 25.sp
+internal const val RECENT_EMOJI = 24
 private val GroupFaces = listOf("🙂", "👋", "🐻", "🍔", "🚗", "⚽", "💡", "❤️", "🏁")
 
 /** Every emoji in rows, under the names of their groups. One drawing, of which only the rows in sight are drawn. */
@@ -121,6 +128,8 @@ private class EmojiSheet(private val recent: List<Emoji>, val groups: List<Emoji
     var rowHeight = 0f; private set
     private var width = 0
     private var columns = 1
+    /** Rows to paint before they come into sight: as many on a wide screen as fit in memory. */
+    val ahead get() = (120 / columns).coerceIn(2, 12)
 
     fun arrange(width: Int, density: Density) = with(density) {
         if (width == this@EmojiSheet.width) return@with
@@ -157,13 +166,32 @@ private fun EmojiPanel(model: KeyboardModel, palette: PortalPalette, active: Sta
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
     // As it was when the panel opened, so nothing moves under the finger.
-    val recent = remember { model.settings.recentEmoji.take(24).map { Emoji(it, "", "", false) } }
+    val recent = remember { model.settings.recentEmoji.take(RECENT_EMOJI).map { Emoji(it, "", "", false) } }
     val sheet = remember(table) { EmojiSheet(recent, table?.groups.orEmpty()) }
     var toning by remember { mutableStateOf<Emoji?>(null) }
     val paints = remember { CellPaints() }
     val press = remember { CellPress() }
     val exploring = rememberExploring().value
-    fun value(emoji: Emoji) = if (emoji.tones) EmojiTable.toned(emoji.text, model.settings.skinTone) else emoji.text
+    val pictures = model.pictures
+    val face = with(LocalDensity.current) { EmojiSize.toPx() }
+    remember(face, palette.textPrimary) { pictures.fit(face, palette.textPrimary.toArgb()); 0 }
+    LaunchedEffect(sheet, face, palette.textPrimary) {
+        var before = 0
+        snapshotFlow { if (scroll.viewportSize == 0) IntRange.EMPTY else sheet.rowAt(scroll.value.toFloat())..sheet.rowAt((scroll.value + scroll.viewportSize).toFloat()) }
+            .collectLatest { seen ->
+                if (seen.isEmpty()) return@collectLatest
+                val ahead = seen.last + 1..seen.last + sheet.ahead
+                val behind = seen.first - 1 downTo seen.first - sheet.ahead
+                val order = seen + if (seen.first >= before) ahead + behind else behind + ahead
+                before = seen.first
+                withContext(Dispatchers.Default) {
+                    for (index in order) {
+                        ensureActive()
+                        sheet.rows.getOrNull(index)?.let { row -> pictures.make(row.faces.map(model::toned)) }
+                    }
+                }
+            }
+    }
     Column(Modifier.fillMaxSize()) {
         // While a scroll moves, Android's accessibility re-reads all there is to say with every
         // frame, for any service that is on. Only a screen reader has a use for the emoji.
@@ -177,13 +205,11 @@ private fun EmojiPanel(model: KeyboardModel, palette: PortalPalette, active: Sta
                     press, active,
                     at = sheet::at,
                     onHold = { sheet.emoji(it)?.takeIf(Emoji::tones)?.let { emoji -> model.tick(); toning = emoji } },
-                    onTap = { sheet.emoji(it)?.let { emoji -> model.emoji(value(emoji)) } },
+                    onTap = { sheet.emoji(it)?.let { emoji -> model.emoji(model.toned(emoji)) } },
                 ),
             ) {
                 val end = scroll.value + scroll.viewportSize
                 val canvas = drawContext.canvas.nativeCanvas
-                val face = paints.medium.apply { textSize = EmojiSize.toPx(); color = palette.textPrimary.toArgb() }
-                val baseline = sheet.rowHeight / 2 - (face.ascent() + face.descent()) / 2
                 for (index in sheet.rowAt(scroll.value.toFloat())..sheet.rows.lastIndex) {
                     val row = sheet.rows[index]
                     if (row.top >= end) break
@@ -196,7 +222,9 @@ private fun EmojiPanel(model: KeyboardModel, palette: PortalPalette, active: Sta
                     row.faces.forEachIndexed { column, emoji ->
                         val cell = sheet.cell(row, column)
                         if (press.index == sheet.number(index, column)) drawPress(press, cell, palette.textPrimary, 10.dp.toPx())
-                        canvas.drawText(value(emoji), cell.center.x, row.top + baseline, face)
+                        pictures.orLater(model.toned(emoji))?.let { picture ->
+                            canvas.drawBitmap(picture, (cell.center.x - picture.width / 2f).roundToInt().toFloat(), (cell.center.y - picture.height / 2f).roundToInt().toFloat(), null)
+                        }
                     }
                 }
             }
@@ -204,7 +232,7 @@ private fun EmojiPanel(model: KeyboardModel, palette: PortalPalette, active: Sta
                 val seen by remember(sheet) { derivedStateOf { sheet.rowAt(scroll.value.toFloat())..sheet.rowAt((scroll.value + scroll.viewportSize).toFloat()) } }
                 SpokenCells(
                     sheet.rows.slice(seen.first..minOf(seen.last, sheet.rows.lastIndex)).flatMap { row ->
-                        row.faces.mapIndexed { column, emoji -> SpokenCell(sheet.cell(row, column), emoji.name.ifEmpty { value(emoji) }) { model.emoji(value(emoji)) } }
+                        row.faces.mapIndexed { column, emoji -> SpokenCell(sheet.cell(row, column), emoji.name.ifEmpty { model.toned(emoji) }) { model.emoji(model.toned(emoji)) } }
                     },
                     Modifier.matchParentSize(),
                 )

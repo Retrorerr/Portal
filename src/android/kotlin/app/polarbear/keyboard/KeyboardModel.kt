@@ -355,18 +355,18 @@ internal class KeyboardModel private constructor(private val context: Context) :
     /** Read off the main thread, some time before the panel opens. */
     var emojiTable by mutableStateOf<EmojiTable?>(null); private set
     private var emojiAsked = false
-    fun readEmoji(textSize: Float) {
+    val pictures = EmojiPictures()
+    fun toned(emoji: Emoji) = if (emoji.tones) EmojiTable.toned(emoji.text, settings.skinTone) else emoji.text
+    fun readEmoji(textSize: Float, ink: Int) {
         if (emojiAsked) return
         emojiAsked = true
         Thread({
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
             val table = try { EmojiTable.parse(context.assets.open("keyboard/emoji.txt").bufferedReader().use { it.readText() }) } catch (_: Exception) { null }
             main.post { emojiTable = table }
-            // Android remembers how a text is laid out. The first screens of emoji took three
-            // frames to work out when the panel opened.
-            val paint = CellPaints().medium.apply { this.textSize = textSize }
-            for (emoji in table?.groups.orEmpty().flatMap { it.emoji.take(SEEN_FIRST) })
-                paint.measureText(if (emoji.tones) EmojiTable.toned(emoji.text, settings.skinTone) else emoji.text)
+            pictures.fit(textSize, ink)
+            val first = settings.recentEmoji.take(RECENT_EMOJI) + table?.groups.orEmpty().flatMap { it.emoji }.take(SEEN_FIRST).map(::toned)
+            for (some in first.chunked(8)) pictures.make(some, keep = true)
         }, "portal-emoji").start()
     }
 
@@ -394,13 +394,14 @@ internal class KeyboardModel private constructor(private val context: Context) :
         shiftChosen = 0; shiftHeld = false; capsRefused = false
         toolsPinned = false
         asking = null; answer = ""
+        pictures.rest()
         show(KeyboardPanel.Keys)
     }
 
     companion object {
         const val FADE_TIME = 160L
         private const val REST = 3000L
-        private const val SEEN_FIRST = 90
+        private const val SEEN_FIRST = 72
         private const val TAB_MOVES = 1000L
         private const val TAB = 15
         private const val DOUBLE_TAP = 320L

@@ -24,6 +24,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -104,7 +105,7 @@ internal fun PortalKeyboard(
     remember(size.spec, model.settings.holdDelay) { model.fit(size.spec); 0 }
     LaunchedEffect(size.lean) { onLean(size.lean) }
     val emojiSize = with(LocalDensity.current) { EmojiSize.toPx() }
-    LaunchedEffect(Unit) { model.readEmoji(emojiSize) }
+    LaunchedEffect(Unit) { model.readEmoji(emojiSize, palette.textPrimary.toArgb()) }
     val headroom = with(LocalDensity.current) { (size.strip + HandleHeight - 3.dp).toPx() }
 
     Column(Modifier.width(size.width).inUse(model).padding(horizontal = Side).padding(bottom = Side)) {
