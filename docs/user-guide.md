@@ -58,6 +58,45 @@ Both are in **Workspace settings → Backups** (the gear button on the veil).
 - **Restore** makes a new workspace from such a file and opens it. The others stay as they are. On a new device, tap **Restore a backup** on Portal's first screen.
 - Anyone who has the file can read everything in it, including passwords your apps saved. It is an ordinary `.tar.zst` archive, so a computer can open it as well.
 
+## The Portal keyboard
+
+Open it with **Keyboard** in Portal's controls, or switch on **Use Portal keyboard** in Portal settings to have it open by itself in text fields.
+
+**Typing**
+
+- Mistakes are corrected when you press Space or a full stop. Press Backspace right after to get back what you typed; that word is then left alone. **Correct mistakes** sets how eager it is.
+- Tap a word above the keys to use it. Touch and hold one to stop it being offered.
+- Glide from letter to letter to write a whole word.
+- Flick a key down, or hold it, for the small symbol on it. Hold a letter for its accents.
+- Slide along the space bar to move the cursor. Slide left from Backspace to mark whole words, and lift to delete them.
+- Two spaces make a full stop. Tap Shift twice for capitals only.
+- Passwords, addresses and code are never corrected or learned. In a terminal the keyboard offers commands you have used and programs you have, and puts `-` and `/` beside the space bar.
+
+**The desktop's keys**
+
+- Esc, Tab, Ctrl, Alt, Super and the arrows sit above the letters. Tap a modifier to use it for the next key, tap it twice to lock it, or hold it while you press another key. The letters then show what common shortcuts do.
+- **Fn** has F1–F12, navigation and system keys, **?123** symbols, and **789** there a number pad.
+- Where no text field has focus, as in a game, letters are ordinary keys that repeat while you hold them.
+
+**Buttons above the keys**
+
+- They hold the clipboard's history, emoji with search, cursor and editing keys, undo, your own snippets, and the keyboard's shape. Tap **…** to see them while words are shown.
+- The clipboard keeps text copied in Linux or Android until Portal closes. Pin what you want to keep.
+
+**Shape and place**
+
+- Drag the strip at the top to move it. Flick it down, or tap **▾**, to shrink the keyboard to a small button.
+- At the bottom of the screen it makes room for itself: Linux windows end above it. Switch this off with **Make room in windows**.
+- On a phone held upright it can lean to the left or right hand. On a wide screen it can also split for two thumbs.
+
+**Languages**
+
+- It follows Android's languages. The globe key switches between them, and words of all of them are recognised.
+- Word lists come from the Android Open Source Project. Portal downloads the ones for your languages once, after setup, when a desktop first opens.
+- What it learns from your typing stays on this device. See, add or remove words under **Words it knows from you**.
+
+Text fields get text rather than key presses, so every language works whatever keyboard layout your desktop is set to. Shortcuts use US key positions.
+
 ## Linux apps as Android apps
 
 A Linux app can have its own icon on your home screen and its own card among Android's recent apps.
@@ -86,22 +125,8 @@ Files, Apps, the desktop keyboard, or Game settings. Report, Files and Apps open
 on the veil.
 The controller toggle appears while a game is running.
 
-The desktop keyboard sends real keys to Linux, including shortcuts. Esc, Tab,
-Ctrl, Alt, Super and arrows are always available. Tap **#+=** for punctuation,
-then **ABC** to return to letters. Tap **123** for the number pad and tap it
-again to return. Tap **+** to unfold F1–F12, navigation, system keys and common
-shortcuts beneath the typing rows; **−** folds them away. Tap a modifier
-once to arm it for the next key, twice to lock it, and again to release it;
-you can also hold modifiers while pressing another key. Holding a key uses
-the desktop's normal key repeat. Drag the small strip at the keyboard's bottom
-to move it; it coasts and settles within the screen. The surrounding desktop
-remains interactive. The keyboard adapts to rotation and smaller windows;
-extra rows scroll vertically when space is limited. **▾**, or a quick downward
-flick of the bottom strip, minimises the keyboard to a small button that stays
-out of the way; tap it to bring the keyboard back, or drag it elsewhere. **×**
-closes the keyboard and the controls together, and Android **Back** returns to
-Portal controls. All three release held keys. Key positions follow the
-desktop's XKB layout (the printed letter and symbol legends use US QWERTY).
+The desktop keyboard writes into Linux text fields and doubles as a real
+keyboard for shortcuts and games. See [The Portal keyboard](#the-portal-keyboard).
 
 Drag the tab to move it. It coasts briefly, settles against the nearest edge,
 and remembers its position. It becomes quieter while you use the desktop.
@@ -215,7 +240,8 @@ Android's keyboard would otherwise appear. It opens when you tap a text field,
 leaves when the field loses focus, and stays away while a hardware keyboard is
 connected. If you minimise it, it returns as the small button for later fields
 until you tap that or close it. Android's keyboard is not shown while this is
-on.
+on. The **Keyboard** page beside it holds
+[everything else about it](#the-portal-keyboard).
 
 Linux sound plays as ordinary Android media, so the tablet's own sound effects
 and tuning (Dolby and the like) and equalizer apps apply to it, and Portal
