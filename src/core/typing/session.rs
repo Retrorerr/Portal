@@ -1,9 +1,9 @@
 //! What each key does to the text: the word being typed, its correction and what
 //! is offered above the keys.
 //!
-//! In an ordinary text field the word stays underlined in the app until it ends,
-//! so it can still change. Where a correction has no place (terminals, addresses,
-//! fields that ask for none) every letter goes in as it is typed.
+//! Every letter goes in as it is typed, so searches and completions see it at once: to
+//! most apps an underlined word is not there yet. A word that changes afterwards is
+//! rewritten from the first letter that differs.
 
 use super::shell::Shell;
 use super::{decoder, glide, starters, Context, Decoded, Engine, Kind, PathPoint, Strength, Tap};
@@ -16,7 +16,7 @@ const MAX_SUGGESTIONS: usize = 12;
 /// Two spaces this close together end the sentence.
 const DOUBLE_SPACE_MS: u64 = 700;
 /// Reports of the text around the caret still under way after our own edits.
-const KEEP_STATES: usize = 24;
+const KEEP_STATES: usize = 64;
 
 /// The field with the caret, as its app describes it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -56,9 +56,6 @@ impl Default for Settings {
 /// One step towards the app, in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Edit {
-    /// The underlined word; empty removes it.
-    Preedit(String),
-    /// Text for good, in place of the underlined word.
     Commit(String),
     /// This many presses of `BackSpace`.
     Delete(usize),
@@ -102,24 +99,47 @@ struct Undo {
 /// The text around the caret, as far as it is known.
 #[derive(Debug, Default)]
 struct Around {
+    /// Up to the word being typed.
     before: String,
+    /// What the field has of the word being typed.
+    word: String,
     after: String,
     /// `before` starts where the field or paragraph does.
     whole: bool,
     /// Text is selected, and goes with the next key.
     selected: bool,
-    /// Texts before the caret that reports may still show, oldest first; the last is `before`.
+    /// The app tells what stands here.
+    reported: bool,
+    /// Texts before the caret that reports may still show, oldest first; the last is the
+    /// one there now.
     states: VecDeque<String>,
 }
 
 impl Around {
     fn note(&mut self) {
-        if self.states.back() != Some(&self.before) {
-            self.states.push_back(self.before.clone());
+        let state = format!("{}{}", self.before, self.word);
+        if self.states.back() != Some(&state) {
+            self.states.push_back(state);
         }
         if self.states.len() > KEEP_STATES {
             self.states.pop_front();
         }
+    }
+
+    /// The word is done: from here on it is text like any other.
+    fn settle(&mut self) {
+        let word = std::mem::take(&mut self.word);
+        self.push(&word);
+    }
+
+    /// Takes `text`, which stands right before the word, into the word.
+    fn reopen(&mut self, text: &str) -> bool {
+        let Some(rest) = self.before.strip_suffix(text) else {
+            return false;
+        };
+        self.before.truncate(rest.len());
+        self.word.insert_str(0, text);
+        true
     }
 
     fn push(&mut self, text: &str) {
@@ -136,12 +156,17 @@ impl Around {
     fn pop(&mut self, count: usize) {
         for _ in 0..count - usize::from(std::mem::take(&mut self.selected)).min(count) {
             self.before.pop();
+            // An app may tell of each one.
+            self.note();
         }
         self.note();
     }
 
     fn forget(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            reported: self.reported,
+            ..Self::default()
+        };
     }
 }
 
@@ -175,12 +200,12 @@ impl Word {
 /// How letters reach the field.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
-    /// Underlined until the word ends.
+    /// The word is corrected when it ends.
     Compose,
-    /// Letter by letter, with words to pick.
+    /// As typed, with words to pick.
     Live,
     Shell,
-    /// Letter by letter and nothing kept.
+    /// As typed and nothing kept.
     Plain,
 }
 
@@ -278,11 +303,11 @@ impl Session {
 
     // --- The field ---------------------------------------------------------
 
-    /// Another field, or none. An app keeps the underlined word by itself.
+    /// Another field, or none.
     pub fn focus(&mut self, field: Field) {
         self.field = field;
         self.forget_word();
-        self.around.forget();
+        self.around = Around::default();
         self.line = Some(String::new());
         self.refresh();
     }
@@ -301,11 +326,15 @@ impl Session {
         self.refresh();
     }
 
-    /// The app tells what stands around the caret, the underlined word left out.
+    /// The app tells what stands around the caret.
     pub fn report(&mut self, before: &str, after: &str, selected: bool) {
+        // Web editors keep a space at the end of a line this way.
+        let before = &before.replace('\u{a0}', " ");
+        self.around.reported = true;
         let states = &self.around.states;
-        if let Some(at) = states.iter().rposition(|state| same_end(state, before)) {
-            let newest = at + 1 == states.len();
+        let newest = states.back().is_some_and(|state| same_end(state, before));
+        // The oldest that fits: a rewritten word goes through the same letters twice.
+        if let Some(at) = states.iter().position(|state| same_end(state, before)) {
             self.around.states.drain(..at);
             if !newest {
                 // Written before our last edits arrived.
@@ -313,21 +342,37 @@ impl Session {
             }
             self.around.whole = before.chars().count() < KEEP_BEFORE;
         } else {
-            // Something else moved the caret or changed the text.
+            // Something else moved the caret, or changed the text before the word.
+            let word = std::mem::take(&mut self.around.word);
+            let rest = before
+                .strip_suffix(word.as_str())
+                .filter(|rest| !word.is_empty() && !rest.ends_with(char::is_alphanumeric));
             self.around.forget();
-            before.clone_into(&mut self.around.before);
+            if let Some(rest) = rest {
+                rest.clone_into(&mut self.around.before);
+                self.around.word = word;
+                self.undo = None;
+            } else {
+                before.clone_into(&mut self.around.before);
+                self.forget_word();
+            }
             self.around.whole = before.chars().count() < KEEP_BEFORE;
             self.around.note();
-            self.undo = None;
-            self.space_due = false;
-            self.last_space = None;
         }
         after.clone_into(&mut self.around.after);
         self.around.selected = selected;
         self.refresh();
     }
 
-    /// The caret went somewhere else, or the app dropped the underlined word.
+    /// The app starts over with its text field. One that tells what stands there says more
+    /// by that.
+    pub fn reset(&mut self) {
+        if !self.around.reported {
+            self.moved();
+        }
+    }
+
+    /// The caret went somewhere else.
     pub fn moved(&mut self) {
         self.forget_word();
         self.around.forget();
@@ -335,20 +380,24 @@ impl Session {
         self.refresh();
     }
 
-    /// The caret may go elsewhere: what is underlined stays there as typed.
-    pub fn leave(&mut self) {
-        self.flush();
-        self.moved();
-    }
-
-    /// Before a real key: the word goes in as typed.
-    pub fn flush(&mut self) {
-        if self.is_composing() {
-            let text = self.word.typed();
-            self.commit(&text);
-        }
+    /// The keyboard goes away: the word stays as typed.
+    pub fn pause(&mut self) {
         self.forget_word();
         self.refresh();
+    }
+
+    /// A click, touch or key on the desktop, which may take the caret elsewhere.
+    pub fn leave(&mut self) {
+        let around = &self.around;
+        let empty = around.reported
+            && around.whole
+            && around.before.is_empty()
+            && around.word.is_empty()
+            && around.after.is_empty();
+        // In an empty field there is nowhere to go.
+        if !empty {
+            self.moved();
+        }
     }
 
     /// A real key was pressed that may have moved the caret or changed the text. A shell's
@@ -363,6 +412,7 @@ impl Session {
 
     fn forget_word(&mut self) {
         self.word = Word::default();
+        self.around.settle();
         self.space_due = false;
         self.last_space = None;
         self.undo = None;
@@ -412,7 +462,7 @@ impl Session {
         }
         self.word.taps.push(tap);
         let typed = self.word.typed();
-        self.edits.push(Edit::Preedit(typed));
+        self.show(&typed);
     }
 
     /// A new word at the caret.
@@ -482,11 +532,11 @@ impl Session {
             ..Word::default()
         };
         if self.mode() == Mode::Live {
-            // Nothing is underlined here, so the word is written at once.
+            // Nothing is corrected here, so the word is done at once.
             self.finish(None);
             self.space_due = true;
         } else {
-            self.edits.push(Edit::Preedit(best));
+            self.show(&best);
         }
         self.refresh();
     }
@@ -563,13 +613,16 @@ impl Session {
             if self.word.is_empty() {
                 self.word = Word::default();
             }
-            self.edits.push(Edit::Preedit(typed));
+            self.show(&typed);
         } else if let Some(undo) = self
             .undo
             .take()
             .filter(|_| self.settings.undo_with_backspace)
         {
-            self.delete(count(&undo.corrected) + count(&undo.ending));
+            let written = format!("{}{}", undo.corrected, undo.ending);
+            if !self.around.reopen(&written) {
+                self.delete(count(&written));
+            }
             self.engine.user.reject(&undo.typed, &undo.corrected);
             self.commit(&undo.typed);
         } else {
@@ -587,6 +640,9 @@ impl Session {
                 if let Some(Edit::Commit(text)) = self.edits.last_mut() {
                     // Enter itself is a key.
                     text.pop();
+                    if text.is_empty() {
+                        self.edits.pop();
+                    }
                 }
             } else {
                 self.word.decoded.autocorrect = None;
@@ -654,12 +710,9 @@ impl Session {
                     if let (Kind::Typed, Some(corrected)) = (kind, corrected) {
                         self.engine.user.reject(&typed, &corrected);
                     }
-                    let prefix = self.replaced_prefix();
-                    if !prefix.is_empty() && kind != Kind::Typed {
-                        if self.is_composing() {
-                            self.edits.push(Edit::Preedit(String::new()));
-                        }
-                        self.delete(count(&prefix));
+                    if kind != Kind::Typed {
+                        let prefix = self.replaced_prefix();
+                        self.around.reopen(&prefix);
                     }
                 }
                 self.word = Word::default();
@@ -698,28 +751,68 @@ impl Session {
 
     // --- Inner workings ----------------------------------------------------
 
+    /// Makes the word in the field read `text`, from the first letter that differs.
+    fn show(&mut self, text: &str) {
+        let shown: Vec<char> = self.around.word.chars().collect();
+        let wanted: Vec<char> = text.chars().collect();
+        let mut same = shown
+            .iter()
+            .zip(&wanted)
+            .take_while(|(one, other)| one == other)
+            .count();
+        // An accent goes with its letter.
+        while same > 0
+            && [shown.get(same), wanted.get(same)]
+                .into_iter()
+                .flatten()
+                .any(|ch| is_mark(*ch))
+        {
+            same -= 1;
+        }
+        let extra = shown.len() - same;
+        if extra > 0 {
+            self.press_backspace(extra);
+            for _ in 0..extra {
+                self.around.word.pop();
+                self.around.note();
+            }
+        }
+        if same < wanted.len() {
+            let rest: String = wanted[same..].iter().collect();
+            self.around.word.push_str(&rest);
+            self.around.selected = false;
+            self.around.note();
+            // One step for the app where it can be one.
+            if let Some(Edit::Commit(last)) = self.edits.last_mut() {
+                last.push_str(&rest);
+            } else {
+                self.edits.push(Edit::Commit(rest));
+            }
+        }
+    }
+
+    fn press_backspace(&mut self, count: usize) {
+        if let Some(Edit::Delete(last)) = self.edits.last_mut() {
+            *last += count;
+        } else {
+            self.edits.push(Edit::Delete(count));
+        }
+    }
+
+    /// Text for good, in place of the word being typed.
     fn commit(&mut self, text: &str) {
         if text.is_empty() {
             return;
         }
-        // One step for the app where it can be one.
-        if let Some(Edit::Commit(last)) = self.edits.last_mut() {
-            last.push_str(text);
-        } else {
-            self.edits.push(Edit::Commit(text.to_owned()));
-        }
-        self.around.push(text);
+        self.show(text);
+        self.around.settle();
         if let Some(line) = &mut self.line {
             line.push_str(text);
         }
     }
 
     fn delete(&mut self, count: usize) {
-        if let Some(Edit::Delete(last)) = self.edits.last_mut() {
-            *last += count;
-        } else {
-            self.edits.push(Edit::Delete(count));
-        }
+        self.press_backspace(count);
         self.around.pop(count);
         if let Some(line) = &mut self.line {
             for _ in 0..count {

@@ -62,11 +62,10 @@ fn keys() -> Geometry {
     }
 }
 
-/// An app's text field: it holds the text and the underlined word, and reports back.
+/// An app's text field: it holds the text and reports back.
 struct App {
     session: Session,
     text: String,
-    preedit: String,
     after: String,
     entered: usize,
     now: u64,
@@ -88,7 +87,6 @@ impl App {
         let mut app = Self {
             session,
             text: text.to_owned(),
-            preedit: String::new(),
             after: String::new(),
             entered: 0,
             now: 10_000,
@@ -105,33 +103,42 @@ impl App {
         Self::new(FieldKind::Text, flags, text)
     }
 
-    /// Applies what the keyboard asked for and reports the result, as apps do.
+    /// Applies what the keyboard asked for and reports each step, as apps do.
     fn settle(&mut self) {
-        for edit in self.session.take_edits() {
-            match edit {
-                Edit::Preedit(word) => self.preedit = word,
-                Edit::Commit(text) => {
-                    self.preedit.clear();
-                    self.text.push_str(&text);
-                }
-                Edit::Delete(count) => {
-                    for _ in 0..count {
-                        self.text.pop();
-                    }
-                }
-                Edit::Enter => {
-                    self.text.push_str(&std::mem::take(&mut self.preedit));
-                    self.text.push('\n');
-                    self.entered += 1;
-                }
-            }
+        for state in self.apply() {
+            self.session.report(&state, &self.after, false);
         }
-        let (text, after) = (self.text.clone(), self.after.clone());
-        self.session.report(&text, &after, false);
         assert!(
             self.session.take_edits().is_empty(),
             "a report types nothing"
         );
+    }
+
+    /// The text after each key and commit.
+    fn apply(&mut self) -> Vec<String> {
+        let mut states = Vec::new();
+        for edit in self.session.take_edits() {
+            match edit {
+                Edit::Commit(text) => {
+                    assert!(!text.is_empty(), "an empty commit");
+                    self.text.push_str(&text);
+                    states.push(self.text.clone());
+                }
+                Edit::Delete(count) => {
+                    for _ in 0..count {
+                        self.text.pop().expect("something to delete");
+                        states.push(self.text.clone());
+                    }
+                }
+                Edit::Enter => {
+                    self.text.push('\n');
+                    states.push(self.text.clone());
+                    self.entered += 1;
+                }
+            }
+        }
+        states.push(self.text.clone());
+        states
     }
 
     /// Types as on the keys: `<` is backspace, a newline Enter.
@@ -159,7 +166,7 @@ impl App {
     }
 
     fn shown(&self) -> String {
-        format!("{}{}", self.text, self.preedit)
+        self.text.clone()
     }
 
     fn offers(&self) -> Vec<&str> {
@@ -381,7 +388,68 @@ fn a_click_elsewhere_keeps_the_word_as_typed() {
     app.keys("teh");
     app.session.leave();
     app.settle();
-    assert_eq!((app.text.as_str(), app.preedit.as_str()), ("this teh", ""));
+    assert_eq!(app.text, "this teh");
+    app.keys(" ");
+    assert_eq!(app.text, "this teh ");
+}
+
+#[test]
+fn an_app_sees_every_letter_at_once_and_only_the_slip_is_rewritten() {
+    let mut app = App::prose("");
+    app.keys("tes");
+    assert_eq!(app.text, "tes");
+    app.keys("t thsi");
+    app.session.space(app.now);
+    let edits = app.session.take_edits();
+    assert_eq!(edits, [Edit::Delete(2), Edit::Commit("is ".into())]);
+}
+
+#[test]
+fn late_reports_disturb_nothing() {
+    let mut app = App::prose("");
+    let mut late = std::collections::VecDeque::new();
+    for ch in "this is teh tset dont stop ".chars() {
+        app.now += 400;
+        if ch == ' ' {
+            app.session.space(app.now);
+        } else {
+            let key = keys().keys.into_iter().find(|key| key.ch == ch);
+            let key = key.expect("a letter");
+            app.session.tap(Tap {
+                ch,
+                x: key.x,
+                y: key.y,
+                exact: false,
+            });
+        }
+        late.extend(app.apply());
+        // The app is a few letters behind.
+        while late.len() > 7 {
+            let state = late.pop_front().expect("a state");
+            app.session.report(&state, "", false);
+        }
+    }
+    assert_eq!(app.text, "this is the test don't stop ");
+}
+
+#[test]
+fn an_app_may_rewrite_the_word_before() {
+    let mut app = App::prose("");
+    app.keys("i te");
+    // As an office program does by itself.
+    app.text = "I te".into();
+    app.settle();
+    app.keys("h ");
+    assert_eq!(app.text, "I the ");
+}
+
+#[test]
+fn a_web_editors_spaces_are_spaces() {
+    let mut app = App::prose("");
+    app.keys("teh ");
+    app.session.report("the\u{a0}", "", false);
+    app.keys("teh ");
+    assert_eq!(app.text, "the the ");
 }
 
 #[test]
@@ -398,7 +466,7 @@ fn off_means_off() {
         ..Settings::default()
     };
     app.keys("teh");
-    assert_eq!((app.text.as_str(), app.preedit.as_str()), ("teh teh", ""));
+    assert_eq!(app.text, "teh teh");
     assert!(app.offers().is_empty());
 }
 

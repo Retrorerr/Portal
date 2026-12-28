@@ -1347,6 +1347,10 @@ fn sync_screen_inhibition(assets: &GuestAssets<'_>) {
         include_str!("../../../assets/portal-app-windows.py"),
     );
     assets.python_module(
+        "portal_active_window",
+        include_str!("../../../assets/portal-active-window.py"),
+    );
+    assets.python_module(
         "portal_app_catalog",
         include_str!("../../../assets/portal-app-catalog.py"),
     );

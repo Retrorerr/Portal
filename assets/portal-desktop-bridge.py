@@ -613,10 +613,12 @@ def main():
     runtime = os.environ["XDG_RUNTIME_DIR"]
     pictures = Pictures(link, runtime)
     from portal_app_catalog import Catalog
-    from portal_app_windows import AppWindows
+    from portal_active_window import ActiveWindow
+    from portal_app_windows import AppWindows, KWin
     from portal_open_apps import OpenApps, match
     open_apps = OpenApps(bus, link, runtime, Gio, GLib)
     app_windows = AppWindows(open_apps, match)
+    ActiveWindow(open_apps, match, KWin)
     incoming = IncomingFiles(GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD)
                              or os.path.expanduser("~/Downloads"),
                              os.path.join(GLib.get_user_cache_dir(), "portal-incoming-files"))

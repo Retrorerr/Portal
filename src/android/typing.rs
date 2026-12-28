@@ -27,7 +27,6 @@ use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, RecvTimeoutError, Sender},
         Arc, Mutex, PoisonError,
     },
@@ -79,8 +78,8 @@ pub enum Op {
         selected: bool,
     },
     Reset,
-    /// The caret may go elsewhere: what is underlined stays there. Answered once it does.
-    Leave(Option<Sender<()>>),
+    /// The caret may go elsewhere.
+    Leave,
     Workspace,
     // From this module's own workers.
     Fetched,
@@ -102,8 +101,6 @@ enum ListState {
     Failed,
 }
 
-/// A word is underlined in an app.
-static COMPOSING: AtomicBool = AtomicBool::new(false);
 static OPS: Mutex<Option<Sender<Op>>> = Mutex::new(None);
 static WORKSPACE: Mutex<Option<PathBuf>> = Mutex::new(None);
 static LISTS: Mutex<BTreeMap<String, ListState>> = Mutex::new(BTreeMap::new());
@@ -119,16 +116,9 @@ pub fn post(op: Op) {
     }
 }
 
-/// Before a click, touch or physical key reaches the desktop. It may move the caret, and an app
-/// drops a word that is still underlined then, so the word is finished first.
-pub fn finish_word() {
-    if COMPOSING.load(Ordering::Acquire) {
-        let (done, finished) = std::sync::mpsc::channel();
-        post(Op::Leave(Some(done)));
-        let _ = finished.recv_timeout(2 * TEXT_SETTLE);
-    } else {
-        post(Op::Leave(None));
-    }
+/// A click, touch or physical key is on its way to the desktop.
+pub fn caret_may_move() {
+    post(Op::Leave);
 }
 
 /// A desktop session starts from this root filesystem.
@@ -209,6 +199,7 @@ struct Typist {
     languages: Vec<String>,
     /// When a real key last went out: text behind it waits.
     last_key: Option<Instant>,
+    last_text: Option<Instant>,
     /// Ctrl, Alt or Super is held, so keys are shortcuts.
     held: Vec<u32>,
     unsaved: bool,
@@ -230,6 +221,7 @@ impl Typist {
             shown: false,
             languages: Vec::new(),
             last_key: None,
+            last_text: None,
             held: Vec::new(),
             unsaved: false,
             face: String::new(),
@@ -248,7 +240,7 @@ impl Typist {
                     self.read_names();
                     self.fetch_missing();
                 } else {
-                    self.session.flush();
+                    self.session.pause();
                     self.save();
                 }
                 // The next opening starts from what the desktop says now.
@@ -347,17 +339,8 @@ impl Typist {
                 after,
                 selected,
             } => session.report(&before, &after, selected),
-            Op::Reset => session.moved(),
-            Op::Leave(done) => {
-                session.leave();
-                if self.send_text() {
-                    ime::settle_text(TEXT_SETTLE);
-                }
-                COMPOSING.store(false, Ordering::Release);
-                // The other end may have stopped waiting.
-                let _ = done.map(|done| done.send(()));
-                return;
-            }
+            Op::Reset => session.reset(),
+            Op::Leave => session.leave(),
             Op::Workspace => {
                 self.names_from = None;
                 if self.shown {
@@ -377,11 +360,9 @@ impl Typist {
     /// A real key. Text on its way goes first, or the key would overtake it.
     fn key(&mut self, code: u32, down: bool) {
         let modifier = is_modifier(code);
-        if down && !modifier {
-            self.session.flush();
-            if self.send_text() {
-                ime::settle_text(TEXT_SETTLE);
-            }
+        let recent = |at: Instant| at.elapsed() < TEXT_SETTLE;
+        if down && !modifier && self.last_text.is_some_and(recent) {
+            ime::settle_text(TEXT_SETTLE);
         }
         accessibility::desktop_key(code, down);
         if modifier {
@@ -401,11 +382,10 @@ impl Typist {
         }
     }
 
-    /// Whether anything was sent.
-    fn send_text(&mut self) -> bool {
+    fn send_text(&mut self) {
         let edits = self.session.take_edits();
         if edits.is_empty() {
-            return false;
+            return;
         }
         if !ime::is_ime_context_active() {
             // Nothing to write into: only what the key fallback can type gets through.
@@ -420,10 +400,9 @@ impl Typist {
                     Edit::Enter => {
                         accessibility::tap_ime_key(KEY_ENTER, 1);
                     }
-                    Edit::Preedit(_) => {}
                 }
             }
-            return false;
+            return;
         }
         if let Some(wait) = self
             .last_key
@@ -433,7 +412,7 @@ impl Typist {
             std::thread::sleep(wait);
         }
         ime::send_edits(edits);
-        true
+        self.last_text = Some(Instant::now());
     }
 
     fn open_lists(&mut self) {
@@ -728,7 +707,6 @@ fn run(env: &mut JNIEnv<'_>, engine: &JObject<'_>, ops: &Receiver<Op>, emoji: &s
             op
         };
         typist.handle(op);
-        COMPOSING.store(typist.session.is_composing(), Ordering::Release);
         if !typist.shown {
             continue;
         }
@@ -815,6 +793,15 @@ pub extern "system" fn Java_app_polarbear_keyboard_TypingEngine_nativeRoom(
     thousandths: jint,
 ) {
     ime::send_ime_command(&format!("ROOM:{thousandths}"));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_keyboard_TypingEngine_nativeTerminal(
+    _env: JNIEnv<'_>,
+    _engine: JObject<'_>,
+    in_front: jboolean,
+) {
+    ime::set_terminal_in_front(in_front != 0);
 }
 
 /// The letter keys: their characters, then centre and size of each.

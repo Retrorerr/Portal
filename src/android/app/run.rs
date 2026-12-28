@@ -1628,7 +1628,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
                 _ => false,
             };
             if may_move_caret {
-                typing::finish_word();
+                typing::caret_may_move();
             }
             // Project Anland: mirror raw input to the GPU producer. The
             // Smithay handlers below stay warm (state machines, gesture

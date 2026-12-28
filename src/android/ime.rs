@@ -452,7 +452,19 @@ fn current_field(focus: Focus) -> Field {
         field.kind = kind;
         field.flags = flags;
     }
+    if field.kind == FieldKind::Text && TERMINAL_IN_FRONT.load(Ordering::Acquire) {
+        field.kind = FieldKind::Terminal;
+    }
     field
+}
+
+/// The active window is a terminal's, whose field may not say so.
+static TERMINAL_IN_FRONT: AtomicBool = AtomicBool::new(false);
+
+pub fn set_terminal_in_front(in_front: bool) {
+    if TERMINAL_IN_FRONT.swap(in_front, Ordering::AcqRel) != in_front {
+        typing::post(Op::Describe(current_field(focus())));
+    }
 }
 
 /// Tells Portal's keyboard, which has just started, about the field that has focus.
@@ -469,7 +481,6 @@ pub fn send_edits(edits: Vec<Edit>) {
     for edit in edits {
         let message = match edit {
             Edit::Commit(text) => Message::Commit(text),
-            Edit::Preedit(text) => Message::Preedit(text),
             Edit::Delete(count) => Message::Command(format!("DELETE:{count}")),
             Edit::Enter => Message::Command("ENTER".into()),
         };
@@ -775,7 +786,7 @@ pub fn hide(android_app: &AndroidApp) -> Result<(), String> {
 /// back. Drop the Android editor's mirrored text so autocorrect and deletes cannot edit text
 /// that is no longer before the caret. No-op while no text field is focused.
 pub fn reset_text_context(android_app: &AndroidApp) {
-    typing::finish_word();
+    typing::caret_may_move();
     if !wants_soft_keyboard() {
         return;
     }

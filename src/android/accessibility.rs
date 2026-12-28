@@ -323,7 +323,7 @@ fn enqueue_key_event(
     };
 
     if state == ElementState::Pressed && !typing::is_modifier(scancode) {
-        typing::finish_word();
+        typing::caret_may_move();
     }
 
     let mut bridge = bridge()

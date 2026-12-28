@@ -45,6 +45,7 @@ object TypingEngine {
     private external fun nativeRun(emoji: String)
     private external fun nativeShown(shown: Boolean)
     private external fun nativeRoom(thousandths: Int)
+    private external fun nativeTerminal(inFront: Boolean)
     private external fun nativeKeys(letters: String, boxes: FloatArray, spaceTop: Float)
     private external fun nativeTap(ch: Int, x: Float, y: Float, exact: Boolean)
     private external fun nativeGlide(points: FloatArray, shift: Int)
@@ -95,6 +96,8 @@ object TypingEngine {
     internal fun shown(shown: Boolean) = native(Unit) { nativeShown(shown) }
     /** How much of the screen's height the keyboard covers, in thousandths. */
     internal fun room(thousandths: Int) = native(Unit) { nativeRoom(thousandths) }
+    /** The desktop's active window is a terminal, or no longer one. */
+    internal fun terminalInFront(inFront: Boolean) = native(Unit) { nativeTerminal(inFront) }
     internal fun keys(plan: KeyboardPlan) {
         val letters = plan.letters.filter { it.label.length == 1 }
         val boxes = FloatArray(letters.size * 4)
