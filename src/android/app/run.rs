@@ -728,6 +728,13 @@ impl PolarBearApp {
     }
 
     fn enter_runtime_error_with_mode(&mut self, reason: String, initial_preferences_setup: bool) {
+        // Setup is still waiting for this session: it has to hear that the
+        // session is gone, or it waits forever.
+        let initial_preferences_setup = initial_preferences_setup
+            || crate::android::guest::setup::fail_initial_preferences_handoff(&reason) && {
+                let _ = crate::android::guest::setup::take_initial_preferences_failure();
+                true
+            };
         let android_app = self.frontend.android_app.clone();
         // Reap the tracked session worker before dropping the compositor. Otherwise its
         // launch guard can keep the next Retry Plasma request from starting a new session.
@@ -1084,11 +1091,30 @@ impl PolarBearApp {
             false
         };
         if !resumed {
+            // As for a reattachment, the surface can go away again while the
+            // desktop attaches to it. Failing here would blame the GPU for it.
+            if crate::android::anland::active_renderer()
+                == crate::android::anland::RendererKind::Anland
+                && self.reattach_attempts < MAX_REATTACH_ATTEMPTS
+                && crate::android::guest::setup::requeue_initial_preferences_launch()
+            {
+                self.reattach_attempts += 1;
+                log::warn!(
+                    "The first desktop did not get a window; asking for a fresh surface (attempt {})",
+                    self.reattach_attempts
+                );
+                self.backend = PolarBearBackend::Status(StatusBackend::build());
+                if ndk::recycle_native_surface(&self.frontend.android_app) {
+                    return true;
+                }
+            }
+            self.reattach_attempts = 0;
             let reason = "The desktop could not start to apply your preferences";
             crate::android::guest::setup::fail_initial_preferences_handoff(reason);
             self.enter_initial_preferences_error(reason);
             return true;
         }
+        self.reattach_attempts = 0;
         if let PolarBearBackend::Wayland(_) = &self.backend {
             crate::android::tablet_mode_manager::apply_kwin_tablet_mode(
                 ime::is_desktop_input_present(),

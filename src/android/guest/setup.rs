@@ -979,6 +979,15 @@ pub(super) fn spawn_background_installs(cancel: Arc<Signal>) -> JoinHandle<()> {
                 Some(delay.saturating_sub(started.elapsed())),
             );
         }
+        // Setup's first desktop has to be able to stop at once for the retry on
+        // QPainter, which a package command that is already running would hold
+        // up. The same session goes on as the user's desktop after the commit.
+        while !crate::core::provisioning::RuntimeArtifact::is_installed(&root) {
+            if cancel.is_raised() {
+                return;
+            }
+            signal::wait(&[&cancel], &[], Some(Duration::from_secs(1)));
+        }
         if !current() {
             return;
         }
@@ -2002,6 +2011,24 @@ pub fn build_pending_wayland_backend(android_app: AndroidApp) -> anyhow::Result<
         }
     }
     build_wayland_backend(android_app)
+}
+
+/// The window went away again before the first desktop could take it, which
+/// says nothing about the renderer: queue the handoff for the next window.
+/// Back to `Pending`, as no start clock may run until there is one.
+pub fn requeue_initial_preferences_launch() -> bool {
+    let requeued = setup_coordinator().lock().is_ok_and(|mut coordinator| {
+        let InitialPreferencesHandoff::Launched(plan) = &coordinator.initial_preferences_handoff
+        else {
+            return false;
+        };
+        coordinator.initial_preferences_handoff = InitialPreferencesHandoff::Pending(plan.clone());
+        true
+    });
+    if requeued {
+        crate::android::utils::webview_handoff::requeue_initial_preferences_handoff();
+    }
+    requeued
 }
 
 /// Record a failed provisional Plasma launch and wake the lifecycle owner so
