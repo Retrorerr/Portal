@@ -1,4 +1,5 @@
 use super::build::{PolarBearApp, PolarBearBackend};
+use super::touchpad_scroll;
 use crate::android::{
     accessibility::{self, AppUserEvent},
     backend::{
@@ -1409,7 +1410,10 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
                 note_projected_drop("Portal controls hold input");
                 return;
             }
-            let event = pointer.window_event();
+            let Some(event) = touchpad_scroll::filter(backend, pointer.window_event(), time_ns)
+            else {
+                return;
+            };
             // A click can move the caret behind the soft keyboard's back.
             if matches!(
                 event,
@@ -1435,6 +1439,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
         }
 
         if event == AppUserEvent::PortalControlsOpened {
+            touchpad_scroll::release(backend);
             if let Some(session) = backend.anland.as_ref() {
                 session.release_surface_inputs();
             }
@@ -1487,6 +1492,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
             .into_iter()
             .chain(virtual_key)
         {
+            touchpad_scroll::key(event.scancode, event.state == ElementState::Pressed);
             // Keys queued just before the Anland sink was registered.
             if let Some(session) = backend.anland.as_ref() {
                 anland_key(
@@ -1515,6 +1521,17 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
             log::debug!(
                 "android.frame_callback time_ns={frame_time_ns} deadline_ns={deadline_ns} expected_present_ns={expected_present_ns} vsync_id={vsync_id}"
             );
+            if let Some(event) = touchpad_scroll::step(backend, frame_time_ns) {
+                if let Some(session) = backend.anland.as_ref() {
+                    if session.surface_active() {
+                        forward_anland_input(backend, &event, frame_time_ns, None);
+                        session.flush_input();
+                    }
+                } else if backend.graphic_renderer.is_some() {
+                    let event = centralize(event, backend, None);
+                    handle(event, backend, event_loop);
+                }
+            }
             if backend.output_dirty {
                 backend.frame_timeline =
                     Some(crate::android::utils::frame_pacing::AndroidFrameTimeline {
@@ -1602,6 +1619,11 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
                 return;
             }
 
+            let time_ns = winit::platform::android::input_event_time_ns();
+            let Some(event) = touchpad_scroll::filter(backend, event, time_ns) else {
+                return;
+            };
+
             // Resolve each physical key once for both renderer paths. Wayland clients
             // repeat held keys, so drop Android's repeated presses here.
             let keyboard_scancode = match &event {
@@ -1618,6 +1640,11 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
                 }
                 _ => None,
             };
+            if let (Some(code), WindowEvent::KeyboardInput { event, .. }) =
+                (keyboard_scancode, &event)
+            {
+                touchpad_scroll::key(code, event.state == ElementState::Pressed);
+            }
             let may_move_caret = match &event {
                 WindowEvent::Touch(touch) => touch.phase == TouchPhase::Started,
                 WindowEvent::MouseInput { state, .. } => *state == ElementState::Pressed,
@@ -1633,12 +1660,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
             // Project Anland: mirror raw input to the GPU producer. The
             // Smithay handlers below stay warm (state machines, gesture
             // tracking) but render nothing while their renderer is None.
-            forward_anland_input(
-                backend,
-                &event,
-                winit::platform::android::input_event_time_ns(),
-                keyboard_scancode,
-            );
+            forward_anland_input(backend, &event, time_ns, keyboard_scancode);
 
             match &event {
                 // Focus changes are common during rotation, popup dismissal and app switching.
@@ -1720,6 +1742,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
             // is withdrawn. The Anland session itself remains in the backend:
             // its broker and the guest Plasma/KWin process survive this
             // temporary Android surface loss.
+            touchpad_scroll::release(backend);
             backend.suspend_input_and_presentation();
             if let Some(session) = backend.anland.as_mut() {
                 session.suspend_surface();

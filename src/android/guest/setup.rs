@@ -2107,6 +2107,7 @@ fn build_wayland_backend(android_app: AndroidApp) -> anyhow::Result<PolarBearBac
         output_dirty: true,
         output_damage_tracker: None,
         output_damage_signature: None,
+        touchpad_scroll: crate::android::app::touchpad_scroll::TouchpadScroll::default(),
         frame_pacer: crate::android::accessibility::event_loop_proxy()
             .and_then(crate::android::utils::frame_pacing::AndroidFramePacer::new),
         frame_timeline: None,

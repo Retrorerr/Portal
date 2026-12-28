@@ -11,6 +11,7 @@
 //! Requests come from the Anland event thread, so the JNI call runs on a
 //! dedicated worker, like `display_mode_request`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, LazyLock, Mutex, OnceLock};
 
 use jni::objects::{JClass, JObject, JValue};
@@ -26,6 +27,7 @@ use crate::android::accessibility::{event_loop_proxy, AppUserEvent};
 use crate::android::anland::AnlandPointerSink;
 use crate::android::function_keys::FunctionKeys;
 use crate::core::android_input::android_keycode_to_scancode;
+use crate::core::touchpad::{pixels_per_point, FingerMotion};
 
 fn app_slot() -> &'static Mutex<Option<AndroidApp>> {
     static APP: Mutex<Option<AndroidApp>> = Mutex::new(None);
@@ -89,8 +91,16 @@ pub fn attach(android_app: &AndroidApp, sink: AnlandPointerSink) {
     }
 }
 
+static REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// A guest app holds a pointer lock.
+pub fn requested() -> bool {
+    REQUESTED.load(Ordering::Relaxed)
+}
+
 /// Take (or release) Android pointer capture. Non-blocking.
 pub fn request(capture: bool) {
+    REQUESTED.store(capture, Ordering::Relaxed);
     if let Some(tx) = worker().and_then(|tx| tx.lock().ok()) {
         let _ = tx.send(capture);
     }
@@ -242,6 +252,30 @@ pub extern "system" fn Java_app_polarbear_DesktopControlActivity_nativeControlMo
     }
 }
 
+/// One finger's travel on a touchpad in millimetres, as pointer travel in the
+/// desktop's pixels: two floats in one long, x in its upper half. `across` is
+/// the longer side of the desktop in pixels.
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_DesktopControlActivity_nativeTouchpadTravel(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    dx_mm: jfloat,
+    dy_mm: jfloat,
+    across: jint,
+    time_ns: jlong,
+) -> jlong {
+    static MOTION: Mutex<FingerMotion> = Mutex::new(FingerMotion::pointer());
+    if !dx_mm.is_finite() || !dy_mm.is_finite() {
+        return 0;
+    }
+    let (x, y) = MOTION.lock().map_or((0.0, 0.0), |mut motion| {
+        motion.feed(dx_mm.into(), dy_mm.into(), time_ns)
+    });
+    let pixels = pixels_per_point(across.max(1) as u32, 0);
+    let bits = |points: f64| u64::from(((points * pixels) as f32).to_bits());
+    (bits(x) << 32 | bits(y)) as jlong
+}
+
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_DesktopControlActivity_nativeControlButton(
     _env: JNIEnv<'_>,
@@ -299,6 +333,53 @@ pub extern "system" fn Java_app_polarbear_DesktopControlActivity_nativeControlFi
             time_ns,
         );
     }
+}
+
+/// Two fingers' travel in millimetres, signed as Android signs a scroll.
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_DesktopControlActivity_nativeTouchpadScroll(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    dx_mm: jfloat,
+    dy_mm: jfloat,
+    across: jint,
+    finished: jboolean,
+    time_ns: jlong,
+) {
+    static MOTION: Mutex<FingerMotion> = Mutex::new(FingerMotion::scroll());
+    if !dx_mm.is_finite() || !dy_mm.is_finite() {
+        return;
+    }
+    let (x, y) = if finished == 0 {
+        MOTION.lock().map_or((0.0, 0.0), |mut motion| {
+            motion.feed(dx_mm.into(), dy_mm.into(), time_ns)
+        })
+    } else {
+        (0.0, 0.0)
+    };
+    let pixels = pixels_per_point(across.max(1) as u32, 0);
+    let phase = if finished == 0 {
+        TouchPhase::Moved
+    } else {
+        TouchPhase::Ended
+    };
+    queue_pointer(
+        ProjectedPointer::FingerScroll((x * pixels) as f32, (y * pixels) as f32, phase),
+        time_ns,
+    );
+}
+
+/// A finger touched the pad, which stops a page still gliding.
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_DesktopControlActivity_nativeTouchpadLanded(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    time_ns: jlong,
+) {
+    queue_pointer(
+        ProjectedPointer::FingerScroll(0.0, 0.0, TouchPhase::Cancelled),
+        time_ns,
+    );
 }
 
 #[no_mangle]

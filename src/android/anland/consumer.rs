@@ -1215,6 +1215,7 @@ pub struct AnlandKeySink(Arc<Inner>);
 
 impl AnlandKeySink {
     pub fn send_key(&self, scancode: u32, pressed: bool) {
+        crate::android::app::touchpad_scroll::key(scancode, pressed);
         let action = if pressed {
             INPUT_ACTION_DOWN
         } else {

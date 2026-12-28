@@ -138,6 +138,8 @@ pub struct WaylandBackend {
     /// A host resize or presentation-scale change invalidates buffer history
     /// and forces a fresh full frame before partial redraws resume.
     pub output_damage_signature: Option<(i32, i32, u64)>,
+    /// The two-finger scroll in progress, with its momentum.
+    pub touchpad_scroll: crate::android::app::touchpad_scroll::TouchpadScroll,
     /// Coalesces event-driven host redraws onto Android display callbacks.
     pub frame_pacer: Option<crate::android::utils::frame_pacing::AndroidFramePacer>,
     /// Preferred API-33+ Choreographer timeline for the next submitted frame.

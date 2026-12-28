@@ -61,6 +61,7 @@ pub mod core {
     pub mod surface_geometry;
     pub mod system_updates;
     pub mod tablet_mode;
+    pub mod touchpad;
     pub mod typing;
     pub mod update_sources;
     pub mod user_file;
@@ -95,6 +96,7 @@ mod android {
     pub mod app {
         pub mod build;
         pub mod run;
+        pub mod touchpad_scroll;
     }
     pub mod backend {
         pub mod aaudio_player;
