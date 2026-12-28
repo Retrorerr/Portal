@@ -1378,6 +1378,11 @@ fn fit_case(word: &str, typed: &str) -> String {
     }
 }
 
+/// Between the names of program text.
+fn apart_in_code(ch: char) -> bool {
+    !ch.is_alphanumeric() && ch != '_'
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1417,9 +1422,4 @@ mod tests {
         assert!(!looks_like_code("run `cargo test` and"));
         assert!(!looks_like_code("It works (I think)."));
     }
-}
-
-/// Between the names of program text.
-fn apart_in_code(ch: char) -> bool {
-    !ch.is_alphanumeric() && ch != '_'
 }

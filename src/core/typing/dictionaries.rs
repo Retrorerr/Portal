@@ -223,7 +223,7 @@ mod tests {
         assert_eq!(decode("UG9y\ndGE=\n", 5), b"Porta");
     }
 
-    /// With PORTAL_TEST_WORDLISTS naming a folder of the original files, every one must compile.
+    /// With `PORTAL_TEST_WORDLISTS` naming a folder of the original files, every one must compile.
     #[test]
     fn every_language_compiles() {
         let Some(folder) = std::env::var_os("PORTAL_TEST_WORDLISTS") else {
