@@ -82,13 +82,19 @@ internal fun StorageCapacityBar(
     }
     // Draw every frame, but only recompose when the displayed tenths change.
     val locale = Locale.getDefault()
-    val line by remember(portalGb, locale) {
+    val shortfall = projected.shortfallBytes
+    val needed = (projected.portalBytes + shortfall) / 1_000_000_000.0
+    val line by remember(portalGb, locale, shortfall, needed) {
         fun format(value: Double) = String.format(locale, "%.1f", value)
         val used = format(usedGb)
         derivedStateOf {
             val portal = portalGb.value.toDouble()
             val free = (totalGb - usedGb - portal).coerceAtLeast(0.0)
-            "$used\u00a0GB used · ${format(portal)}\u00a0GB Portal · ${format(free)}\u00a0GB free after"
+            if (shortfall > 0) {
+                "Not enough space: this needs about ${format(needed)}\u00a0GB and ${format(totalGb - usedGb)}\u00a0GB is free"
+            } else {
+                "$used\u00a0GB used · ${format(portal)}\u00a0GB Portal · ${format(free)}\u00a0GB free after"
+            }
         }
     }
 
