@@ -53,6 +53,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -63,6 +64,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -96,12 +98,15 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -243,7 +248,7 @@ internal fun StageScope.WelcomeStage(
                                 modifier = Modifier.padding(top = 6.dp),
                             )
                         } else {
-                            QuietNote("Choose a system and apps to see how much space you need")
+                            QuietNote("You’ll see the space it needs before you install")
                         }
                         SetupLinkButton(
                             text = "Restore a backup",
@@ -297,8 +302,8 @@ internal fun StageScope.PrepareStage(
         },
         choices = {
             // Android picking off the desktop's processes until the setting is
-            // on; a short card has no room for it.
-            if (!metrics.short) {
+            // on, where it doesn't push the steps themselves out of view.
+            if (metrics.roomForPicture(LocalDensity.current.fontScale)) {
                 ProcessSnipe(
                     done = state.done,
                     palette = palette,
@@ -533,7 +538,13 @@ internal fun StageScope.AppsStage(
                     }
                 }
             }
-            if (!metrics.split) screenshot()
+            if (!metrics.split) {
+                // Held back so what can be added shows under it without scrolling.
+                Box(
+                    Modifier.fillMaxWidth().heightIn(max = metrics.cardHeight * if (metrics.compact) 0.2f else 0.3f),
+                    contentAlignment = Alignment.Center,
+                ) { screenshot() }
+            }
             AnimatedContent(
                 targetState = system,
                 transitionSpec = { copySwap() },
@@ -854,8 +865,8 @@ private fun StageScroll(
 
 /**
  * [top], then [flex] (a picture) given whatever height is left in view, the
- * two centred together. Only when even [MinPicture] of picture would not fit
- * does the column scroll.
+ * two centred together. Where not even [MinPicture] of picture would fit it is
+ * left out, and only [top] scrolls if it has to.
  */
 @Composable
 private fun FitScroll(
@@ -886,21 +897,25 @@ private fun FitScroll(
             val head = measurables[0].measure(loose)
             val gapPx = gap.roundToPx()
             // A gap's worth of air stays around the pair, split above and below.
-            val room = (viewport - head.height - gapPx * 2).coerceAtLeast(MinPicture.roundToPx())
-            val picture = measurables[1].measure(loose.copy(maxHeight = room))
-            val total = head.height + gapPx + picture.height
+            val room = viewport - head.height - gapPx * 2
+            val picture = if (room >= MinPicture.roundToPx()) {
+                measurables[1].measure(loose.copy(maxHeight = room))
+            } else {
+                null
+            }
+            val total = head.height + if (picture != null) gapPx + picture.height else 0
             val height = maxOf(total, viewport)
             layout(width, height) {
                 val y = (height - total) / 2
                 head.place(if (centered) (width - head.width) / 2 else 0, y)
-                picture.place((width - picture.width) / 2, y + head.height + gapPx)
+                picture?.place((width - picture.width) / 2, y + head.height + gapPx)
             }
         }
     }
 }
 
-/** The least a fitted picture shrinks to before its stage scrolls instead. */
-private val MinPicture = 120.dp
+/** The least a fitted picture shrinks to before its stage goes without it. */
+private val MinPicture = 96.dp
 
 /**
  * Edges fade where more waits, and while it can scroll the region keeps
@@ -915,6 +930,18 @@ private fun Modifier.setupScrollRegion(state: ScrollState): Modifier {
     DisposableEffect(veil) { onDispose { veil.gestureExclusions.remove(key) } }
     LaunchedEffect(scrollable) { if (!scrollable) veil.gestureExclusions.remove(key) }
     return this
+        // Reaches past its content on both sides, so that fading the edges
+        // doesn't cut off what draws outside its own bounds, like a step's ring.
+        .layout { measurable, constraints ->
+            val bleed = ScrollBleed.roundToPx()
+            val region = measurable.measure(
+                constraints.copy(
+                    minWidth = constraints.minWidth + bleed * 2,
+                    maxWidth = constraints.maxWidth + bleed * 2,
+                ),
+            )
+            layout(region.width - bleed * 2, region.height) { region.place(-bleed, 0) }
+        }
         .onGloballyPositioned { if (scrollable) veil.gestureExclusions[key] = it.boundsInRoot() }
         .graphicsLayer {
             compositingStrategy = if (scrollable) CompositingStrategy.Offscreen else CompositingStrategy.Auto
@@ -938,7 +965,10 @@ private fun Modifier.setupScrollRegion(state: ScrollState): Modifier {
                 blendMode = BlendMode.DstIn,
             )
         }
+        .padding(horizontal = ScrollBleed)
 }
+
+private val ScrollBleed = 10.dp
 
 @Composable
 private fun StageScope.StageActions(content: @Composable ColumnScope.() -> Unit) {
@@ -1338,26 +1368,25 @@ private fun SetupDistroPicker(
     // Adreno GPU can't run them.
     val archUnavailable = Workspaces.state.value.unavailableDistros[Workspaces.DISTRO_ARCH]
     val omarchyUnavailable = Workspaces.state.value.unavailableDistros[Workspaces.DISTRO_OMARCHY]
-    Row(
-        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max).selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
+    val options: @Composable (Boolean, Modifier) -> Unit = { wide, option ->
         SetupDistroOption(
             title = "Debian 13",
             subtitle = "KDE Plasma",
             badge = "Stable",
+            wide = wide,
             selected = selectedDistro != Workspaces.DISTRO_ARCH && selectedDistro != Workspaces.DISTRO_OMARCHY,
             palette = palette,
-            modifier = Modifier.weight(1f).fillMaxHeight(),
+            modifier = option,
             onClick = { onSelectDistro(Workspaces.DISTRO_DEBIAN) },
         )
         SetupDistroOption(
             title = "Arch Linux",
             subtitle = if (archUnavailable != null) "Needs Adreno" else "Customizable",
             badge = "Experimental",
+            wide = wide,
             selected = selectedDistro == Workspaces.DISTRO_ARCH,
             palette = palette,
-            modifier = Modifier.weight(1f).fillMaxHeight(),
+            modifier = option,
             enabled = archUnavailable == null,
             onClick = { onSelectDistro(Workspaces.DISTRO_ARCH) },
         )
@@ -1369,12 +1398,27 @@ private fun SetupDistroPicker(
                 else -> "Not available yet"
             },
             badge = "Experimental",
+            wide = wide,
             selected = selectedDistro == Workspaces.DISTRO_OMARCHY,
             palette = palette,
-            modifier = Modifier.weight(1f).fillMaxHeight(),
+            modifier = option,
             enabled = omarchyUnavailable == null,
             onClick = { onSelectDistro(Workspaces.DISTRO_OMARCHY) },
         )
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // Side by side while the longest word fits, else one under another.
+        if (maxWidth >= 270.dp * LocalDensity.current.fontScale) {
+            Row(
+                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max).selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) { options(false, Modifier.weight(1f).fillMaxHeight()) }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxWidth().selectableGroup(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) { options(true, Modifier.fillMaxWidth()) }
+        }
     }
 }
 
@@ -1384,6 +1428,8 @@ private fun SetupDistroOption(
     title: String,
     subtitle: String,
     badge: String?,
+    /** The badge sits beside the title rather than under it. */
+    wide: Boolean,
     selected: Boolean,
     palette: PortalPalette,
     modifier: Modifier = Modifier,
@@ -1438,10 +1484,11 @@ private fun SetupDistroOption(
                 onClick = onClick,
             )
             .semantics { this.selected = selected }
-            .padding(horizontal = 8.dp, vertical = 12.dp),
+            .padding(horizontal = if (wide) 14.dp else 8.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.Center,
     ) {
         FlowRow(
+            maxItemsInEachRow = if (wide) 2 else 1,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
@@ -1624,6 +1671,7 @@ private fun StageScope.QuietNote(text: String) {
         lineHeight = 16.sp,
         color = palette.textMuted,
         textAlign = TextAlign.Center,
+        style = LocalTextStyle.current.copy(lineBreak = LineBreak.Heading),
     )
 }
 

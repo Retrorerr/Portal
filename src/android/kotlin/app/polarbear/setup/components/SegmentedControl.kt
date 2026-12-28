@@ -54,7 +54,8 @@ private val PillShape = RoundedCornerShape(20.dp)
 private val LeadingSpring = spring<Dp>(dampingRatio = 1f, stiffness = 1_100f)
 private val TrailingSpring = spring<Dp>(dampingRatio = 1f, stiffness = 300f)
 private val LabelPadding = 6.dp
-private val LabelSizes = listOf(14.sp, 13.sp, 12.sp, 11.sp)
+// The smallest are for Android's largest text, which doubles them.
+private val LabelSizes = listOf(14.sp, 13.sp, 12.sp, 11.sp, 10.sp, 9.sp, 8.sp)
 
 @Composable
 fun <T> SlidingSegmentedControl(

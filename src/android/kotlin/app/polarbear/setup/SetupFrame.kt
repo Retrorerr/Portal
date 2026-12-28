@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -86,6 +87,8 @@ internal data class SetupMetrics(
         compact -> 18.dp
         else -> 30.dp
     }
+    /** Room for a picture above a stacked stage's steps, with text at [fontScale]. */
+    fun roomForPicture(fontScale: Float): Boolean = split && !short || !split && cardHeight >= 690.dp * fontScale
     val topBarHeight: Dp get() = if (short) 38.dp else 44.dp
     /** Between the two halves of a split card. */
     val paneGap: Dp get() = if (compact) 28.dp else 44.dp
@@ -187,7 +190,8 @@ internal fun SetupTopBar(
             enter = fadeIn(tween(320, delayMillis = 120, easing = PortalEmphasizedDecelerate)),
             exit = fadeOut(tween(160, easing = PortalEmphasizedAccelerate)),
         ) {
-            SetupBackButton(palette = palette, onClick = onBack)
+            // The arrow lines up with the text under it; its press pill reaches past.
+            SetupBackButton(palette = palette, onClick = onBack, modifier = Modifier.offset(x = (-11).dp))
         }
         Spacer(Modifier.weight(1f))
         AnimatedVisibility(
@@ -202,12 +206,12 @@ internal fun SetupTopBar(
 
 /** "‹ Back", quiet until pressed. */
 @Composable
-internal fun SetupBackButton(palette: PortalPalette, onClick: () -> Unit) {
+internal fun SetupBackButton(palette: PortalPalette, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val tap = remember { MutableInteractionSource() }
     val pressed by tap.collectIsPressedAsState()
     val press = animateFloatAsState(if (pressed) 1f else 0f, tween(110), label = "back press")
     Row(
-        modifier = Modifier
+        modifier = modifier
             .heightIn(min = 38.dp)
             .clip(RoundedCornerShape(50))
             .drawBehind {
