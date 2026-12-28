@@ -5,16 +5,19 @@ package app.polarbear.setup
 // by itself.
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandIn
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -22,7 +25,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,12 +44,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.polarbear.DesktopMemory
+import app.polarbear.SettingsDivider
 import app.polarbear.Snapshots
 import app.polarbear.Snapshots.Job
 import app.polarbear.setup.components.ChecklistButton
@@ -83,29 +93,33 @@ internal fun WorkspaceBackupsTab(otherBusy: Boolean, palette: PortalPalette) {
                 .verticalScroll(scroll),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Section(palette) {
+            SettingsCard(palette) {
                 SwitchRow(
                     title = "Automatic snapshots",
-                    note = "Portal saves how your apps and system are every day and before updates. If the desktop stops starting, it goes back by itself.",
+                    note = "Saves your apps and system every day and before updates. If the desktop stops starting, Portal goes back by itself.",
                     checked = state.automatic,
                     palette = palette,
                     onChange = Snapshots::setAutomatic,
                 )
-                Spacer(Modifier.height(10.dp))
-                SnapshotList(enabled = free, palette = palette)
+            }
+            SettingsCard(palette) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Note(
-                        text = if (state.snapshots.isEmpty()) "None yet" else "${DesktopMemory.gigabytes(state.storageBytes)} of storage",
-                        palette = palette,
-                        modifier = Modifier.weight(1f),
-                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        CardTitle("Snapshots", palette)
+                        CardNote(if (state.snapshots.isEmpty()) "None yet" else "${DesktopMemory.gigabytes(state.storageBytes)} of storage", palette)
+                    }
                     PanelButton("Take one now", primary = false, palette = palette, enabled = free, onClick = Snapshots::take)
                 }
+                if (state.snapshots.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    SettingsDivider(palette)
+                    SnapshotList(enabled = free, palette = palette)
+                }
             }
-            Section(palette) {
-                Title("Backup file", palette)
+            SettingsCard(palette) {
+                CardTitle("Backup file", palette)
                 Spacer(Modifier.height(4.dp))
-                Note(
+                CardNote(
                     "Everything in this workspace, with your files, in one file. Keep it somewhere safe or restore it on another device.",
                     palette,
                 )
@@ -136,90 +150,99 @@ internal fun WorkspaceBackupsTab(otherBusy: Boolean, palette: PortalPalette) {
 /** The list starts with this many. */
 private const val NEWEST = 3
 
-/** The snapshots there are. One that is tapped offers to go back to it. */
+/** The snapshots there are, in a card. One that is tapped offers to go back to it. */
 @Composable
-internal fun SnapshotList(enabled: Boolean, palette: PortalPalette, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
+internal fun ColumnScope.SnapshotList(enabled: Boolean, palette: PortalPalette) {
     var opened by remember { mutableStateOf<Long?>(null) }
-    var settings by remember { mutableStateOf(false) }
     var all by remember { mutableStateOf(false) }
-    val shape = remember { RoundedCornerShape(12.dp) }
     val snapshots = Snapshots.state.snapshots
     // One more is no longer than the button for it.
     val shown = if (all || snapshots.size <= NEWEST + 1) snapshots else snapshots.take(NEWEST)
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        shown.forEach { snapshot ->
-            key(snapshot.id) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(shape)
-                        .background(palette.buttonInterior.copy(alpha = if (palette.isDark) 0.55f else 0.06f))
-                        .border(1.dp, palette.surfaceBorder, shape),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                enabled = enabled,
-                                role = Role.Button,
-                            ) {
-                                settings = false
-                                opened = snapshot.id.takeIf { it != opened }
-                            }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = Snapshots.time(context, snapshot.createdUnix).replaceFirstChar(Char::uppercase),
-                            modifier = Modifier.weight(1f),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.textPrimary,
-                        )
-                        Note(reason(snapshot.reason), palette)
-                    }
-                    AnimatedVisibility(
-                        visible = opened == snapshot.id,
-                        enter = fadeIn(tween(220)) + expandVertically(tween(260, easing = PortalEmphasized)),
-                        exit = fadeOut(tween(160)) + shrinkVertically(tween(220, easing = PortalEmphasized)),
-                    ) {
-                        Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
-                            Note(
-                                "Your apps and system become what they were then, so apps you added since are gone. Your files stay as they are now.",
-                                palette,
-                            )
-                            SwitchRow(
-                                title = "Settings too",
-                                note = null,
-                                checked = settings,
-                                palette = palette,
-                                modifier = Modifier.padding(vertical = 10.dp),
-                                onChange = { settings = it },
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                            ) {
-                                PanelButton("Delete", primary = false, palette = palette, enabled = enabled) {
-                                    opened = null
-                                    Snapshots.delete(snapshot.id)
-                                }
-                                PanelButton("Go back", primary = enabled, palette = palette, enabled = enabled) {
-                                    opened = null
-                                    Snapshots.goBack(snapshot.id, settings)
-                                }
-                            }
-                        }
-                    }
+    shown.forEachIndexed { index, snapshot ->
+        key(snapshot.id) {
+            if (index > 0) SettingsDivider(palette)
+            SnapshotRow(snapshot, opened == snapshot.id, enabled, palette) { opened = snapshot.id.takeIf { it != opened } }
+        }
+    }
+    if (shown.size < snapshots.size) {
+        SettingsDivider(palette)
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.Center) {
+            PanelButton("Show ${snapshots.size - shown.size} older", primary = false, palette = palette) { all = true }
+        }
+    }
+}
+
+@Composable
+private fun SnapshotRow(snapshot: Snapshots.Snapshot, open: Boolean, enabled: Boolean, palette: PortalPalette, onTap: () -> Unit) {
+    val context = LocalContext.current
+    val tap = remember { MutableInteractionSource() }
+    val pressed by tap.collectIsPressedAsState()
+    val fade = animateFloatAsState(if (pressed) 0.6f else 1f, tween(110), label = "snapshot press")
+    val turn = animateFloatAsState(if (open) 1f else 0f, tween(260, easing = PortalEmphasized), label = "snapshot chevron")
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 40.dp)
+            .graphicsLayer { alpha = fade.value }
+            .clickable(interactionSource = tap, indication = null, enabled = enabled, role = Role.Button, onClick = onTap),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = Snapshots.time(context, snapshot.createdUnix).replaceFirstChar(Char::uppercase),
+            modifier = Modifier.weight(1f),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = palette.textPrimary,
+        )
+        CardNote(reason(snapshot.reason), palette)
+        Chevron({ turn.value }, palette)
+    }
+    AnimatedVisibility(
+        visible = open,
+        enter = fadeIn(tween(220)) + expandVertically(tween(260, easing = PortalEmphasized)),
+        exit = fadeOut(tween(160)) + shrinkVertically(tween(220, easing = PortalEmphasized)),
+    ) {
+        // Asked anew each time the row opens.
+        var settings by remember { mutableStateOf(false) }
+        Column(Modifier.padding(bottom = 8.dp)) {
+            CardNote(
+                "Your apps and system become what they were then, so apps you added since are gone. Your files stay as they are now.",
+                palette,
+            )
+            SwitchRow(
+                title = "Settings too",
+                note = null,
+                checked = settings,
+                palette = palette,
+                modifier = Modifier.padding(vertical = 10.dp),
+                onChange = { settings = it },
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            ) {
+                PanelButton("Delete", primary = false, palette = palette, enabled = enabled) {
+                    onTap()
+                    Snapshots.delete(snapshot.id)
+                }
+                PanelButton("Go back", primary = enabled, palette = palette, enabled = enabled) {
+                    onTap()
+                    Snapshots.goBack(snapshot.id, settings)
                 }
             }
         }
-        if (shown.size < snapshots.size) {
-            PanelButton("Show ${snapshots.size - shown.size} older", primary = false, palette = palette) { all = true }
-        }
+    }
+}
+
+/** Points down, and up once [open]. */
+@Composable
+private fun Chevron(open: () -> Float, palette: PortalPalette) {
+    Canvas(Modifier.size(12.dp).graphicsLayer { rotationZ = 180f * open() }) {
+        val stroke = 1.5.dp.toPx()
+        val tip = Offset(size.width * 0.5f, size.height * 0.66f)
+        drawLine(palette.textMuted, Offset(size.width * 0.18f, size.height * 0.34f), tip, stroke, StrokeCap.Round)
+        drawLine(palette.textMuted, tip, Offset(size.width * 0.82f, size.height * 0.34f), stroke, StrokeCap.Round)
     }
 }
 
@@ -307,11 +330,12 @@ internal fun SnapshotProgress(palette: PortalPalette, modifier: Modifier = Modif
     }
 }
 
+/** One matter of Workspace settings. */
 @Composable
-private fun Section(palette: PortalPalette, content: @Composable ColumnScope.() -> Unit) {
+internal fun SettingsCard(palette: PortalPalette, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val shape = remember { RoundedCornerShape(18.dp) }
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(shape)
             .background(palette.trackFill)
@@ -345,19 +369,19 @@ private fun SwitchRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Title(title, palette)
-            if (note != null) Note(note, palette)
+            CardTitle(title, palette)
+            if (note != null) CardNote(note, palette)
         }
         PortalSwitch(checked, palette)
     }
 }
 
 @Composable
-private fun Title(text: String, palette: PortalPalette) {
+internal fun CardTitle(text: String, palette: PortalPalette) {
     Text(text = text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
 }
 
 @Composable
-private fun Note(text: String, palette: PortalPalette, modifier: Modifier = Modifier) {
-    Text(text = text, modifier = modifier, fontSize = 11.sp, lineHeight = 15.sp, color = palette.textMuted)
+internal fun CardNote(text: String, palette: PortalPalette, modifier: Modifier = Modifier, color: Color = palette.textMuted) {
+    Text(text = text, modifier = modifier, fontSize = 11.sp, lineHeight = 15.sp, color = color)
 }

@@ -92,6 +92,8 @@ import app.polarbear.setup.PortalColors
 import app.polarbear.setup.PortalDimens
 import app.polarbear.setup.PortalPalette
 import app.polarbear.setup.PortalTheme
+import app.polarbear.setup.SettingsCard
+import app.polarbear.setup.SnapshotList
 import app.polarbear.setup.components.PortalEmphasized
 import app.polarbear.setup.components.PortalEmphasizedAccelerate
 import app.polarbear.setup.components.PortalEmphasizedDecelerate
@@ -364,12 +366,14 @@ private fun PortalRecoveryScreen(
                         palette = palette,
                         onClick = { choosing = !choosing },
                     )
-                    if (choosing && !busy) {
-                        app.polarbear.setup.SnapshotList(
-                            enabled = true,
-                            palette = palette,
-                            modifier = Modifier.padding(top = 6.dp).widthIn(max = 440.dp),
-                        )
+                    AnimatedVisibility(
+                        visible = choosing && !busy,
+                        enter = fadeIn(tween(220)) + expandVertically(tween(260, easing = PortalEmphasized)),
+                        exit = fadeOut(tween(160)) + shrinkVertically(tween(220, easing = PortalEmphasized)),
+                    ) {
+                        SettingsCard(palette, Modifier.padding(top = 6.dp).widthIn(max = 440.dp)) {
+                            SnapshotList(enabled = true, palette = palette)
+                        }
                     }
                 }
                 snapshots.error?.let { error ->

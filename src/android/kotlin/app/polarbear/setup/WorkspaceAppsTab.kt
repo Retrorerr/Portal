@@ -15,11 +15,13 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -54,7 +56,9 @@ import app.polarbear.AppWindows
 import app.polarbear.ComposeOverlay
 import app.polarbear.LinuxApps
 import app.polarbear.OpenWithLinux
+import app.polarbear.SettingsDivider
 import app.polarbear.Workspaces.findActivity
+import app.polarbear.setup.components.CategoryLabel
 import app.polarbear.setup.components.PortalEmphasizedAccelerate
 import app.polarbear.setup.components.PortalEmphasizedDecelerate
 import app.polarbear.setup.components.PortalGlyph
@@ -84,35 +88,13 @@ internal fun WorkspaceAppsTab(
     ) { featured ->
         if (featured) {
             Column {
-                TurnRow("‹  Your apps", palette) { more = false }
+                SetupBackButton(palette) { more = false }
+                Spacer(Modifier.height(6.dp))
                 AppsCatalogBody(catalog, states, icons, activeDistro, palette, Modifier.weight(1f, fill = false).fillMaxWidth())
             }
         } else {
             InstalledApps(LinuxApps.catalog.apps, palette) { more = true }
         }
-    }
-}
-
-/** Between the installed apps and the ones to get. */
-@Composable
-private fun TurnRow(text: String, palette: PortalPalette, note: String? = null, onClick: () -> Unit) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val fill = animateFloatAsState(if (pressed) 1f else 0f, tween(110), label = "apps turn press")
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(AppRowShape)
-            .drawBehind { if (fill.value > 0.001f) drawRect(palette.pressedFill, alpha = fill.value) }
-            .clickable(interaction, indication = null, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(text, color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            if (note != null) Text(note, color = palette.textSecondary, fontSize = 11.sp)
-        }
-        if (note != null) Text("›", Modifier.padding(horizontal = 8.dp), color = palette.textMuted, fontSize = 18.sp)
     }
 }
 
@@ -130,25 +112,21 @@ private fun InstalledApps(apps: List<LinuxApps.App>, palette: PortalPalette, onM
     val links = LinuxApps.catalog.defaults["x-scheme-handler/https"]?.let(LinuxApps::find)
     val list = rememberLazyListState()
     LazyColumn(state = list, modifier = Modifier.fillMaxWidth().veilLazyScrollRegion(list)) {
-        item(key = "note", contentType = "note") {
-            Text(
-                if (apps.isEmpty()) "Your apps show up here once the desktop has started."
-                else "Tap an app to open it on its own, or add it to your home screen.",
-                Modifier.padding(start = 4.dp, end = 4.dp, bottom = 8.dp),
-                color = palette.textMuted, fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium,
-            )
+        item(key = "general", contentType = "general") {
+            AppsCard(links, browser, palette, onMore) { context.findActivity()?.let(OpenWithLinux::askToBeBrowser) }
+        }
+        item(key = "heading", contentType = "category") {
+            Column(Modifier.padding(bottom = 4.dp)) {
+                CategoryLabel("Your apps", palette, Modifier.padding(top = 4.dp))
+                CardNote(
+                    if (apps.isEmpty()) "They show up here once the desktop has started."
+                    else "Tap one to open it on its own, or add it to your home screen.",
+                    palette, Modifier.padding(horizontal = 14.dp),
+                )
+            }
         }
         if (refused) item(key = "refused", contentType = "note") {
-            Text(
-                "Your home screen app does not take icons from other apps.",
-                Modifier.padding(horizontal = 4.dp, vertical = 6.dp), color = palette.accentText, fontSize = 11.sp,
-            )
-        }
-        if (links != null) item(key = "links", contentType = "links") {
-            LinksRow(links, browser, palette) { context.findActivity()?.let(OpenWithLinux::askToBeBrowser) }
-        }
-        item(key = "more", contentType = "more") {
-            TurnRow("Get more apps", palette, note = "Steam and other picks to install", onClick = onMore)
+            CardNote("Your home screen app does not take icons from other apps.", palette, Modifier.padding(horizontal = 14.dp, vertical = 4.dp), palette.accentText)
         }
         items(apps, key = { it.id }, contentType = { "app" }) { app ->
             AppRow(
@@ -160,30 +138,31 @@ private fun InstalledApps(apps: List<LinuxApps.App>, palette: PortalPalette, onM
     }
 }
 
-/** Android's web links, for the browser this workspace uses. */
+/** What there is to do about apps in general: more of them, and Android's web links. */
 @Composable
-private fun LinksRow(app: LinuxApps.App, on: Boolean, palette: PortalPalette, onChange: () -> Unit) {
-    Row(
-        Modifier
-            .padding(bottom = 6.dp)
-            .fillMaxWidth()
-            .clip(AppRowShape)
-            .drawBehind { drawRect(palette.pressedFill) }
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                if (on) "Web links open in ${app.name}" else "Open web links in ${app.name}",
-                color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-            )
-            Text(
-                if (on) "Portal is Android’s browser app" else "Makes Portal Android’s browser app",
-                color = palette.textSecondary, fontSize = 11.sp,
-            )
+private fun AppsCard(links: LinuxApps.App?, browser: Boolean, palette: PortalPalette, onMore: () -> Unit, onLinks: () -> Unit) {
+    SettingsCard(palette) {
+        CardAction("Get more apps", "Steam and other picks to install.", "Browse", primary = false, palette, onMore)
+        if (links == null) return@SettingsCard
+        Spacer(Modifier.height(10.dp))
+        SettingsDivider(palette)
+        Spacer(Modifier.height(10.dp))
+        CardAction(
+            if (browser) "Web links open in ${links.name}" else "Open web links in ${links.name}",
+            if (browser) "Portal is Android’s browser app." else "Makes Portal Android’s browser app.",
+            if (browser) "Change" else "Turn on", primary = !browser, palette, onLinks,
+        )
+    }
+}
+
+@Composable
+private fun CardAction(title: String, note: String, button: String, primary: Boolean, palette: PortalPalette, onClick: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            CardTitle(title, palette)
+            CardNote(note, palette)
         }
-        Spacer(Modifier.width(8.dp))
-        AppActionPill(if (on) "Change" else "Turn on", primary = !on, palette = palette, onClick = onChange)
+        PanelButton(button, primary = primary, palette = palette, onClick = onClick)
     }
 }
 
@@ -199,12 +178,12 @@ private fun AppRow(app: LinuxApps.App, pinned: Boolean, palette: PortalPalette, 
             .clip(AppRowShape)
             .drawBehind { if (fill.value > 0.001f) drawRect(palette.pressedFill, alpha = fill.value) }
             .clickable(interaction, indication = null, role = Role.Button, onClickLabel = "Open ${app.name}", onClick = onOpen)
-            .padding(horizontal = 6.dp, vertical = 7.dp),
+            .padding(horizontal = 14.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
-            icon?.let { Image(it, null, Modifier.size(34.dp), contentScale = ContentScale.Fit) }
-                ?: PortalIcon(PortalGlyph.Apps, palette.textMuted, size = 20.dp)
+        Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
+            icon?.let { Image(it, null, Modifier.size(30.dp), contentScale = ContentScale.Fit) }
+                ?: PortalIcon(PortalGlyph.Apps, palette.textMuted)
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {

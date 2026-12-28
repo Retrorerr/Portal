@@ -15,6 +15,7 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.appcompat.app.AppCompatActivity
+import app.polarbear.setup.PortalColors
 
 /**
  * One Linux app as an app of its own: its card among the recent apps, with its
@@ -64,10 +65,10 @@ class AppWindowActivity : AppCompatActivity() {
         if (state == null) addresses = open(intent)
         window.setFormat(PixelFormat.RGBA_8888)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
-        splash = AppSplash(this, app)
+        splash = AppSplash(this, app, ::endWithApp)
         cover = DesktopCover(this, splash)
         frame = ArrowHidingFrame(this).apply {
-            setBackgroundColor(AppSplash.BACKGROUND)
+            setBackgroundColor(PortalColors.windowBackgroundArgb(this@AppWindowActivity))
             addView(cover, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         }
         cover.show()
@@ -141,12 +142,12 @@ class AppWindowActivity : AppCompatActivity() {
     internal fun desktopShows() {
         val portal = portal ?: return
         startingPortal = false
-        splash.still()
+        splash.clear()
         cover.lift { portal.hasLocalDesktopFrame() }
     }
 
     internal fun waitForApp() {
-        splash.moving()
+        splash.clear()
         cover.show()
     }
 
@@ -154,16 +155,17 @@ class AppWindowActivity : AppCompatActivity() {
     internal fun reveal() = cover.lift { true }
 
     internal fun couldNotOpen(missing: Boolean) =
-        say(if (missing) "${app.name} is not installed in this workspace any more" else "${app.name} did not open")
+        say(if (missing) "It is not installed in this workspace any more." else "It did not open a window.")
 
+    /** Why the app can't open. */
     internal fun say(text: String) {
         showSplash()
         splash.say(text)
     }
 
-    internal fun ask(text: String, button: String, agreed: () -> Unit) {
+    internal fun ask(title: String, text: String, button: String, agreed: () -> Unit) {
         showSplash()
-        splash.ask(text, button, agreed)
+        splash.ask(title, text, button, agreed)
     }
 
     /** Words would be behind the last picture of the app. */

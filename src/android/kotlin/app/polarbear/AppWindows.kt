@@ -123,10 +123,11 @@ internal object AppWindows {
         }
         val name = state.name(wanted)
         if (name == null) {
-            window.say("The workspace ${window.app.name} was in is gone")
+            window.say("The workspace it was in is gone.")
             return true
         }
-        window.ask("${window.app.name} is in $name. Opening it closes ${state.name(state.active) ?: "the other workspace"}.", "Open $name") {
+        val open = state.name(state.active) ?: "the other workspace"
+        window.ask("${window.app.name} is in $name", "Opening it closes $open and its apps.", "Open $name") {
             windows.filter { it.app.workspace != wanted }.forEach(AppWindowActivity::endWithApp)
             portal.hostDesktop(window)
             showing = null

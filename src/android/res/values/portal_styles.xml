@@ -28,9 +28,10 @@
     </style>
 
     <!-- A Linux app's card. The app's own icon follows in the first frame
-         (AppSplash.kt), so the system splash is only the ground. -->
+         (AppSplash.kt), so the system splash is only the ground of it. -->
     <style name="PortalAppWindowTheme" parent="PortalMainTheme">
-        <item name="android:windowSplashScreenBackground" tools:targetApi="31">@color/portal_charcoal</item>
+        <item name="android:windowBackground">@color/portal_ground</item>
+        <item name="android:windowSplashScreenBackground" tools:targetApi="31">@color/portal_ground</item>
         <item name="android:windowSplashScreenAnimatedIcon" tools:targetApi="31">@android:color/transparent</item>
     </style>
 

@@ -3,4 +3,6 @@
     <!-- Portal charcoal: launch background, kept identical across the system
          splash, the app theme and the first app-owned frame. -->
     <color name="portal_charcoal">#191B1C</color>
+    <!-- What PortalColors.windowBackgroundArgb gives; values-night has the dark one. -->
+    <color name="portal_ground">#F4EEE1</color>
 </resources>
