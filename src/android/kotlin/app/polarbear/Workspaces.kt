@@ -75,6 +75,8 @@ object Workspaces {
         val workspaces: List<Workspace> = emptyList(),
         /** The workspace being opened, until its desktop starts. */
         val switching: String? = null,
+        /** The open workspace while it is deleted before Portal restarts; nothing is opening then. */
+        val deleting: String? = null,
         val error: String? = null,
         /** While the running workspace is being set up: where giving up goes back to. */
         val setupReturn: Workspace? = null,
@@ -154,6 +156,7 @@ object Workspaces {
             openAtLaunch = root.optString("openAtLaunch").takeIf { !root.isNull("openAtLaunch") && it.isNotEmpty() },
             workspaces = workspaces,
             switching = root.optString("switching").takeIf { !root.isNull("switching") && it.isNotEmpty() },
+            deleting = root.optString("deleting").takeIf { !root.isNull("deleting") && it.isNotEmpty() },
             error = root.optString("error").takeIf { !root.isNull("error") && it.isNotEmpty() },
             setupReturn = root.optJSONObject("setupReturn")?.let {
                 Workspace(it.getString("id"), it.getString("name"), 0)
@@ -340,7 +343,9 @@ object Workspaces {
             if (refusal == null) dir?.let { File(it, "$id.jpg").delete() }
             main.post {
                 if (open && refusal == null) refresh()
-                val next = state.value.switching
+                // Held under the deleted one's own id, the guest waits for a
+                // restart: no other workspace is arriving.
+                val next = state.value.switching?.takeIf { it != id }
                 when {
                     refusal != null -> done(refusal)
                     open && next != null -> {

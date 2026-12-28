@@ -29,6 +29,9 @@ struct SwitchState {
     /// The workspace being opened, from the request until the event loop
     /// takes the result.
     target: Option<String>,
+    /// The open workspace while it is deleted for a restart. `target` then
+    /// only holds the guest: nothing is being opened.
+    deleting: Option<String>,
     result: Option<SwitchResult>,
     /// Shown on the card until the next request.
     error: Option<String>,
@@ -36,6 +39,7 @@ struct SwitchState {
 
 static STATE: Mutex<SwitchState> = Mutex::new(SwitchState {
     target: None,
+    deleting: None,
     result: None,
     error: None,
 });
@@ -274,6 +278,7 @@ fn state_json() -> String {
         serde_json::from_str(&listing).unwrap_or_else(|_| serde_json::json!({ "workspaces": [] }));
     if let Ok(state) = STATE.lock() {
         listing["switching"] = serde_json::json!(state.target);
+        listing["deleting"] = serde_json::json!(state.deleting);
         listing["error"] = serde_json::json!(state.error);
     }
     // The setup picker's distributions this device can't run, with why.
@@ -442,6 +447,7 @@ fn refuse(reason: String) -> String {
 fn release_restart(reason: String) -> String {
     if let Ok(mut state) = STATE.lock() {
         state.target = None;
+        state.deleting = None;
         state.error = Some(reason.clone());
     }
     publish();
@@ -617,6 +623,10 @@ fn delete(id: &str) -> Option<String> {
     if let Err(reason) = reserve_for_restart(id) {
         return Some(refuse(reason));
     }
+    if let Ok(mut state) = STATE.lock() {
+        state.deleting = Some(id.to_owned());
+    }
+    publish();
     if !stop_for_restart() {
         // The session still runs; it is the user's to keep.
         return Some(release_restart(

@@ -486,10 +486,12 @@ private fun ReturnSubtitle(
     val openingId by app.polarbear.Workspaces.opening
     val logoutBlocked by app.polarbear.Workspaces.logoutBlocked
     val opening = (openingId ?: workspaces.switching)?.let { workspaces.name(it) }
+    val deleting = workspaces.deleting?.let { workspaces.name(it) }
     val snapshots = snapshotActivity()
     val subtitle = when {
         logoutBlocked -> "Save or close open apps"
         snapshots != null -> snapshots
+        deleting != null -> "Deleting $deleting…"
         opening != null -> "Opening $opening…"
         sessionControls -> "Your desktop is running"
         veil.eligible -> "Your desktop is ready"
