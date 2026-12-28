@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Portal <116828772+Retrorerr@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 02:00:00 +0000
+Subject: [PATCH] backends/anland: Come back quickly to a resized consumer
+
+A consumer whose window changes size, because the screen was turned, drops
+the connection and offers new buffers a few milliseconds later. KWin first
+looked for them 200 ms after it lost the old ones, and the desktop stood
+still until then.
+
+Look every 4 ms for the first second after a consumer went, and every
+200 ms after that, as before.
+---
+diff --git a/src/backends/anland/anland_backend.cpp b/src/backends/anland/anland_backend.cpp
+--- a/src/backends/anland/anland_backend.cpp
++++ b/src/backends/anland/anland_backend.cpp
+@@ -47,6 +47,10 @@
+ 
+ static const QString s_defaultSocketPath = QStringLiteral("/tmp/display_daemon.sock");
+ static const int s_reconnectIntervalMs = 200;
++// A consumer that resizes its window comes back within milliseconds, and the
++// screen shows nothing new until then. Look for it often at first.
++static const int s_quickReconnectIntervalMs = 4;
++static const int s_quickReconnectForMs = 1000;
+ 
+ /*
+  * KWin needs a DRM render device for the GL/EGL path (syncobj timelines, dmabuf
+@@ -638,7 +642,8 @@
+     anland_camera_clear();
+ 
+     if (m_reconnectTimer) {
+-        m_reconnectTimer->start();
++        m_consumerLost.start();
++        m_reconnectTimer->start(s_quickReconnectIntervalMs);
+     }
+ }
+ 
+@@ -648,6 +653,9 @@
+         m_reconnectTimer->stop();
+         return;
+     }
++    if (m_reconnectTimer->interval() != s_reconnectIntervalMs && m_consumerLost.hasExpired(s_quickReconnectForMs)) {
++        m_reconnectTimer->setInterval(s_reconnectIntervalMs);
++    }
+ 
+     if (try_exit_fallback(m_display) != 0) {
+         return; // still down, keep retrying
+diff --git a/src/backends/anland/anland_backend.h b/src/backends/anland/anland_backend.h
+--- a/src/backends/anland/anland_backend.h
++++ b/src/backends/anland/anland_backend.h
+@@ -14,6 +14,7 @@
+ #include "core/outputbackend.h"
+ 
+ #include <QByteArray>
++#include <QElapsedTimer>
+ #include <QPointF>
+ #include <QVector>
+ #include <memory>
+@@ -128,6 +129,7 @@
+     QSocketNotifier *m_inputNotifier = nullptr;
+     QSocketNotifier *m_bufReadyNotifier = nullptr;
+     QTimer *m_reconnectTimer = nullptr;
++    QElapsedTimer m_consumerLost;
+ 
+     bool m_consumerReady = false;
+     bool m_inFallback = false;

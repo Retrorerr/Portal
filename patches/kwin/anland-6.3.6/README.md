@@ -121,6 +121,10 @@ Portal's guest (lfdevs/anland-termux release 5.13.3, pinned in
   Electron app, sends a touch's position as the window origin in pixels plus
   the touch offset in its own scaled units: on the Pad 3 at scale 2.75 a
   220 px title-bar drag made the window jump about 950 px when it began.
+* `0019` looks for a new consumer every 4 ms for the first second after the
+  old one went, and every 200 ms after that. Turning the screen replaces the
+  consumer within milliseconds, and the desktop stood still for the 200 ms
+  until KWin first looked.
 
 The library is linked without `-Bsymbolic`, as Debian builds it, which
 `assets/guest-arm64/anland-damage.c` relies on to interpose KWin's repaint
