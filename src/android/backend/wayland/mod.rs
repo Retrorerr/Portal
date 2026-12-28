@@ -247,6 +247,7 @@ impl WaylandBackend {
         if let Some(renderer) = self.graphic_renderer.as_mut() {
             renderer.clear_presentations();
         }
+        self.compositor.state.readiness.window_lost();
     }
 
     /// Let an Android overlay take input without disturbing presentation.

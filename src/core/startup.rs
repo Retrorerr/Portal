@@ -204,6 +204,14 @@ impl StartupReadiness {
         self.stage = Stage::Waiting;
     }
 
+    /// The window that showed the frame is gone. The same client goes on, so
+    /// only its next frame has to be proven again, on the new window.
+    pub fn window_lost(&mut self) {
+        if self.stage == Stage::FramePresented {
+            self.stage = Stage::BufferCommitted;
+        }
+    }
+
     /// Record evidence from attempt `generation`. Anything stale or out of
     /// order is ignored; true when it moved the attempt on.
     pub fn advance(&mut self, generation: u64, to: Stage) -> bool {
@@ -246,6 +254,20 @@ mod tests {
             assert!(readiness.advance(generation, stage));
         }
         readiness
+    }
+
+    #[test]
+    fn a_new_window_needs_a_new_frame_from_the_same_client() {
+        let mut readiness = ready();
+        let generation = readiness.generation();
+        readiness.window_lost();
+        assert_eq!(readiness.generation(), generation);
+        assert!(readiness.advance(generation, Stage::FramePresented));
+        // One that had not been shown yet keeps its place.
+        let generation = readiness.begin_generation();
+        assert!(readiness.advance(generation, Stage::KwinConnected));
+        readiness.window_lost();
+        assert_eq!(readiness.stage(), Stage::KwinConnected);
     }
 
     #[test]
