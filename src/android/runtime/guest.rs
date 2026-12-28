@@ -88,6 +88,11 @@ impl GuestRuntime {
 
         let mut bytes = Vec::with_capacity(asset.length());
         asset.read_to_end(&mut bytes).ok()?;
+        // Usually there from the last start. Writing it again would fail on a
+        // full disk and pass for a device that can't run Portal.
+        if fs::read(&probe_exec).is_ok_and(|current| current == bytes) {
+            return Some(());
+        }
         fs::write(&probe_exec, bytes).ok()?;
         fs::set_permissions(&probe_exec, fs::Permissions::from_mode(0o755)).ok()?;
 
