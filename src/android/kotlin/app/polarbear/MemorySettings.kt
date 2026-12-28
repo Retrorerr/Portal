@@ -52,7 +52,7 @@ internal fun MemorySettings(palette: PortalPalette, settingsOpen: Boolean) {
     }
 
     @Composable
-    fun Setting(title: String, subtitle: String, info: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    fun Setting(title: String, subtitle: String, info: String?, on: Boolean, onChange: (Boolean) -> Unit) {
         Column {
             SettingsDivider(palette)
             SettingsToggle(
@@ -107,9 +107,8 @@ internal fun MemorySettings(palette: PortalPalette, settingsOpen: Boolean) {
         }
         Setting(
             title = "Work while locked",
-            subtitle = if (whileLocked) "Apps keep running with the screen off" else "Apps pause when the device sleeps",
-            info = "Keeps the device awake behind the lock screen, so that downloads and builds finish. It uses more " +
-                "battery. Music, and Linux apps that ask the system not to sleep, go on either way.",
+            subtitle = if (whileLocked) "Apps keep running with the screen off, using more battery" else "Apps pause when the device sleeps",
+            info = null,
             on = whileLocked,
         ) {
             DesktopWake.setWhileLocked(context, it)

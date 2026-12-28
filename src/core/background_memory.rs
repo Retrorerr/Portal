@@ -482,6 +482,13 @@ pub fn field(text: &str, name: &str) -> Option<u64> {
         .ok()
 }
 
+/// A graphics buffer that processes share, from `/proc/<pid>/fdinfo/<fd>`: its
+/// inode, which older kernels leave out, and its bytes. `None` for other files.
+pub fn buffer(fdinfo: &str) -> Option<(Option<u64>, u64)> {
+    let shared = fdinfo.lines().any(|line| line.starts_with("exp_name:"));
+    shared.then_some((field(fdinfo, "ino"), field(fdinfo, "size")?))
+}
+
 /// The system call a thread sleeps in, from `/proc/<pid>/task/<tid>/syscall`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Blocked {
@@ -872,6 +879,16 @@ mod tests {
         assert_eq!(held("VmRSS:\t 562 kB\nVmSwap:\t 12 kB\n"), Some(574));
         assert_eq!(field(status, "TracerPid"), Some(0));
         assert_eq!(field(status, "Vm"), None);
+    }
+
+    #[test]
+    fn reads_graphics_buffers() {
+        let buffer_of = "pos:\t0\nflags:\t02400002\nmnt_id:\t11\nino:\t733\n\
+                         size:\t5529600\ncount:\t22\nexp_name:\tqcom,system\n";
+        assert_eq!(buffer(buffer_of), Some((Some(733), 5_529_600)));
+        let older = "pos:\t0\nsize:\t4096\ncount:\t2\nexp_name:\tsystem\n";
+        assert_eq!(buffer(older), Some((None, 4096)));
+        assert_eq!(buffer("pos:\t0\nflags:\t02\nmnt_id:\t11\nino:\t9\n"), None);
     }
 
     #[test]

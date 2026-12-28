@@ -111,7 +111,7 @@ internal fun KeyboardSettingsContent(palette: PortalPalette, width: Dp, maxHeigh
         SettingsGroup(palette) {
             SettingsToggle(
                 "Clipboard history", if (settings.clipboardHistory) "Keeps what you copy until Portal closes" else "Only pinned text is kept",
-                settings.clipboardHistory, palette, info = "Clips that apps mark as sensitive, such as passwords, are never kept.",
+                settings.clipboardHistory, palette,
             ) { settings.clipboardHistory = it; if (!it) KeyboardModel.of(context).clips.clear() }
         }
     }
@@ -172,7 +172,7 @@ private fun Words(settings: KeyboardSettings, palette: PortalPalette, open: Bool
     SettingsGroup(palette) {
         SettingsToggle(
             "Learn new words", if (settings.learn) "From what you type, on this device only" else "Nothing you type is remembered",
-            settings.learn, palette, info = "Passwords and private fields are never learned from.",
+            settings.learn, palette,
         ) { settings.learn = it }
         if (words.isNotEmpty()) {
             SettingsDivider(palette)

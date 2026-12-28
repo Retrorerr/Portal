@@ -4,7 +4,7 @@ import java.io.File
 
 /** What the desktop takes up on the device, in bytes, from `hibernate.rs`. */
 internal data class DesktopMemory(
-    /** Memory, with the little that compressed parts still take. */
+    /** Memory and shared graphics buffers, with the little that compressed parts still take. */
     val used: Long,
     /** Of apps that Portal paused, at full size. */
     val asleep: Long,
@@ -24,7 +24,7 @@ internal data class DesktopMemory(
     /** Little is left for other apps. */
     val low: Boolean,
 ) {
-    /** What Android and its apps take. */
+    /** What Android and its apps take, and what graphics memory only Android can tell apart. */
     val others: Long get() = (total - available - used).coerceAtLeast(0)
     /** What Android compressed, at full size. */
     val swapped: Long get() = swap - swapFree

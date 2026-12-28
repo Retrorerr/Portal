@@ -109,7 +109,6 @@ internal fun PortalSettingsContent(
             SettingsToggle(
                 title = "Android screen timeout",
                 subtitle = if (host.useAndroidScreenTimeout) "Turns off as set in Android" else "Stays on while Portal is open",
-                info = "Video players and other Linux apps can still keep the screen on while they need it.",
                 checked = host.useAndroidScreenTimeout,
                 palette = palette,
                 accessory = { SettingsCoffeeCup(visible = settingsOpen && !host.useAndroidScreenTimeout, palette = palette) },
@@ -182,9 +181,6 @@ internal fun PortalSettingsContent(
                             outgoing -> "What you copy in Linux stays there"
                             enabled.value -> "Copy in Android, paste in Linux"
                             else -> "What you copy in Android stays there"
-                        },
-                        info = if (outgoing) null else {
-                            "Text and pictures. Clips that apps mark as sensitive, such as passwords, are never shared."
                         },
                         checked = enabled.value,
                         palette = palette,

@@ -41,17 +41,20 @@ private val Numbers = TextStyle(fontFeatureSettings = "tnum")
 
 /** The device's memory: Portal's part, everything else and what is free. */
 @Composable
-internal fun MemoryBar(memory: DesktopMemory?, open: Boolean, palette: PortalPalette) {
+internal fun MemoryBar(memory: DesktopMemory?, open: Boolean, palette: PortalPalette) = WithInfo(
+    title = "Device memory",
+    info = "Portal is your desktop and its Linux apps, with most of their graphics memory. Android can't tell Portal " +
+        "about the rest, so that counts under Android and apps.\n\nAndroid compresses what idle apps hold, Linux and " +
+        "Android ones alike, to about a third. The bar shows the smaller size.",
+    palette = palette,
+) { button ->
     val others = palette.textSecondary.copy(alpha = 0.38f)
     Column(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "Device memory",
-                Modifier.weight(1f),
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                color = palette.textPrimary,
-            )
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                Text("Device memory", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                button()
+            }
             Text(
                 memory?.let { (if (it.low) "Running low, " else "") + "${DesktopMemory.gigabytes(it.available)} free" }.orEmpty(),
                 fontSize = 12.5.sp,
@@ -82,7 +85,7 @@ internal fun MemoryBar(memory: DesktopMemory?, open: Boolean, palette: PortalPal
                 it.freed >= DesktopMemory.WORTH_TELLING ->
                     "Portal freed ${DesktopMemory.gigabytes(it.freed)} the last time you left"
                 it.swapped >= DesktopMemory.WORTH_TELLING ->
-                    "Android compressed ${DesktopMemory.gigabytes(it.swapped)} to about ${DesktopMemory.gigabytes(it.swapped / 3)}"
+                    "${DesktopMemory.gigabytes(it.swapped)} of idle apps compressed to about ${DesktopMemory.gigabytes(it.swapped / 3)}"
                 else -> null
             }
         }

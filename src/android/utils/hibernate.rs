@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -407,10 +407,38 @@ impl Look {
         self.found.values().map(|seen| seen.held).sum()
     }
 
-    /// Bytes they take up.
+    /// Bytes they take up. Android tells no app what the driver keeps for each
+    /// process, so that part of graphics memory is missing.
     fn taken(&self) -> u64 {
         let swapped = self.found.values().map(|seen| seen.swapped).sum();
-        memory::taken(self.held().saturating_sub(swapped), swapped) << 10
+        (memory::taken(self.held().saturating_sub(swapped), swapped) << 10) + self.buffers()
+    }
+
+    /// Bytes of the graphics buffers they have open, which no process counts as
+    /// its own. Several share most of them.
+    fn buffers(&self) -> u64 {
+        let mut found = HashMap::new();
+        for pid in self.found.keys() {
+            let Ok(entries) = fs::read_dir(format!("/proc/{pid}/fd")) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let link = fs::read_link(entry.path()).unwrap_or_default();
+                if !link.to_string_lossy().contains("dmabuf") {
+                    continue;
+                }
+                let info = Path::new("/proc").join(pid.to_string()).join("fdinfo");
+                let info = fs::read_to_string(info.join(entry.file_name())).unwrap_or_default();
+                let Some((inode, bytes)) = memory::buffer(&info) else {
+                    continue;
+                };
+                let inode = inode.or_else(|| Some(fs::metadata(entry.path()).ok()?.ino()));
+                if let Some(inode) = inode {
+                    found.insert(inode, bytes);
+                }
+            }
+        }
+        found.values().sum()
     }
 
     fn processes(&self, before: &Self, music: bool) -> Vec<Process> {
