@@ -14,6 +14,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -117,23 +118,26 @@ internal class AppSplash(context: Context, private val app: LinuxApps.App, priva
     }
 
     @Composable
-    private fun Screen() {
+    private fun Screen() = BoxWithConstraints(Modifier.fillMaxSize()) {
         val palette = LocalPortalPalette.current
+        // A phone on its side.
+        val short = maxHeight < 480.dp
+        val iconSize = if (short) PortalDimens.CompactLogoSize else PortalDimens.LogoSize
         PortalAmbientBackground(palette = palette, cardBounds = { Rect.Zero }, readyPrelude = false)
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = PortalDimens.CompactSurfacePaddingH, vertical = 20.dp),
+                .padding(horizontal = PortalDimens.CompactSurfacePaddingH, vertical = if (short) 8.dp else 20.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Box(Modifier.size(PortalDimens.LogoSize), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(iconSize), contentAlignment = Alignment.Center) {
                 icon?.let { AppIcon(it) }
-                if (iconless) PortalMark(palette, PortalDimens.LogoSize)
+                if (iconless) PortalMark(palette, iconSize)
             }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(if (short) 12.dp else 20.dp))
             AnimatedContent(
                 targetState = notice,
                 transitionSpec = {
@@ -145,7 +149,7 @@ internal class AppSplash(context: Context, private val app: LinuxApps.App, priva
                 label = "app splash",
             ) { shown ->
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (shown == null) Waiting() else Told(shown)
+                    if (shown == null) Waiting() else Told(shown, short)
                 }
             }
         }
@@ -175,7 +179,7 @@ internal class AppSplash(context: Context, private val app: LinuxApps.App, priva
     }
 
     @Composable
-    private fun Told(notice: Notice) {
+    private fun Told(notice: Notice, short: Boolean) {
         val palette = LocalPortalPalette.current
         Title(notice.title)
         Spacer(Modifier.height(8.dp))
@@ -185,13 +189,14 @@ internal class AppSplash(context: Context, private val app: LinuxApps.App, priva
             fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium,
             color = palette.textMuted, textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(if (notice.button == null) 14.dp else 28.dp))
+        // The button's glow keeps its own distance.
+        Spacer(Modifier.height(if (notice.button == null) 14.dp else if (short) 0.dp else 28.dp))
         if (notice.button != null) {
             BeginInstallButton(
                 palette = palette, centered = false, onBeginInstall = notice.agreed, label = notice.button,
                 modifier = Modifier.fillMaxWidth().widthIn(max = PortalDimens.BeginMaxWidth),
             )
-            Spacer(Modifier.height(14.dp))
+            if (!short) Spacer(Modifier.height(14.dp))
         }
         SetupLinkButton(if (notice.button == null) "Close" else "Not now", palette, leave)
     }
