@@ -283,7 +283,13 @@ internal object AppWindows {
             }
             "front" -> LinuxApps.find(app)?.let { other ->
                 // It opened a link or a file with another app.
-                PortalActivity.current?.appWindow?.let { it.startActivity(AppWindowActivity.intent(it, other)) }
+                val from = PortalActivity.current?.appWindow ?: return
+                from.startActivity(AppWindowActivity.intent(from, other))
+                if (message.optBoolean("instead") && from.app.id != app) {
+                    // It only passed the link on and never has a window to show.
+                    if (showing == from.app.id) showing = null
+                    from.endWithApp()
+                }
             }
         }
     }

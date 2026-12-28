@@ -92,6 +92,21 @@ class OpenApps:
         except (ImportError, ValueError, AttributeError):
             return self.Gio.DesktopAppInfo
 
+    def entry(self, app):
+        try:
+            return self.desktop_app_info().new(f"{app}.desktop")
+        except TypeError:
+            return None  # It is gone.
+
+    def takes(self, app, address):
+        """Whether the app says that it opens links like this one."""
+        entry, scheme = self.entry(app), address.partition(":")[0].lower()
+        return entry is not None and f"x-scheme-handler/{scheme}" in (entry.get_supported_types() or ())
+
+    def started_by_bus(self, app):
+        entry = self.entry(app)
+        return entry is not None and self.desktop_app_info().get_boolean(entry, "DBusActivatable")
+
     def report(self):
         """Tell Android what is open now."""
         windows = hyprland_windows(self.runtime)

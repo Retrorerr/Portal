@@ -15,7 +15,8 @@ Android gets, about the app it asked for:
     failed     it did not open a window
     asks       it was told to close and stayed, as one with unsaved work does
 and `front` with another app's id when that one came forward instead, as a
-browser does for a link.
+browser does for a link. With `instead`, the app that was asked for only passed
+on to that one what it was to open, and has no window of its own.
 """
 
 import json
@@ -335,6 +336,7 @@ class KWin:
             self.windows.desktop_shows()
 
     def show(self, app, run):
+        self.ids.clear()  # The script starts with all windows there are.
         return self.run(SCRIPT, KWIN, app=app, run=run, saved=self.saved)
 
     def desktop(self):
@@ -391,11 +393,10 @@ class Hyprland:
         with self.lock:
             self.app, self.run = app, run
             self.ids.clear()
-            mine = self.sort(self.list())
             # 0 is the one used last.
-            mine.sort(key=lambda window: window.get("focusHistoryID", 0))
+            mine = self.sort(sorted(self.list(), key=lambda window: -window.get("focusHistoryID", 0)))
             if mine:
-                self.take(mine[0]["address"])
+                self.take(mine[-1]["address"])
             self.windows.event({"event": "ready", "run": run, "open": len(mine)})
             if mine:
                 self.windows.event({"event": "shown", "run": run})
@@ -628,8 +629,21 @@ class AppWindows:
             other = self.owner(message["names"], message.get("pid"))
             if not other or other == app:
                 return "yes"
-            self.tell("front", other)
+            # A launcher has ended by the time the program it started has a window.
+            self.tell("front", other, instead=self.waiting and not running(app))
         return ""
+
+    def passed_on(self, app, addresses):
+        """The open app that got the addresses instead, or None.
+
+        Some desktops have a launcher for their default browser. When that
+        browser is open already it only gets another tab, so no window tells.
+        """
+        # The last one is the one used last.
+        for other in reversed(list(self.compositor().ids.values())):
+            if other and other != app and all(self.open_apps.takes(other, address) for address in addresses):
+                return other
+        return None
 
     def emptied(self, app, run):
         """Its last window closed. Another may follow."""
@@ -651,6 +665,22 @@ class AppWindows:
         self.waiting = not self.open
         self.launched[app] = time.monotonic()
         self.open_apps.launch(app, addresses, self.environment)
-        time.sleep(PATIENCE)
-        if run == self.run and self.waiting:
-            self.tell("failed", app)
+        # The session bus starts some apps, and those can't be seen to end.
+        may_pass_on = bool(addresses) and not self.open_apps.started_by_bus(app)
+        began, ended = time.monotonic(), None
+        while time.monotonic() - began < PATIENCE:
+            time.sleep(0.5)
+            if run != self.run or not self.waiting:
+                return
+            if not may_pass_on:
+                continue
+            if running(app):
+                ended = None
+            elif ended is None:
+                ended = time.monotonic()
+            elif time.monotonic() - ended >= BETWEEN_WINDOWS:
+                other = self.passed_on(app, addresses)
+                if other:
+                    self.tell("front", other, instead=True)
+                may_pass_on = False
+        self.tell("failed", app)

@@ -81,6 +81,27 @@ class AppWindowsTests(unittest.TestCase):
         self.launches.append((app, addresses))
         self.opened.set()
 
+    def takes(self, app, address):
+        return app == "firefox" and address.startswith("https:")
+
+    def started_by_bus(self, app):
+        return app == "org.gimp.GIMP"
+
+    def replace(self, name, value):
+        self.addCleanup(setattr, app_windows, name, getattr(app_windows, name))
+        setattr(app_windows, name, value)
+
+    def pass_on(self, app):
+        """What Android hears when `app` ends without a window while others are open."""
+        self.replace("running", lambda app: False)
+        self.replace("BETWEEN_WINDOWS", 0)
+        self.replace("PATIENCE", 1.8)
+        self.desktop.ids = {"1": "firefox", "2": "org.kde.konsole"}
+        run = self.windows.want(app, ["https://example.com"])
+        self.windows.waiting = True
+        self.windows.launch(app, run)
+        return self.sent
+
     def ask(self, app, addresses=()):
         self.windows.show(self.windows.want(app, addresses), {})
 
@@ -174,11 +195,18 @@ class AppWindowsTests(unittest.TestCase):
         self.assertEqual(self.sent, [("firefox", "asks")])
 
     def test_another_app_that_comes_forward(self):
+        self.replace("running", lambda app: True)
         self.ask("firefox")
         self.assertEqual(self.windows.event({"event": "front", "run": 1, "names": ["gimp"], "pid": None}), "")
         self.assertEqual(self.sent, [("org.gimp.GIMP", "front")])
         self.windows.waiting = False
         self.assertEqual(self.windows.event({"event": "front", "run": 1, "names": ["?"], "pid": None}), "yes")
+
+    def test_a_launcher_that_gives_the_link_to_an_open_browser(self):
+        self.assertEqual(self.pass_on("launcher")[0], ("firefox", "front"))
+
+    def test_an_app_the_bus_starts_is_not_taken_for_a_launcher(self):
+        self.assertEqual(self.pass_on("org.gimp.GIMP"), [("org.gimp.GIMP", "failed")])
 
 
 class ScriptTests(unittest.TestCase):
