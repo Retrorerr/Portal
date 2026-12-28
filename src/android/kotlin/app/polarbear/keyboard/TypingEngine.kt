@@ -58,7 +58,7 @@ object TypingEngine {
     private external fun nativeLanguages(names: String)
     private external fun nativeListStates(names: String): IntArray
     private external fun nativeWords(): String
-    private external fun nativeEditWord(word: String, shortcut: String, remove: Boolean)
+    private external fun nativeForget(word: String)
 
     private val main = Handler(Looper.getMainLooper())
     private var started = false
@@ -125,7 +125,6 @@ object TypingEngine {
         val parts = line.split('\t')
         if (parts.size < 3 || parts[0].isEmpty()) null else Word(parts[0], parts[1], parts[2] == "1")
     }
-    internal fun addWord(word: String, shortcut: String) = native(Unit) { nativeEditWord(word, shortcut, false) }
-    internal fun removeWord(word: String) = native(Unit) { nativeEditWord(word, "", true) }
-    internal fun forgetLearned() = native(Unit) { nativeEditWord("", "", true) }
+    internal fun forget(word: String) = native(Unit) { nativeForget(word) }
+    internal fun forgetWords() = native(Unit) { nativeForget("") }
 }

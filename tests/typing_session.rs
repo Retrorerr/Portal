@@ -250,6 +250,24 @@ fn programs_keep_their_names_unless_the_letters_only_changed_places() {
 }
 
 #[test]
+fn a_new_word_picked_as_typed_is_kept() {
+    let mut app = App::prose("this is ");
+    app.keys("tesst").pick("tesst").keys("hello").pick("hello");
+    app.keys("tesst ");
+    assert_eq!(app.shown(), "this is tesst hello tesst ");
+    let kept: Vec<String> = app
+        .session
+        .engine
+        .user
+        .entries()
+        .into_iter()
+        .filter(|entry| entry.added)
+        .map(|entry| entry.text)
+        .collect();
+    assert_eq!(kept, ["tesst"]);
+}
+
+#[test]
 fn the_language_being_written_wins() {
     let mut app = App::prose("this is ");
     app.keys("defina ");

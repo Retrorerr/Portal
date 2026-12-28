@@ -64,9 +64,8 @@ pub enum Op {
     Configure(Settings),
     /// Word lists by name, the language being typed first.
     Languages(Vec<String>),
-    AddWord(String, Option<String>),
     RemoveWord(String),
-    ForgetLearned,
+    ForgetWords,
     ListWords(Sender<String>),
     Save,
     // From the desktop.
@@ -284,31 +283,14 @@ impl Typist {
                     self.fetch_missing();
                 }
             }
-            Op::AddWord(word, shortcut) => {
-                self.unsaved = true;
-                session.engine.user.add(&word, shortcut.as_deref());
-            }
             Op::RemoveWord(word) => {
                 self.unsaved = true;
                 session.engine.user.remove(&word);
                 session.engine.user.forget(&word);
             }
-            Op::ForgetLearned => {
+            Op::ForgetWords => {
                 self.unsaved = true;
-                let kept: Vec<_> = session
-                    .engine
-                    .user
-                    .entries()
-                    .into_iter()
-                    .filter(|entry| entry.added)
-                    .collect();
                 session.engine.user = UserModel::default();
-                for entry in kept {
-                    session
-                        .engine
-                        .user
-                        .add(&entry.text, entry.shortcut.as_deref());
-                }
             }
             Op::ListWords(answer) => {
                 let words: Vec<String> = session
@@ -1025,18 +1007,15 @@ pub extern "system" fn Java_app_polarbear_keyboard_TypingEngine_nativeWords(
 
 /// Adds a word with its shortcut, or with `remove` takes it out. No word clears what was learned.
 #[no_mangle]
-pub extern "system" fn Java_app_polarbear_keyboard_TypingEngine_nativeEditWord(
+pub extern "system" fn Java_app_polarbear_keyboard_TypingEngine_nativeForget(
     mut env: JNIEnv<'_>,
     _engine: JObject<'_>,
     word: JString<'_>,
-    shortcut: JString<'_>,
-    remove: jboolean,
 ) {
     let word = text(&mut env, &word);
-    let shortcut = text(&mut env, &shortcut);
-    post(match (word.is_empty(), remove != 0) {
-        (true, _) => Op::ForgetLearned,
-        (false, true) => Op::RemoveWord(word),
-        (false, false) => Op::AddWord(word, Some(shortcut).filter(|text| !text.is_empty())),
+    post(if word.is_empty() {
+        Op::ForgetWords
+    } else {
+        Op::RemoveWord(word)
     });
 }

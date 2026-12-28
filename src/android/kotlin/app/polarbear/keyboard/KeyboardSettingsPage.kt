@@ -182,10 +182,10 @@ private fun Words(settings: KeyboardSettings, palette: PortalPalette, open: Bool
                     for (word in words.take(MOST_WORDS)) key(word.text) {
                         Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                             SettingsRowText(word.text, word.shortcut.ifEmpty { null }?.let { "For “$it”" }, palette, Modifier.weight(1f).padding(end = 10.dp))
-                            QuietButton("Forget", palette) { TypingEngine.removeWord(word.text); changes++ }
+                            QuietButton("Forget", palette) { TypingEngine.forget(word.text); changes++ }
                         }
                     }
-                    Row(Modifier.padding(vertical = 8.dp)) { QuietButton("Forget all", palette) { TypingEngine.forgetLearned(); changes++ } }
+                    Row(Modifier.padding(vertical = 8.dp)) { QuietButton("Forget all", palette) { TypingEngine.forgetWords(); changes++ } }
                 }
             }
         }

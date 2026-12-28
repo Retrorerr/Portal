@@ -716,6 +716,9 @@ impl Session {
                     }
                 }
                 self.word = Word::default();
+                if kind == Kind::Typed {
+                    self.keep(&context, &picked.text);
+                }
                 self.learn(&context, &picked.text);
                 self.commit(&text);
                 self.space_due = true;
@@ -892,6 +895,21 @@ impl Session {
         self.engine
             .user
             .observe(context, if plain { &lower } else { word }, self.day);
+    }
+
+    /// A word no list has, picked as it was typed, is one the user wants known.
+    fn keep(&mut self, context: &Context, word: &str) {
+        let lower = word.to_lowercase();
+        let known = |word: &str| self.engine.lexicons.iter().any(|list| list.contains(word));
+        if self.settings.learn && !self.field.private && !known(word) && !known(&lower) {
+            // Its capital may be the sentence's.
+            let word = if context.sentence_start && word == capitalised(&lower) {
+                &lower
+            } else {
+                word
+            };
+            self.engine.user.add(word, None);
+        }
     }
 
     /// The words before the one at the caret.

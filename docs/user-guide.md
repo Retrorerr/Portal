@@ -65,7 +65,7 @@ Open it with **Keyboard** in Portal's controls, or switch on **Use Portal keyboa
 **Typing**
 
 - Mistakes are corrected when you press Space or a full stop. Press Backspace right after to get back what you typed; that word is then left alone. **Correct mistakes** sets how eager it is.
-- Tap a word above the keys to use it. Touch and hold one to stop it being offered.
+- Tap a word above the keys to use it. The one in quotes is what you typed: tap it to keep a new word as it is. Touch and hold a word to stop it being offered.
 - Glide from letter to letter to write a whole word.
 - Flick a key down, or hold it, for the small symbol on it. Hold a letter for its accents.
 - Slide along the space bar to move the cursor. Slide left from Backspace to mark whole words, and lift to delete them.
@@ -93,7 +93,7 @@ Open it with **Keyboard** in Portal's controls, or switch on **Use Portal keyboa
 
 - It follows Android's languages. The globe key switches between them, and words of all of them are recognised.
 - Word lists come from the Android Open Source Project. Portal downloads the ones for your languages once, after setup, when a desktop first opens.
-- What it learns from your typing stays on this device. See, add or remove words under **Words it knows from you**.
+- What it learns from your typing stays on this device. See or remove words under **Words it knows from you**.
 
 Text fields get text rather than key presses, so every language works whatever keyboard layout your desktop is set to. Shortcuts use US key positions.
 
