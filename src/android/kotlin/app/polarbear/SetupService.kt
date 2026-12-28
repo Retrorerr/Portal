@@ -19,6 +19,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Log
 
 class SetupService : Service() {
@@ -60,7 +61,10 @@ class SetupService : Service() {
 
     // Android 15 caps dataSync services at six hours a day.
     override fun onTimeout(startId: Int, fgsType: Int) {
-        synchronized(stateLock) { running = false }
+        synchronized(stateLock) {
+            running = false
+            letSleep()
+        }
         finish()
     }
 
@@ -84,6 +88,24 @@ class SetupService : Service() {
         private var lastShownPercent = -1
         private var lastShownMessage = ""
         @Volatile private var portalVisible = true
+
+        // Unpacking and package installs would stand still with the screen off.
+        // Every new percent renews the lock, so a setup that waits hours for a
+        // connection does not keep the device awake.
+        private const val AWAKE_PER_PERCENT_MS = 30 * 60_000L
+        private var wakeLock: PowerManager.WakeLock? = null
+
+        private fun stayAwake(context: Context) {
+            val lock = wakeLock ?: context.getSystemService(PowerManager::class.java)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Portal:setup")
+                ?.apply { setReferenceCounted(false) }
+                ?.also { wakeLock = it }
+            lock?.acquire(AWAKE_PER_PERCENT_MS)
+        }
+
+        private fun letSleep() {
+            wakeLock?.takeIf { it.isHeld }?.release()
+        }
 
         /**
          * Android 13+ hides the notification until the user allows it. Ask
@@ -135,6 +157,12 @@ class SetupService : Service() {
                 lastState = state
                 if (state.running) {
                     val status = friendlyStatus(state)
+                    // The last step draws the desktop, so it needs the screen.
+                    if (state.progress >= 99) {
+                        letSleep()
+                    } else if (!running || state.progress != lastShownPercent) {
+                        stayAwake(app)
+                    }
                     if (!running) {
                         running = true
                         lastShownPercent = state.progress
@@ -149,6 +177,7 @@ class SetupService : Service() {
                 } else if (running) {
                     running = false
                     shouldStop = true
+                    letSleep()
                 }
             }
             if (shouldStart) {
