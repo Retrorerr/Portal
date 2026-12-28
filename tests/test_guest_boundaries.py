@@ -306,6 +306,20 @@ class GuestBoundaries(unittest.TestCase):
                         reason = (root / "plasma-failed").read_text()
                         self.assertTrue(reason.startswith(f"reason={name} detail={name}: a part is missing "), reason)
 
+    def test_a_slow_start_gets_more_time_only_while_it_works(self):
+        launcher = (ASSETS / "localdesktop-startplasma.sh").read_text()
+        wait = launcher[launcher.index("\nready=0\nwaited=0\n"):launcher.index('\nif [ "$ready" -ne 1 ]; then')]
+        # Ticks per second the session uses, and when it gives up or is done.
+        for ticks, stops, waited in ((0, 0, 120), (100, 0, 300), (100, 150, 150)):
+            with self.subTest(ticks=ticks, stops=stops), tempfile.TemporaryDirectory() as work:
+                script = (
+                    "session_pid=$$ attempt_id=a crash_marker=c ready_marker=r display_paused=p session_log=log\n"
+                    f"session_cpu() {{ echo $((waited * {ticks})); }}\n"
+                    f'sleep() {{ [ "$waited" -ne {stops - 1} ] || echo frame > r; }}\n'
+                    f'{wait}\necho "$waited $ready"\n')
+                result = subprocess.run(["bash", "-c", script], cwd=work, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.stdout.split(), [str(waited), "1" if stops else "0"], result.stderr)
+
     def kept(self, root, *args, script=None):
         """Run the kept-Hyprland helper on a stand-in system under root."""
         text = (ASSETS / "portal-hyprland-kept.sh").read_text().replace("/usr/", f"{root}/usr/")

@@ -38,7 +38,20 @@ const INITIAL_APPEARANCE_PLAN: &str = "var/lib/localdesktop/initial-setup-plan-v
 
 const INITIAL_APPEARANCE_PROOF: &str = ".local/state/localdesktop/initial-setup-proof-v2";
 
-const INITIAL_APPEARANCE_HANDOFF_TIMEOUT: Duration = Duration::from_secs(240);
+/// How long the desktop may take to appear. The session's own start limit
+/// (`localdesktop-startplasma.sh`, at most 300 s after its audio wait) reports
+/// a failed start before this.
+const DESKTOP_START_TIMEOUT: Duration = Duration::from_secs(360);
+
+/// How long a desktop that is on screen gets to prove the chosen appearance
+/// and scale, past the 180 s the guest helper keeps trying for.
+const INITIAL_APPEARANCE_HANDOFF_TIMEOUT: Duration = Duration::from_secs(270);
+
+/// Written once the desktop's first frame has been on screen.
+const DESKTOP_READY: &str = "var/lib/localdesktop/session/plasma-ready";
+
+/// Kept while Android gives Portal no window to draw the desktop in.
+const DISPLAY_PAUSED: &str = "var/lib/localdesktop/session/display-paused";
 
 const INITIAL_APPEARANCE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -273,11 +286,15 @@ fn wait_for_initial_preferences_proof(
     appearance: AppliedAppearance,
     attempt_id: &str,
 ) -> anyhow::Result<()> {
-    // The clock runs only once Plasma has actually been launched: while the
-    // user is away there is no window to launch it in, and the handoff simply
-    // waits for them to come back.
-    let mut launched_at: Option<Instant> = None;
+    // The clock runs only while a launched Plasma has a window: while the
+    // user is away nothing can be shown, and the handoff simply waits for them
+    // to come back.
+    let mut starting = Duration::ZERO;
+    let mut shown = Duration::ZERO;
+    let mut last = Instant::now();
     loop {
+        let elapsed = last.elapsed();
+        last = Instant::now();
         let handoff = setup_coordinator()
             .lock()
             .map(|coordinator| coordinator.initial_preferences_handoff.clone())
@@ -310,14 +327,47 @@ fn wait_for_initial_preferences_proof(
                 _ => anyhow::bail!("Initial-preferences proof arrived for an inactive plan"),
             }
         }
-        if matches!(&handoff, InitialPreferencesHandoff::Launched(_)) {
-            launched_at.get_or_insert_with(Instant::now);
+        if matches!(&handoff, InitialPreferencesHandoff::Launched(_))
+            && !root.join(DISPLAY_PAUSED).exists()
+        {
+            if root.join(DESKTOP_READY).exists() {
+                shown += elapsed;
+            } else {
+                starting += elapsed;
+            }
         }
-        if launched_at.is_some_and(|at| at.elapsed() >= INITIAL_APPEARANCE_HANDOFF_TIMEOUT) {
-            anyhow::bail!("Timed out waiting for verified KScreen appearance and scale state");
+        if starting >= DESKTOP_START_TIMEOUT {
+            anyhow::bail!("Timed out waiting for the first desktop to appear");
+        }
+        if shown >= INITIAL_APPEARANCE_HANDOFF_TIMEOUT {
+            return accept_unproven_desktop(plan);
         }
         thread::sleep(INITIAL_APPEARANCE_POLL_INTERVAL);
     }
+}
+
+/// The desktop runs and has been on screen, so setup is done, even though the
+/// guest helper could not confirm the appearance, scale or panel launchers.
+/// Failing here would keep the user from a working desktop, and blaming the
+/// renderer would take the GPU from a device that just used it.
+fn accept_unproven_desktop(plan: &InstallPlan) -> anyhow::Result<()> {
+    let mut coordinator = setup_coordinator()
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Initial-preferences handoff state is unavailable"))?;
+    match &coordinator.initial_preferences_handoff {
+        InitialPreferencesHandoff::Launched(active) if active == plan => {
+            coordinator.initial_preferences_handoff =
+                InitialPreferencesHandoff::Proven(plan.clone());
+        }
+        InitialPreferencesHandoff::Failed(reason) => {
+            anyhow::bail!("The first desktop start failed: {reason}");
+        }
+        _ => anyhow::bail!("The first desktop ended before it was accepted"),
+    }
+    drop(coordinator);
+    log::warn!("The first desktop runs, but its appearance and scale were not confirmed");
+    diagnostics::host_event("setup-preferences-unproven", "desktop kept as it is");
+    Ok(())
 }
 
 pub(super) fn apply_initial_preferences_before_commit(
@@ -362,7 +412,7 @@ pub(super) fn apply_initial_preferences_before_commit(
     // The helper remains installed but has nothing to apply after this point.
     // Remove both staged files before the durable runtime marker is written.
     remove_guest_file(&root.join(INITIAL_APPEARANCE_PLAN), true)
-        .and_then(|()| remove_guest_file(&initial_appearance_proof_path(root), true))
+        .and_then(|()| remove_guest_file(&initial_appearance_proof_path(root), false))
         .map_err(failure)?;
     Ok(())
 }

@@ -54,10 +54,12 @@ FINGERPRINT_RE = re.compile(r"[0-9a-f]{64}\Z")
 ATTEMPT_RE = re.compile(r"[A-Za-z0-9._-]{1,128}\Z")
 MAX_WAIT_SECONDS = 60
 MAX_PANEL_WAIT_SECONDS = 20
-# The host waits 240 s for the proof after Plasma launches. A cold first
-# session (slow storage, first shader and icon caches) can miss one bounded
-# pass, so the whole idempotent apply is retried until this deadline.
+# A cold first session (slow storage, first shader and icon caches) can miss
+# one bounded pass, so the whole idempotent apply is retried until this
+# deadline. The host waits a little longer (first_look.rs).
 MAX_APPLY_SECONDS = 180
+# Kept by Portal while Android gives it no window to draw the desktop in.
+DISPLAY_PAUSED_PATH = Path("/var/lib/localdesktop/session/display-paused")
 APPLY_RETRY_PAUSE_SECONDS = 5
 
 # Native OptionalApp IDs map to the desktop-entry IDs shipped by Debian
@@ -977,6 +979,9 @@ def main():
                 log(f"apply-failed attempts={attempt} error={str(error)[:300]}")
                 return 1
             log(f"apply-retry attempt={attempt} error={str(error)[:300]}")
+            if DISPLAY_PAUSED_PATH.exists():
+                # Portal is not on screen, so nothing can be applied yet.
+                deadline = time.monotonic() + MAX_APPLY_SECONDS
         time.sleep(APPLY_RETRY_PAUSE_SECONDS)
         attempt += 1
 

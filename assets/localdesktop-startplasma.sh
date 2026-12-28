@@ -386,12 +386,39 @@ start_clipboard_bridge
 log_monitor_pid=$!
 trap 'kill "$log_monitor_pid" 2>/dev/null || true' EXIT
 
+# Processor time the session's processes have used, in clock ticks. Those that
+# ended count through the parent that reaped them.
+session_cpu() {
+    local stat line pid ancestor total=0
+    local -A parent=() used=()
+    for stat in /proc/[0-9]*/stat; do
+        { read -r line < "$stat"; } 2>/dev/null || continue
+        pid=${line%% *}
+        # The name before it can hold spaces and brackets.
+        read -r -a line <<< "${line##*) }"
+        parent[$pid]=${line[1]}
+        used[$pid]=$((line[11] + line[12] + line[13] + line[14]))
+    done
+    for pid in "${!used[@]}"; do
+        ancestor=$pid
+        while [ -n "$ancestor" ] && [ "$ancestor" != "$session_pid" ]; do
+            ancestor=${parent[$ancestor]:-}
+        done
+        [ -z "$ancestor" ] || total=$((total + used[$pid]))
+    done
+    printf '%s\n' "$total"
+}
+
 # Portal keeps this file while Android gives it no window to draw the
 # desktop in (screen off, Portal in the background). No frame can be
 # presented then, so that time does not count against startup.
 display_paused="$state_dir/display-paused"
 ready=0
 waited=0
+# A slow phone that draws on its processor can need longer for its first
+# desktop. It gets more time, up to a point, for as long as the session is
+# hard at work; one that hangs is ended on time.
+limit=120
 while :; do
     if [ -s "$crash_marker" ] && grep -Fq "attempt=$attempt_id" "$crash_marker"; then
         break
@@ -409,7 +436,16 @@ while :; do
     fi
     # Check the markers once more after the final sleep. A slow first
     # frame can arrive during that last second.
-    [ "$waited" -lt 120 ] || break
+    if [ "$waited" -ge "$limit" ]; then
+        [ "$limit" -lt 300 ] || break
+        cpu=$(session_cpu)
+        [ $((cpu - ${cpu_before:-0})) -ge 200 ] || break
+        cpu_before=$cpu
+        limit=$((limit + 10))
+        printf 'stage=slow-start waited=%s cpu=%s\n' "$waited" "$cpu" >> "$session_log"
+    elif [ "$waited" -eq $((limit - 10)) ] && [ "$limit" -eq 120 ]; then
+        cpu_before=$(session_cpu)
+    fi
     sleep 1
     if [ ! -e "$display_paused" ]; then
         waited=$((waited + 1))
