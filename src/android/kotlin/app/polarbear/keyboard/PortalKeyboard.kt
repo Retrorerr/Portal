@@ -3,6 +3,7 @@ package app.polarbear.keyboard
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -21,18 +22,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.polarbear.LocalUtilityContentActiveState
@@ -86,7 +90,7 @@ internal fun PortalKeyboard(
     palette: PortalPalette,
     room: Dp,
     height: Dp,
-    onHide: () -> Unit,
+    onClose: () -> Unit,
     onSettings: () -> Unit,
     /** Which hand it is for: -1 left, 1 right, 0 both. */
     onLean: (Int) -> Unit,
@@ -99,13 +103,15 @@ internal fun PortalKeyboard(
     // Before the keys are drawn, so the first frame already has the right ones.
     remember(size.spec, model.settings.holdDelay) { model.fit(size.spec); 0 }
     LaunchedEffect(size.lean) { onLean(size.lean) }
+    val emojiSize = with(LocalDensity.current) { EmojiSize.toPx() }
+    LaunchedEffect(Unit) { model.readEmoji(emojiSize) }
     val headroom = with(LocalDensity.current) { (size.strip + HandleHeight - 3.dp).toPx() }
 
-    Column(Modifier.width(size.width).padding(horizontal = Side).padding(bottom = Side)) {
+    Column(Modifier.width(size.width).inUse(model).padding(horizontal = Side).padding(bottom = Side)) {
         Box(Modifier.fillMaxWidth().height(HandleHeight).then(grip).semantics { contentDescription = "Move keyboard" }) {
             Box(Modifier.align(Alignment.Center).size(34.dp, 4.dp).clip(RoundedCornerShape(2.dp)).background(palette.textPrimary.copy(alpha = 0.2f)))
         }
-        KeyboardStrip(model, palette, size.strip, active, onHide, onSettings)
+        KeyboardStrip(model, palette, size.strip, active, onClose, onSettings)
         if (model.panel == KeyboardPanel.Keys) KeyPlane(model, palette, active, headroom)
         else {
             val keys = with(LocalDensity.current) { (model.plan?.height ?: 0f).toDp() }
@@ -114,19 +120,24 @@ internal fun PortalKeyboard(
     }
 }
 
+/** Sees every touch first, and takes none. */
+private fun Modifier.inUse(model: KeyboardModel) = pointerInput(model) {
+    awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Initial); model.touched() } }
+}
+
 // --- The strip ---------------------------------------------------------------
 
 @Composable
 private fun KeyboardStrip(
-    model: KeyboardModel, palette: PortalPalette, height: Dp, active: State<Boolean>, onHide: () -> Unit, onSettings: () -> Unit,
+    model: KeyboardModel, palette: PortalPalette, height: Dp, active: State<Boolean>, onClose: () -> Unit, onSettings: () -> Unit,
 ) {
-    val face = TypingEngine.face
     val asking = model.asking
-    val offers = face.suggestions
-    val tools = model.panel != KeyboardPanel.Keys || model.toolsPinned || offers.isEmpty()
+    // Only whether there are any: the words themselves are read where they are drawn.
+    val offering by remember { derivedStateOf { TypingEngine.face.suggestions.isNotEmpty() } }
+    val tools = model.panel != KeyboardPanel.Keys || model.toolsPinned || !offering
     // What is about to be forgotten, asked once more in place of the suggestions.
     var forgetting by remember { mutableStateOf<TypedSuggestion?>(null) }
-    LaunchedEffect(offers) { forgetting = null }
+    LaunchedEffect(Unit) { snapshotFlow { TypingEngine.face.suggestions }.collect { forgetting = null } }
     Row(Modifier.fillMaxWidth().height(height).padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         when {
             asking != null -> {
@@ -134,7 +145,7 @@ private fun KeyboardStrip(
                 Answer(model, asking, palette, active, Modifier.weight(1f))
             }
             model.panel != KeyboardPanel.Keys -> StripButton(Marks.Back, "Letters", palette, active) { model.tick(); model.show(KeyboardPanel.Keys) }
-            offers.isNotEmpty() -> StripButton(if (tools) Marks.Back else Marks.Tools, if (tools) "Suggestions" else "Tools", palette, active) {
+            offering -> StripButton(if (tools) Marks.Back else Marks.Tools, if (tools) "Suggestions" else "Tools", palette, active) {
                 model.tick(); model.toolsPinned = !model.toolsPinned
             }
         }
@@ -144,7 +155,7 @@ private fun KeyboardStrip(
             word != null -> {
                 Text("Forget “${word.text}”?", Modifier.weight(1f).padding(horizontal = 10.dp), color = palette.textPrimary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 StripText("Keep", palette, active) { forgetting = null }
-                StripText("Forget", palette, active, accent = true) { model.tick(); TypingEngine.pick(offers.indexOf(word), forget = true); forgetting = null }
+                StripText("Forget", palette, active, accent = true) { model.tick(); TypingEngine.pick(TypingEngine.face.suggestions.indexOf(word), forget = true); forgetting = null }
             }
             tools -> Row(
                 Modifier.weight(1f).fillMaxHeight().horizontalScroll(rememberScrollState()),
@@ -152,9 +163,9 @@ private fun KeyboardStrip(
             ) {
                 for (tool in model.settings.tools) StripButton(Marks.of(tool), tool.label, palette, active, on = lit(model, tool)) { model.run(tool, onSettings) }
             }
-            else -> Suggestions(model, face, palette, active, Modifier.weight(1f)) { forgetting = it }
+            else -> Suggestions(model, palette, active, Modifier.weight(1f)) { forgetting = it }
         }
-        StripButton(Marks.Hide, "Hide keyboard", palette, active) { model.tick(); onHide() }
+        StripButton(Marks.Close, "Close keyboard", palette, active) { model.tick(); onClose() }
     }
 }
 
@@ -169,41 +180,48 @@ private fun lit(model: KeyboardModel, tool: KeyboardTool) = when (tool) {
     else -> false
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+/** What there is to pick, drawn: it changes with every letter. */
 @Composable
-private fun Suggestions(
-    model: KeyboardModel, face: TypingFace, palette: PortalPalette, active: State<Boolean>, modifier: Modifier, onForget: (TypedSuggestion) -> Unit,
-) {
-    BoxWithConstraints(modifier.fillMaxHeight()) {
-        val most = (maxWidth / 96.dp).toInt().coerceIn(3, 7)
-        val shown = face.suggestions.take(most)
-        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-            shown.forEachIndexed { index, offer ->
-                if (index > 0) Box(Modifier.size(1.dp, 18.dp).background(palette.textPrimary.copy(alpha = 0.12f)))
-                val interaction = remember { MutableInteractionSource() }
-                Box(
-                    // An emoji needs less room than a word.
-                    Modifier.weight(if (offer.kind == TypedSuggestion.EMOJI) 0.5f else 1f).fillMaxHeight()
-                        .press(interaction, palette)
-                        .combinedClickable(
-                            interaction, indication = null, role = Role.Button,
-                            onLongClick = { if (active.value && offer.isWord) { model.tick(); onForget(offer) } },
-                            onClick = { if (active.value) { model.tick(); TypingEngine.pick(index) } },
-                        )
-                        .padding(horizontal = 6.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        if (offer.kind == TypedSuggestion.TYPED && face.composing) "“${offer.text}”" else offer.text,
-                        color = if (offer.applied) palette.accentText else palette.textPrimary,
-                        fontSize = if (offer.kind == TypedSuggestion.EMOJI) 20.sp else 15.5.sp,
-                        fontWeight = if (offer.applied) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1, softWrap = false,
-                        // The end of a long command tells it from the others.
-                        overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
-                    )
-                }
+private fun Suggestions(model: KeyboardModel, palette: PortalPalette, active: State<Boolean>, modifier: Modifier, onForget: (TypedSuggestion) -> Unit) {
+    val density = LocalDensity.current
+    val face = TypingEngine.face
+    val press = remember { CellPress() }
+    val paints = remember { CellPaints() }
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    fun weight(offer: TypedSuggestion) = if (offer.kind == TypedSuggestion.EMOJI) 0.5f else 1f
+    // An emoji needs less room than a word.
+    fun slots(offers: List<TypedSuggestion>): List<Rect> {
+        val shown = offers.take((size.width / with(density) { 96.dp.toPx() }).toInt().coerceIn(3, 7))
+        val unit = size.width / shown.sumOf { weight(it).toDouble() }.toFloat().coerceAtLeast(1f)
+        var x = 0f
+        return shown.map { offer -> Rect(x, 0f, x + weight(offer) * unit, size.height.toFloat()).also { x = it.right } }
+    }
+    fun pick(index: Int) { model.tick(); TypingEngine.pick(index) }
+    Box(modifier.fillMaxHeight().onSizeChanged { size = it }) {
+        Canvas(
+            Modifier.fillMaxSize().cells(
+                press, active,
+                at = { point -> slots(face.suggestions).indexOfFirst { point.x < it.right } },
+                onHold = { index -> face.suggestions.getOrNull(index)?.takeIf { it.isWord }?.let { model.tick(); onForget(it) } },
+                onTap = ::pick,
+            ),
+        ) {
+            val offers = face.suggestions
+            slots(offers).forEachIndexed { index, slot ->
+                val offer = offers[index]
+                if (index == press.index) drawPress(press, slot, palette.textPrimary, 10.dp.toPx())
+                if (index > 0) drawRect(palette.textPrimary.copy(alpha = 0.12f), Offset(slot.left, slot.center.y - 9.dp.toPx()), Size(1.dp.toPx(), 18.dp.toPx()))
+                drawLabel(
+                    if (offer.kind == TypedSuggestion.TYPED && face.composing) "“${offer.text}”" else offer.text,
+                    slot, (if (offer.kind == TypedSuggestion.EMOJI) 20.sp else 15.5.sp).toPx(),
+                    if (offer.applied) palette.accentText else palette.textPrimary,
+                    if (offer.applied) paints.strong else paints.medium, 6.dp.toPx(),
+                )
             }
+        }
+        if (rememberExploring().value && size.width > 0) {
+            val offers = face.suggestions
+            SpokenCells(slots(offers).mapIndexed { index, slot -> SpokenCell(slot, offers[index].text) { pick(index) } })
         }
     }
 }

@@ -365,6 +365,21 @@ fn code_addresses_and_secrets_are_typed_letter_by_letter() {
 }
 
 #[test]
+fn program_text_keeps_its_letters_and_offers_its_own_names() {
+    let mut app = App::new(FieldKind::Code, FieldFlags::default(), "");
+    assert!(app.offers().is_empty(), "{:?}", app.offers());
+    app.keys("sudo ");
+    assert_eq!(app.text, "sudo ");
+    app.keys("teh helloWorld = 1 hel");
+    assert_eq!(app.text, "sudo teh helloWorld = 1 hel");
+    assert_eq!(app.offers()[1], "helloWorld", "{:?}", app.offers());
+    app.pick("helloWorld");
+    assert_eq!(app.text.trim_end(), "sudo teh helloWorld = 1 helloWorld");
+    app.keys(" system");
+    assert!(app.offers().contains(&"systemctl"), "{:?}", app.offers());
+}
+
+#[test]
 fn a_finished_word_can_still_be_changed() {
     let mut app = App::prose("this is teh");
     assert!(app.offers().contains(&"the"), "{:?}", app.offers());

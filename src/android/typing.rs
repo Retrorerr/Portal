@@ -509,7 +509,7 @@ impl Typist {
                 Caps::Lock => 2,
             },
             match field.kind {
-                FieldKind::Text => 't',
+                FieldKind::Text | FieldKind::Code => 't',
                 FieldKind::Terminal => 's',
                 FieldKind::Url => 'u',
                 FieldKind::Email => 'e',
@@ -789,12 +789,12 @@ pub extern "system" fn Java_app_polarbear_keyboard_TypingEngine_nativeRoom(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_app_polarbear_keyboard_TypingEngine_nativeTerminal(
+pub extern "system" fn Java_app_polarbear_keyboard_TypingEngine_nativeApp(
     _env: JNIEnv<'_>,
     _engine: JObject<'_>,
-    in_front: jboolean,
+    kind: jint,
 ) {
-    ime::set_terminal_in_front(in_front != 0);
+    ime::set_app_in_front(u8::try_from(kind).unwrap_or(0));
 }
 
 /// The letter keys: their characters, then centre and size of each.

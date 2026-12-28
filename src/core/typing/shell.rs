@@ -92,22 +92,47 @@ impl Shell {
         for (text, _) in words.into_iter().take(limit) {
             add(text.to_owned());
         }
-        if !line.is_empty() && !line.contains(char::is_whitespace) {
+        // `sudo ap` is about a program just as `ap` is.
+        let (before, own) = split_wrapper(line);
+        if let Some((program, begun)) = own.split_once(' ') {
+            let known = SUBCOMMANDS.iter().find(|(name, _)| *name == program);
+            for sub in known.map_or("", |(_, subs)| subs).split_whitespace() {
+                if sub.starts_with(begun) && sub != begun {
+                    add(format!("{before}{program} {sub}"));
+                }
+            }
+        } else if own.is_empty() {
+            // Nothing is known of this user yet, or little.
+            let usual = if before.is_empty() {
+                USUAL
+            } else {
+                USUAL_AS_ROOT
+            };
+            for program in usual.split_whitespace().filter(|name| self.has(name)) {
+                add(format!("{before}{program}"));
+            }
+        } else {
             let from = self
                 .programs
-                .partition_point(|program| program.as_str() < line);
+                .partition_point(|program| program.as_str() < own);
             let mut programs: Vec<_> = self.programs[from..]
                 .iter()
-                .take_while(|program| program.starts_with(line))
-                .filter(|program| program.len() > line.len())
+                .take_while(|program| program.starts_with(own))
+                .filter(|program| program.len() > own.len())
                 .collect();
-            // `ls` before `lsattr`.
-            programs.sort_by_key(|program| program.len());
+            // What people run before the rest of a thousand names, and `ls` before `lsattr`.
+            programs.sort_by_key(|program| (!is_usual(program), program.len()));
             for program in programs.into_iter().take(limit) {
-                add(program.clone());
+                add(format!("{before}{program}"));
             }
         }
         found
+    }
+
+    fn has(&self, program: &str) -> bool {
+        self.programs
+            .binary_search_by(|name| name.as_str().cmp(program))
+            .is_ok()
     }
 
     /// What is left to type of `picked` after `line`.
@@ -117,6 +142,59 @@ impl Shell {
             .unwrap_or(picked)
             .to_owned()
     }
+}
+
+const USUAL: &str = "ls cd sudo git cat nano grep htop ssh mkdir cp mv rm";
+const USUAL_AS_ROOT: &str = "apt pacman dnf systemctl nano";
+/// What usually follows programs that take a word for what to do, the commonest first.
+const SUBCOMMANDS: &[(&str, &str)] = &[
+    (
+        "apt",
+        "install update upgrade remove search show list autoremove purge",
+    ),
+    (
+        "cargo",
+        "build run test check clippy add install update fmt new",
+    ),
+    ("dnf", "install upgrade remove search info list"),
+    (
+        "docker",
+        "ps run exec compose images logs build pull stop rm",
+    ),
+    (
+        "flatpak",
+        "install run update list search uninstall info override remote-add",
+    ),
+    (
+        "git",
+        "status add commit push pull diff log checkout switch branch clone stash merge rebase",
+    ),
+    (
+        "npm",
+        "install run start test update init uninstall publish",
+    ),
+    ("pacman", "-Syu -S -Ss -Rns -Qi -Ql -Qs -Si"),
+    ("pip", "install list show uninstall freeze"),
+    (
+        "systemctl",
+        "status start stop restart enable disable daemon-reload list-units --user",
+    ),
+];
+
+fn is_usual(program: &str) -> bool {
+    USUAL
+        .split_whitespace()
+        .chain(USUAL_AS_ROOT.split_whitespace())
+        .chain(SUBCOMMANDS.iter().map(|(name, _)| *name))
+        .any(|name| name == program)
+}
+
+/// A program that runs the one after it, with its space, and the command it runs.
+fn split_wrapper(line: &str) -> (&str, &str) {
+    ["sudo ", "doas ", "time ", "exec ", "nohup "]
+        .iter()
+        .find(|wrapper| line.starts_with(**wrapper))
+        .map_or(("", line), |wrapper| line.split_at(wrapper.len()))
 }
 
 /// The command being typed: after a pipe or a separator another begins.
@@ -223,6 +301,26 @@ mod tests {
         assert!(shell.suggest("echo l", 8).is_empty());
         assert_eq!(shell.suggest("cat x | gr", 8), ["grep"]);
         assert_eq!(shell.rest("cat x | gr", "grep"), "ep");
+    }
+
+    #[test]
+    fn a_new_user_is_offered_what_there_is() {
+        let mut shell = shell(&[]);
+        assert_eq!(shell.suggest("", 8), ["ls", "git", "grep", "htop"]);
+        shell.set_programs(
+            ["apt", "apt-get", "aptitude", "nano", "sudo"]
+                .map(String::from)
+                .to_vec(),
+        );
+        assert_eq!(shell.suggest("su", 8), ["sudo"]);
+        assert_eq!(shell.suggest("sudo ", 8), ["sudo apt", "sudo nano"]);
+        assert_eq!(shell.suggest("sudo ap", 1), ["sudo apt"]);
+        assert_eq!(
+            shell.suggest("sudo apt u", 8),
+            ["sudo apt update", "sudo apt upgrade"]
+        );
+        assert_eq!(shell.rest("sudo apt u", "sudo apt update"), "pdate");
+        assert!(shell.suggest("sudo apt install ", 8).is_empty());
     }
 
     #[test]

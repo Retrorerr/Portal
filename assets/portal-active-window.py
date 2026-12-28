@@ -1,8 +1,9 @@
-"""Tells Android's keyboard when a terminal is in front.
+"""Tells Android's keyboard what the window in front is for.
 
-Most terminals say so in their text field, but not all: Konsole's looks like
-any other. Every terminal's .desktop file has the category TerminalEmulator,
-and the desktop knows which window is active.
+Commands, program text and file names are no prose: nothing in them wants a
+capital or a correction. Few text fields say so, and Konsole's looks like any
+other. But every app's .desktop file has categories, and the desktop knows
+which window is active.
 """
 
 import json
@@ -14,7 +15,7 @@ import time
 OBJECT = "/app/polarbear/ActiveWindow"
 INTERFACE = "app.polarbear.ActiveWindow"
 SCRIPT = "portal-active-window"
-CATEGORY = "TerminalEmulator"
+KINDS = {"TerminalEmulator": "terminal", "IDE": "code", "FileManager": "code"}
 HYPRLAND_CHECK = 5
 KWIN_STARTS = 20
 
@@ -32,8 +33,8 @@ class ActiveWindow:
         self.bus, self.link, self.runtime = open_apps.bus, open_apps.link, open_apps.runtime
         self.Gio, self.GLib = open_apps.Gio, open_apps.GLib
         self.open_apps, self.match = open_apps, match
-        self.known = {}  # a window's names -> whether it is a terminal
-        self.told = False
+        self.known = {}  # a window's names -> its kind
+        self.told = ""
         self.lock = threading.Lock()
         self.on_kwin = False
         self.kwin = kwin(self)
@@ -68,6 +69,8 @@ class ActiveWindow:
                     path = f"{self.runtime}/hypr/{file.read().strip()}/.socket2.sock"
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
                     connection.connect(path)
+                    # It only tells of changes, and a window may be in front already.
+                    self.ask_hyprland(path.replace(".socket2.", ".socket."))
                     for line in connection.makefile(encoding="utf-8", errors="replace"):
                         name, _, data = line.rstrip("\n").partition(">>")
                         if name == "activewindow":
@@ -78,22 +81,33 @@ class ActiveWindow:
                 return
             time.sleep(HYPRLAND_CHECK)
 
+    def ask_hyprland(self, path):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.connect(path)
+            connection.sendall(b"j/activewindow")
+            answer = connection.makefile(encoding="utf-8", errors="replace").read()
+        try:
+            self.active([str(json.loads(answer).get("class") or "")])
+        except (ValueError, AttributeError):
+            pass  # None is.
+
     def active(self, names):
         """A window with these names is in front."""
         names = tuple(filter(None, names))
         with self.lock:
             if names not in self.known:
-                self.known[names] = self.is_terminal(names)
+                self.known[names] = self.kind(names)
             if self.known[names] != self.told:
                 self.told = self.known[names]
-                self.link.send({"type": "active-window", "terminal": self.told})
+                self.link.send({"type": "active-window", "kind": self.told})
 
-    def is_terminal(self, names):
+    def kind(self, names):
         found = self.match([names], self.open_apps.installed()) if names else []
         if not found:
-            return False
+            return ""
         try:
             app = self.open_apps.desktop_app_info().new(f"{found[0]['id']}.desktop")
         except TypeError:
-            return False  # Removed since.
-        return CATEGORY in (app.get_categories() or "").split(";")
+            return ""  # Removed since.
+        categories = (app.get_categories() or "").split(";")
+        return next((kind for category, kind in KINDS.items() if category in categories), "")

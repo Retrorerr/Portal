@@ -1,6 +1,8 @@
 package app.polarbear.keyboard
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -8,11 +10,6 @@ import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -20,14 +17,26 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.polarbear.SettingsToggle
@@ -99,40 +108,108 @@ private fun PanelFoot(model: KeyboardModel, palette: PortalPalette, active: Stat
 
 // --- Emoji -----------------------------------------------------------------
 
+internal val EmojiSize = 25.sp
 private val GroupFaces = listOf("🙂", "👋", "🐻", "🍔", "🚗", "⚽", "💡", "❤️", "🏁")
 
-@OptIn(ExperimentalFoundationApi::class)
+/** Every emoji in rows, under the names of their groups. One drawing, of which only the rows in sight are drawn. */
+private class EmojiSheet(private val recent: List<Emoji>, val groups: List<EmojiGroup>) {
+    class Row(val top: Float, val heading: String?, val faces: List<Emoji>)
+    var rows = emptyList<Row>(); private set
+    /** Where each of [groups] starts. */
+    var starts = emptyList<Int>(); private set
+    var height = 0; private set
+    var rowHeight = 0f; private set
+    private var width = 0
+    private var columns = 1
+
+    fun arrange(width: Int, density: Density) = with(density) {
+        if (width == this@EmojiSheet.width) return@with
+        this@EmojiSheet.width = width
+        columns = (width / 42.dp.toPx()).toInt().coerceAtLeast(1)
+        rowHeight = 43.dp.toPx()
+        var top = 0f
+        val lines = mutableListOf<Row>()
+        fun group(name: String, faces: List<Emoji>) {
+            lines += Row(top, name, emptyList()); top += 26.dp.toPx()
+            for (some in faces.chunked(columns)) { lines += Row(top, null, some); top += rowHeight }
+        }
+        if (recent.isNotEmpty()) group("Recent", recent)
+        starts = groups.map { group -> top.toInt().also { group(group.name, group.emoji) } }
+        rows = lines
+        height = top.toInt()
+    }
+
+    fun rowAt(y: Float): Int = rows.binarySearchBy(y) { it.top }.let { if (it >= 0) it else (-it - 2).coerceAtLeast(0) }
+    /** The number of the emoji there, or -1. */
+    fun at(point: Offset): Int {
+        val row = rowAt(point.y)
+        val column = (point.x * columns / width.coerceAtLeast(1)).toInt()
+        return if (column in rows.getOrNull(row)?.faces.orEmpty().indices) row * columns + column else -1
+    }
+    fun emoji(number: Int): Emoji? = rows.getOrNull(number / columns)?.faces?.getOrNull(number % columns)
+    fun number(row: Int, column: Int) = row * columns + column
+    fun cell(row: Row, column: Int) = Rect(Offset(column * width.toFloat() / columns, row.top), Size(width.toFloat() / columns, rowHeight))
+}
+
 @Composable
 private fun EmojiPanel(model: KeyboardModel, palette: PortalPalette, active: State<Boolean>) {
-    LaunchedEffect(Unit) { model.readEmoji() }
     val table = model.emojiTable
-    val grid = rememberLazyGridState()
+    val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
     // As it was when the panel opened, so nothing moves under the finger.
-    val recent = remember { model.settings.recentEmoji.take(24) }
+    val recent = remember { model.settings.recentEmoji.take(24).map { Emoji(it, "", "", false) } }
+    val sheet = remember(table) { EmojiSheet(recent, table?.groups.orEmpty()) }
     var toning by remember { mutableStateOf<Emoji?>(null) }
+    val paints = remember { CellPaints() }
+    val press = remember { CellPress() }
+    val exploring = rememberExploring().value
+    fun value(emoji: Emoji) = if (emoji.tones) EmojiTable.toned(emoji.text, model.settings.skinTone) else emoji.text
     Column(Modifier.fillMaxSize()) {
-        val starts = remember(table, recent) {
-            var at = if (recent.isEmpty()) 0 else recent.size + 1
-            table?.groups?.map { group -> at.also { at += group.emoji.size + 1 } }.orEmpty()
-        }
-        val current by remember(starts) { derivedStateOf { starts.indexOfLast { it <= grid.firstVisibleItemIndex + 4 } } }
-        LazyVerticalGrid(GridCells.Adaptive(42.dp), Modifier.weight(1f).fillMaxWidth(), grid) {
-            fun head(name: String) = item(key = "# $name", span = { GridItemSpan(maxLineSpan) }, contentType = "head") {
-                Text(name, Modifier.padding(start = 6.dp, top = 8.dp, bottom = 3.dp), color = palette.textMuted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-            }
-            if (recent.isNotEmpty()) {
-                head("Recent")
-                items(recent, key = { "recent $it" }, contentType = { "emoji" }) { EmojiCell(it, palette, active, null) { model.emoji(it) } }
-            }
-            for (group in table?.groups.orEmpty()) {
-                head(group.name)
-                items(group.emoji, key = { it.text }, contentType = { "emoji" }) { emoji ->
-                    val value = if (emoji.tones) EmojiTable.toned(emoji.text, model.settings.skinTone) else emoji.text
-                    EmojiCell(value, palette, active, if (emoji.tones) ({ model.tick(); toning = emoji }) else null) { model.emoji(value) }
+        // While a scroll moves, Android's accessibility re-reads all there is to say with every
+        // frame, for any service that is on. Only a screen reader has a use for the emoji.
+        Box(Modifier.weight(1f).fillMaxWidth().then(if (exploring) Modifier else Modifier.clearAndSetSemantics {})) { Box(Modifier.fillMaxSize().verticalScroll(scroll)) {
+            Canvas(
+                Modifier.layout { measurable, constraints ->
+                    sheet.arrange(constraints.maxWidth, this)
+                    val drawing = measurable.measure(Constraints.fixed(constraints.maxWidth, sheet.height))
+                    layout(drawing.width, drawing.height) { drawing.place(0, 0) }
+                }.cells(
+                    press, active,
+                    at = sheet::at,
+                    onHold = { sheet.emoji(it)?.takeIf(Emoji::tones)?.let { emoji -> model.tick(); toning = emoji } },
+                    onTap = { sheet.emoji(it)?.let { emoji -> model.emoji(value(emoji)) } },
+                ),
+            ) {
+                val end = scroll.value + scroll.viewportSize
+                val canvas = drawContext.canvas.nativeCanvas
+                val face = paints.medium.apply { textSize = EmojiSize.toPx(); color = palette.textPrimary.toArgb() }
+                val baseline = sheet.rowHeight / 2 - (face.ascent() + face.descent()) / 2
+                for (index in sheet.rowAt(scroll.value.toFloat())..sheet.rows.lastIndex) {
+                    val row = sheet.rows[index]
+                    if (row.top >= end) break
+                    if (row.heading != null) {
+                        val size = 11.5.sp.toPx()
+                        paints.strong.textSize = size
+                        val cell = Rect(Offset(6.dp.toPx(), row.top + 5.dp.toPx()), Size(paints.strong.measureText(row.heading) + 1f, 21.dp.toPx()))
+                        drawLabel(row.heading, cell, size, palette.textMuted, paints.strong)
+                    }
+                    row.faces.forEachIndexed { column, emoji ->
+                        val cell = sheet.cell(row, column)
+                        if (press.index == sheet.number(index, column)) drawPress(press, cell, palette.textPrimary, 10.dp.toPx())
+                        canvas.drawText(value(emoji), cell.center.x, row.top + baseline, face)
+                    }
                 }
             }
-        }
+            if (exploring) {
+                val seen by remember(sheet) { derivedStateOf { sheet.rowAt(scroll.value.toFloat())..sheet.rowAt((scroll.value + scroll.viewportSize).toFloat()) } }
+                SpokenCells(
+                    sheet.rows.slice(seen.first..minOf(seen.last, sheet.rows.lastIndex)).flatMap { row ->
+                        row.faces.mapIndexed { column, emoji -> SpokenCell(sheet.cell(row, column), emoji.name.ifEmpty { value(emoji) }) { model.emoji(value(emoji)) } }
+                    },
+                    Modifier.matchParentSize(),
+                )
+            }
+        } }
         val tones = toning
         PanelFoot(model, palette, active) {
             if (tones != null) {
@@ -144,30 +221,35 @@ private fun EmojiPanel(model: KeyboardModel, palette: PortalPalette, active: Sta
                 }
             } else {
                 StripButton(Marks.Search, "Search emoji", palette, active) { model.tick(); model.ask(Asking.Emoji) }
-                starts.forEachIndexed { index, start ->
-                    val interaction = remember { MutableInteractionSource() }
-                    Box(
-                        Modifier.weight(1f).fillMaxHeight().press(interaction, palette, rest = if (index == current) palette.textPrimary.copy(alpha = 0.1f) else androidx.compose.ui.graphics.Color.Transparent)
-                            .combinedClickable(interaction, indication = null, role = Role.Button) { if (active.value) { model.tick(); scope.launch { grid.scrollToItem(start) } } }
-                            .semantics { contentDescription = table?.groups?.get(index)?.name.orEmpty() },
-                        contentAlignment = Alignment.Center,
-                    ) { Text(GroupFaces.getOrElse(index) { "•" }, fontSize = 15.sp) }
-                }
+                EmojiGroups(sheet, scroll, palette, paints, active, exploring) { model.tick(); scope.launch { scroll.scrollTo(sheet.starts[it]) } }
             }
         }
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+/** A face for each group; the one in sight is marked. */
 @Composable
-private fun EmojiCell(text: String, palette: PortalPalette, active: State<Boolean>, onHold: (() -> Unit)?, onClick: () -> Unit) {
-    val interaction = remember { MutableInteractionSource() }
-    Box(
-        Modifier.height(43.dp).press(interaction, palette).combinedClickable(
-            interaction, indication = null, role = Role.Button, onLongClick = onHold, onClick = { if (active.value) onClick() },
-        ),
-        contentAlignment = Alignment.Center,
-    ) { Text(text, fontSize = 25.sp, textAlign = TextAlign.Center) }
+private fun RowScope.EmojiGroups(
+    sheet: EmojiSheet, scroll: ScrollState, palette: PortalPalette, paints: CellPaints, active: State<Boolean>, exploring: Boolean, onTap: (Int) -> Unit,
+) {
+    val press = remember { CellPress() }
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    val count = sheet.groups.size
+    fun cell(index: Int) = Rect(Offset(index * size.width.toFloat() / count, 0f), Size(size.width.toFloat() / count, size.height.toFloat()))
+    val current = remember(sheet) { derivedStateOf { sheet.starts.indexOfLast { it <= scroll.value + sheet.rowHeight } } }
+    Box(Modifier.weight(1f).fillMaxHeight().onSizeChanged { size = it }) {
+        Canvas(
+            Modifier.fillMaxSize().cells(press, active, at = { (it.x * count / size.width.coerceAtLeast(1)).toInt().takeIf { index -> index in 0 until count } ?: -1 }, onTap = onTap),
+        ) {
+            for (index in 0 until count) {
+                val radius = 10.dp.toPx()
+                if (index == current.value) drawRoundRect(palette.textPrimary.copy(alpha = 0.1f), cell(index).topLeft, cell(index).size, CornerRadius(radius))
+                if (index == press.index) drawPress(press, cell(index), palette.textPrimary, radius)
+                drawLabel(GroupFaces.getOrElse(index) { "•" }, cell(index), 15.sp.toPx(), palette.textPrimary, paints.medium)
+            }
+        }
+        if (exploring && size.width > 0) SpokenCells(sheet.groups.mapIndexed { index, group -> SpokenCell(cell(index), group.name) { onTap(index) } })
+    }
 }
 
 // --- Clipboard and snippets ----------------------------------------------------
@@ -309,7 +391,7 @@ private fun ShapePanel(model: KeyboardModel, palette: PortalPalette) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
             if (tall) SlidingSegmentedControl(listOf(KeyboardShape.Left, KeyboardShape.Whole, KeyboardShape.Right), settings.shapeTall, { settings.shapeTall = it }, { it.label }, palette, height = 42.dp)
             else SlidingSegmentedControl(listOf(KeyboardShape.Left, KeyboardShape.Whole, KeyboardShape.Split, KeyboardShape.Right), settings.shapeWide, { settings.shapeWide = it }, { it.label }, palette, height = 42.dp)
-            app.polarbear.gaming.SliderRow(
+            app.polarbear.setup.components.SliderRow(
                 "Height", (if (tall) settings.heightTall else settings.heightWide).toFloat(), 75f..140f,
                 "${if (tall) settings.heightTall else settings.heightWide}%", palette,
                 { value -> val next = Math.round(value / 5f) * 5; if (tall) settings.heightTall = next else settings.heightWide = next }, {},

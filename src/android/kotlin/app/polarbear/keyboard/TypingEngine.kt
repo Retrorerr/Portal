@@ -5,35 +5,35 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
-internal class TypedSuggestion(val kind: Char, val applied: Boolean, val text: String) {
+internal data class TypedSuggestion(val kind: Char, val applied: Boolean, val text: String) {
     val isWord get() = kind == WORD || kind == TYPED
     companion object { const val TYPED = 't'; const val WORD = 'w'; const val EMOJI = 'e'; const val COMMAND = 'c' }
 }
 
-/** What the engine tells the keyboard: how keys reach the desktop, and what to offer. */
-internal class TypingFace(
+/**
+ * What the engine tells the keyboard: how keys reach the desktop, and what to offer. Each is a
+ * state of its own: a letter that only changes the suggestions draws only those again.
+ */
+internal class TypingFace {
     /** Text goes in as text; otherwise keys are pressed like a real keyboard's. */
-    val text: Boolean = false,
+    var text by mutableStateOf(false); private set
     /** 0 off, 1 for the next letter, 2 locked. */
-    val caps: Int = 0,
+    var caps by mutableIntStateOf(0); private set
     /** t text, s terminal, u address, e email, n number, h phone, m name, p password. */
-    val field: Char = 't',
-    val composing: Boolean = false,
-    val suggestions: List<TypedSuggestion> = emptyList(),
-) {
-    companion object {
-        fun parse(value: String): TypingFace {
-            val lines = value.split('\n')
-            val head = lines.first()
-            if (head.length < 4) return TypingFace()
-            return TypingFace(
-                text = head[0] == 't', caps = head[1] - '0', field = head[2], composing = head[3] == '1',
-                suggestions = lines.drop(1).filter { it.length > 2 }.map { TypedSuggestion(it[0], it[1] == '1', it.substring(2)) },
-            )
-        }
+    var field by mutableStateOf('t'); private set
+    var composing by mutableStateOf(false); private set
+    var suggestions by mutableStateOf<List<TypedSuggestion>>(emptyList()); private set
+
+    fun show(value: String) {
+        val lines = value.split('\n')
+        val head = lines.first()
+        if (head.length < 4) return
+        text = head[0] == 't'; caps = head[1] - '0'; field = head[2]; composing = head[3] == '1'
+        suggestions = lines.drop(1).filter { it.length > 2 }.map { TypedSuggestion(it[0], it[1] == '1', it.substring(2)) }
     }
 }
 
@@ -46,7 +46,7 @@ object TypingEngine {
     private external fun nativeRun(emoji: String)
     private external fun nativeShown(shown: Boolean)
     private external fun nativeRoom(thousandths: Int)
-    private external fun nativeTerminal(inFront: Boolean)
+    private external fun nativeApp(kind: Int)
     private external fun nativeKeys(letters: String, boxes: FloatArray, spaceTop: Float)
     private external fun nativeTap(ch: Int, x: Float, y: Float, exact: Boolean)
     private external fun nativeGlide(points: FloatArray, shift: Int)
@@ -63,9 +63,9 @@ object TypingEngine {
     private val main = Handler(Looper.getMainLooper())
     private var started = false
     @Volatile private var latest = ""
-    private val showLatest = Runnable { face = TypingFace.parse(latest) }
+    private val showLatest = Runnable { face.show(latest) }
 
-    internal var face by mutableStateOf(TypingFace()); private set
+    internal val face = TypingFace()
 
     internal class Word(val text: String, val shortcut: String, val added: Boolean)
 
@@ -98,8 +98,8 @@ object TypingEngine {
     internal fun shown(shown: Boolean) = native(Unit) { nativeShown(shown) }
     /** How much of the screen's height the keyboard covers, in thousandths. */
     internal fun room(thousandths: Int) = native(Unit) { nativeRoom(thousandths) }
-    /** The desktop's active window is a terminal, or no longer one. */
-    internal fun terminalInFront(inFront: Boolean) = native(Unit) { nativeTerminal(inFront) }
+    /** What the desktop's active window is for, as assets/portal-active-window.py names it. */
+    internal fun appInFront(kind: String) = native(Unit) { nativeApp(listOf("terminal", "code").indexOf(kind) + 1) }
     internal fun keys(plan: KeyboardPlan) {
         val letters = plan.letters.filter { it.label.length == 1 }
         val boxes = FloatArray(letters.size * 4)

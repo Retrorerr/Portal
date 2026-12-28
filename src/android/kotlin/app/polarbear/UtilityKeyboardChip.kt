@@ -8,6 +8,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -23,7 +24,7 @@ import app.polarbear.setup.components.PortalIcon
 
 /** The minimised keyboard: out of the way until tapped, and movable like the keyboard itself. */
 @Composable
-internal fun UtilityKeyboardChip(palette: PortalPalette, grip: Modifier, onRestore: () -> Unit) {
+internal fun UtilityKeyboardChip(palette: PortalPalette, active: State<Boolean>, grip: Modifier, onRestore: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val press = animateFloatAsState(if (pressed) 0.94f else 1f, spring(dampingRatio = 0.85f, stiffness = 650f), label = "keyboard chip press")
@@ -33,10 +34,9 @@ internal fun UtilityKeyboardChip(palette: PortalPalette, grip: Modifier, onResto
             .clickable(
                 interactionSource = interaction,
                 indication = null,
-                enabled = LocalUtilityContentActive.current,
                 role = Role.Button,
                 onClickLabel = "Show keyboard",
-                onClick = onRestore,
+                onClick = { if (active.value) onRestore() },
             )
             .semantics { contentDescription = "Show keyboard" },
         contentAlignment = Alignment.Center,

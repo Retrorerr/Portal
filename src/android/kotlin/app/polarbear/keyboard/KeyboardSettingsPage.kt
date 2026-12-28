@@ -22,7 +22,7 @@ import app.polarbear.SettingsToggle
 import app.polarbear.UtilitySettingsCard
 import app.polarbear.gaming.NavRow
 import app.polarbear.gaming.OptionRow
-import app.polarbear.gaming.SliderRow
+import app.polarbear.setup.components.SliderRow
 import app.polarbear.setup.PortalPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay

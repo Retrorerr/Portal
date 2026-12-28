@@ -112,7 +112,7 @@ internal object DesktopBridge {
             main.post {
                 clearNotifications(context)
                 DesktopMedia.update(context, null, null)
-                TypingEngine.terminalInFront(false)
+                TypingEngine.appInFront("")
             }
         }
     }
@@ -137,7 +137,7 @@ internal object DesktopBridge {
             "linux-apps" -> LinuxApps.received(context, message)
             "linux-app-icon" -> LinuxApps.iconReceived(context, message, picture)
             "app-window" -> main.post { AppWindows.received(message) }
-            "active-window" -> TypingEngine.terminalInFront(message.optBoolean("terminal"))
+            "active-window" -> TypingEngine.appInFront(message.optString("kind"))
             "file-lost" -> OpenWithLinux.couldNotOpen(context)
             "image" -> ClipboardPictures.copiedInLinux(context, picture)
             "print-data" -> LinuxPrinting.receive(context, message.getLong("job"), picture)

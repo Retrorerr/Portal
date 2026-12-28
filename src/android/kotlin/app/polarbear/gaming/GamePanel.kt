@@ -19,10 +19,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
-import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -50,29 +46,19 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.progressBarRangeInfo
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.setProgress
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -91,6 +77,7 @@ import app.polarbear.deviceNoun
 import app.polarbear.setup.PortalColors
 import app.polarbear.setup.PortalPalette
 import app.polarbear.setup.rememberSurfaceBrush
+import app.polarbear.setup.components.SliderRow
 import app.polarbear.setup.components.SlidingSegmentedControl
 import kotlinx.coroutines.delay
 import kotlin.math.min
@@ -479,102 +466,6 @@ internal fun NavRow(title: String, subtitle: String?, palette: PortalPalette, on
             drawLine(palette.textMuted, Offset(stroke, stroke), mid, stroke, StrokeCap.Round)
             drawLine(palette.textMuted, mid, Offset(stroke, size.height - stroke), stroke, StrokeCap.Round)
         }
-    }
-}
-
-@Composable
-internal fun SliderRow(
-    title: String,
-    value: Float,
-    range: ClosedFloatingPointRange<Float>,
-    valueText: String,
-    palette: PortalPalette,
-    onChange: (Float) -> Unit,
-    onFinished: () -> Unit,
-) {
-    Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, modifier = Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-            Text(valueText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.textMuted)
-        }
-        PortalSlider(title, valueText, value, range, palette, onChange, onFinished)
-    }
-}
-
-/** A slim slider: thin track, ivory knob; drag or tap anywhere along it. */
-@Composable
-private fun PortalSlider(
-    title: String,
-    valueText: String,
-    value: Float,
-    range: ClosedFloatingPointRange<Float>,
-    palette: PortalPalette,
-    onChange: (Float) -> Unit,
-    onFinished: () -> Unit,
-) {
-    val change by rememberUpdatedState(onChange)
-    val finished by rememberUpdatedState(onFinished)
-    val enabled = LocalUtilityContentActive.current
-    val span = (range.endInclusive - range.start).coerceAtLeast(1e-6f)
-    val fraction = ((value - range.start) / span).coerceIn(0f, 1f)
-    val knob = 9.dp
-    Canvas(
-        Modifier
-            .fillMaxWidth()
-            .height(48.dp)
-            .semantics {
-                contentDescription = title
-                stateDescription = valueText
-                progressBarRangeInfo = ProgressBarRangeInfo(value.coerceIn(range), range)
-                if (!enabled) disabled()
-                setProgress { next ->
-                    if (enabled) { change(next.coerceIn(range)); finished() }
-                    enabled
-                }
-            }
-            .pointerInput(range, enabled) {
-                if (!enabled) return@pointerInput
-                val radius = knob.toPx()
-                fun at(x: Float): Float {
-                    val usable = (size.width - radius * 2f).coerceAtLeast(1f)
-                    return range.start + ((x - radius) / usable).coerceIn(0f, 1f) * span
-                }
-                awaitEachGesture {
-                    val down = awaitFirstDown()
-                    // A vertical gesture belongs to the settings list. Only
-                    // claim the slider once the finger deliberately moves sideways.
-                    var started = false
-                    try {
-                        val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { pointer, _ ->
-                            pointer.consume()
-                            started = true
-                            change(at(pointer.position.x))
-                        }
-                        if (drag != null) horizontalDrag(drag.id) { pointer ->
-                            pointer.consume(); change(at(pointer.position.x))
-                        } else {
-                            val up = currentEvent.changes.firstOrNull { it.id == down.id }
-                            if (up != null && !up.pressed && !up.isConsumed) {
-                                up.consume(); started = true; change(at(up.position.x))
-                            }
-                        }
-                    } finally {
-                        if (started) finished()
-                    }
-                }
-            },
-    ) {
-        val radius = knob.toPx()
-        val thickness = 4.dp.toPx()
-        val cy = size.height / 2f
-        val start = radius
-        val end = size.width - radius
-        val x = start + (end - start) * fraction
-        val corner = CornerRadius(thickness / 2f)
-        drawRoundRect(palette.textMuted.copy(alpha = 0.2f), Offset(start, cy - thickness / 2f), Size(end - start, thickness), corner)
-        drawRoundRect(palette.accent, Offset(start, cy - thickness / 2f), Size(x - start, thickness), corner)
-        drawCircle(palette.pillShadow, radius + 1.5.dp.toPx(), Offset(x, cy + 1.dp.toPx()))
-        drawCircle(palette.textPrimary, radius, Offset(x, cy))
     }
 }
 

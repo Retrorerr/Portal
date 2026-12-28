@@ -222,7 +222,7 @@ internal fun UtilitySettingsCard(
         Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), content = header)
             Spacer(Modifier.width(12.dp))
-            QuietButton("Done", palette, onClick = onBack)
+            QuietButton("Back", palette, onClick = onBack)
         }
 
         Column(

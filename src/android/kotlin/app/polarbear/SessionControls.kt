@@ -47,16 +47,21 @@ object SessionControls {
     /** Portal's keyboard stands in for Android's wherever that one would appear. */
     @Volatile internal var replaceAndroidKeyboard = false
     private val main = Handler(Looper.getMainLooper())
+    /** A field wanted a keyboard when last asked. */
+    private var keyboardWanted = false
     // Focus hopping between two fields reports the loss first. Wait for the gain.
-    private val closeTextKeyboard = Runnable {
-        val wanted = try { nativeKeyboardWanted() } catch (_: UnsatisfiedLinkError) { false }
-        if (!wanted) TouchControls.textKeyboardUnwanted()
+    private val putKeyboardAside = object : Runnable {
+        override fun run() { if (!TouchControls.textKeyboardUnwanted()) main.postDelayed(this, FOCUS_HOP_MS) }
     }
+    private const val FOCUS_HOP_MS = 350L
 
-    /** Called where Android's keyboard is about to show; true when Portal's took its place. */
+    /**
+     * Called where Android's keyboard is about to show; true when Portal's took its place: always
+     * if the person chose so, and also while its small button is out.
+     */
     @JvmStatic fun showPortalKeyboard(): Boolean {
-        if (!replaceAndroidKeyboard) return false
-        main.removeCallbacks(closeTextKeyboard)
+        if (!replaceAndroidKeyboard && !TouchControls.keyboardIsMinimized) return false
+        main.removeCallbacks(putKeyboardAside)
         return TouchControls.showTextKeyboard()
     }
     @Volatile private var utilityVisible = false
@@ -91,10 +96,11 @@ object SessionControls {
             return
         }
         textInputFocused.value = try { nativeTextInputActive() } catch (_: UnsatisfiedLinkError) { false }
-        if (!replaceAndroidKeyboard) return
-        main.removeCallbacks(closeTextKeyboard)
         val wanted = try { nativeKeyboardWanted() } catch (_: UnsatisfiedLinkError) { false }
-        if (!wanted) main.postDelayed(closeTextKeyboard, 150)
+        if (wanted == keyboardWanted) return
+        keyboardWanted = wanted
+        main.removeCallbacks(putKeyboardAside)
+        if (!wanted) main.postDelayed(putKeyboardAside, FOCUS_HOP_MS)
     }
 
     fun requestFiles(host: PortalActivity) = requestPanel(host, "files")

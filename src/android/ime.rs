@@ -452,17 +452,23 @@ fn current_field(focus: Focus) -> Field {
         field.kind = kind;
         field.flags = flags;
     }
-    if field.kind == FieldKind::Text && TERMINAL_IN_FRONT.load(Ordering::Acquire) {
-        field.kind = FieldKind::Terminal;
+    if field.kind == FieldKind::Text {
+        field.kind = match APP_IN_FRONT.load(Ordering::Acquire) {
+            APP_TERMINAL => FieldKind::Terminal,
+            APP_CODE => FieldKind::Code,
+            _ => FieldKind::Text,
+        };
     }
     field
 }
 
-/// The active window is a terminal's, whose field may not say so.
-static TERMINAL_IN_FRONT: AtomicBool = AtomicBool::new(false);
+/// What the active window is for, where its text field may not say so.
+static APP_IN_FRONT: AtomicU8 = AtomicU8::new(0);
+const APP_TERMINAL: u8 = 1;
+const APP_CODE: u8 = 2;
 
-pub fn set_terminal_in_front(in_front: bool) {
-    if TERMINAL_IN_FRONT.swap(in_front, Ordering::AcqRel) != in_front {
+pub fn set_app_in_front(kind: u8) {
+    if APP_IN_FRONT.swap(kind, Ordering::AcqRel) != kind {
         typing::post(Op::Describe(current_field(focus())));
     }
 }

@@ -59,14 +59,27 @@ pub fn context_count() -> usize {
     table().len()
 }
 
-pub(super) fn is_term(typed: &str) -> bool {
+fn sorted_terms() -> &'static [&'static str] {
     static SORTED: OnceLock<Vec<&'static str>> = OnceLock::new();
-    let terms = SORTED.get_or_init(|| {
+    SORTED.get_or_init(|| {
         let mut terms: Vec<&str> = TERMS.split_whitespace().collect();
         terms.sort_unstable();
         terms
-    });
-    terms.binary_search(&typed).is_ok()
+    })
+}
+
+pub(super) fn is_term(typed: &str) -> bool {
+    sorted_terms().binary_search(&typed).is_ok()
+}
+
+/// Those that start with `typed`.
+pub(super) fn terms(typed: &str) -> impl Iterator<Item = &'static str> + '_ {
+    let terms = sorted_terms();
+    let from = terms.partition_point(|term| *term < typed);
+    terms[from..]
+        .iter()
+        .copied()
+        .take_while(move |term| term.starts_with(typed))
 }
 
 fn from_table(context: &Context) -> Vec<(&'static str, f32)> {

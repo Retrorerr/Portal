@@ -1,5 +1,7 @@
 import importlib.util
 import json
+import socket
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -21,6 +23,8 @@ CATEGORIES = {
     "org.kde.konsole": "Qt;KDE;System;TerminalEmulator;",
     "foot": "System;TerminalEmulator;",
     "org.kde.kate": "Qt;KDE;Utility;TextEditor;",
+    "org.gnome.Nautilus": "GNOME;GTK;Utility;Core;FileManager;",
+    "code": "TextEditor;Development;IDE;",
     "bare": None,
 }
 
@@ -39,10 +43,10 @@ class ActiveWindowTests(unittest.TestCase):
         self.window = window = active_window.ActiveWindow.__new__(active_window.ActiveWindow)
         window.link = window.open_apps = self
         window.match = open_apps.match
-        window.known, window.told, window.lock = {}, False, threading.Lock()
+        window.known, window.told, window.lock = {}, "", threading.Lock()
 
     def send(self, message):
-        self.sent.append(message["terminal"])
+        self.sent.append(message["kind"])
 
     def installed(self):
         self.lookups += 1
@@ -55,7 +59,28 @@ class ActiveWindowTests(unittest.TestCase):
         for names in (["org.kde.kate", "kate"], ["org.kde.konsole", "konsole"], ["", "foot"], ["foot"],
                       ["nobody", "knows"], ["bare"], [], ["org.kde.konsole", "konsole"]):
             self.window.active(names)
-        self.assertEqual(self.sent, [True, False, True])
+        self.assertEqual(self.sent, ["terminal", "", "terminal"])
+
+    def test_code_and_file_names_are_no_prose(self):
+        for names in (["code"], ["org.gnome.Nautilus"], ["org.kde.kate"]):
+            self.window.active(names)
+        self.assertEqual(self.sent, ["code", ""])
+
+    def test_the_window_already_in_front_counts(self):
+        with tempfile.TemporaryDirectory() as folder, socket.socket(socket.AF_UNIX) as server:
+            server.bind(f"{folder}/socket")
+            server.listen()
+
+            def answer():
+                for reply in (b'{"class": "foot"}', b"{}", b"Invalid"):
+                    connection, _ = server.accept()
+                    with connection:
+                        connection.recv(64)
+                        connection.sendall(reply)
+            threading.Thread(target=answer, daemon=True).start()
+            for _ in range(3):
+                self.window.ask_hyprland(f"{folder}/socket")
+        self.assertEqual(self.sent, ["terminal", ""])
 
     def test_apps_are_looked_up_once(self):
         for _ in range(5):

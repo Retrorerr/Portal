@@ -39,6 +39,7 @@ private val UtilityStates = listOf(
     UtilityPage.Settings to false,
     UtilityPage.Typing to false,
 )
+private const val PREPARE_KEYS_MS = 4_000L
 private val KeyboardStateIndex = UtilityStates.indexOf(UtilityPage.Keyboard to false)
 
 /** Retain the measured keyboard so repeated openings never rebuild its keys. */
@@ -68,7 +69,9 @@ internal fun UtilitySurfaceContent(
     }
     val prepareNow = rememberUpdatedState(prepareKeyboard)
     LaunchedEffect(Unit) {
-        snapshotFlow { prepareNow.value() }.first { it }
+        // A text field opens them straight from the edge tab too, so they are built within some
+        // seconds anyway, on a frame where nothing moves. Unplaced they cost nothing.
+        kotlinx.coroutines.withTimeoutOrNull(PREPARE_KEYS_MS) { snapshotFlow { prepareNow.value() }.first { it } }
         keyboardCreated = true
     }
     val tracker = remember { SurfaceSizeTracker() }
@@ -86,7 +89,9 @@ internal fun UtilitySurfaceContent(
         snapshotFlow { settledNow.value() }.first { it }
         keyboardWarm = true
     }
-    val opacities = remember { arrayOfNulls<State<Float>>(UtilityStates.size) }
+    // Whether each page is to be seen at all, not how much: measuring follows only the former.
+    val visible = remember { arrayOfNulls<State<Boolean>>(UtilityStates.size) }
+    fun isVisible(index: Int) = visible[index]?.value == true
 
     fun syncResizing() {
         val nowResizing = tracker.wanted != tracker.measured
@@ -100,52 +105,15 @@ internal fun UtilitySurfaceContent(
         content = {
             UtilityStates.forEachIndexed { index, state ->
                 key(state) {
-                    val selected = state == target
-                    val alpha = animateFloatAsState(
-                        if (selected) 1f else 0f,
-                        if (selected) tween(300, delayMillis = 100, easing = PortalEmphasizedDecelerate)
-                        else tween(140, easing = PortalEmphasizedAccelerate),
-                        label = "utility ${state.first} content",
-                    )
-                    opacities[index] = alpha
-                    val scale = animateFloatAsState(
-                        if (selected) 1f else 0.985f,
-                        tween(420, easing = PortalEmphasized),
-                        label = "utility content settle",
-                    )
-                    val selectedNow = rememberUpdatedState(selected)
-                    // Takes input as soon as it has faded in and stopped resizing.
-                    val interactive = remember {
-                        derivedStateOf { selectedNow.value && !resizingState.value && alpha.value > 0.98f }
+                    val created = when {
+                        state == (UtilityPage.Menu to true) -> compactMenuCreated
+                        state.first == UtilityPage.Keyboard -> keyboardCreated
+                        state.first == UtilityPage.Gaming -> gamingCreated
+                        state.first == UtilityPage.Settings -> settingsCreated
+                        state.first == UtilityPage.Typing -> typingCreated
+                        else -> true
                     }
-                    // Its controls are published to accessibility services only once
-                    // everything has come to rest.
-                    val published by remember { derivedStateOf { interactive.value && settledNow.value() } }
-                    CompositionLocalProvider(
-                        LocalUtilityContentActive provides interactive.value,
-                        LocalUtilityContentActiveState provides interactive,
-                    ) {
-                        Box(
-                            Modifier
-                                .graphicsLayer {
-                                    this.alpha = alpha.value
-                                    val s = scale.value
-                                    scaleX = s
-                                    scaleY = s
-                                }
-                                .then(if (!published) Modifier.clearAndSetSemantics {} else Modifier),
-                        ) {
-                            val created = when {
-                                state == (UtilityPage.Menu to true) -> compactMenuCreated
-                                state.first == UtilityPage.Keyboard -> keyboardCreated
-                                state.first == UtilityPage.Gaming -> gamingCreated
-                                state.first == UtilityPage.Settings -> settingsCreated
-                                state.first == UtilityPage.Typing -> typingCreated
-                                else -> true
-                            }
-                            if (selected || created) content(state)
-                        }
-                    }
+                    UtilityPageLayer(state, state == target, created, resizingState, settledNow, { visible[index] = it }, content)
                 }
             }
         },
@@ -164,8 +132,7 @@ internal fun UtilitySurfaceContent(
         val warmKeyboard = keyboardWarm && target.first != UtilityPage.Dock
         val placeables = arrayOfNulls<androidx.compose.ui.layout.Placeable>(children.size)
         for (index in children.indices) {
-            val alpha = opacities[index]?.value ?: 0f
-            if (index == targetIndex || alpha > 0.001f || (index == KeyboardStateIndex && warmKeyboard)) {
+            if (index == targetIndex || isVisible(index) || (index == KeyboardStateIndex && warmKeyboard)) {
                 placeables[index] = children[index].measure(loose)
             }
         }
@@ -180,14 +147,70 @@ internal fun UtilitySurfaceContent(
         layout(selected.width, selected.height) {
             fun place(item: androidx.compose.ui.layout.Placeable) =
                 item.placeRelative((selected.width - item.width) / 2, (selected.height - item.height) / 2)
+            // The page asked for is there from the first frame, still unseen: drawing it for the
+            // first time belongs before the move, not in the middle of it.
+            if (!isVisible(targetIndex)) place(selected)
             val keyboard = placeables[KeyboardStateIndex]
-            if (warmKeyboard && keyboard != null && (opacities[KeyboardStateIndex]?.value ?: 0f) <= 0.001f) {
+            if (warmKeyboard && targetIndex != KeyboardStateIndex && keyboard != null && !isVisible(KeyboardStateIndex)) {
                 place(keyboard)
             }
             for (index in placeables.indices) {
                 val item = placeables[index] ?: continue
-                if ((opacities[index]?.value ?: 0f) > 0.001f) place(item)
+                if (isVisible(index)) place(item)
             }
         }
     }
+}
+
+/** One page of the surface. Apart from the others, so that what changes with one rebuilds no other. */
+@Composable
+private fun UtilityPageLayer(
+    state: Pair<UtilityPage, Boolean>,
+    selected: Boolean,
+    created: Boolean,
+    resizing: State<Boolean>,
+    settled: State<() -> Boolean>,
+    onVisible: (State<Boolean>) -> Unit,
+    content: @Composable (Pair<UtilityPage, Boolean>) -> Unit,
+) {
+    val alpha = animateFloatAsState(
+        if (selected) 1f else 0f,
+        if (selected) tween(300, delayMillis = 100, easing = PortalEmphasizedDecelerate)
+        else tween(140, easing = PortalEmphasizedAccelerate),
+        label = "utility ${state.first} content",
+    )
+    onVisible(remember(alpha) { derivedStateOf { alpha.value > 0.001f } })
+    val scale = animateFloatAsState(
+        if (selected) 1f else 0.985f,
+        tween(420, easing = PortalEmphasized),
+        label = "utility content settle",
+    )
+    val selectedNow = rememberUpdatedState(selected)
+    // Takes input as soon as it has faded in and stopped resizing.
+    val interactive = remember {
+        derivedStateOf { selectedNow.value && !resizing.value && alpha.value > 0.98f }
+    }
+    // Its controls are published to accessibility services only once
+    // everything has come to rest.
+    val published = remember { derivedStateOf { interactive.value && settled.value() } }
+    Box(
+        Modifier.graphicsLayer {
+            this.alpha = alpha.value
+            val s = scale.value
+            scaleX = s
+            scaleY = s
+        },
+    ) {
+        if (selected || created) UtilityPagePublished(published) {
+            CompositionLocalProvider(
+                LocalUtilityContentActive provides interactive.value,
+                LocalUtilityContentActiveState provides interactive,
+            ) { content(state) }
+        }
+    }
+}
+
+@Composable
+private fun UtilityPagePublished(published: State<Boolean>, content: @Composable () -> Unit) {
+    Box(if (!published.value) Modifier.clearAndSetSemantics {} else Modifier) { content() }
 }

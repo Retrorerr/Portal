@@ -83,12 +83,8 @@ internal class PortalCapsuleView(
     // A settings page opened straight from one of those buttons (the
     // controller's) closes back into it rather than into the menu.
     private var closesToPad = false
-    // Opened in place of Android's keyboard, so it also leaves with the text focus.
-    private var keyboardForText = false
     // The keyboard's settings go back to the page that opened them.
     private var typingFrom = UtilityPage.Settings
-    // The user minimised that keyboard: it returns as the chip until they tap it or close it.
-    private var textKeyboardTucked = false
     private val composition = ComposeView(context).apply {
         setContent { app.polarbear.setup.PortalTheme {
             app.polarbear.setup.components.PortalUiDensity {
@@ -114,15 +110,10 @@ internal class PortalCapsuleView(
                 onEditController = { handoff(onEditController) },
                 onTyping = { typingFrom = page; changePage(UtilityPage.Typing) },
                 keyboardMinimized = keyboardMinimized,
-                onKeyboardMinimized = { minimized ->
-                    if (keyboardMinimized != minimized) {
-                        keyboardMinimized = minimized
-                        keyboardBounds.setEmpty()
-                    }
-                    if (keyboardForText) textKeyboardTucked = minimized
-                },
-                onClose = { textKeyboardTucked = false; pendingAction = null; requestPage(UtilityPage.Dock) },
-                onSettled = ::onPresentationSettled)
+                // Not as references: those are new each time, and what they reach is built again.
+                onKeyboardMinimized = { minimizeKeyboard(it) },
+                onClose = { pendingAction = null; requestPage(UtilityPage.Dock) },
+                onSettled = { settled, request -> onPresentationSettled(settled, request) })
         } } }
     }
     init {
@@ -208,7 +199,6 @@ internal class PortalCapsuleView(
             SessionControls.setDesktopKeyboard(next == UtilityPage.Keyboard)
             if (next != UtilityPage.Keyboard) {
                 keyboardMinimized = false
-                keyboardForText = false
                 keyboardBounds.setEmpty()
             }
         }
@@ -249,6 +239,8 @@ internal class PortalCapsuleView(
     fun hideDockAt(x: Float, y: Float, face: PadFace?) {
         homeAnchor = Offset(x, y)
         homeFace = face
+        // The touchpad page has its own button for the keyboard.
+        if (keyboardIsMinimized) requestPage(UtilityPage.Dock)
         dockHidden = true
         // A page out, or still closing, keeps heading for the button it came
         // from and keeps its face; the touchpad's buttons move as they come back
@@ -283,7 +275,6 @@ internal class PortalCapsuleView(
             padFace = face
             snapToPadAnchor()
         }
-        if (next == UtilityPage.Keyboard) keyboardForText = false
         changePage(next)
         if (page == next) closesToPad = dockHidden && next.isSettings
     }
@@ -304,29 +295,40 @@ internal class PortalCapsuleView(
         if (page == UtilityPage.Dock) return false
         if (page == UtilityPage.Typing) { leaveTyping(); return true }
         pendingAction = null
-        val target = if (page == UtilityPage.Keyboard && keyboardForText || closesToPad) UtilityPage.Dock
-            else if (page == UtilityPage.Keyboard || page.isSettings) UtilityPage.Menu else UtilityPage.Dock
-        if (page == UtilityPage.Keyboard && target == UtilityPage.Dock) textKeyboardTucked = false
-        requestPage(target)
+        requestPage(if (page.isSettings && !closesToPad) UtilityPage.Menu else UtilityPage.Dock)
         return true
     }
-    /** A guest text field wants a keyboard and Portal's stands in for Android's. */
+    /**
+     * The keyboard as its small button, or whole again. The button is as idle as the edge tab:
+     * it lets go of the desktop's input. The touchpad page has a button for the keyboard already.
+     */
+    private fun minimizeKeyboard(minimized: Boolean) {
+        if (page != UtilityPage.Keyboard || keyboardMinimized == minimized) return
+        if (minimized && dockHidden) { pendingAction = null; requestPage(UtilityPage.Dock); return }
+        if (!minimized && !SessionControls.acquireUtility(inputOwner, keyboard = true)) return
+        keyboardMinimized = minimized
+        keyboardBounds.setEmpty()
+        SessionControls.setDesktopKeyboard(!minimized)
+        if (minimized) SessionControls.releaseUtility(inputOwner)
+        SessionControls.utilityPageChanged(!minimized)
+    }
+    val keyboardIsMinimized get() = page == UtilityPage.Keyboard && keyboardMinimized
+    /** A guest text field wants a keyboard, and Portal's is the one to show. */
     fun showTextKeyboard(): Boolean {
-        if (page == UtilityPage.Keyboard) return true
+        if (page == UtilityPage.Keyboard) { minimizeKeyboard(false); return !keyboardMinimized }
         if (page != UtilityPage.Dock || !ready || dragging || freeMotion) return false
         if (!SessionControls.acquireUtility(inputOwner, keyboard = true)) return false
         pendingAction = null
-        keyboardForText = true
-        keyboardMinimized = textKeyboardTucked
         requestPage(UtilityPage.Keyboard)
         composition.clearFocus()
         return true
     }
-    /** That field lost focus, or a hardware keyboard took over. */
-    fun closeTextKeyboard() {
-        if (page != UtilityPage.Keyboard || !keyboardForText) return
-        pendingAction = null
-        requestPage(UtilityPage.Dock)
+    /** That field lost focus, or a hardware keyboard took over. False while keys still steer the desktop. */
+    fun textKeyboardUnwanted(): Boolean {
+        if (page != UtilityPage.Keyboard || keyboardMinimized) return true
+        if (app.polarbear.keyboard.KeyboardModel.of(context).steersDesktop) return false
+        minimizeKeyboard(true)
+        return true
     }
     fun openVeil() { handoff { onOpen(null) } }
     private fun handoff(action: () -> Unit) {

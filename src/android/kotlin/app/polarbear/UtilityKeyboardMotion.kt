@@ -109,21 +109,24 @@ internal class UtilityKeyboardMotion(private val scope: CoroutineScope) {
             position.snapTo(current); initialized = true; dragging = false
         }
     }
-    fun grip(enabled: Boolean, chip: Boolean = false): Modifier = Modifier.onGloballyPositioned {
+    /** [enabled] is asked for when it matters, so the modifier can stay the same one. */
+    fun grip(chip: Boolean = false, enabled: () -> Boolean): Modifier = Modifier.onGloballyPositioned {
         if (chip) chipCoordinates = it else coordinates = it
     }.semantics {
-        if (enabled) customActions = listOf(
+        if (enabled()) customActions = listOf(
             "Move left" to Offset(-64f,0f), "Move right" to Offset(64f,0f),
             "Move up" to Offset(0f,-64f), "Move down" to Offset(0f,64f),
         ).map { (label,delta) -> CustomAccessibilityAction(label) { moveBy(delta*density); true } }
-    }.pointerInput(enabled) {
-        if (!enabled) return@pointerInput
+    }.pointerInput(this) {
+        var live = false
         val velocity = VelocityTracker()
         var origin = Offset.Zero
         var finger = Offset.Zero
         fun root(local: Offset) = (if (chip) chipCoordinates else coordinates)?.takeIf { it.isAttached }?.localToRoot(local) ?: local
         detectDragGestures(
-            onDragStart = { local ->
+            onDragStart = start@{ local ->
+                live = enabled()
+                if (!live) return@start
                 val current = center()
                 settling?.cancel()
                 origin = current; finger = root(local)
@@ -132,14 +135,16 @@ internal class UtilityKeyboardMotion(private val scope: CoroutineScope) {
                 // so kernel event clocks never invert against SystemClock.uptimeMillis().
                 velocity.resetTracking()
             },
-            onDrag = { change, _ ->
+            onDrag = drag@{ change, _ ->
+                if (!live) return@drag
                 val current = root(change.position)
                 velocity.addPosition(change.uptimeMillis, current)
                 dragPosition = bound(origin + current-finger)
                 change.consume()
             },
-            onDragCancel = { settle(Offset.Zero) },
-            onDragEnd = {
+            onDragCancel = { if (live) settle(Offset.Zero) },
+            onDragEnd = end@{
+                if (!live) return@end
                 val v = velocity.calculateVelocity()
                 val flick = onFlickDown?.takeIf { v.y > 1000*density && v.y > 2*kotlin.math.abs(v.x) }
                 if (flick != null) { settle(Offset.Zero); flick() } else settle(Offset(v.x,v.y))

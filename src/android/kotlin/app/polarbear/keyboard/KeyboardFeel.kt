@@ -8,7 +8,8 @@ import android.os.Vibrator
 import android.os.VibratorManager
 
 /**
- * A key under the finger: a short, crisp tick, softer for letters than for keys that change
+ * On a thread of its own: each vibration and sound is a call into another process, which the
+ * drawing of the key must not wait for. A key under the finger: a short, crisp tick, softer for letters than for keys that change
  * something. Made of the vibrator's own primitives where it has them.
  */
 internal class KeyboardFeel(context: Context) {
@@ -18,6 +19,9 @@ internal class KeyboardFeel(context: Context) {
         else @Suppress("DEPRECATION") (context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator)
     } catch (_: Exception) { null }?.takeIf { it.hasVibrator() }
 
+    private val hand = android.os.Handler(
+        android.os.HandlerThread("portal-feel", android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY).apply { start() }.looper,
+    )
     private var level = -1
     private var effects = arrayOfNulls<VibrationEffect>(KeyFeel.entries.size)
 
@@ -52,6 +56,10 @@ internal class KeyboardFeel(context: Context) {
     }
 
     fun play(feel: KeyFeel, haptics: Int, sound: Boolean, role: KeyRole?) {
+        if (haptics > 0 || sound) hand.post { playNow(feel, haptics, sound, role) }
+    }
+
+    private fun playNow(feel: KeyFeel, haptics: Int, sound: Boolean, role: KeyRole?) {
         if (haptics > 0) {
             if (haptics != level) prepare(haptics)
             try { effects[feel.ordinal]?.let { vibrator?.vibrate(it) } } catch (_: Exception) {}

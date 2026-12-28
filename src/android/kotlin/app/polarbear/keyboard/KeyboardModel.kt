@@ -42,6 +42,25 @@ internal class KeyboardModel private constructor(private val context: Context) :
     /** The strip shows its buttons although there is something to suggest. */
     var toolsPinned by mutableStateOf(false)
 
+    /** Fingers were on it within [REST] ms: the display keeps its full rate and the glass its last sample. */
+    var inUse by mutableStateOf(false); private set
+    private var lastTouch = 0L
+    private val rest = object : Runnable {
+        override fun run() {
+            val left = lastTouch + REST - SystemClock.uptimeMillis()
+            if (left > 0) main.postDelayed(this, left) else inUse = false
+        }
+    }
+    fun touched() {
+        lastTouch = SystemClock.uptimeMillis()
+        if (!inUse) { inUse = true; main.postDelayed(rest, REST) }
+    }
+
+    private var lastTab = 0L
+    /** Keys are steering the desktop, so a field losing focus does not mean typing is over. */
+    val steersDesktop: Boolean get() =
+        touch.pressed.isNotEmpty() || chording || SystemClock.uptimeMillis() - lastTab < TAB_MOVES
+
     val touch = KeyboardTouch(this)
     var plan by mutableStateOf<KeyboardPlan?>(null); private set
     private var spec: PlanSpec? = null
@@ -179,6 +198,7 @@ internal class KeyboardModel private constructor(private val context: Context) :
         val modifier = key.role == KeyRole.Modifier || key.role == KeyRole.Shift
         if (!modifier && (place.shift || TypingEngine.face.text && shiftMeant)) { desktop.press(SHIFT); shifted += key }
         desktop.press(place.code)
+        if (place.code == TAB) lastTab = SystemClock.uptimeMillis()
     }
 
     override fun keyUp(key: PlanKey, cancelled: Boolean) {
@@ -332,15 +352,21 @@ internal class KeyboardModel private constructor(private val context: Context) :
 
     fun tick() = feel.play(KeyFeel.Special, settings.haptics, settings.sounds, null)
 
-    /** Read off the main thread the first time the panel opens. */
+    /** Read off the main thread, some time before the panel opens. */
     var emojiTable by mutableStateOf<EmojiTable?>(null); private set
     private var emojiAsked = false
-    fun readEmoji() {
+    fun readEmoji(textSize: Float) {
         if (emojiAsked) return
         emojiAsked = true
         Thread({
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
             val table = try { EmojiTable.parse(context.assets.open("keyboard/emoji.txt").bufferedReader().use { it.readText() }) } catch (_: Exception) { null }
             main.post { emojiTable = table }
+            // Android remembers how a text is laid out. The first screens of emoji took three
+            // frames to work out when the panel opened.
+            val paint = CellPaints().medium.apply { this.textSize = textSize }
+            for (emoji in table?.groups.orEmpty().flatMap { it.emoji.take(SEEN_FIRST) })
+                paint.measureText(if (emoji.tones) EmojiTable.toned(emoji.text, settings.skinTone) else emoji.text)
         }, "portal-emoji").start()
     }
 
@@ -362,7 +388,7 @@ internal class KeyboardModel private constructor(private val context: Context) :
     /** The keyboard comes up or goes away. */
     fun shown(shown: Boolean) {
         TypingEngine.shown(shown)
-        if (shown) return
+        if (shown) { touched(); return }
         touch.cancel()
         desktop.reset()
         shiftChosen = 0; shiftHeld = false; capsRefused = false
@@ -373,6 +399,10 @@ internal class KeyboardModel private constructor(private val context: Context) :
 
     companion object {
         const val FADE_TIME = 160L
+        private const val REST = 3000L
+        private const val SEEN_FIRST = 90
+        private const val TAB_MOVES = 1000L
+        private const val TAB = 15
         private const val DOUBLE_TAP = 320L
         /** For a copied text to reach the desktop before it is pasted there. */
         private const val CLIP_TRAVEL = 350L

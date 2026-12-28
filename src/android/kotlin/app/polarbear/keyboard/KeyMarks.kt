@@ -50,7 +50,6 @@ internal object Marks {
     val Settings = MarkPath("M3 6 H13 M19 6 H21 M16 3.5 A2.5 2.5 0 1 1 15.99 3.5 Z M3 12 H5 M11 12 H21 M8 9.5 A2.5 2.5 0 1 1 7.99 9.5 Z M3 18 H12 M18 18 H21 M15 15.5 A2.5 2.5 0 1 1 14.99 15.5 Z")
     val Tools = MarkPath("M5 11.5 A0.7 0.7 0 1 1 4.99 11.5 Z M12 11.5 A0.7 0.7 0 1 1 11.99 11.5 Z M19 11.5 A0.7 0.7 0 1 1 18.99 11.5 Z")
     val Back = MarkPath("M14.5 5.5 L8 12 L14.5 18.5")
-    val Hide = MarkPath("M6 9 L12 15 L18 9")
     val Close = MarkPath("M6 6 L18 18 M18 6 L6 18")
     val Pin = MarkPath("M9 3 H15 L14 10 L17.5 13.5 H6.5 L10 10 Z M12 13.5 V21")
     val Search = MarkPath("M10.5 4 A6.5 6.5 0 1 1 10.49 4 Z M15.3 15.3 L20.5 20.5")

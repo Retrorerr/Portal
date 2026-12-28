@@ -290,6 +290,7 @@ impl Session {
         }
         match field.kind {
             FieldKind::Terminal => Mode::Shell,
+            FieldKind::Code if self.settings.suggestions => Mode::Live,
             FieldKind::Text | FieldKind::Name if self.settings.suggestions => {
                 if field.flags.no_correct {
                     Mode::Live
@@ -880,6 +881,7 @@ impl Session {
     fn learn(&mut self, context: &Context, word: &str) {
         if !self.settings.learn
             || self.field.private
+            || self.field.kind == FieldKind::Code
             || looks_like_code(last_line(&self.around.before))
         {
             return;
@@ -1027,7 +1029,10 @@ impl Session {
                     (std::mem::take(&mut context.before_previous), String::new());
                 let decoded = self.decode(taps, &context);
                 self.offer(&decoded, &word, false);
-            } else if !starts_word(&self.around.after) {
+                if self.field.kind == FieldKind::Code {
+                    self.offer_code(&word);
+                }
+            } else if !starts_word(&self.around.after) && self.field.kind != FieldKind::Code {
                 let context = self.context();
                 let sentence_case = self.caps() == Caps::Once;
                 self.suggestions = starters::predict(&self.engine, &context, MAX_SUGGESTIONS)
@@ -1091,6 +1096,42 @@ impl Session {
                 });
             }
         }
+        self.suggestions.truncate(MAX_SUGGESTIONS);
+    }
+
+    /// Before the words of prose: what this text itself has that starts like `typed`, the
+    /// nearest first, and then what Linux calls things.
+    fn offer_code(&mut self, typed: &str) {
+        if count(typed) < 2 {
+            return;
+        }
+        let before = &self.around.before;
+        let before = before.strip_suffix(typed).unwrap_or(before);
+        let mut found: Vec<String> = Vec::new();
+        let mut add = |name: &str| {
+            if name.len() > typed.len()
+                && name.starts_with(typed)
+                && found.len() < 4
+                && found.iter().all(|known| known != name)
+            {
+                found.push(name.to_owned());
+            }
+        };
+        let apart = |ch: char| !ch.is_alphanumeric();
+        before.rsplit(apart).for_each(&mut add);
+        self.around.after.split(apart).for_each(&mut add);
+        starters::terms(typed).for_each(&mut add);
+        self.suggestions
+            .retain(|suggestion| !found.contains(&suggestion.text));
+        let at = self.suggestions.len().min(1);
+        self.suggestions.splice(
+            at..at,
+            found.into_iter().map(|text| Suggestion {
+                text,
+                offer: Offer::Word(Kind::Completion),
+                applied: false,
+            }),
+        );
         self.suggestions.truncate(MAX_SUGGESTIONS);
     }
 

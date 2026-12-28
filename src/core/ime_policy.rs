@@ -229,6 +229,8 @@ pub enum FieldKind {
     #[default]
     Text,
     Terminal,
+    /// Program text and file names, which are meant letter by letter.
+    Code,
     Url,
     Email,
     Number,

@@ -45,25 +45,6 @@ private val CAPTURE_PADDING = (FROST_RADIUS * FROST_SCALE * 3).toInt()
 internal data class UtilityFrostFrame(val image: ImageBitmap, val region: Rect)
 private data class FrostTransform(val origin: Offset, val sx: Float, val sy: Float)
 
-/** Cheap sparse fingerprint used only when native frame counter is unavailable (0L). */
-private fun sparseBitmapHash(bitmap: Bitmap): Long {
-    val w = bitmap.width
-    val h = bitmap.height
-    var hash = w.toLong() * 31L + h.toLong()
-    val stepX = (w / 6).coerceAtLeast(1)
-    val stepY = (h / 6).coerceAtLeast(1)
-    var y = stepY / 2
-    while (y < h) {
-        var x = stepX / 2
-        while (x < w) {
-            hash = hash * 1315423911L + bitmap.getPixel(x, y).toLong()
-            x += stepX
-        }
-        y += stepY
-    }
-    return hash
-}
-
 /** One desktop sample and two reusable blur layers shared by all utility surfaces. */
 @Stable
 internal class UtilityFrost(
@@ -135,14 +116,22 @@ internal class UtilityFrost(
  * Capture actual rendered windows, with a small crop while the edge tab is stationary. Once the
  * edge tab parks, dissolve and drop the frost completely so an idle or parked pill incurs zero
  * PixelCopy, blur or Compose frame work. Unparking or moving wakes the sampler at once.
+ *
+ * [carried]: a finger moves the surface. [busy]: the last sample will do for now, whatever the
+ * desktop draws, because the surface needs its frames for something else.
  */
 @Composable
-internal fun rememberUtilityFrost(active: Boolean, crop: () -> Rect?, moving: () -> Boolean, parked: () -> Boolean): UtilityFrost {
+internal fun rememberUtilityFrost(
+    active: Boolean, crop: () -> Rect?, moving: () -> Boolean, parked: () -> Boolean,
+    carried: () -> Boolean = { false }, busy: () -> Boolean = { false },
+): UtilityFrost {
     val view = LocalView.current
     val resumed by rememberIsResumed()
     val requestedCrop by rememberUpdatedState(crop)
     val movingNow by rememberUpdatedState(moving)
     val parkedNow by rememberUpdatedState(parked)
+    val carriedNow by rememberUpdatedState(carried)
+    val busyNow by rememberUpdatedState(busy)
     val frame = remember { mutableStateOf<UtilityFrostFrame?>(null) }
     val oldLayer = rememberGraphicsLayer()
     val newLayer = rememberGraphicsLayer()
@@ -161,8 +150,7 @@ internal fun rememberUtilityFrost(active: Boolean, crop: () -> Rect?, moving: ()
         // Triple-buffered so a 32 ms PixelCopy never overwrites a bitmap still crossfading in frost.previous.
         val buffers = arrayOfNulls<Bitmap>(3)
         var index = 0
-        var lastHash = 0L
-        var hasLastHash = false
+        var lastBitmap: Bitmap? = null
         var lastRegion: Rect? = null
         var lastCrop: Rect? = null
         var lastWidth = -1
@@ -210,7 +198,7 @@ internal fun rememberUtilityFrost(active: Boolean, crop: () -> Rect?, moving: ()
                         frost.visibility.snapTo(0f)
                     }
                     hasGeometry = false
-                    hasLastHash = false
+                    lastBitmap = null
                     lastRegion = null
                     return@collectLatest
                 }
@@ -224,9 +212,14 @@ internal fun rememberUtilityFrost(active: Boolean, crop: () -> Rect?, moving: ()
                 // motion waits for its first tick: the cropped sample's padding covers
                 // those frames, and the full copy stays off the frame that starts a drag.
                 if (last != null && !state.first && (last.first || last.second)) wake.trySend(Unit)
-                // Moving content refreshes at 30 Hz and an open/active surface every 300 ms.
-                val interval = if (state.first) 32L else 300L
-                while (true) { delay(interval); wake.trySend(Unit) }
+                // Under a finger it refreshes at 30 Hz. Travelling by itself it is there within
+                // half a second: a first copy at once, for the desktop it newly covers, and few
+                // after that, since each one takes time from the frames of the travel.
+                if (state.first) { delay(32); wake.trySend(Unit) }
+                while (true) {
+                    delay(if (!state.first) 300L else if (carriedNow()) 32L else 120L)
+                    wake.trySend(Unit)
+                }
             }
         }
         while (isActive) {
@@ -245,7 +238,7 @@ internal fun rememberUtilityFrost(active: Boolean, crop: () -> Rect?, moving: ()
                 // over a still desktop delayed the dragged control's own frames.
                 // An unknown count (0) samples on every tick as before.
                 val frames = app.polarbear.SessionControls.desktopFrames()
-                val changed = frames == 0L || frames != sampledFrames
+                val changed = !busyNow() && (frames == 0L || frames != sampledFrames)
                 val due = geometryChanged || changed
                 if (wanted == null) {
                     sourceRect.set(0, 0, width, height)
@@ -283,19 +276,11 @@ internal fun rememberUtilityFrost(active: Boolean, crop: () -> Rect?, moving: ()
                             (sourceRect.right + dx).toFloat(),
                             (sourceRect.bottom + dy).toFloat(),
                         )
-                        // Avoid full-bitmap CPU pixel scans on the UI thread: when native frame
-                        // count is active, a new frame already implies new pixels; otherwise use
-                        // a 36-point sparse fingerprint.
-                        val pixelsDiffer = if (frames > 0L) {
-                            true
-                        } else {
-                            val hVal = sparseBitmapHash(bitmap)
-                            val diff = !hasLastHash || hVal != lastHash
-                            lastHash = hVal
-                            hasLastHash = true
-                            diff
-                        }
-                        if (lastRegion != region || pixelsDiffer) {
+                        // Most of what the desktop draws is elsewhere on it. Comparing the small
+                        // copies takes some microseconds, blurring and fading in the same picture
+                        // again a dozen frames.
+                        if (lastRegion != region || lastBitmap?.sameAs(bitmap) != true) {
+                            lastBitmap = bitmap
                             bitmap.prepareToDraw()
                             frame.value = UtilityFrostFrame(bitmap.asImageBitmap(), region)
                             lastRegion = region

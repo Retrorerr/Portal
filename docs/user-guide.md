@@ -70,7 +70,8 @@ Open it with **Keyboard** in Portal's controls, or switch on **Use Portal keyboa
 - Flick a key down, or hold it, for the small symbol on it. Hold a letter for its accents.
 - Slide along the space bar to move the cursor. Slide left from Backspace to mark whole words, and lift to delete them.
 - Two spaces make a full stop. Tap Shift twice for capitals only.
-- Passwords, addresses and code are never corrected or learned. In a terminal the keyboard offers commands you have used and programs you have, and puts `-` and `/` beside the space bar.
+- Passwords, addresses and code are never corrected or learned.
+- It adapts to the app in front. In a terminal it offers commands, in lower case: those you have used, then the programs you have, and after `sudo` or `git` what usually follows. `-` and `/` sit beside the space bar. In a code editor it offers names that are already in the text.
 
 **The desktop's keys**
 
@@ -85,7 +86,8 @@ Open it with **Keyboard** in Portal's controls, or switch on **Use Portal keyboa
 
 **Shape and place**
 
-- Drag the strip at the top to move it. Flick it down, or tap **▾**, to shrink the keyboard to a small button.
+- Drag the strip at the top to move it. Flick it down to shrink the keyboard to a small button, and tap that to bring it back. **✕** closes it.
+- It also shrinks by itself when no text field is selected any more. If you opened it without one, as for a game, it stays.
 - At the bottom of the screen it makes room for itself: Linux windows end above it. Switch this off with **Make room in windows**.
 - On a phone held upright it can lean to the left or right hand. On a wide screen it can also split for two thumbs.
 
@@ -135,7 +137,7 @@ treatment as the veil.
 **Ctrl+Alt+P** opens the veil directly; accessibility tools can use
 **Open Portal controls**. **Escape**, **Back**, or a tap outside
 closes the utility menu. With the desktop keyboard open, Escape reaches Linux
-and Back returns to Portal controls.
+and Back closes the keyboard.
 
 Open **Portal settings** from the pill to change **Hide cursor** or **Android
 screen timeout**. Both are on by default. Android handles the idle timeout, and
@@ -239,9 +241,8 @@ icon or notification.
 
 **Use Portal keyboard** (off by default) shows the desktop keyboard wherever
 Android's keyboard would otherwise appear. It opens when you tap a text field,
-leaves when the field loses focus, and stays away while a hardware keyboard is
-connected. If you minimise it, it returns as the small button for later fields
-until you tap that or close it. Android's keyboard is not shown while this is
+shrinks to its small button when no field is selected, returns with the next one,
+and stays away while a hardware keyboard is connected. Android's keyboard is not shown while this is
 on. The **Keyboard** page beside it holds
 [everything else about it](#the-portal-keyboard).
 
@@ -496,7 +497,7 @@ To type Chinese, Japanese or another language that needs an input method on a ph
 Pick Steam during setup or add it later from **Apps** (see above). Windows games run through Proton; Portal prefers **Proton Experimental (ARM64)** when it is installed. If no ARM64 Proton is installed yet, starting a Windows game opens Steam's install dialog for **Proton 11.0 (ARM64)**.
 
 Open **Game settings** from the Portal pill. The pill expands into the settings
-screen; **Done** or **Back** returns to its menu. Settings are available before
+screen; **Back** returns to its menu. Settings are available before
 launching a game, and the controller toggle appears in the menu while a game runs:
 
 - **On-screen controller**: show it, set its opacity and size, and edit the layout. It works like the controller the touchpad shows with the desktop on a monitor: its controls are sized for your thumbs and fit any phone or tablet held either way, and **Size** shrinks all of them, or grows them as far as the screen has room (a phone's controller fills it at 100%). A stick's base follows your thumb a little, and tapping and then holding a stick clicks it (L3 or R3). A touch beside the controls goes to the desktop. In the layout editor, drag a control to move it, or tap it to resize or hide it. A layout can be shared by every game or kept for one game. The controller steps aside while a physical controller is connected unless you ask for it. With the desktop on a monitor, the controller is the tablet's or phone's whole screen instead (see above), and only its size can be changed.

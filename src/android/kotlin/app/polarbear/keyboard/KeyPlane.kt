@@ -4,7 +4,6 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
-import android.view.accessibility.AccessibilityManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -13,9 +12,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -26,15 +27,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import app.polarbear.setup.PortalColors
 import app.polarbear.setup.PortalPalette
@@ -141,7 +134,9 @@ internal fun KeyPlane(model: KeyboardModel, palette: PortalPalette, active: Stat
                 }
             },
     ) {
-        Canvas(Modifier.matchParentSize().graphicsLayer { alpha = if (steering.value) 0.35f else 1f }) {
+        // Kept as a picture: the lights and previews above, and the keyboard's own moves, then
+        // cost one image a frame rather than every key again.
+        Canvas(Modifier.matchParentSize().graphicsLayer { alpha = if (steering.value) 0.35f else 1f; compositingStrategy = CompositingStrategy.Offscreen }) {
             drawKeys(model, model.plan ?: return@Canvas, colors, paints)
         }
         TouchExplorer(model)
@@ -293,31 +288,15 @@ private const val TRAIL_TIME = 420f
 /** For screen readers, a button per key; only while one explores by touch. */
 @Composable
 private fun TouchExplorer(model: KeyboardModel) {
-    val context = LocalContext.current
-    val manager = remember { context.getSystemService(AccessibilityManager::class.java) }
-    var exploring by remember { mutableStateOf(manager?.isTouchExplorationEnabled == true) }
-    DisposableEffect(manager) {
-        val listener = AccessibilityManager.TouchExplorationStateChangeListener { exploring = it }
-        manager?.addTouchExplorationStateChangeListener(listener)
-        onDispose { manager?.removeTouchExplorationStateChangeListener(listener) }
-    }
-    if (!exploring) return
+    if (!rememberExploring().value) return
     val plan = model.plan ?: return
-    Layout(content = {
-        for (key in plan.keys) Box(Modifier.semantics {
-            role = Role.Button
-            contentDescription = model.labelOf(key).takeIf { it != key.label } ?: key.spoken
-            onClick {
-                val now = android.os.SystemClock.uptimeMillis()
-                model.touch.down(SPOKEN_FINGER, key.centerX, key.centerY, now)
-                model.touch.up(SPOKEN_FINGER, key.centerX, key.centerY, now + 50)
-                true
-            }
-        })
-    }) { boxes, _ ->
-        val placed = boxes.mapIndexed { i, box -> box.measure(Constraints.fixed(plan.keys[i].width.toInt(), plan.keys[i].height.toInt())) }
-        layout(plan.spec.width.toInt(), plan.height.toInt()) { placed.forEachIndexed { i, box -> box.place(plan.keys[i].x.toInt(), plan.keys[i].y.toInt()) } }
-    }
+    SpokenCells(plan.keys.map { key ->
+        SpokenCell(Rect(Offset(key.x, key.y), Size(key.width, key.height)), model.labelOf(key).takeIf { it != key.label } ?: key.spoken) {
+            val now = android.os.SystemClock.uptimeMillis()
+            model.touch.down(SPOKEN_FINGER, key.centerX, key.centerY, now)
+            model.touch.up(SPOKEN_FINGER, key.centerX, key.centerY, now + 50)
+        }
+    })
 }
 
 private const val SPOKEN_FINGER = -7L

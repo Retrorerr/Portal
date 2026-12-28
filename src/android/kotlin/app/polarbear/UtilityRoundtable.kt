@@ -92,16 +92,15 @@ internal fun UtilityRoundtable(
     val palette = LocalPortalPalette.current
     val density = LocalDensity.current
     val active = FileTransfers.activeCount
-    val suggestion = UtilitySuggestion.forContext(
-        SessionControls.textInputFocused.value,
-        TouchControls.steamRunning.value || TouchControls.gameRunning.value,
-        active > 0,
-    )
-    val suggestedGlyph = when (suggestion) {
-        UtilitySuggestion.Keyboard -> PortalGlyph.Keyboard
-        UtilitySuggestion.Gaming -> PortalGlyph.Options
-        UtilitySuggestion.Files -> PortalGlyph.Files
-        UtilitySuggestion.Veil -> PortalGlyph.Veil
+    // Read only where the edge tab shows it: every text field that gets or loses focus changes it.
+    val suggestionState = remember {
+        derivedStateOf {
+            UtilitySuggestion.forContext(
+                SessionControls.textInputFocused.value,
+                TouchControls.steamRunning.value || TouchControls.gameRunning.value,
+                FileTransfers.activeCount > 0,
+            )
+        }
     }
     val controllerVisible = TouchControls.controllerVisible
     val gameRunning = TouchControls.gameRunning.value
@@ -139,14 +138,22 @@ internal fun UtilityRoundtable(
         keyboardMotion.onFlickDown = if (page == UtilityPage.Keyboard && !keyboardMinimized) ({ onKeyboardMinimized(true) }) else null
     }
     LaunchedEffect(page) { keyboardMotion.stop() }
+    val keyboard = remember { app.polarbear.keyboard.KeyboardModel.of(host) }
     val typing = page == UtilityPage.Keyboard && !keyboardMinimized
-    LaunchedEffect(typing) { app.polarbear.keyboard.KeyboardModel.of(host).shown(typing) }
+    val typingNow = rememberUpdatedState(typing)
+    LaunchedEffect(typing) { keyboard.shown(typing) }
     // Windows end above the keyboard while it rests at the bottom of their screen.
-    val screen = androidx.compose.ui.platform.LocalView.current.rootView.height.toFloat()
-    val docked = keyboardMotion.docked
-    val makesRoom = typing && !dockHidden && docked > 0f && screen > 0f && app.polarbear.keyboard.KeyboardSettings.of(host).makeRoom
-    val covered = if (makesRoom) (docked + screen - area.bottom) * 1000f / screen else 0f
-    LaunchedEffect(covered.roundToInt()) { app.polarbear.keyboard.TypingEngine.room(covered.roundToInt()) }
+    val rootView = androidx.compose.ui.platform.LocalView.current.rootView
+    val roomArea = rememberUpdatedState(area.takeIf { typing && !dockHidden })
+    LaunchedEffect(keyboard) {
+        snapshotFlow {
+            val within = roomArea.value
+            val screen = rootView.height.toFloat()
+            val docked = keyboardMotion.docked
+            if (within == null || docked <= 0f || screen <= 0f || !keyboard.settings.makeRoom) 0
+            else ((docked + screen - within.bottom) * 1000f / screen).roundToInt()
+        }.distinctUntilChanged().collect { app.polarbear.keyboard.TypingEngine.room(it) }
+    }
     val travel = remember { UtilityTravel(page) }
     val pageNow = rememberUpdatedState(page)
     LaunchedEffect(page) { travel.travelTo(page) }
@@ -156,7 +163,8 @@ internal fun UtilityRoundtable(
     var resting by remember { mutableStateOf(false) }
     // Out of sight on the touchpad page it never parks, or a page would grow
     // out of a button at half strength.
-    val parked = { resting && page == UtilityPage.Dock && !dockHidden }
+    val chip = page == UtilityPage.Keyboard && keyboardMinimized
+    val parked = { resting && (page == UtilityPage.Dock && !dockHidden || chip) }
     // Nothing of the desktop shows behind the touchpad page to frost.
     val frost = rememberUtilityFrost(
         ready && !dockHidden,
@@ -170,20 +178,27 @@ internal fun UtilityRoundtable(
             }
         },
         moving = moving,
+        carried = { dragging() || keyboardMotion.dragging },
+        busy = { typing && keyboard.inUse },
         parked = parked,
     )
-    val hasFrost by remember(frost) { derivedStateOf { frost.current != null && !frost.parkedOut } }
-    val surfaceBase = animateColorAsState(
-        palette.background.copy(
-            alpha = when {
-                !hasFrost -> 0.96f
-                page.isSettings -> PortalFrostStyle.readingTint(palette.isDark)
-                else -> PortalFrostStyle.tint(palette.isDark)
-            },
-        ),
-        tween(320, easing = PortalEmphasized),
-        label = "utility glass tint",
-    )
+    // The glass comes a few frames into a move that wakes the surface, so what it changes is
+    // followed in an effect: it must not rebuild the roundtable in the middle of the move.
+    val paletteNow = rememberUpdatedState(palette)
+    val tint = remember { androidx.compose.animation.Animatable(palette.background.copy(alpha = 0.96f)) }
+    LaunchedEffect(frost) {
+        snapshotFlow {
+            val colors = paletteNow.value
+            colors.background.copy(
+                alpha = when {
+                    frost.current == null || frost.parkedOut -> 0.96f
+                    pageNow.value.isSettings -> PortalFrostStyle.readingTint(colors.isDark)
+                    else -> PortalFrostStyle.tint(colors.isDark)
+                },
+            )
+        }.collectLatest { tint.animateTo(it, tween(320, easing = PortalEmphasized)) }
+    }
+    val surfaceBase = tint.asState()
     val centeringState = travel.centering.asState()
     val keyboardTravelState = travel.keyboard.asState()
     val settingsTravelState = travel.settings.asState()
@@ -210,10 +225,10 @@ internal fun UtilityRoundtable(
     val focused by interaction.collectIsFocusedAsState()
     val draggingNow by rememberUpdatedState(dragging)
     val directNow by rememberUpdatedState(directPosition)
-    LaunchedEffect(page, hovered, focused) {
-        snapshotFlow { draggingNow() }.collectLatest { held ->
+    LaunchedEffect(page, chip, hovered, focused) {
+        snapshotFlow { draggingNow() || keyboardMotion.dragging }.collectLatest { held ->
             resting = false
-            if (page == UtilityPage.Dock && !held && !hovered && !focused) { delay(2200); resting = true }
+            if ((page == UtilityPage.Dock || chip) && !held && !hovered && !focused) { delay(2200); resting = true }
         }
     }
     // Parking and lift animate from effects, never from composition: reading
@@ -235,7 +250,8 @@ internal fun UtilityRoundtable(
     LaunchedEffect(travel, radialTarget) {
         snapshotFlow {
             // A settings page scrolls and folds, and asking only then would start each scroll at 60 Hz.
-            pageNow.value.isSettings || travel.running || arrival.isRunning || opacity.isRunning || radial.value != radialTarget ||
+            // So would each key after a pause in typing.
+            pageNow.value.isSettings || typingNow.value && keyboard.inUse || travel.running || arrival.isRunning || opacity.isRunning || radial.value != radialTarget ||
                 draggingNow() || directNow() || surfaceResizing || keyboardMotion.isMoving
         }.distinctUntilChanged().collect { currentAnimating(it) }
     }
@@ -406,20 +422,23 @@ internal fun UtilityRoundtable(
                             if (page == UtilityPage.Dock || page == UtilityPage.Menu && !geometry.compact) onHubBounds(bounds)
                         },
                 ) { (shown, compact) ->
+                    // This reads the page only through pageNow, and only where it matters: what it
+                    // captures decides which of the pages are built again when the page changes.
+                    val contentActive = LocalUtilityContentActiveState.current
                     when {
                         shown == UtilityPage.Keyboard && compact -> UtilityKeyboardChip(
                             palette,
-                            keyboardMotion.grip(page == UtilityPage.Keyboard && LocalUtilityContentActive.current, chip = true),
+                            contentActive,
+                            remember(contentActive) { keyboardMotion.grip(chip = true) { contentActive.value && pageNow.value == UtilityPage.Keyboard } },
                         ) { onKeyboardMinimized(false) }
                         shown == UtilityPage.Keyboard -> app.polarbear.keyboard.PortalKeyboard(
                             palette,
                             with(density) { keyboardMaxWidth.toDp() },
                             with(density) { area.height.toDp() },
-                            // With a text field waiting, a small button stays to bring it back.
-                            onHide = { if (SessionControls.textInputFocused.value) onKeyboardMinimized(true) else onClose() },
-                            onLean = keyboardMotion::leanTo,
+                            onClose = onClose,
+                            onLean = remember { keyboardMotion::leanTo },
                             onSettings = onTyping,
-                            grip = keyboardMotion.grip(page == UtilityPage.Keyboard && LocalUtilityContentActive.current),
+                            grip = remember(contentActive) { keyboardMotion.grip { contentActive.value && pageNow.value == UtilityPage.Keyboard } },
                         )
                         shown == UtilityPage.Gaming -> app.polarbear.gaming.GameSettingsContent(
                             palette,
@@ -433,7 +452,7 @@ internal fun UtilityRoundtable(
                             palette,
                             with(density) { (area.width - 24 * density.density).coerceAtLeast(1f).toDp() },
                             with(density) { (area.height - 24 * density.density).coerceAtLeast(1f).toDp() },
-                            settingsOpen = page == UtilityPage.Settings,
+                            settingsOpen = pageNow.value == UtilityPage.Settings,
                             onBack = onBack,
                             onDisplayMove = onClose,
                             onTyping = onTyping,
@@ -442,7 +461,7 @@ internal fun UtilityRoundtable(
                             palette,
                             with(density) { (area.width - 24 * density.density).coerceAtLeast(1f).toDp() },
                             with(density) { (area.height - 24 * density.density).coerceAtLeast(1f).toDp() },
-                            open = page == UtilityPage.Typing,
+                            open = pageNow.value == UtilityPage.Typing,
                             onBack = onBack,
                         )
                         shown == UtilityPage.Menu && compact -> CompactRoundtable(
@@ -459,6 +478,13 @@ internal fun UtilityRoundtable(
                         )
                         else -> {
                             val docked = shown == UtilityPage.Dock
+                            val suggestion = suggestionState.value
+                            val suggestedGlyph = when (suggestion) {
+                                UtilitySuggestion.Keyboard -> PortalGlyph.Keyboard
+                                UtilitySuggestion.Gaming -> PortalGlyph.Options
+                                UtilitySuggestion.Files -> PortalGlyph.Files
+                                UtilitySuggestion.Veil -> PortalGlyph.Veil
+                            }
                             val pressed by interaction.collectIsPressedAsState()
                             val press = animateFloatAsState(
                                 if (pressed) 0.94f else 1f,
@@ -478,7 +504,7 @@ internal fun UtilityRoundtable(
                                         .clickable(
                                             interactionSource = interaction,
                                             indication = null,
-                                            enabled = page == shown && LocalUtilityContentActive.current && !(docked && dockHidden),
+                                            enabled = pageNow.value == shown && LocalUtilityContentActive.current && !(docked && dockHidden),
                                             role = Role.Button,
                                             onClickLabel = if (docked) "Open Portal menu" else "Close Portal menu",
                                             onClick = onHub,
