@@ -47,6 +47,11 @@ LEGACY_FIFO = "/tmp/portal-ime.fifo"
 KEY_SETTLE_S = 0.06
 # How long the surrounding text waits for a content type after a reset.
 RESET_HOLD_S = 0.05
+# A field this new was taken after the desktop said that no window has focus: a
+# launcher's, which is no window. The two are told over different sockets.
+NEW_FIELD_S = 0.15
+# A window that takes the focus without a text field says so within this time.
+FIELD_LOST_S = 0.1
 
 # Only static event categories may reach diagnostics. Never log commands,
 # key values, client data or exceptions (which may contain decoded input).
@@ -456,6 +461,21 @@ class Room(threading.Thread):
                         reserve()
 
 
+def connect_hyprland_events():
+    """What Hyprland tells of its windows, or None on another desktop."""
+    sock = None
+    try:
+        path = f"{os.environ['XDG_RUNTIME_DIR']}/hypr/{os.environ['HYPRLAND_INSTANCE_SIGNATURE']}/.socket2.sock"
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.connect(path)
+        return sock
+    except (KeyError, OSError):
+        log("No Hyprland events")
+        if sock is not None:
+            sock.close()
+        return None
+
+
 def run_v2(room):
     s = connect_wayland_display()
     log("portal-ime-bridge started with WAYLAND_DISPLAY (v2)")
@@ -620,17 +640,50 @@ def run_v2(room):
         else:
             log("Unknown v2 command")
 
+    # Hyprland drops a field's "disable" when nothing takes the focus from it, as on an
+    # empty desktop, so for the input method it stays active, and nothing says so when the
+    # focus comes back to it. Its events say when no window has the focus.
+    windows = connect_hyprland_events()
+    windows_buf = b""
+    activated_at = 0.0
+    away = False  # the active field's window has lost the focus to nothing
+    back_at = None  # when to believe that the field has it again
+    private = False
+    content = (0, 0)
+    around = None
+
+    def begin():
+        nonlocal away, back_at, activated_at, current_preedit, token
+        away, back_at = False, None
+        activated_at = time.monotonic()
+        current_preedit = ""
+        token = max(token + 1, time.monotonic_ns())
+        log("IME v2 ACTIVATE")
+        notify_portal(True, token)
+        if private:
+            notify_portal(True, token, True)
+        report.focus(token)
+
     poll_fds = [s]
     if cmd_fd is not None:
         poll_fds.append(cmd_fd)
+    if windows is not None:
+        poll_fds.append(windows)
 
     try:
         while True:
             try:
-                rlist, _, _ = select.select(poll_fds, [], [])
+                wait = None if back_at is None else max(0, back_at - time.monotonic())
+                rlist, _, _ = select.select(poll_fds, [], [], wait)
             except Exception:
                 log("select error")
                 break
+
+            if not rlist and back_at is not None:
+                begin()
+                report.content(*content, KINDS_V3)
+                if around is not None:
+                    report.surrounding(*around)
 
             if s in rlist:
                 try:
@@ -703,31 +756,32 @@ def run_v2(room):
                         elif opcode == 5:  # done
                             serial = (serial + 1) & 0xFFFFFFFF
                             if pending_active is True:
-                                if not active or saw_deactivate:
+                                if not active or saw_deactivate or away:
                                     active = True
-                                    current_preedit = ""
-                                    token = max(token + 1, time.monotonic_ns())
-                                    log("IME v2 ACTIVATE")
-                                    notify_portal(True, token)
-                                    if pending_private:
-                                        notify_portal(True, token, True)
-                                    report.focus(token)
+                                    private = bool(pending_private)
+                                    around = None
+                                    begin()
                                     pending_content = pending_content or (0, 0)
                                 elif pending_private is not None:
                                     notify_portal(True, token, pending_private)
                             elif pending_active is False:
-                                if active:
-                                    active = False
-                                    current_preedit = ""
+                                if active and not away:
                                     log("IME v2 DEACTIVATE")
                                     notify_portal(False, token)
+                                active = away = False
+                                back_at = None
+                                current_preedit = ""
                             elif active and pending_private is not None:
                                 notify_portal(True, token, pending_private)
                             if active:
+                                if pending_private is not None:
+                                    private = pending_private
                                 if pending_content is not None:
-                                    report.content(*pending_content, KINDS_V3)
+                                    content = pending_content
+                                    report.content(*content, KINDS_V3)
                                 if pending_around is not None:
-                                    report.surrounding(*pending_around)
+                                    around = pending_around
+                                    report.surrounding(*around)
                             pending_content = None
                             pending_around = None
                             pending_active = None
@@ -736,6 +790,29 @@ def run_v2(room):
                         elif opcode == 6:  # unavailable
                             log("zwp_input_method_v2 unavailable")
                             return
+
+            if windows is not None and windows in rlist:
+                try:
+                    chunk = windows.recv(4096)
+                except OSError:
+                    chunk = b""
+                if chunk:
+                    *lines, windows_buf = (windows_buf + chunk).split(b"\n")
+                    focused = [line for line in lines if line.startswith(b"activewindowv2>>")]
+                    if focused and focused[-1] != b"activewindowv2>>":
+                        if away:
+                            back_at = time.monotonic() + FIELD_LOST_S
+                    elif focused and active:
+                        back_at = None
+                        if not away and time.monotonic() - activated_at > NEW_FIELD_S:
+                            away = True
+                            current_preedit = ""
+                            log("IME v2 no window")
+                            notify_portal(False, token)
+                else:
+                    poll_fds.remove(windows)
+                    windows.close()
+                    windows = None
 
             if cmd_fd is not None and cmd_fd in rlist:
                 try:
@@ -750,7 +827,7 @@ def run_v2(room):
                 except Exception:
                     log("cmd_fd read error")
     finally:
-        if active:
+        if active and not away:
             notify_portal(False, token)
 
 

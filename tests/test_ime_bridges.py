@@ -267,7 +267,13 @@ class Bridge(unittest.TestCase):
         listener.bind(f"{self.work.name}/wayland-1")
         listener.listen(1)
         listener.settimeout(5)
-        self.start({"WAYLAND_SOCKET": None, "WAYLAND_DISPLAY": "wayland-1",
+        events = socket.socket(socket.AF_UNIX)
+        self.addCleanup(events.close)
+        os.makedirs(f"{self.work.name}/hypr/one")
+        events.bind(f"{self.work.name}/hypr/one/.socket2.sock")
+        events.listen(1)
+        events.settimeout(5)
+        self.start({"WAYLAND_SOCKET": None, "WAYLAND_DISPLAY": "wayland-1", "HYPRLAND_INSTANCE_SIGNATURE": "one",
                     "XDG_RUNTIME_DIR": self.work.name, "PORTAL_IME_READY_FILE": ""})
         ours, _ = listener.accept()
         self.addCleanup(ours.close)
@@ -308,6 +314,35 @@ class Bridge(unittest.TestCase):
             self.assertEqual(self.line(), f"PRIVATE:wayland:{token}:1")
             self.assertEqual(self.line(), f"FIELD:wayland:{token}:{kind}:")
             self.nothing_more()
+
+        # Nothing tells the input method that an empty desktop has the focus.
+        windows, _ = events.accept()
+        self.addCleanup(windows.close)
+        windows.sendall(b"activewindow>>a,b\nactivewindowv2>>55")
+        self.nothing_more()  # until the line is whole
+        windows.sendall(b"aa\nworkspace>>2\nactivewindowv2>>\n")
+        self.assertEqual(self.line(), f"DEACTIVATE:wayland:{token}:0")
+        self.nothing_more()
+        # Nor that the window it left has it again, with the same field...
+        windows.sendall(b"activewindowv2>>55aa\n")
+        token = self.activated()
+        self.assertEqual(self.line(), f"PRIVATE:wayland:{token}:1")
+        self.assertEqual(self.line(), f"FIELD:wayland:{token}:password:")
+        time.sleep(0.2)
+        windows.sendall(b"activewindowv2>>\n")
+        self.assertEqual(self.line(), f"DEACTIVATE:wayland:{token}:0")
+        # ...but another window makes it let go,
+        windows.sendall(b"activewindowv2>>66bb\n")
+        hypr.send(event(6, 1), event(6, 5))
+        self.nothing_more()
+        # and one with a field of its own says so.
+        hypr.send(event(6, 0), event(6, 5))
+        token = self.activated()
+        self.assertEqual(self.line(), f"FIELD:wayland:{token}:text:")
+        windows.close()
+        self.nothing_more()
+        hypr.send(event(6, 1), event(6, 5))
+        self.assertEqual(self.line(), f"DEACTIVATE:wayland:{token}:0")
 
 
 @unittest.skipUnless(hasattr(socket, "AF_UNIX"), "needs Unix sockets")
