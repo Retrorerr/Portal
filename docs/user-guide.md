@@ -149,8 +149,10 @@ Portal settings; it takes effect at once, and Portal remembers it. Drag
 one finger anywhere to move the mouse pointer. Tap to click, tap twice to
 double-click, and tap with two fingers to right-click. Two fingers scroll, and
 pinching zooms in apps that support it. To move a window or select text, tap,
-then touch again and drag. Portal's own controls, a mouse and a pen work as
-before. With Touch pointer off, touches act where your finger is.
+then touch again and drag. The pointer is precise under a slow finger and goes
+far with a quick one, and a page you flick glides on until you touch the screen
+again. Portal's own controls, a mouse and a pen work as before. With Touch
+pointer off, touches act where your finger is.
 
 <a id="external-display"></a>
 
@@ -206,10 +208,10 @@ monitor; tap it to send the mouse, touchpad and keyboard to the monitor. The
 Portal notification's **Control desktop** does the same from anywhere. With no
 mouse or touchpad connected, the button is **Touchpad** and brings the touchpad
 back. A connected touchpad supports tap-to-click, double tap, tap-and-drag,
-two-finger right click and scrolling, and two-finger pinch in apps that support
-it on the GPU renderer. If Android won't let Portal show the desktop on a
-monitor this way, Portal moves its whole window there instead, and the tablet
-goes straight back to Android with the button.
+two-finger right click and scrolling that glides on after a flick, and
+two-finger pinch in apps that support it on the GPU renderer. If Android won't
+let Portal show the desktop on a monitor this way, Portal moves its whole window
+there instead, and the tablet goes straight back to Android with the button.
 
 With the accessibility service on, the touchpad follows Android's own touchpad
 settings (speed, tap-to-click, scroll direction), and Android's arrow on the

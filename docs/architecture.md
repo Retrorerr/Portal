@@ -75,6 +75,24 @@ Android input is normalized before it reaches Wayland:
 - attached keyboard, mouse, and touchpad state and touch pointer mode inform Plasma's tablet-mode policy;
 - clipboard exchange accepts bounded text MIME types and suppresses echo loops.
 
+### Touchpads
+
+How a touchpad feels is one small model, `core/touchpad.rs`, in millimetres of finger travel and points of screen, 1512 of them along the desktop's longer side as on a MacBook. Its host tests are in `tests/touchpad.rs`.
+
+| Path | Fingers read by | Pointer | Scrolling |
+| --- | --- | --- | --- |
+| A touchpad on the desktop's own screen, or through the accessibility service | Android | Android's speed setting | the model's axis lock and momentum |
+| A captured touchpad, touch pointer, the touchpad page | `TouchpadGestures.kt` | the model's curve | the model's curve, axis lock and momentum |
+| A game with the pointer locked | either | raw travel | no momentum |
+
+- **Pointer.** The gain rises with the finger's speed along macOS's own curve at its default setting. Speed is the net travel over the last 24 ms, so jitter is not speed, and every stroke starts at the slowest gain. Nothing is rounded.
+- **Fingers.** A gesture starts where it passed its threshold, not with a jump over it. A finger that rolls as it lifts puts the pointer back where it rested. A finger that rests while another one moves is a thumb, and while a button is held a second finger drags.
+- **Scrolling** passes through `android/app/touchpad_scroll.rs` for both renderers. It keeps to one axis unless the fingers clearly go diagonally. After the lift Portal keeps sending finger scroll once per display frame, slowing by Apple's 0.998 per millisecond, and ends the scroll only when it has come to rest. Apps see one long scroll, so toolkits without momentum have it and the others don't add their own. A finger, a click, a key or pointer movement stops it, and a tap that stops a moving page is not a click too. A sideways scroll ends with the lift, because browsers go back or forward when it ends, and so does one with Ctrl, Alt or Super held.
+
+Android hands out hover motion once per frame by default; `PortalActivity` asks for a touchpad's at once, which takes about 8 ms off the pointer's delay. Mice are left as they were.
+
+Trackpads are not captured to apply the model to all of them: capture takes the mouse too, along with Android's own gestures and the way back out of the window.
+
 The optional accessibility service exists because Android can consume hardware shortcuts before the activity receives them. It forwards key events; it does not inspect the Android window hierarchy.
 
 ## Audio and files
