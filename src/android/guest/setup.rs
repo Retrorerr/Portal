@@ -1585,7 +1585,7 @@ pub(super) fn restore_accelerated_renderer() {
 
 /// Whether a failed attempt may be re-run in place, with no user action:
 /// only before the provisional Plasma handoff, for the same running plan, on
-/// a runtime that is still a plain image (exactly what Retry would accept).
+/// a runtime that setup may still work on (exactly what Retry would accept).
 fn can_rerun_in_place(failure: &SetupFailure) -> bool {
     if matches!(failure.kind, SetupFailureKind::Storage) {
         return false;
@@ -1597,12 +1597,7 @@ fn can_rerun_in_place(failure: &SetupFailure) -> bool {
                 InitialPreferencesHandoff::Idle
             )
     });
-    idle && matches!(
-        crate::core::provisioning::RuntimeArtifact::for_active_workspace()
-            .classify_runtime(&rootfs()),
-        crate::core::provisioning::RuntimeClassification::Absent
-            | crate::core::provisioning::RuntimeClassification::ValidatedImageOnly
-    )
+    idle && crate::core::provisioning::RuntimeArtifact::for_active_workspace().can_set_up(&rootfs())
 }
 
 fn run_installation(registration: SetupRegistration) {
@@ -1924,14 +1919,12 @@ pub fn retry_install() -> bool {
         return false;
     }
     let root = &rootfs();
-    let classification =
-        crate::core::provisioning::RuntimeArtifact::for_active_workspace().classify_runtime(root);
-    if !matches!(
-        classification,
-        crate::core::provisioning::RuntimeClassification::Absent
-            | crate::core::provisioning::RuntimeClassification::ValidatedImageOnly
-    ) {
-        log::error!("Retry rejected to preserve unclassified runtime state: {classification:?}");
+    let artifact = crate::core::provisioning::RuntimeArtifact::for_active_workspace();
+    if !artifact.can_set_up(root) {
+        log::error!(
+            "Retry rejected to preserve unclassified runtime state: {:?}",
+            artifact.classify_runtime(root)
+        );
         return false;
     }
     let plan = match persist_plan_before_start(None, true) {
@@ -2413,14 +2406,10 @@ pub fn setup_with_completion(
                 // by Android or failed last time: that is what Retry would
                 // do, and the user already said Begin.
                 let retrying = record.state() == InstallPlanState::Failed;
-                let classification = artifact.classify_runtime(root);
-                if !matches!(
-                    classification,
-                    crate::core::provisioning::RuntimeClassification::Absent
-                        | crate::core::provisioning::RuntimeClassification::ValidatedImageOnly
-                ) {
+                if !artifact.can_set_up(root) {
                     let message = format!(
-                        "Portal found a partial runtime for the accepted setup plan ({classification:?}) and preserved it. Export diagnostics before recovery."
+                        "Portal found a partial runtime for the accepted setup plan ({:?}) and preserved it. Export diagnostics before recovery.",
+                        artifact.classify_runtime(root)
                     );
                     return setup_failure_backend(
                         &registration,

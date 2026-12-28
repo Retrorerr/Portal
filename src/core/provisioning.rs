@@ -37,6 +37,7 @@ const PARTIAL_CHECKPOINT: &str = "portal-runtime.tar.xz.part.offset";
 const INSTALLATION_MARKER: &str = "portal-installation-v1";
 const PREVIOUS_RUNTIME: &str = "runtime-B.previous";
 const PREVIOUS_PENDING_PREFIX: &str = "runtime-B.previous.pending";
+const ABANDONED_RUNTIME: &str = "runtime-B.abandoned";
 const INVALID_RUNTIME_PREFIX: &str = "runtime-B.invalid";
 const INVALID_PREVIOUS_PREFIX: &str = "runtime-B.previous.invalid";
 const IMAGE_ONLY_RUNTIME_PREFIX: &str = "runtime-B.image-only";
@@ -453,6 +454,32 @@ impl RuntimeArtifact {
         }
     }
 
+    /// Whether `root` holds nothing but a first setup that never finished,
+    /// from this image or one an older Portal version pinned. Portal unpacked
+    /// it, the user has never had a desktop in it, and setup can replace it.
+    pub fn is_unfinished_setup(root: &Path) -> bool {
+        matches!(
+            fs::symlink_metadata(root.join(READY_MARKER)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound
+        ) && fs::read_to_string(root.join(IMAGE_READY_MARKER)).is_ok_and(|marker| {
+            let mut lines = marker.lines();
+            lines.next().is_some_and(|version| !version.is_empty())
+                && lines.next().is_some_and(|digest| {
+                    digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+                && lines.next().is_none()
+        })
+    }
+
+    /// Whether first setup can run on `root`: from nothing, from the unpacked
+    /// image, or by starting over where an earlier attempt can't continue.
+    pub fn can_set_up(&self, root: &Path) -> bool {
+        matches!(
+            self.classify_runtime(root),
+            RuntimeClassification::Absent | RuntimeClassification::ValidatedImageOnly
+        ) || Self::is_unfinished_setup(root)
+    }
+
     pub fn verify(&self, archive: &Path) -> anyhow::Result<()> {
         let metadata = fs::symlink_metadata(archive)?;
         anyhow::ensure!(
@@ -616,6 +643,17 @@ impl RuntimeArtifact {
             0,
             format!("Preparing Portal's {distro} runtime…"),
         );
+
+        // A setup that a Portal update or a kill mid-way left behind can't be
+        // continued. Its space is needed for the new image, so it goes first.
+        // The rename keeps a half-deleted tree from being taken for a root.
+        let abandoned = base.join(ABANDONED_RUNTIME);
+        remove_path_synced(&abandoned)?;
+        if Self::is_unfinished_setup(&root) {
+            log::warn!("Starting over: the unfinished {distro} runtime can't be continued");
+            rename_synced(&root, &abandoned)?;
+            remove_path_synced(&abandoned)?;
+        }
 
         let staging = base.join("runtime-B.staging");
 
@@ -2196,6 +2234,66 @@ mod tests {
             artifact.classify_runtime(&root),
             RuntimeClassification::Invalid
         );
+    }
+
+    #[test]
+    fn a_setup_from_an_older_image_starts_over() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().join("base");
+        let root = base.join("runtime-B");
+        let (old, old_archive) = fixture(temp.path(), "debian-v1");
+        let (new, new_archive) = fixture(temp.path(), "debian-v2");
+        extract_image(&old, &old_archive, &root);
+        assert_eq!(new.classify_runtime(&root), RuntimeClassification::Unknown);
+        assert!(new.can_set_up(&root));
+
+        // A deletion that was cut short must not block the next attempt.
+        fs::create_dir_all(base.join(ABANDONED_RUNTIME).join("usr")).unwrap();
+        fs::copy(&new_archive, base.join("portal-runtime.tar.xz")).unwrap();
+        new.provision(&base, |_| {}).unwrap();
+        assert!(new.is_image_ready(&root));
+        let left: Vec<_> = fs::read_dir(&base)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["runtime-B"]);
+    }
+
+    #[test]
+    fn a_setup_killed_while_changing_packages_starts_over() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("runtime-B");
+        let (artifact, archive) = fixture(temp.path(), "debian-v1");
+        extract_image(&artifact, &archive, &root);
+        fs::remove_file(root.join("usr/bin/bash")).unwrap();
+        assert_eq!(
+            artifact.classify_runtime(&root),
+            RuntimeClassification::Invalid
+        );
+        assert!(artifact.can_set_up(&root));
+        fs::copy(&archive, temp.path().join("portal-runtime.tar.xz")).unwrap();
+        artifact.provision(temp.path(), |_| {}).unwrap();
+        assert!(artifact.is_image_ready(&root));
+    }
+
+    #[test]
+    fn only_portals_own_unfinished_setup_is_replaceable() {
+        let temp = tempfile::tempdir().unwrap();
+        let (artifact, archive) = fixture(temp.path(), "debian-v1");
+        let finished = temp.path().join("finished");
+        bootable_image(&artifact, &archive, &finished);
+        assert!(!RuntimeArtifact::is_unfinished_setup(&finished));
+        assert!(!artifact.can_set_up(&finished));
+        // Even one whose completion marker is damaged.
+        fs::write(finished.join(READY_MARKER), "").unwrap();
+        assert!(!RuntimeArtifact::is_unfinished_setup(&finished));
+
+        let foreign = temp.path().join("foreign");
+        extract_image(&artifact, &archive, &foreign);
+        fs::write(foreign.join(IMAGE_READY_MARKER), "something else").unwrap();
+        assert!(!artifact.can_set_up(&foreign));
+        fs::remove_file(foreign.join(IMAGE_READY_MARKER)).unwrap();
+        assert!(!artifact.can_set_up(&foreign));
     }
 
     #[test]

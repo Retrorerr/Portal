@@ -669,15 +669,11 @@ fn back_up(file: fs::File) -> bool {
     .is_some()
 }
 
-/// Whether there is no more than an unpacked image in `rootfs`, which only a
-/// first setup that is not finished leaves, and nothing is working on it.
+/// Whether there is no more in `rootfs` than what a first setup that is not
+/// finished leaves, and nothing is working on it.
 fn is_blank(rootfs: &Path) -> bool {
-    use provisioning::{RuntimeArtifact, RuntimeClassification};
     super::setup::installation_idle_or_failed()
-        && matches!(
-            RuntimeArtifact::for_active_workspace().classify_runtime(rootfs),
-            RuntimeClassification::Absent | RuntimeClassification::ValidatedImageOnly
-        )
+        && provisioning::RuntimeArtifact::for_active_workspace().can_set_up(rootfs)
 }
 
 /// Makes a backup a workspace again: a new one, or the open one if that has
