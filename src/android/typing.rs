@@ -530,7 +530,7 @@ impl Typist {
                     Offer::Command => 'c',
                 });
                 face.push(if suggestion.applied { '1' } else { '0' });
-                face.push_str(&suggestion.text);
+                face.push_str(self.session.label(suggestion));
             }
         }
         face

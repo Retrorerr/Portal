@@ -135,6 +135,16 @@ impl Shell {
             .is_ok()
     }
 
+    /// What to show of `picked`: not the words that `line` has already.
+    pub fn label<'a>(line: &str, picked: &'a str) -> &'a str {
+        let line = last_command(line);
+        let begun = line.rfind(' ').map_or(0, |space| space + 1);
+        picked
+            .strip_prefix(&line[..begun])
+            .filter(|rest| !rest.is_empty())
+            .unwrap_or(picked)
+    }
+
     /// What is left to type of `picked` after `line`.
     pub fn rest(&self, line: &str, picked: &str) -> String {
         picked
@@ -292,6 +302,19 @@ mod tests {
         assert_eq!(found[1], "git status");
         assert!(found.contains(&"git commit".to_owned()));
         assert_eq!(shell.rest("git ", "git status"), "status");
+    }
+
+    #[test]
+    fn a_label_leaves_out_the_words_already_there() {
+        for (line, picked, label) in [
+            ("sudo pa", "sudo pacman -Syu", "pacman -Syu"),
+            ("sudo", "sudo pacman -Syu", "sudo pacman -Syu"),
+            ("ls | gr", "grep", "grep"),
+            ("cd é ", "cd é x", "x"),
+            ("cd  ", "cd", "cd"),
+        ] {
+            assert_eq!(Shell::label(line, picked), label);
+        }
     }
 
     #[test]

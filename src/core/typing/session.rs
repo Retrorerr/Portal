@@ -13,6 +13,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 /// Characters kept from before the caret, enough for a sentence and its context.
 const KEEP_BEFORE: usize = 240;
 const MAX_SUGGESTIONS: usize = 12;
+/// Names of a program that are kept to offer them.
+const MAX_SEEN: usize = 300;
 /// Two spaces this close together end the sentence.
 const DOUBLE_SPACE_MS: u64 = 700;
 /// Reports of the text around the caret still under way after our own edits.
@@ -217,6 +219,9 @@ pub struct Session {
     pub day: u32,
     /// Names this desktop uses (programs, apps), lowercase: never corrected.
     names: HashSet<String>,
+    /// Names in the program text the caret has been near, the latest last. Many editors tell
+    /// of a single line. Never written down.
+    seen: VecDeque<String>,
     emoji: HashMap<String, String>,
     field: Field,
     around: Around,
@@ -245,6 +250,7 @@ impl Session {
             shell: Shell::default(),
             day: 0,
             names: HashSet::new(),
+            seen: VecDeque::new(),
             emoji: HashMap::new(),
             field: Field::default(),
             around: Around::default(),
@@ -264,6 +270,14 @@ impl Session {
 
     pub fn set_emoji(&mut self, emoji: HashMap<String, String>) {
         self.emoji = emoji;
+    }
+
+    /// What the keyboard shows for `suggestion`.
+    pub fn label<'a>(&self, suggestion: &'a Suggestion) -> &'a str {
+        match (suggestion.offer, &self.line) {
+            (Offer::Command, Some(line)) => Shell::label(line, &suggestion.text),
+            _ => &suggestion.text,
+        }
     }
 
     pub fn suggestions(&self) -> &[Suggestion] {
@@ -362,7 +376,34 @@ impl Session {
         }
         after.clone_into(&mut self.around.after);
         self.around.selected = selected;
+        self.see_names(before, after);
         self.refresh();
+    }
+
+    /// Keeps the names in program text, but not the one at the caret, which may be half typed.
+    fn see_names(&mut self, before: &str, after: &str) {
+        if self.field.kind != FieldKind::Code {
+            return;
+        }
+        let whole = before
+            .rsplit(apart_in_code)
+            .skip(1)
+            .chain(after.split(apart_in_code).skip(1));
+        for name in whole {
+            if count(name) < 3 || name.starts_with(|ch: char| ch.is_ascii_digit()) {
+                continue;
+            }
+            match self.seen.iter().position(|seen| seen == name) {
+                Some(at) => {
+                    self.seen.remove(at);
+                }
+                None if self.seen.len() == MAX_SEEN => {
+                    self.seen.pop_front();
+                }
+                None => {}
+            }
+            self.seen.push_back(name.to_owned());
+        }
     }
 
     /// The app starts over with its text field. One that tells what stands there says more
@@ -1102,25 +1143,33 @@ impl Session {
     /// Before the words of prose: what this text itself has that starts like `typed`, the
     /// nearest first, and then what Linux calls things.
     fn offer_code(&mut self, typed: &str) {
-        if count(typed) < 2 {
+        if typed.is_empty() {
             return;
         }
         let before = &self.around.before;
         let before = before.strip_suffix(typed).unwrap_or(before);
+        // A word ends at `_`, a name does not: `portal_w` is about `portal_width`, whose
+        // `width` is then what to write in place of the `w`.
+        let begun = before.rsplit(apart_in_code).next().unwrap_or("");
+        let before = &before[..before.len() - begun.len()];
         let mut found: Vec<String> = Vec::new();
         let mut add = |name: &str| {
-            if name.len() > typed.len()
-                && name.starts_with(typed)
-                && found.len() < 4
-                && found.iter().all(|known| known != name)
-            {
-                found.push(name.to_owned());
+            if let Some(name) = name.strip_prefix(begun) {
+                if name.len() > typed.len()
+                    && name.starts_with(typed)
+                    && found.len() < 4
+                    && found.iter().all(|known| known != name)
+                {
+                    found.push(name.to_owned());
+                }
             }
         };
-        let apart = |ch: char| !ch.is_alphanumeric();
-        before.rsplit(apart).for_each(&mut add);
-        self.around.after.split(apart).for_each(&mut add);
-        starters::terms(typed).for_each(&mut add);
+        before.rsplit(apart_in_code).for_each(&mut add);
+        self.around.after.split(apart_in_code).for_each(&mut add);
+        self.seen.iter().rev().for_each(|name| add(name));
+        if begun.is_empty() && count(typed) > 1 {
+            starters::terms(typed).for_each(&mut add);
+        }
         self.suggestions
             .retain(|suggestion| !found.contains(&suggestion.text));
         let at = self.suggestions.len().min(1);
@@ -1368,4 +1417,9 @@ mod tests {
         assert!(!looks_like_code("run `cargo test` and"));
         assert!(!looks_like_code("It works (I think)."));
     }
+}
+
+/// Between the names of program text.
+fn apart_in_code(ch: char) -> bool {
+    !ch.is_alphanumeric() && ch != '_'
 }

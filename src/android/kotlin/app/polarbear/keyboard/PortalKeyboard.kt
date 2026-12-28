@@ -188,13 +188,32 @@ private fun Suggestions(model: KeyboardModel, palette: PortalPalette, active: St
     val press = remember { CellPress() }
     val paints = remember { CellPaints() }
     var size by remember { mutableStateOf(IntSize.Zero) }
-    fun weight(offer: TypedSuggestion) = if (offer.kind == TypedSuggestion.EMOJI) 0.5f else 1f
-    // An emoji needs less room than a word.
+    fun label(offer: TypedSuggestion) = if (offer.kind == TypedSuggestion.TYPED && face.composing) "“${offer.text}”" else offer.text
+    fun textSize(offer: TypedSuggestion) = with(density) { (if (offer.kind == TypedSuggestion.EMOJI) 20.sp else 15.5.sp).toPx() }
+    fun paint(offer: TypedSuggestion) = if (offer.applied) paints.strong else paints.medium
+    val padding = with(density) { 6.dp.toPx() }
+    // An emoji needs less room than a word. The words have the same, unless one needs more: then
+    // the short ones make way for it, and all are a little smaller if that is what it takes.
+    var scale = 1f
     fun slots(offers: List<TypedSuggestion>): List<Rect> {
         val shown = offers.take((size.width / with(density) { 96.dp.toPx() }).toInt().coerceIn(3, 7))
-        val unit = size.width / shown.sumOf { weight(it).toDouble() }.toFloat().coerceAtLeast(1f)
+        val unit = size.width / shown.sumOf { if (it.kind == TypedSuggestion.EMOJI) 0.5 else 1.0 }.toFloat().coerceAtLeast(1f)
+        val widths = shown.map { if (it.kind == TypedSuggestion.EMOJI) unit / 2 else unit }.toFloatArray()
+        val needs = shown.map { offer -> paint(offer).apply { this.textSize = textSize(offer) }.measureText(label(offer)) + padding * 2 + 1f }.toFloatArray()
+        scale = 1f
+        if (needs.indices.any { needs[it] > widths[it] }) {
+            var room = size.width.toFloat()
+            val edges = needs.size * padding * 2
+            scale = ((room - edges) / (needs.sum() - edges)).coerceIn(0.8f, 1f)
+            for (at in needs.indices) needs[at] = (needs[at] - padding * 2) * scale + padding * 2 + 1f
+            needs.indices.sortedBy { needs[it] }.forEachIndexed { placed, at ->
+                widths[at] = minOf(needs[at], room / (needs.size - placed))
+                room -= widths[at]
+            }
+            for (at in widths.indices) widths[at] += room / widths.size
+        }
         var x = 0f
-        return shown.map { offer -> Rect(x, 0f, x + weight(offer) * unit, size.height.toFloat()).also { x = it.right } }
+        return widths.map { width -> Rect(x, 0f, x + width, size.height.toFloat()).also { x = it.right } }
     }
     fun pick(index: Int) { model.tick(); TypingEngine.pick(index) }
     Box(modifier.fillMaxHeight().onSizeChanged { size = it }) {
@@ -212,10 +231,8 @@ private fun Suggestions(model: KeyboardModel, palette: PortalPalette, active: St
                 if (index == press.index) drawPress(press, slot, palette.textPrimary, 10.dp.toPx())
                 if (index > 0) drawRect(palette.textPrimary.copy(alpha = 0.12f), Offset(slot.left, slot.center.y - 9.dp.toPx()), Size(1.dp.toPx(), 18.dp.toPx()))
                 drawLabel(
-                    if (offer.kind == TypedSuggestion.TYPED && face.composing) "“${offer.text}”" else offer.text,
-                    slot, (if (offer.kind == TypedSuggestion.EMOJI) 20.sp else 15.5.sp).toPx(),
-                    if (offer.applied) palette.accentText else palette.textPrimary,
-                    if (offer.applied) paints.strong else paints.medium, 6.dp.toPx(),
+                    label(offer), slot, textSize(offer) * scale,
+                    if (offer.applied) palette.accentText else palette.textPrimary, paint(offer), padding,
                 )
             }
         }

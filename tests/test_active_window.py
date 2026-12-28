@@ -22,9 +22,10 @@ active_window = load("portal-active-window")
 CATEGORIES = {
     "org.kde.konsole": "Qt;KDE;System;TerminalEmulator;",
     "foot": "System;TerminalEmulator;",
-    "org.kde.kate": "Qt;KDE;Utility;TextEditor;",
     "org.gnome.Nautilus": "GNOME;GTK;Utility;Core;FileManager;",
     "code": "TextEditor;Development;IDE;",
+    "org.kde.kate": "Qt;KDE;Development;TextEditor;",
+    "org.kde.kwrite": "Qt;KDE;Utility;TextEditor;",
     "bare": None,
 }
 
@@ -56,13 +57,13 @@ class ActiveWindowTests(unittest.TestCase):
         return type("Info", (), {"new": staticmethod(App)})
 
     def test_android_hears_of_each_change_once(self):
-        for names in (["org.kde.kate", "kate"], ["org.kde.konsole", "konsole"], ["", "foot"], ["foot"],
+        for names in (["org.kde.kwrite", "kwrite"], ["org.kde.konsole", "konsole"], ["", "foot"], ["foot"],
                       ["nobody", "knows"], ["bare"], [], ["org.kde.konsole", "konsole"]):
             self.window.active(names)
         self.assertEqual(self.sent, ["terminal", "", "terminal"])
 
     def test_code_and_file_names_are_no_prose(self):
-        for names in (["code"], ["org.gnome.Nautilus"], ["org.kde.kate"]):
+        for names in (["code"], ["org.gnome.Nautilus"], ["org.kde.kate"], ["org.kde.kwrite"]):
             self.window.active(names)
         self.assertEqual(self.sent, ["code", ""])
 

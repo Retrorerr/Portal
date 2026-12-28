@@ -15,7 +15,7 @@ import time
 OBJECT = "/app/polarbear/ActiveWindow"
 INTERFACE = "app.polarbear.ActiveWindow"
 SCRIPT = "portal-active-window"
-KINDS = {"TerminalEmulator": "terminal", "IDE": "code", "FileManager": "code"}
+KINDS = {"TerminalEmulator": "terminal", "Development": "code", "FileManager": "code"}
 HYPRLAND_CHECK = 5
 KWIN_STARTS = 20
 

@@ -377,6 +377,28 @@ fn program_text_keeps_its_letters_and_offers_its_own_names() {
     assert_eq!(app.text.trim_end(), "sudo teh helloWorld = 1 helloWorld");
     app.keys(" system");
     assert!(app.offers().contains(&"systemctl"), "{:?}", app.offers());
+
+    let mut app = App::new(FieldKind::Code, FieldFlags::default(), "portal_width = 3; ");
+    app.keys("p");
+    assert_eq!(app.offers()[1], "portal_width", "{:?}", app.offers());
+    app.pick("portal_width");
+    assert_eq!(app.text.trim_end(), "portal_width = 3; portal_width");
+    let mut app = App::new(FieldKind::Code, FieldFlags::default(), "portal_width = 3; ");
+    app.keys("portal_w");
+    assert_eq!(app.offers()[1], "width", "{:?}", app.offers());
+    app.pick("width");
+    assert_eq!(app.text.trim_end(), "portal_width = 3; portal_width");
+
+    // An editor that tells of the line with the caret only.
+    let mut app = App::new(FieldKind::Code, FieldFlags::default(), "int half_ty");
+    app.session.report("int portal_width = ", "3;", false);
+    app.text.clear();
+    app.session.report("", "", false);
+    app.keys("p");
+    assert_eq!(app.offers()[1], "portal_width", "{:?}", app.offers());
+    app.keys("\n");
+    app.keys("half");
+    assert!(!app.offers().contains(&"half_ty"), "{:?}", app.offers());
 }
 
 #[test]
