@@ -64,11 +64,11 @@ data class InstallDisplayMetrics(
         deviceBaselineScale * size.deviceScaleMultiplier
 }
 
-private const val MIN_INSTALL_DENSITY_DPI = 72
+internal const val MIN_INSTALL_DENSITY_DPI = 72
 // KScreen's persisted output scale is capped at 5.0. The selected Large size
 // is 1.15x the device baseline, so 695dpi is the last integer baseline whose
 // largest choice remains within that cap; never silently clamp the user's pick.
-private const val MAX_INSTALL_DENSITY_DPI = 695
+internal const val MAX_INSTALL_DENSITY_DPI = 695
 private const val MAX_INSTALL_DISPLAY_EXTENT_PX = 32_768
 
 fun AppearanceMode.committedAppearance(systemIsDark: Boolean): CommittedAppearance = when (this) {

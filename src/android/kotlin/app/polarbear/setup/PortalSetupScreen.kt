@@ -665,7 +665,9 @@ private fun currentInstallDisplayMetrics(context: Context): InstallDisplayMetric
             ?: (dpExtent * density).roundToInt().takeIf { it > 0 }
             ?: error("Android did not report a usable $axis display extent")
     return InstallDisplayMetrics(
-        densityDpi = densityDpi,
+        // A 1440p phone on Android's largest display size reports 720 dpi. The
+        // scale it gets is capped by its short side long before this limit.
+        densityDpi = densityDpi.coerceIn(MIN_INSTALL_DENSITY_DPI, MAX_INSTALL_DENSITY_DPI),
         logicalWidthPx = logicalExtent(display.widthPixels, configuration.screenWidthDp, "width"),
         logicalHeightPx = logicalExtent(display.heightPixels, configuration.screenHeightDp, "height"),
     )
