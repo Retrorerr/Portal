@@ -42,6 +42,7 @@ internal class TypingFace(
  * (src/android/typing.rs). One thread of ours runs it; every key passes through it in order.
  */
 object TypingEngine {
+    private external fun nativeOpen()
     private external fun nativeRun(emoji: String)
     private external fun nativeShown(shown: Boolean)
     private external fun nativeRoom(thousandths: Int)
@@ -76,6 +77,7 @@ object TypingEngine {
         started = true
         val assets = context.applicationContext.assets
         val settings = KeyboardSettings.of(context)
+        native(Unit) { nativeOpen() }
         Thread({
             val emoji = try { assets.open("keyboard/emoji.txt").bufferedReader().use { it.readText() } } catch (_: Exception) { "" }
             try { nativeRun(emoji) } catch (e: UnsatisfiedLinkError) { Log.w("PortalKeyboard", "no typing engine", e) }

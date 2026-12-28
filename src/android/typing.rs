@@ -102,6 +102,8 @@ enum ListState {
 }
 
 static OPS: Mutex<Option<Sender<Op>>> = Mutex::new(None);
+/// The other end of `OPS` until the engine's thread takes it.
+static WAITING: Mutex<Option<Receiver<Op>>> = Mutex::new(None);
 static WORKSPACE: Mutex<Option<PathBuf>> = Mutex::new(None);
 static LISTS: Mutex<BTreeMap<String, ListState>> = Mutex::new(BTreeMap::new());
 
@@ -733,6 +735,20 @@ fn run(env: &mut JNIEnv<'_>, engine: &JObject<'_>, ops: &Receiver<Op>, emoji: &s
 
 // --- Called by TypingEngine.kt ------------------------------------------------
 
+/// Called before the engine's thread starts, so that nothing said in between is lost.
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_keyboard_TypingEngine_nativeOpen(
+    _env: JNIEnv<'_>,
+    _engine: JObject<'_>,
+) {
+    let mut current = lock(&OPS);
+    if current.is_none() {
+        let (sender, ops) = std::sync::mpsc::channel();
+        *current = Some(sender);
+        *lock(&WAITING) = Some(ops);
+    }
+}
+
 /// Serves the keyboard on the calling thread until the process ends.
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_keyboard_TypingEngine_nativeRun(
@@ -740,14 +756,9 @@ pub extern "system" fn Java_app_polarbear_keyboard_TypingEngine_nativeRun(
     engine: JObject<'_>,
     emoji: JString<'_>,
 ) {
-    let (sender, ops) = std::sync::mpsc::channel();
-    {
-        let mut current = lock(&OPS);
-        if current.is_some() {
-            return;
-        }
-        *current = Some(sender);
-    }
+    let Some(ops) = lock(&WAITING).take() else {
+        return;
+    };
     let emoji = text(&mut env, &emoji);
     ime::report_focus();
     run(&mut env, &engine, &ops, &emoji);
