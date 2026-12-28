@@ -37,6 +37,7 @@ private val UtilityStates = listOf(
     UtilityPage.Keyboard to true,
     UtilityPage.Gaming to false,
     UtilityPage.Settings to false,
+    UtilityPage.Typing to false,
 )
 private val KeyboardStateIndex = UtilityStates.indexOf(UtilityPage.Keyboard to false)
 
@@ -57,11 +58,13 @@ internal fun UtilitySurfaceContent(
     var keyboardCreated by remember { mutableStateOf(false) }
     var gamingCreated by remember { mutableStateOf(false) }
     var settingsCreated by remember { mutableStateOf(false) }
+    var typingCreated by remember { mutableStateOf(false) }
     LaunchedEffect(target) {
         if (target == (UtilityPage.Menu to true)) compactMenuCreated = true
         if (target.first == UtilityPage.Keyboard) keyboardCreated = true
         if (target.first == UtilityPage.Gaming) gamingCreated = true
         if (target.first == UtilityPage.Settings) settingsCreated = true
+        if (target.first == UtilityPage.Typing) typingCreated = true
     }
     val prepareNow = rememberUpdatedState(prepareKeyboard)
     LaunchedEffect(Unit) {
@@ -137,6 +140,7 @@ internal fun UtilitySurfaceContent(
                                 state.first == UtilityPage.Keyboard -> keyboardCreated
                                 state.first == UtilityPage.Gaming -> gamingCreated
                                 state.first == UtilityPage.Settings -> settingsCreated
+                                state.first == UtilityPage.Typing -> typingCreated
                                 else -> true
                             }
                             if (selected || created) content(state)

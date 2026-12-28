@@ -21,7 +21,6 @@ object SessionControls {
     @JvmStatic private external fun nativeUtilityKeyboard(active: Boolean)
     @JvmStatic private external fun nativeUtilityKeyboardInput(): Boolean
     @JvmStatic private external fun nativeKeyboardWanted(): Boolean
-    @JvmStatic private external fun nativeDesktopKey(code: Int, down: Boolean)
     @JvmStatic private external fun nativeDesktopFrames(): Long
     @JvmStatic private external fun nativeDesktopRenderedOn(surface: Surface): Boolean
     @JvmStatic private external fun nativeDesktopRenderedSize(): Long
@@ -37,9 +36,7 @@ object SessionControls {
         private set
     internal var desktopKeyboardRevision by androidx.compose.runtime.mutableIntStateOf(0)
         private set
-    internal val desktopKeyboard = DesktopKeyboardState({ code, down ->
-        try { nativeDesktopKey(code, down) } catch (_: UnsatisfiedLinkError) {}
-    }, { desktopKeyboardRevision++ })
+    internal val desktopKeyboard = DesktopKeyboardState(app.polarbear.keyboard.TypingEngine::key, { desktopKeyboardRevision++ })
     fun setDesktopKeyboard(active: Boolean) {
         desktopKeyboard.reset()
         desktopKeyboardVisible = active
@@ -177,7 +174,11 @@ object SessionControls {
     }
     fun desktopReadyChanged(ready: Boolean) {
         refreshDesktopTakesInput()
-        if (ready) activity.get()?.let(::finishPendingFiles)
+        if (!ready) return
+        val host = activity.get() ?: return
+        finishPendingFiles(host)
+        // Fetches the word lists the first time, so they are there when typing starts.
+        app.polarbear.keyboard.TypingEngine.start(host)
     }
     fun focused() { activity.get()?.let(::finishPendingFiles) }
     private fun finishPendingFiles(host: PortalActivity) {

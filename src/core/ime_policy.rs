@@ -214,9 +214,352 @@ pub fn parse_ime_key_request(line: &str) -> Option<(u32, usize)> {
     Some((code, count.min(MAX_IME_KEY_TAPS)))
 }
 
+/// The guest input-method bridge an event comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// `portal-ime-bridge.py`: Wayland clients.
+    Wayland,
+    /// `portal-ibus-engine.py`: X11 and GTK clients.
+    Ibus,
+}
+
+/// What a text field takes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FieldKind {
+    #[default]
+    Text,
+    Terminal,
+    Url,
+    Email,
+    Number,
+    Phone,
+    Password,
+    Name,
+}
+
+/// What a text field asks of the keyboard.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent flags of one line"
+)]
+pub struct FieldFlags {
+    pub no_correct: bool,
+    pub no_caps: bool,
+    pub multiline: bool,
+    pub uppercase: bool,
+    pub titlecase: bool,
+}
+
+/// One line of the guest's events FIFO. `token` names the focus it belongs to; an event with an
+/// old token is about a field that is gone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImeEvent {
+    Activate {
+        source: Source,
+        token: u64,
+        private: bool,
+    },
+    Deactivate {
+        source: Source,
+        token: u64,
+    },
+    Private {
+        source: Source,
+        token: u64,
+        private: bool,
+    },
+    /// Type `taps` presses of an evdev key, see [`parse_ime_key_request`].
+    KeyRequest {
+        source: Source,
+        token: u64,
+        code: u32,
+        taps: usize,
+    },
+    Field {
+        source: Source,
+        token: u64,
+        kind: FieldKind,
+        flags: FieldFlags,
+    },
+    /// The text at the caret, without the selection if there is one.
+    Around {
+        source: Source,
+        token: u64,
+        selected: bool,
+        before: String,
+        after: String,
+    },
+    /// The word being composed was dropped or committed by the client.
+    Reset {
+        source: Source,
+        token: u64,
+    },
+    /// Everything sent before `SYNC:<number>` has arrived.
+    Synced {
+        source: Source,
+        token: u64,
+        number: u64,
+    },
+}
+
+/// Longest line the bridges write: a longer one would not be atomic.
+const MAX_EVENT_BYTES: usize = 4096;
+
+/// Parse a line of the events FIFO, which any guest process can write to. Unknown field kinds
+/// count as text and unknown flags as absent, so that a newer guest script keeps working.
+pub fn parse_ime_event(line: &str) -> Option<ImeEvent> {
+    if line.len() > MAX_EVENT_BYTES {
+        return None;
+    }
+    let mut parts = line.trim().splitn(4, ':');
+    let command = parts.next()?;
+    let source = match parts.next()? {
+        "wayland" => Source::Wayland,
+        "ibus" => Source::Ibus,
+        _ => return None,
+    };
+    let token = parse_decimal(parts.next()?)?;
+    let rest = parts.next();
+    Some(match command {
+        "ACTIVATE" => ImeEvent::Activate {
+            source,
+            token,
+            private: parse_flag(rest?)?,
+        },
+        "DEACTIVATE" => ImeEvent::Deactivate { source, token },
+        "PRIVATE" => ImeEvent::Private {
+            source,
+            token,
+            private: parse_flag(rest?)?,
+        },
+        "REQUEST" => {
+            let (code, taps) = parse_ime_key_request(rest?)?;
+            ImeEvent::KeyRequest {
+                source,
+                token,
+                code,
+                taps,
+            }
+        }
+        "FIELD" => {
+            let (kind, flags) = rest?.split_once(':')?;
+            ImeEvent::Field {
+                source,
+                token,
+                kind: parse_field_kind(kind),
+                flags: parse_field_flags(flags),
+            }
+        }
+        "AROUND" => {
+            let (selected, text) = rest?.split_once(':')?;
+            // A colon too many is not base64.
+            let (before, after) = text.split_once(':')?;
+            ImeEvent::Around {
+                source,
+                token,
+                selected: parse_flag(selected)?,
+                before: decode_text(before)?,
+                after: decode_text(after)?,
+            }
+        }
+        "RESET" if rest.is_none() => ImeEvent::Reset { source, token },
+        "SYNCED" => ImeEvent::Synced {
+            source,
+            token,
+            number: parse_decimal(rest?)?,
+        },
+        _ => return None,
+    })
+}
+
+fn parse_decimal(value: &str) -> Option<u64> {
+    // `parse` alone would take a leading plus.
+    if value.starts_with('+') {
+        return None;
+    }
+    value.parse().ok()
+}
+
+fn parse_flag(value: &str) -> Option<bool> {
+    match value {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    }
+}
+
+fn parse_field_kind(kind: &str) -> FieldKind {
+    match kind {
+        "terminal" => FieldKind::Terminal,
+        "url" => FieldKind::Url,
+        "email" => FieldKind::Email,
+        "number" => FieldKind::Number,
+        "phone" => FieldKind::Phone,
+        "password" => FieldKind::Password,
+        "name" => FieldKind::Name,
+        _ => FieldKind::Text,
+    }
+}
+
+fn parse_field_flags(flags: &str) -> FieldFlags {
+    let has = |wanted| flags.split(',').any(|flag| flag == wanted);
+    FieldFlags {
+        no_correct: has("nocorrect"),
+        no_caps: has("nocaps"),
+        multiline: has("multiline"),
+        uppercase: has("uppercase"),
+        titlecase: has("titlecase"),
+    }
+}
+
+fn decode_text(encoded: &str) -> Option<String> {
+    if encoded.is_empty() {
+        return Some(String::new());
+    }
+    let padding = encoded
+        .bytes()
+        .rev()
+        .take_while(|&byte| byte == b'=')
+        .count();
+    let len = (encoded.len() / 4 * 3).checked_sub(padding)?;
+    let bytes = crate::core::clipboard_broker::decode_base64(encoded.as_bytes(), len).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_events_are_parsed() {
+        let (wayland, ibus, token) = (Source::Wayland, Source::Ibus, 11);
+        for (line, event) in [
+            (
+                "ACTIVATE:wayland:11:0\n",
+                ImeEvent::Activate {
+                    source: wayland,
+                    token,
+                    private: false,
+                },
+            ),
+            (
+                "PRIVATE:ibus:11:1",
+                ImeEvent::Private {
+                    source: ibus,
+                    token,
+                    private: true,
+                },
+            ),
+            (
+                "DEACTIVATE:ibus:0:0",
+                ImeEvent::Deactivate {
+                    source: ibus,
+                    token: 0,
+                },
+            ),
+            (
+                "REQUEST:ibus:11:KEY:14:3",
+                ImeEvent::KeyRequest {
+                    source: ibus,
+                    token,
+                    code: 14,
+                    taps: 3,
+                },
+            ),
+            (
+                "RESET:wayland:11",
+                ImeEvent::Reset {
+                    source: wayland,
+                    token,
+                },
+            ),
+            (
+                "SYNCED:ibus:11:42",
+                ImeEvent::Synced {
+                    source: ibus,
+                    token,
+                    number: 42,
+                },
+            ),
+        ] {
+            assert_eq!(parse_ime_event(line), Some(event), "{line}");
+        }
+    }
+
+    #[test]
+    fn field_events_tolerate_what_they_do_not_know() {
+        let (source, token) = (Source::Wayland, 11);
+        assert_eq!(
+            parse_ime_event("FIELD:wayland:11:terminal:"),
+            Some(ImeEvent::Field {
+                source,
+                token,
+                kind: FieldKind::Terminal,
+                flags: FieldFlags::default()
+            })
+        );
+        let flags = FieldFlags {
+            no_correct: true,
+            multiline: true,
+            ..FieldFlags::default()
+        };
+        assert_eq!(
+            parse_ime_event("FIELD:wayland:11:postcode:nocorrect,shiny,multiline"),
+            Some(ImeEvent::Field {
+                source,
+                token,
+                kind: FieldKind::Text,
+                flags
+            })
+        );
+    }
+
+    #[test]
+    fn surrounding_text_is_decoded() {
+        for (line, selected, before, after) in [
+            ("AROUND:ibus:11:0:bsOp:IHg=", false, "né", " x"),
+            ("AROUND:ibus:11:1::YQ==", true, "", "a"),
+        ] {
+            let event = ImeEvent::Around {
+                source: Source::Ibus,
+                token: 11,
+                selected,
+                before: before.into(),
+                after: after.into(),
+            };
+            assert_eq!(parse_ime_event(line), Some(event));
+        }
+    }
+
+    #[test]
+    fn malformed_events_are_ignored() {
+        let long = format!("AROUND:ibus:11:0:{}:", "YWFh".repeat(1100));
+        for bad in [
+            "",
+            "ACTIVATE",
+            "ACTIVATE:x11:11:0",
+            "ACTIVATE:ibus:+11:0",
+            "ACTIVATE:ibus::0",
+            "ACTIVATE:ibus:11",
+            "ACTIVATE:ibus:11:yes",
+            "ACTIVATE:ibus:99999999999999999999999:0",
+            "REQUEST:ibus:11:KEY:30:1",
+            "FIELD:ibus:11:text",
+            "AROUND:ibus:11:0:bsOp",
+            "AROUND:ibus:11:2:bsOp:",
+            "AROUND:ibus:11:0:bsO:",
+            "AROUND:ibus:11:0:====:",
+            "AROUND:ibus:11:0:/w==:",
+            "AROUND:ibus:11:0:bsOp::",
+            "RESET:ibus:11:0",
+            "SYNCED:ibus:11:-1",
+            "TYPE:ibus:11:a",
+            &long,
+        ] {
+            assert_eq!(parse_ime_event(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn engine_key_requests_allow_only_backspace_and_enter() {

@@ -8,6 +8,18 @@ Relays text field activate/deactivate events to /tmp/portal-ime-events.fifo.
 Reads text commit and delete commands from /tmp/portal-ime-commands.fifo and
 forwards them directly into the focused guest Wayland client.
 
+For Portal's own keyboard the events FIFO also carries, for the field with the
+given focus token:
+  FIELD:wayland:<token>:<kind>:<flags>   what the field takes
+  AROUND:wayland:<token>:<selected>:<base64 before>:<base64 after>
+                                         text at the caret, never of a private field
+  RESET:wayland:<token>                  the composed word was dropped or committed
+  SYNCED:wayland:<token>:<number>        answers SYNC:<number>: the compositor has
+                                         handled everything sent before it
+
+ROOM:<thousandths> says how much of the screen's height the keyboard covers from
+the bottom, 0 for none. Windows make way for it as they do for a panel.
+
 Deletes are BackSpace keys only. KWin turns delete_surrounding_text into a
 text-input-v3 delete that Qt clients (LibreOffice, verified) ignore while GTK
 and Chromium apply it, so sending both double-deleted there. Qt in turn
@@ -24,6 +36,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 EVENTS_FIFO = "/tmp/portal-ime-events.fifo"
@@ -32,6 +45,8 @@ LEGACY_FIFO = "/tmp/portal-ime.fifo"
 # Verified on LibreOffice: a BackSpace keysym and the commit right behind it
 # reorder; spaced by human typing intervals they do not.
 KEY_SETTLE_S = 0.06
+# How long the surrounding text waits for a content type after a reset.
+RESET_HOLD_S = 0.05
 
 # Only static event categories may reach diagnostics. Never log commands,
 # key values, client data or exceptions (which may contain decoded input).
@@ -56,6 +71,148 @@ def notify_portal(active, token, private=None):
                 os.close(fd)
         except Exception:
             log("Could not write to FIFO")
+
+
+def send_event(line):
+    try:
+        fd = os.open(EVENTS_FIFO, os.O_RDWR | os.O_NONBLOCK)
+        try:
+            os.write(fd, line.encode() + b"\n")
+        finally:
+            os.close(fd)
+    except Exception:
+        log("Could not write to FIFO")
+
+
+# Limits keep an AROUND line inside one atomic FIFO write.
+AROUND_BEFORE = 240
+AROUND_AFTER = 80
+# content_hint bits, the same in text-input v1 and v3.
+HINT_CORRECTION = 0x3  # completion, correction (v3: spellcheck)
+HINT_CAPITALIZATION = 0x4
+HINT_LOWERCASE = 0x8
+HINT_UPPERCASE = 0x10
+HINT_TITLECASE = 0x20
+HINT_PRIVATE = 0xc0  # hidden_text, sensitive_data
+HINT_MULTILINE = 0x200
+# content_purpose; v3 put "pin" at 9 and so moved what follows. Dates and
+# times are typed from the number page.
+KINDS = {2: "number", 3: "number", 4: "phone", 5: "url", 6: "email", 7: "name", 8: "password"}
+KINDS_V1 = {**KINDS, 9: "number", 10: "number", 11: "number", 12: "terminal"}
+KINDS_V3 = {**KINDS, 9: "password", 10: "number", 11: "number", 12: "number", 13: "terminal"}
+
+
+def field_kind(purpose, kinds):
+    return kinds.get(purpose, "text")
+
+
+def field_flags(hint):
+    """Flags for a content_hint.
+
+    A client that sends none of the hints says nothing about them. Neither does
+    one without the correction hints: Chromium sends only "capitalization" for
+    an ordinary text area, so nothing here can mean "nocorrect".
+    """
+    flags = []
+    if hint & HINT_LOWERCASE or (hint & HINT_CORRECTION and not hint & HINT_CAPITALIZATION):
+        flags.append("nocaps")
+    if hint & HINT_MULTILINE:
+        flags.append("multiline")
+    if hint & HINT_UPPERCASE:
+        flags.append("uppercase")
+    if hint & HINT_TITLECASE:
+        flags.append("titlecase")
+    return ",".join(flags)
+
+
+def is_private(hint, purpose, kinds):
+    return field_kind(purpose, kinds) == "password" or bool(hint & HINT_PRIVATE)
+
+
+def text_around(raw, cursor, anchor):
+    """(selected, before, after) for UTF-8 text with byte offsets. A selection
+    belongs to neither side: typing replaces it."""
+    start, end = sorted((min(cursor, len(raw)), min(anchor, len(raw))))
+    before = raw[:start].decode("utf-8", errors="ignore")[-AROUND_BEFORE:]
+    after = raw[end:].decode("utf-8", errors="ignore")[:AROUND_AFTER]
+    return start != end, before, after
+
+
+def parse_surrounding(body):
+    """The surrounding_text event: string, cursor, anchor."""
+    size = struct.unpack("<I", body[:4])[0]
+    raw = body[4 : 4 + max(size - 1, 0)]
+    at = 4 + (size + 3) // 4 * 4
+    return (raw, *struct.unpack("<II", body[at : at + 8]))
+
+
+class FieldReport:
+    """Tells Portal about the focused field, each thing once."""
+
+    def __init__(self):
+        self.focus(0)
+
+    def focus(self, token):
+        self.token = token
+        self.private = False
+        self.field = None
+        self.around = None
+
+    def content(self, hint, purpose, kinds):
+        self.private = is_private(hint, purpose, kinds)
+        field = f"{field_kind(purpose, kinds)}:{field_flags(hint)}"
+        if field != self.field:
+            self.field = field
+            send_event(f"FIELD:wayland:{self.token}:{field}")
+
+    def surrounding(self, raw, cursor, anchor):
+        if self.private:
+            self.around = None
+            return
+        selected, before, after = text_around(raw, cursor, anchor)
+        around = ":".join((
+            str(int(selected)),
+            base64.b64encode(before.encode()).decode(),
+            base64.b64encode(after.encode()).decode()))
+        if around != self.around:
+            self.around = around
+            send_event(f"AROUND:wayland:{self.token}:{around}")
+
+
+class SyncAnswers:
+    """Answers SYNC once the compositor has handled every request before it: a
+    wl_display.sync round trip, as sending only fills the socket."""
+
+    def __init__(self, sock, callback_id):
+        self.sock = sock
+        self.callback_id = callback_id
+        self.busy = False
+        self.sent = []  # answers for the round trip under way
+        self.waiting = []  # asked for after it left
+
+    def ask(self, token, number):
+        if not (number.isascii() and number.isdigit() and len(number) <= 20):
+            return
+        self.waiting.append(f"SYNCED:wayland:{token}:{number}")
+        self.start()
+
+    def start(self):
+        if self.busy or not self.waiting:
+            return
+        self.busy = True
+        self.sent, self.waiting = self.waiting, []
+        self.sock.sendall(struct.pack("<III", 1, (12 << 16) | 0, self.callback_id))
+
+    def done(self):
+        for line in self.sent:
+            send_event(line)
+        self.sent = []
+
+    def deleted(self, object_id):
+        # Only now may the callback's id be used again.
+        if object_id == self.callback_id:
+            self.busy = False
+            self.start()
 
 
 def set_tablet_mode(mode: str):
@@ -165,7 +322,139 @@ def connect_wayland_display() -> socket.socket:
     sys.exit(1)
 
 
-def run_v2():
+class Room(threading.Thread):
+    """Keeps windows above Portal's keyboard, which is drawn over the desktop.
+
+    An invisible strip at the bottom edge reserves the height, the way a panel
+    does. It has a connection of its own: KWin offers the bridge's socket the
+    input method only.
+    """
+
+    GLOBALS = {"wl_compositor": 4, "wl_shm": 1, "wl_output": 1,
+               "zwlr_layer_shell_v1": 1, "zxdg_output_manager_v1": 2}
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.asked, self.wake = os.pipe()
+        self.thousandths = 0
+
+    def ask(self, value):
+        try:
+            thousandths = min(max(int(value), 0), 800)
+        except ValueError:
+            return
+        if thousandths == self.thousandths:
+            return
+        self.thousandths = thousandths
+        os.write(self.wake, b"x")
+        if not self.is_alive() and self.ident is None:
+            self.start()
+
+    def run(self):
+        while True:
+            os.read(self.asked, 64)
+            if self.thousandths:
+                try:
+                    self.serve()
+                except (OSError, struct.error) as error:
+                    log(f"Room for the keyboard: {error}")
+
+    def connect(self):
+        display = os.environ.get("WAYLAND_DISPLAY", "")
+        # KWin leaves the bridge the display it draws on, not its own.
+        if not display or "/" in display or "WAYLAND_SOCKET" in os.environ:
+            display = "wayland-1"
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.connect(os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""), display))
+        return sock
+
+    def serve(self):
+        with self.connect() as sock:
+            def send(target, opcode, body=b"", fds=()):
+                head = struct.pack("<II", target, ((8 + len(body)) << 16) | opcode)
+                rights = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", fds))] if fds else []
+                sock.sendmsg([head + body], rights)
+
+            # New ids must follow on from those in use: the globals take the first after these two.
+            REGISTRY, FOUND = 2, 3
+            SURFACE, LAYER, OUTPUT, REGION, POOL, BUFFER = range(4 + len(self.GLOBALS), 10 + len(self.GLOBALS))
+            send(1, 1, struct.pack("<I", REGISTRY))
+            send(1, 0, struct.pack("<I", FOUND))
+            names, ids = {}, {}
+            height = reserved = 0
+            configured = False
+            data = b""
+
+            def reserve():
+                nonlocal reserved
+                zone = height * self.thousandths // 1000
+                if ids and height and zone != reserved:
+                    reserved = zone
+                    send(LAYER, 2, struct.pack("<i", zone))  # set_exclusive_zone
+                    send(SURFACE, 6)  # commit
+                    log("Room for the keyboard changed")
+
+            while True:
+                ready, _, _ = select.select([sock, self.asked], [], [])
+                if self.asked in ready:
+                    os.read(self.asked, 64)
+                    reserve()
+                if sock not in ready:
+                    continue
+                chunk = sock.recv(4096)
+                if not chunk:
+                    return
+                data += chunk
+                while len(data) >= 8:
+                    target, word = struct.unpack("<II", data[:8])
+                    size, opcode = word >> 16, word & 0xFFFF
+                    if size < 8 or len(data) < size:
+                        break
+                    body, data = data[8:size], data[size:]
+                    if target == 1 and opcode == 0:
+                        raise OSError("refused by the compositor")
+                    if target == REGISTRY and opcode == 0:
+                        name, length = struct.unpack("<II", body[:8])
+                        interface = body[8:7 + length].decode("utf-8", errors="ignore")
+                        version = struct.unpack("<I", body[-4:])[0]
+                        if interface in self.GLOBALS and interface not in names:
+                            names[interface] = (name, min(version, self.GLOBALS[interface]))
+                    elif target == FOUND:
+                        if len(names) < len(self.GLOBALS):
+                            raise OSError("this desktop has no layer shell")
+                        for new_id, (interface, (name, version)) in enumerate(names.items(), 4):
+                            bind_global(sock, name, interface, version, new_id)
+                            ids[interface] = new_id
+                        send(ids["wl_compositor"], 0, struct.pack("<I", SURFACE))
+                        # On the output of the active window, above panels, so that those move up too.
+                        send(ids["zwlr_layer_shell_v1"], 0, struct.pack("<IIII", LAYER, SURFACE, 0, 3)
+                             + wl_string("portal-keyboard"))
+                        send(ids["zxdg_output_manager_v1"], 1, struct.pack("<II", OUTPUT, ids["wl_output"]))
+                        send(LAYER, 0, struct.pack("<II", 0, 1))  # set_size
+                        send(LAYER, 1, struct.pack("<I", 2 | 4 | 8))  # set_anchor: bottom, left, right
+                        # Touches and clicks go through it.
+                        send(ids["wl_compositor"], 1, struct.pack("<I", REGION))
+                        send(SURFACE, 5, struct.pack("<I", REGION))
+                        with tempfile.TemporaryFile() as pixel:
+                            pixel.write(bytes(4))
+                            pixel.flush()
+                            send(ids["wl_shm"], 0, struct.pack("<Ii", POOL, 4), [pixel.fileno()])
+                        send(POOL, 0, struct.pack("<IiiiiI", BUFFER, 0, 1, 1, 4, 0))
+                        send(SURFACE, 6)
+                    elif target == LAYER and opcode == 0:  # configure
+                        send(LAYER, 6, body[:4])
+                        if not configured:
+                            configured = True
+                            send(SURFACE, 1, struct.pack("<Iii", BUFFER, 0, 0))
+                        send(SURFACE, 6)
+                    elif target == LAYER and opcode == 1:  # closed
+                        return
+                    elif target == OUTPUT and opcode == 1:  # logical_size
+                        height = struct.unpack("<ii", body)[1]
+                        reserve()
+
+
+def run_v2(room):
     s = connect_wayland_display()
     log("portal-ime-bridge started with WAYLAND_DISPLAY (v2)")
     cmd_fd = open_command_fifo()
@@ -183,6 +472,11 @@ def run_v2():
     vk_mgr_id = 7
     vk_id = 8
     ready_sync_id = 9
+    # New ids must follow on from those in use.
+    answers = SyncAnswers(s, 10)
+    report = FieldReport()
+    pending_content = None
+    pending_around = None
     vk_ready = False
     ready_file = os.environ.get("PORTAL_IME_READY_FILE", "")
 
@@ -285,12 +579,17 @@ def run_v2():
 
     def process_command(line: str):
         line = line.strip()
-        if not line or line.startswith("TABLET_MODE:"):
+        if line.startswith("ROOM:"):
+            room.ask(line[5:])
+        if not line or line.startswith(("TABLET_MODE:", "ROOM:")):
             return
         prefix, _, line = line.partition(":")
         if not active or prefix != f"@{token}" or len(line) > 4050:
             return
         log("v2 command")
+        if line.startswith("SYNC:"):
+            answers.ask(token, line[5:])
+            return
         if line == "ENTER" or line.startswith("ENTER:"):
             send_enter()
         elif line.startswith("COMMIT:"):
@@ -353,6 +652,10 @@ def run_v2():
                     if obj_id == 1 and opcode == 0:
                         log("Wayland display error")
                         return
+                    elif obj_id == 1 and opcode == 1:  # wl_display.delete_id
+                        answers.deleted(struct.unpack("<I", msg_body[:4])[0])
+                    elif obj_id == answers.callback_id and opcode == 0:
+                        answers.done()
                     elif obj_id == 2 and opcode == 0:  # wl_registry.global
                         name = struct.unpack("<I", msg_body[:4])[0]
                         str_len = struct.unpack("<I", msg_body[4:8])[0]
@@ -390,10 +693,11 @@ def run_v2():
                         elif opcode == 1:  # deactivate
                             saw_deactivate = True
                             pending_active = False
+                        elif opcode == 2:  # surrounding_text(text, cursor, anchor)
+                            pending_around = parse_surrounding(msg_body)
                         elif opcode == 4:  # content_type(hint, purpose)
-                            hint, purpose = struct.unpack("<II", msg_body[:8])
-                            # text-input-v3: password(8), pin(9), hidden_text(0x20), sensitive_data(0x40)
-                            pending_private = purpose in (8, 9) or bool(hint & 0x60)
+                            pending_content = struct.unpack("<II", msg_body[:8])
+                            pending_private = is_private(*pending_content, KINDS_V3)
                         elif opcode == 5:  # done
                             serial = (serial + 1) & 0xFFFFFFFF
                             if pending_active is True:
@@ -405,6 +709,8 @@ def run_v2():
                                     notify_portal(True, token)
                                     if pending_private:
                                         notify_portal(True, token, True)
+                                    report.focus(token)
+                                    pending_content = pending_content or (0, 0)
                                 elif pending_private is not None:
                                     notify_portal(True, token, pending_private)
                             elif pending_active is False:
@@ -415,6 +721,13 @@ def run_v2():
                                     notify_portal(False, token)
                             elif active and pending_private is not None:
                                 notify_portal(True, token, pending_private)
+                            if active:
+                                if pending_content is not None:
+                                    report.content(*pending_content, KINDS_V3)
+                                if pending_around is not None:
+                                    report.surrounding(*pending_around)
+                            pending_content = None
+                            pending_around = None
                             pending_active = None
                             saw_deactivate = False
                             pending_private = None
@@ -440,9 +753,10 @@ def run_v2():
 
 
 def main():
+    room = Room()
     sock_fd_str = os.environ.get("WAYLAND_SOCKET")
     if not sock_fd_str:
-        run_v2()
+        run_v2(room)
         return
 
     try:
@@ -470,6 +784,16 @@ def main():
     wayland_buf = b""
     token = 0
     cmd_buf = b""
+    # New ids must follow on from those in use.
+    answers = SyncAnswers(s, 5)
+    report = FieldReport()
+    # KWin sends the surrounding text of a field before its content type, so it
+    # waits here until the field is known not to be private.
+    held_around = None
+    typed_content = False
+    # After a reset the same context may stand for another field, but a content
+    # type follows only then: do not wait for it for ever.
+    hold_until = 0.0
 
     def on_terminate(_signum, _frame):
         # KWin stops this bridge when the user picks another input method, and
@@ -577,12 +901,17 @@ def main():
         line = line.strip()
         if not line:
             return
+        if line.startswith("ROOM:"):
+            room.ask(line[5:])
+            return
         if not line.startswith("TABLET_MODE:"):
             prefix, _, line = line.partition(":")
             if not active_context_id or prefix != f"@{token}" or len(line) > 4050:
                 return
         log("command")
-        if line == "ENTER" or line.startswith("ENTER:"):
+        if line.startswith("SYNC:"):
+            answers.ask(token, line[5:])
+        elif line == "ENTER" or line.startswith("ENTER:"):
             send_enter()
         elif line.startswith("COMMIT:"):
             b64_data = line[7:]
@@ -620,11 +949,15 @@ def main():
         poll_fds.append(cmd_fd)
 
     while True:
+        wait = max(0.0, hold_until - time.monotonic()) if held_around and typed_content else None
         try:
-            rlist, _, _ = select.select(poll_fds, [], [])
+            rlist, _, _ = select.select(poll_fds, [], [], wait)
         except Exception:
             log("select error")
             break
+        if not rlist and held_around:
+            report.surrounding(*held_around)
+            held_around = None
 
         # Handle Wayland events from KWin
         if s in rlist:
@@ -649,7 +982,11 @@ def main():
                 msg_body = wayland_buf[8:size]
                 wayland_buf = wayland_buf[size:]
 
-                if obj_id == 2:  # wl_registry
+                if obj_id == 1 and opcode == 1:  # wl_display.delete_id
+                    answers.deleted(struct.unpack("<I", msg_body[:4])[0])
+                elif obj_id == answers.callback_id and opcode == 0:
+                    answers.done()
+                elif obj_id == 2:  # wl_registry
                     if opcode == 0:  # global(name, interface, version)
                         name = struct.unpack("<I", msg_body[:4])[0]
                         str_len = struct.unpack("<I", msg_body[4:8])[0]
@@ -686,6 +1023,10 @@ def main():
                         log("KWin ACTIVATE")
                         token = time.monotonic_ns()
                         notify_portal(True, token)
+                        report.focus(token)
+                        held_around = None
+                        typed_content = False
+                        hold_until = 0.0
                     elif opcode == 1:  # deactivate(object<zwp_input_method_context_v1>)
                         context_id = struct.unpack("<I", msg_body[:4])[0]
                         log("KWin DEACTIVATE")
@@ -694,6 +1035,7 @@ def main():
                             # drop the field that has focus now.
                             continue
                         active_context_id = None
+                        held_around = None
                         # KWin commits a pending preedit itself on focus changes.
                         current_preedit = ""
                         notify_portal(False, token)
@@ -705,15 +1047,30 @@ def main():
                     # 3: invoke_action(button, index)
                     # 4: commit_state(serial)
                     # 5: preferred_language(language)
-                    if opcode == 1:  # reset: KWin committed or dropped the preedit
+                    if opcode == 0:
+                        held_around = parse_surrounding(msg_body)
+                        if typed_content and time.monotonic() >= hold_until:
+                            report.surrounding(*held_around)
+                            held_around = None
+                    elif opcode == 1:  # reset: KWin committed or dropped the preedit
                         current_preedit = ""
+                        hold_until = time.monotonic() + RESET_HOLD_S
+                        send_event(f"RESET:wayland:{token}")
                     elif opcode == 2:
                         hint, purpose = struct.unpack("<II", msg_body[:8])
-                        # text-input-v1 password, hidden text or sensitive data.
-                        notify_portal(True, token, purpose == 8 or bool(hint & 0xc0))
+                        notify_portal(True, token, is_private(hint, purpose, KINDS_V1))
+                        report.content(hint, purpose, KINDS_V1)
+                        typed_content = True
+                        hold_until = 0.0
+                        if held_around:
+                            report.surrounding(*held_around)
+                            held_around = None
                     elif opcode == 4:  # commit_state
                         latest_serial = struct.unpack("<I", msg_body[:4])[0]
                         log("Updated latest_serial")
+
+            if active_context_id is not None and report.field is None:
+                report.content(0, 0, KINDS_V1)
 
         # Handle Portal command FIFO
         if cmd_fd is not None and cmd_fd in rlist:

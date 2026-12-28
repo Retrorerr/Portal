@@ -5,6 +5,7 @@ use std::{
 
 use crate::android::anland::AnlandKeySink;
 use crate::android::function_keys::FunctionKeys;
+use crate::android::typing;
 use crate::android::utils::pointer_capture::ProjectedPointer;
 use crate::core::android_input::android_keycode_to_scancode;
 use jni::{
@@ -160,19 +161,9 @@ pub fn release_virtual_keys() {
     }
 }
 
-#[no_mangle]
-pub extern "system" fn Java_app_polarbear_SessionControls_nativeDesktopKey(
-    _env: JNIEnv<'_>,
-    _class: JObject<'_>,
-    code: jint,
-    down: jboolean,
-) {
-    if !(1..=127).contains(&code) {
-        return;
-    }
+/// A key of Portal's keyboard, by its evdev code.
+pub fn desktop_key(code: u32, down: bool) {
     let mut bridge = bridge().lock().expect("virtual keyboard bridge");
-    let code = code as u32;
-    let down = down != 0;
     if down {
         if !bridge.runtime_active
             || bridge.proxy.is_none()
@@ -330,6 +321,10 @@ fn enqueue_key_event(
         log::debug!("Dropping accessibility keycode {key_code} with no scan-code mapping");
         return false;
     };
+
+    if state == ElementState::Pressed && !typing::is_modifier(scancode) {
+        typing::finish_word();
+    }
 
     let mut bridge = bridge()
         .lock()

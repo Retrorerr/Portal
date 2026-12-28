@@ -48,15 +48,5 @@ fun main() {
     state.reset(); check(state.capsLock)
     state.tap(58); check(!state.capsLock)
     expect(58 to true, 58 to false, 58 to true, 58 to false)
-    check(DesktopKeyboardLayout.letters[0].first().code == 15)
-    check(DesktopKeyboardLayout.letters[1].first().code == 58)
-    check(DesktopKeyboardLayout.letters[1].last().code == 28)
-    check(DesktopKeyboardLayout.letters[2].first().code == 42)
-    check(DesktopKeyboardLayout.bottom.first().code == 1)
-    check(DesktopKeyboardLayout.functions.map { it.code } == (59..68).toList() + listOf(87, 88))
-    val all = DesktopKeyboardLayout.letters.flatten() + DesktopKeyboardLayout.symbols.flatten() + DesktopKeyboardLayout.numbers +
-        DesktopKeyboardLayout.bottom + DesktopKeyboardLayout.functions + DesktopKeyboardLayout.navigation + DesktopKeyboardLayout.system + DesktopKeyboardLayout.numpad.flatten()
-    check(all.all { it.code in 1..127 })
-    check(DesktopKeyboardLayout.letters.all { it.map { k -> k.code }.distinct().size == it.size })
-    println("Desktop keyboard: sticky modifiers, multi-touch, shortcuts, cancellation, reset, and key mappings passed")
+    println("Desktop keyboard: sticky modifiers, multi-touch, shortcuts, cancellation and reset passed")
 }

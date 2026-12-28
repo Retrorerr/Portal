@@ -4,6 +4,7 @@ android:
     - assets/ld-linux-aarch64.so.1
     - assets/wireplumber-share.tar
     - assets/shell-showcase
+    - assets/keyboard
   runtime_libs:
     - assets/libs
   # Pinned one by one, matching Compose BOM 2024.12.01.

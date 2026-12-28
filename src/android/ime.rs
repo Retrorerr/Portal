@@ -21,8 +21,17 @@ use winit::{
     platform::android::activity::AndroidApp,
 };
 
-use crate::android::{accessibility::AppUserEvent, utils::ndk::run_in_jvm};
-use crate::core::ime_policy::{CommitQueue, TapDetector};
+use crate::android::{
+    accessibility::AppUserEvent,
+    typing::{self, Op},
+    utils::ndk::run_in_jvm,
+};
+use crate::core::{
+    ime_policy::{
+        parse_ime_event, CommitQueue, FieldFlags, FieldKind, ImeEvent, Source, TapDetector,
+    },
+    typing::session::{Edit, Field},
+};
 
 static FIELD_GENERATION: AtomicU64 = AtomicU64::new(0);
 static COMMITS: OnceLock<Mutex<CommitQueue>> = OnceLock::new();
@@ -169,45 +178,47 @@ pub fn is_ime_context_active() -> bool {
     focus().source != 0
 }
 
-enum Edit {
+enum Message {
     Commit(String),
     Preedit(String),
     Command(String),
 }
 
-struct Message {
+struct Outgoing {
     focus: Focus,
-    edit: Edit,
+    message: Message,
 }
 
-static WRITER: Mutex<Option<std::sync::mpsc::SyncSender<Message>>> = Mutex::new(None);
+static WRITER: Mutex<Option<std::sync::mpsc::SyncSender<Outgoing>>> = Mutex::new(None);
 
-fn enqueue(target: Focus, edit: Edit) -> bool {
+fn enqueue(target: Focus, message: Message) -> bool {
     let Ok(writer) = WRITER.lock() else {
         return false;
     };
     writer.as_ref().is_some_and(|tx| {
-        tx.try_send(Message {
+        tx.try_send(Outgoing {
             focus: target,
-            edit,
+            message,
         })
         .is_ok()
     })
 }
 
-// Only tablet-mode requests are independent of the active text field.
+// Only tablet mode and the room for the keyboard are independent of the active text field.
 pub fn send_ime_command(cmd: &str) -> bool {
-    cmd.starts_with("TABLET_MODE:")
-        && enqueue(Focus::default(), Edit::Command(cmd.trim_end().into()))
+    (cmd.starts_with("TABLET_MODE:") || cmd.starts_with("ROOM:"))
+        && enqueue(Focus::default(), Message::Command(cmd.trim_end().into()))
 }
 
-fn writer_loop(root: std::path::PathBuf, rx: std::sync::mpsc::Receiver<Message>) {
+fn writer_loop(root: std::path::PathBuf, rx: std::sync::mpsc::Receiver<Outgoing>) {
     use std::os::unix::fs::FileTypeExt;
     let mut pending = None;
     while let Some(mut msg) = pending.take().or_else(|| rx.recv().ok()) {
-        while matches!(msg.edit, Edit::Preedit(_)) {
+        while matches!(msg.message, Message::Preedit(_)) {
             match rx.try_recv() {
-                Ok(next) if matches!(next.edit, Edit::Preedit(_)) && next.focus == msg.focus => {
+                Ok(next)
+                    if matches!(next.message, Message::Preedit(_)) && next.focus == msg.focus =>
+                {
                     msg = next;
                 }
                 other => {
@@ -247,12 +258,12 @@ fn writer_loop(root: std::path::PathBuf, rx: std::sync::mpsc::Receiver<Message>)
             frame.len() <= 4096 && current() && write_fifo(&mut file, frame.as_bytes(), target)
         };
         let encode = crate::core::clipboard_broker::encode_base64;
-        let delivered = match msg.edit {
-            Edit::Command(cmd) => send(&cmd),
-            Edit::Commit(text) => crate::core::ime_policy::commit_chunks(&text).all(|chunk| {
+        let delivered = match msg.message {
+            Message::Command(cmd) => send(&cmd),
+            Message::Commit(text) => crate::core::ime_policy::commit_chunks(&text).all(|chunk| {
                 encode(chunk.as_bytes()).is_ok_and(|data| send(&format!("COMMIT:{data}")))
             }),
-            Edit::Preedit(text) => {
+            Message::Preedit(text) => {
                 encode(text.as_bytes()).is_ok_and(|data| send(&format!("PREEDIT:{data}")))
             }
         };
@@ -297,42 +308,88 @@ fn write_fifo(file: &mut std::fs::File, bytes: &[u8], target: Focus) -> bool {
 }
 
 pub fn handle_fifo_line(line: &str) {
-    let trimmed = line.trim();
-    let mut parts = trimmed.split(':');
-    let command = parts.next().unwrap_or_default();
-    let source = match parts.next() {
-        Some("ibus") => SOURCE_IBUS,
-        Some("wayland") => SOURCE_IM_BRIDGE,
-        _ => return,
-    };
-    let Some(token) = parts.next().and_then(|s| s.parse::<u64>().ok()) else {
+    let Some(event) = parse_ime_event(line) else {
         return;
     };
     let mut target = FOCUS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let previous = *target;
-    match command {
-        "ACTIVATE" if token > target.token => {
+    let is_current =
+        |source, token| previous.source == source_bit(source) && previous.token == token;
+    match event {
+        ImeEvent::Activate {
+            source,
+            token,
+            private,
+        } if token > target.token => {
             *target = Focus {
-                source,
+                source: source_bit(source),
                 token,
-                private: parts.next() == Some("1"),
+                private,
             }
         }
-        "DEACTIVATE" if target.source == source && target.token == token => {
+        ImeEvent::Deactivate { source, token } if is_current(source, token) => {
             *target = Focus::default();
         }
-        "PRIVATE" if target.source == source && target.token == token => {
-            target.private = parts.next() == Some("1");
-        }
-        "REQUEST" if source == SOURCE_IBUS && target.source == source && target.token == token => {
+        ImeEvent::Private {
+            source,
+            token,
+            private,
+        } if is_current(source, token) => target.private = private,
+        ImeEvent::KeyRequest {
+            source: Source::Ibus,
+            token,
+            code,
+            taps,
+        } if is_current(Source::Ibus, token) => {
             drop(target);
-            if let Some((code, count)) =
-                crate::core::ime_policy::parse_ime_key_request(&parts.collect::<Vec<_>>().join(":"))
-            {
-                crate::android::accessibility::tap_ime_key(code, count);
-            }
+            crate::android::accessibility::tap_ime_key(code, taps);
+            return;
+        }
+        ImeEvent::Field {
+            source,
+            token,
+            kind,
+            flags,
+        } if is_current(source, token) => {
+            drop(target);
+            *FIELD
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = (token, kind, flags);
+            typing::post(Op::Describe(current_field(previous)));
+            return;
+        }
+        ImeEvent::Around {
+            source,
+            token,
+            selected,
+            before,
+            after,
+        } if is_current(source, token) && !previous.private => {
+            drop(target);
+            typing::post(Op::Report {
+                before,
+                after,
+                selected,
+            });
+            return;
+        }
+        ImeEvent::Reset { source, token } if is_current(source, token) => {
+            drop(target);
+            typing::post(Op::Reset);
+            return;
+        }
+        ImeEvent::Synced {
+            source,
+            token,
+            number,
+        } if is_current(source, token) => {
+            drop(target);
+            *SYNCED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = number;
+            SYNCED_CHANGED.notify_all();
             return;
         }
         _ => return,
@@ -354,7 +411,89 @@ pub fn handle_fifo_line(line: &str) {
         );
         ACTIVE_SOURCES.fetch_and(!GUEST_IM_SOURCES, Ordering::AcqRel);
         set_source_active(next.source, next.source != 0);
+        let field = current_field(next);
+        typing::post(if previous.token == next.token {
+            Op::Describe(field)
+        } else {
+            Op::Focus(field)
+        });
     }
+}
+
+const fn source_bit(source: Source) -> u8 {
+    match source {
+        Source::Wayland => SOURCE_IM_BRIDGE,
+        Source::Ibus => SOURCE_IBUS,
+    }
+}
+
+/// What the field with the caret asks for, with the focus it was said for.
+static FIELD: Mutex<(u64, FieldKind, FieldFlags)> = Mutex::new((
+    0,
+    FieldKind::Text,
+    FieldFlags {
+        no_correct: false,
+        no_caps: false,
+        multiline: false,
+        uppercase: false,
+        titlecase: false,
+    },
+));
+
+fn current_field(focus: Focus) -> Field {
+    let (token, kind, flags) = *FIELD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut field = Field {
+        private: focus.private,
+        ..Field::default()
+    };
+    if token == focus.token && focus.source != 0 {
+        field.kind = kind;
+        field.flags = flags;
+    }
+    field
+}
+
+/// Tells Portal's keyboard, which has just started, about the field that has focus.
+pub fn report_focus() {
+    typing::post(Op::Focus(current_field(focus())));
+}
+
+/// Text and deletes from Portal's keyboard, in order, for the focused field.
+pub fn send_edits(edits: Vec<Edit>) {
+    let target = focus();
+    if target.source == 0 {
+        return;
+    }
+    for edit in edits {
+        let message = match edit {
+            Edit::Commit(text) => Message::Commit(text),
+            Edit::Preedit(text) => Message::Preedit(text),
+            Edit::Delete(count) => Message::Command(format!("DELETE:{count}")),
+            Edit::Enter => Message::Command("ENTER".into()),
+        };
+        if !enqueue(target, message) {
+            log::warn!("Input-method queue full");
+        }
+    }
+}
+
+static SYNCED: Mutex<u64> = Mutex::new(0);
+static SYNCED_CHANGED: std::sync::Condvar = std::sync::Condvar::new();
+
+/// Waits until the text sent so far has reached the desktop, but no longer than `limit`: a key
+/// takes another way there and would arrive first.
+pub fn settle_text(limit: std::time::Duration) {
+    static ASKED: AtomicU64 = AtomicU64::new(0);
+    let number = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
+    if !enqueue(focus(), Message::Command(format!("SYNC:{number}"))) {
+        return;
+    }
+    let synced = SYNCED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _ = SYNCED_CHANGED.wait_timeout_while(synced, limit, |synced| *synced < number);
 }
 
 pub fn dispatch_committed_text(text: String) -> bool {
@@ -364,14 +503,14 @@ pub fn dispatch_committed_text(text: String) -> bool {
         return false;
     }
     if target.source != 0 {
-        let edit = if !text.is_empty() && text.chars().all(|c| c == '\x08') {
-            Edit::Command(format!("DELETE:{}", text.len()))
+        let message = if !text.is_empty() && text.chars().all(|c| c == '\x08') {
+            Message::Command(format!("DELETE:{}", text.len()))
         } else if matches!(text.as_str(), "\n" | "\r\n" | "\r") {
-            Edit::Command("ENTER".into())
+            Message::Command("ENTER".into())
         } else {
-            Edit::Commit(text)
+            Message::Commit(text)
         };
-        let queued = enqueue(target, edit);
+        let queued = enqueue(target, message);
         if !queued {
             log::warn!("Input-method queue full");
         }
@@ -403,6 +542,8 @@ pub fn start_ime_fifo_listener(rootfs_path: &std::path::Path) {
     let app = crate::android::utils::application_context::get_application_context().android_app;
     let _ = call_bridge(&app, "ordinaryField");
     set_source_active(GUEST_IM_SOURCES, false);
+    typing::workspace_started(rootfs_path);
+    report_focus();
     #[cfg(target_os = "android")]
     {
         let events_fifo_path = rootfs_path.join("tmp/portal-ime-events.fifo");
@@ -634,6 +775,7 @@ pub fn hide(android_app: &AndroidApp) -> Result<(), String> {
 /// back. Drop the Android editor's mirrored text so autocorrect and deletes cannot edit text
 /// that is no longer before the caret. No-op while no text field is focused.
 pub fn reset_text_context(android_app: &AndroidApp) {
+    typing::finish_word();
     if !wants_soft_keyboard() {
         return;
     }
@@ -740,7 +882,7 @@ pub extern "system" fn Java_app_polarbear_SoftKeyboardBridge_nativeOnTextCommit(
 /// channels, so without an active context there is nothing to show it in.
 fn send_preedit(text: &str) {
     let target = focus();
-    if target.source != 0 && !enqueue(target, Edit::Preedit(text.into())) {
+    if target.source != 0 && !enqueue(target, Message::Preedit(text.into())) {
         log::warn!("Input-method queue full");
     }
 }
@@ -767,7 +909,7 @@ pub extern "system" fn Java_app_polarbear_SoftKeyboardBridge_nativeOnPreeditFlus
 ) {
     let target = focus();
     if target.source != 0 {
-        enqueue(target, Edit::Command("FLUSH".into()));
+        enqueue(target, Message::Command("FLUSH".into()));
     }
 }
 

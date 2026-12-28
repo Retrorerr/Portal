@@ -21,9 +21,9 @@ import androidx.core.view.WindowInsetsCompat
 import kotlinx.coroutines.*
 
 internal enum class UtilityPage {
-    Dock, Menu, Keyboard, Gaming, Settings;
+    Dock, Menu, Keyboard, Gaming, Settings, Typing;
 
-    val isSettings get() = this == Gaming || this == Settings
+    val isSettings get() = this == Gaming || this == Settings || this == Typing
 }
 
 /** The host is transparent outside its actual controls; guest touches pass through. */
@@ -85,6 +85,8 @@ internal class PortalCapsuleView(
     private var closesToPad = false
     // Opened in place of Android's keyboard, so it also leaves with the text focus.
     private var keyboardForText = false
+    // The keyboard's settings go back to the page that opened them.
+    private var typingFrom = UtilityPage.Settings
     // The user minimised that keyboard: it returns as the chip until they tap it or close it.
     private var textKeyboardTucked = false
     private val composition = ComposeView(context).apply {
@@ -102,7 +104,7 @@ internal class PortalCapsuleView(
                     "report" -> { app.polarbear.PortalReport.graphicsSnapshot(); handoff { onOpen(action) } }
                     else -> handoff { onOpen(null) }
                 } },
-                onBack = { if (closesToPad) dismiss() else changePage(UtilityPage.Menu) }, onOutside = { dismiss() },
+                onBack = { if (page == UtilityPage.Typing) leaveTyping() else if (closesToPad) dismiss() else changePage(UtilityPage.Menu) }, onOutside = { dismiss() },
                 onAnimating = { if (isAttachedToWindow) updateFrameRate(it) },
                 onHubBounds = {
                     hubBounds = it
@@ -110,6 +112,7 @@ internal class PortalCapsuleView(
                 },
                 onKeyboardBounds = { keyboardBounds = it },
                 onEditController = { handoff(onEditController) },
+                onTyping = { typingFrom = page; changePage(UtilityPage.Typing) },
                 keyboardMinimized = keyboardMinimized,
                 onKeyboardMinimized = { minimized ->
                     if (keyboardMinimized != minimized) {
@@ -296,8 +299,10 @@ internal class PortalCapsuleView(
     }
 
     fun reveal() { changePage(UtilityPage.Menu) }
+    private fun leaveTyping() = changePage(typingFrom)
     fun dismiss(): Boolean {
         if (page == UtilityPage.Dock) return false
+        if (page == UtilityPage.Typing) { leaveTyping(); return true }
         pendingAction = null
         val target = if (page == UtilityPage.Keyboard && keyboardForText || closesToPad) UtilityPage.Dock
             else if (page == UtilityPage.Keyboard || page.isSettings) UtilityPage.Menu else UtilityPage.Dock

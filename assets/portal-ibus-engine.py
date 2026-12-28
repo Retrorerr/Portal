@@ -26,11 +26,15 @@ Host protocol on the command FIFO (same vocabulary as portal-ime-bridge):
   PREEDIT:<base64 utf-8>  update preedit (empty hides): the word Android is
                           composing; committed by IBus on focus-out/reset
   FLUSH                   commit the current preedit
+  SYNC:<number>           answer SYNCED:ibus:<token>:<number> on the events
+                          FIFO once everything before it is with the client
 
 Focus is reported to the host on /tmp/portal-ime-events.fifo
 (ACTIVATE:ibus/DEACTIVATE:ibus), reusing the existing Portal IME show/hide
 path. The :ibus tag keeps this focus separate from the Wayland bridge's, so
 a focus hop between an X11 and a Wayland field cannot race the keyboard off.
+FIELD, AROUND and RESET lines describe the focused field; portal-ime-bridge
+lists them.
 
 Physical keys always pass through (ProcessKeyEvent returns False), so an
 attached hardware keyboard keeps working and IBus never swallows typing.
@@ -85,6 +89,60 @@ KEY_TIMEOUT_MS = 400
 KEY_SETTLE_MS = 40
 
 
+# Limits keep an AROUND line inside one atomic FIFO write.
+AROUND_BEFORE = 240
+AROUND_AFTER = 80
+# A client sends the surrounding text and the purpose of a new field in no
+# fixed order; text waits this long so that a password is known as one.
+FOCUS_HOLD_S = 0.1
+# IBus.InputPurpose and IBus.InputHints, which are numbered unlike Wayland's.
+KINDS = {2: "number", 3: "number", 4: "phone", 5: "url", 6: "email", 7: "name",
+         8: "password", 9: "password", 10: "terminal"}
+HINT_SPELLCHECK = 1 << 0
+HINT_NO_SPELLCHECK = 1 << 1
+HINT_LOWERCASE = 1 << 3
+HINT_UPPERCASE_CHARS = 1 << 4
+HINT_UPPERCASE_WORDS = 1 << 5
+HINT_PRIVATE = 1 << 11
+
+
+def field_kind(purpose):
+    return KINDS.get(purpose, "text")
+
+
+def field_flags(hints):
+    """A client that sends no hints says nothing about them. IBus has no hint
+    for a field with several lines."""
+    flags = []
+    if hints & HINT_NO_SPELLCHECK and not hints & HINT_SPELLCHECK:
+        flags.append("nocorrect")
+    if hints & HINT_LOWERCASE:
+        flags.append("nocaps")
+    if hints & HINT_UPPERCASE_CHARS:
+        flags.append("uppercase")
+    if hints & HINT_UPPERCASE_WORDS:
+        flags.append("titlecase")
+    return ",".join(flags)
+
+
+def is_private(purpose, hints):
+    return field_kind(purpose) == "password" or bool(hints & HINT_PRIVATE)
+
+
+def text_around(text, cursor, anchor):
+    """(selected, before, after) for text with character offsets. A selection
+    belongs to neither side: typing replaces it."""
+    start, end = sorted((min(cursor, len(text)), min(anchor, len(text))))
+    return start != end, text[:start][-AROUND_BEFORE:], text[end:][:AROUND_AFTER]
+
+
+def around_fields(text, cursor, anchor):
+    selected, before, after = text_around(text, cursor, anchor)
+    encoded = (base64.b64encode(part.encode("utf-8", errors="ignore")).decode()
+               for part in (before, after))
+    return ":".join((str(int(selected)), *encoded))
+
+
 def main():
     from gi import require_version
     require_version('IBus', '1.0')
@@ -106,6 +164,43 @@ def main():
             self.token = 0
             self.focused = False
             self.preedit = ""
+            self.field = "text:"
+            self.sent_field = None
+            self.sent_around = None
+            self.held_around = None
+            self.focus_time = 0.0
+
+        # --- what Portal's keyboard wants to know about the field ---
+        def report_field(self):
+            if self.focused and self.field != self.sent_field:
+                self.sent_field = self.field
+                write_events(f"FIELD:ibus:{self.token}:{self.field}\n".encode())
+
+        def report_around(self, token=None):
+            # As a timer, only for the field that started it.
+            around, self.held_around = self.held_around, None
+            if (self.focused and token in (None, self.token) and not self.private
+                    and around is not None):
+                fields = around_fields(*around)
+                if fields != self.sent_around:
+                    self.sent_around = fields
+                    write_events(f"AROUND:ibus:{self.token}:{fields}\n".encode())
+            return False
+
+        def do_set_surrounding_text(self, text, cursor_pos, anchor_pos):
+            try:
+                IBus.EngineSimple.do_set_surrounding_text(self, text, cursor_pos, anchor_pos)
+            except Exception:
+                log("Surrounding text not kept")
+            if not self.focused:
+                return
+            waiting = self.held_around is not None
+            self.held_around = (text.get_text(), cursor_pos, anchor_pos)
+            left = self.focus_time + FOCUS_HOLD_S - time.monotonic()
+            if left <= 0:
+                self.report_around()
+            elif not waiting:
+                GLib.timeout_add(int(left * 1000) + 1, self.report_around, self.token)
 
         def do_focus_in(self):
             self.do_focus_in_id('', '')
@@ -130,7 +225,17 @@ def main():
             self.focus_client = client
             self.preedit = ""
             self.token = time.monotonic_ns()
+            self.focus_time = time.monotonic()
+            self.sent_field = None
+            self.sent_around = None
+            self.held_around = None
             notify_portal(True, self.token, self.private)
+            self.report_field()
+            try:
+                # Asking once makes the client send it from now on.
+                self.get_surrounding_text()
+            except Exception:
+                log("No surrounding text")
 
         def do_focus_out(self):
             log("FocusOut")
@@ -143,6 +248,8 @@ def main():
                 pass
             notify_portal(False, self.token)
             self.private = False
+            self.field = "text:"
+            self.held_around = None
 
         def do_enable(self):
             log("Enable")
@@ -156,6 +263,8 @@ def main():
 
         def do_reset(self):
             log("Reset")
+            if self.focused:
+                write_events(f"RESET:ibus:{self.token}\n".encode())
             self.preedit = ""
             try:
                 self.hide_preedit_text()
@@ -173,9 +282,11 @@ def main():
             log("command")
 
         def do_set_content_type(self, purpose, hints):
-            self.private = purpose in (IBus.InputPurpose.PASSWORD, IBus.InputPurpose.PIN) or bool(int(hints) & (1 << 11))
+            self.private = is_private(int(purpose), int(hints))
+            self.field = f"{field_kind(int(purpose))}:{field_flags(int(hints))}"
             if self.focused:
                 write_events(f"PRIVATE:ibus:{self.token}:{int(self.private)}\n".encode())
+                self.report_field()
 
         def do_set_capabilities(self, caps):
             log("SetCapabilities")
@@ -191,6 +302,14 @@ def main():
                     IBus.PreeditFocusMode.CLEAR)
             except Exception as e:
                 log("Preedit clear failed")
+
+        def host_sync(self, number):
+            try:
+                # Signals leave on GDBus's own thread.
+                self.get_connection().flush_sync(None)
+            except Exception:
+                log("Flush failed")
+            write_events(f"SYNCED:ibus:{self.token}:{number}\n".encode())
 
         def host_flush(self):
             if self.focused and self.preedit:
@@ -411,6 +530,8 @@ def main():
                     eng.host_preedit(item[1])
                 elif kind == "flush":
                     eng.host_flush()
+                elif kind == "sync":
+                    eng.host_sync(item[1])
 
     queue = HostQueue()
 
@@ -463,6 +584,10 @@ def main():
             enqueue(("preedit", text))
         elif line == "FLUSH":
             enqueue(("flush",))
+        elif line.startswith("SYNC:"):
+            number = line[5:]
+            if number.isascii() and number.isdigit() and len(number) <= 20:
+                enqueue(("sync", number))
         else:
             log("unknown command")
 

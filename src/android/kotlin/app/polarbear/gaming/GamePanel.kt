@@ -464,7 +464,7 @@ private fun FloatingSizeRow(title: String, layout: ControllerLayout, palette: Po
 }
 
 @Composable
-private fun NavRow(title: String, subtitle: String?, palette: PortalPalette, onClick: () -> Unit) {
+internal fun NavRow(title: String, subtitle: String?, palette: PortalPalette, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -483,7 +483,7 @@ private fun NavRow(title: String, subtitle: String?, palette: PortalPalette, onC
 }
 
 @Composable
-private fun SliderRow(
+internal fun SliderRow(
     title: String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,
@@ -579,7 +579,7 @@ private fun PortalSlider(
 }
 
 @Composable
-private fun <T> OptionRow(
+internal fun <T> OptionRow(
     title: String,
     subtitle: String,
     options: List<T>,

@@ -61,6 +61,7 @@ pub mod core {
     pub mod surface_geometry;
     pub mod system_updates;
     pub mod tablet_mode;
+    pub mod typing;
     pub mod update_sources;
     pub mod user_file;
     pub mod workspaces;
@@ -86,6 +87,7 @@ mod android {
     pub mod network;
     pub mod steam_processes;
     pub mod tablet_mode_manager;
+    pub mod typing;
     pub mod update_net;
     pub mod workspace_switch;
 

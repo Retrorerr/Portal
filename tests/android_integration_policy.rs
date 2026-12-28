@@ -650,7 +650,8 @@ fn input_method_bridge_and_fallback_policy() {
     assert!(ANDROID_IME_SOURCE.contains("is_ime_context_active()"));
     for check in [
         "Edit::Commit",
-        "Edit::Command",
+        "Edit::Delete",
+        "Edit::Enter",
         "DELETE:",
         "ENTER",
         "commit_chunks",
@@ -680,7 +681,7 @@ fn input_method_bridge_and_fallback_policy() {
     assert!(PORTAL_IBUS_ENGINE_SOURCE.contains(":ibus:{token}"));
     assert!(PORTAL_IME_BRIDGE_SOURCE.contains(":wayland:{token}"));
     assert!(PORTAL_IBUS_ENGINE_SOURCE.contains("item[-1] != eng.token"));
-    assert!(ANDROID_IME_SOURCE.contains("target.token == token"));
+    assert!(ANDROID_IME_SOURCE.contains("previous.token == token"));
 }
 
 #[test]

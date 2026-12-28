@@ -15,6 +15,9 @@ TESTS = {
         "CapsulePosition.kt", "UtilityMenuGeometry.kt", "UtilitySuggestion.kt"),
     "app.polarbear.DesktopKeyboardTestKt": ("DesktopKeyboardState.kt",),
     "app.polarbear.DesktopMemoryTestKt": ("DesktopMemory.kt",),
+    "app.polarbear.keyboard.KeyboardLayoutsTestKt": ("keyboard/KeyboardLayouts.kt",),
+    "app.polarbear.keyboard.KeyboardTouchTestKt": (
+        "keyboard/KeyboardPlan.kt", "keyboard/KeyboardTouch.kt"),
     "app.polarbear.SessionEndTestKt": ("SessionEnd.kt",),
     "app.polarbear.SessionServiceTestKt": (
         "SessionServiceOwnership.kt", "SessionMemoryPressure.kt"),

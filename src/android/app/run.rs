@@ -12,7 +12,7 @@ use crate::android::{
     guest::launch::{
         is_running, launch, stop, take_failure, take_restart_request, take_session_ended,
     },
-    ime,
+    ime, typing,
     utils::{
         compose_overlay, ndk,
         recovery_screen::{self, RecoveryKind},
@@ -1618,6 +1618,18 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
                 }
                 _ => None,
             };
+            let may_move_caret = match &event {
+                WindowEvent::Touch(touch) => touch.phase == TouchPhase::Started,
+                WindowEvent::MouseInput { state, .. } => *state == ElementState::Pressed,
+                WindowEvent::KeyboardInput { event, .. } => {
+                    event.state == ElementState::Pressed
+                        && keyboard_scancode.is_some_and(|code| !typing::is_modifier(code))
+                }
+                _ => false,
+            };
+            if may_move_caret {
+                typing::finish_word();
+            }
             // Project Anland: mirror raw input to the GPU producer. The
             // Smithay handlers below stay warm (state machines, gesture
             // tracking) but render nothing while their renderer is None.

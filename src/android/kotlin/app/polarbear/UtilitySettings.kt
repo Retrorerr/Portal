@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.polarbear.gaming.NavRow
 import app.polarbear.setup.PortalColors
 import app.polarbear.setup.PortalPalette
 import app.polarbear.setup.components.PortalGlyph
@@ -78,6 +79,7 @@ internal fun PortalSettingsContent(
     settingsOpen: Boolean,
     onBack: () -> Unit,
     onDisplayMove: () -> Unit,
+    onTyping: () -> Unit,
 ) {
     UtilitySettingsCard(palette, width, maxHeight, onBack, header = {
         Text("Portal settings", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
@@ -115,12 +117,24 @@ internal fun PortalSettingsContent(
             )
             SettingsDivider(palette)
             SettingsToggle(
+                title = "Low-latency audio",
+                subtitle = if (host.lowLatencyAudio) "Less delay, no Dolby or EQ effects" else "Dolby and EQ work, with more delay",
+                checked = host.lowLatencyAudio,
+                palette = palette,
+                onChange = host::setLowLatencyAudioEnabled,
+            )
+        }
+        SettingsSectionHeading("Keyboard", palette)
+        SettingsGroup(palette) {
+            SettingsToggle(
                 title = "Use Portal keyboard",
                 subtitle = if (host.usePortalKeyboard) "Text fields open Portal's keyboard" else "Text fields open Android's keyboard",
                 checked = host.usePortalKeyboard,
                 palette = palette,
                 onChange = host::setPortalKeyboardEnabled,
             )
+            SettingsDivider(palette)
+            NavRow("Portal keyboard settings", "Languages, correction, keys and size", palette, onTyping)
             SettingsDivider(palette)
             val modifier = host.functionKeyModifier
             WithInfo(
@@ -150,14 +164,6 @@ internal fun PortalSettingsContent(
                 modifier = Modifier.padding(bottom = 10.dp),
                 height = 42.dp,
                 enabled = LocalUtilityContentActive.current,
-            )
-            SettingsDivider(palette)
-            SettingsToggle(
-                title = "Low-latency audio",
-                subtitle = if (host.lowLatencyAudio) "Less delay, no Dolby or EQ effects" else "Dolby and EQ work, with more delay",
-                checked = host.lowLatencyAudio,
-                palette = palette,
-                onChange = host::setLowLatencyAudioEnabled,
             )
         }
         Workspaces.state.value.activeWorkspace()?.let { workspace ->

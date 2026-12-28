@@ -18,6 +18,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.*
 
+/** Space kept between the keyboard and the screen's edges, in dp. */
+internal const val KeyboardMargin = 4f
+private const val ChipMargin = 12f
+
 /** Free floating, bounded movement; separate from the pill's edge docking. */
 @Stable
 internal class UtilityKeyboardMotion(private val scope: CoroutineScope) {
@@ -31,38 +35,67 @@ internal class UtilityKeyboardMotion(private val scope: CoroutineScope) {
     private var area = UtilityMenuGeometry.Area(0f,0f,0f,0f)
     private var density = 1f
     private var compact = false
+    /** The height the keyboard takes from the bottom edge where it stays; 0 once it was dragged away from there. */
+    var docked by mutableFloatStateOf(0f); private set
+    private val lowest get() = area.bottom - size.height / 2f - KeyboardMargin * density
+    private fun rest(target: Offset) {
+        docked = if (compact || target.y < lowest - density) 0f else size.height + KeyboardMargin * density
+    }
+    /** Let go close to the bottom, it goes all the way. */
+    private fun drawn(target: Offset) = if (!compact && target.y > lowest - 24 * density) bound(Offset(target.x, lowest)) else target
     /** A downward flick of the full keyboard's grip; null while there is nothing to minimise. */
     var onFlickDown: (() -> Unit)? = null
     private fun bound(value: Offset): Offset {
         val halfW = (area.width / 2f).coerceAtLeast(0f)
         val halfH = (area.height / 2f).coerceAtLeast(0f)
-        val x = minOf(size.width / 2f + 12 * density, halfW)
-        val y = minOf(size.height / 2f + 12 * density, halfH)
+        val margin = (if (compact) ChipMargin else KeyboardMargin) * density
+        val x = minOf(size.width / 2f + margin, halfW)
+        val y = minOf(size.height / 2f + margin, halfH)
         val minX = minOf(area.left + x, area.right - x)
         val maxX = maxOf(area.left + x, area.right - x)
         val minY = minOf(area.top + y, area.bottom - y)
         val maxY = maxOf(area.top + y, area.bottom - y)
         return Offset(value.x.coerceIn(minX, maxX), value.y.coerceIn(minY, maxY))
     }
-    private fun initialCenter() = bound(Offset((area.left+area.right)/2, area.bottom-size.height/2f-20*density))
+    /** Where it rests until it is dragged: the bottom, in the middle or towards one hand. */
+    private fun initialCenter() = bound(Offset(
+        when { side < 0 -> area.left; side > 0 -> area.right; else -> (area.left + area.right) / 2 },
+        lowest,
+    ))
+    private var side = 0
+    /** -1 for the left hand, 1 for the right, 0 for both. */
+    fun leanTo(next: Int) {
+        if (side == next) return
+        side = next
+        if (initialized) relocate(center(), initialCenter())
+    }
     fun center(): Offset = if (dragging) dragPosition else if (initialized) position.value else initialCenter()
     fun updateArea(next: UtilityMenuGeometry.Area, scale: Float) {
         if (area == next && density == scale) return
         val current = center()
+        val atBottom = docked > 0f
         area = next; density = scale
-        if (initialized) relocate(current, bound(current))
+        // A turned screen keeps the keyboard at its bottom.
+        if (initialized) relocate(current, if (atBottom && !compact) initialCenter() else bound(current))
     }
     fun resize(next: IntSize, compactNow: Boolean = false) {
         if (size == next && compact == compactNow) return
         val current = center()
+        val atBottom = docked > 0f && !compact && !compactNow
         // Minimising and restoring keep the bottom edge in place: the chip lands where the
         // grip was, and the keyboard grows back up from it.
         val shift = if (initialized && compact != compactNow) (size.height-next.height)/2f else 0f
         size = next; compact = compactNow
-        val target = if (initialized) bound(current + Offset(0f,shift)) else initialCenter()
+        val target = when {
+            !initialized -> initialCenter()
+            // A new row or shape grows from the bottom edge.
+            atBottom -> Offset(bound(current).x, initialCenter().y)
+            else -> drawn(bound(current + Offset(0f, shift)))
+        }
         relocate(if (initialized) current else target, target)
     }
     private fun relocate(current: Offset, target: Offset) {
+        rest(target)
         settling?.cancel()
         settling = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             position.snapTo(current); initialized = true; dragging = false
@@ -117,6 +150,7 @@ internal class UtilityKeyboardMotion(private val scope: CoroutineScope) {
     private var chipCoordinates: LayoutCoordinates? = null
     private fun moveBy(delta: Offset) {
         val target = bound(center() + delta)
+        rest(target)
         settling?.cancel()
         settling = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             position.snapTo(center()); initialized = true; dragging = false
@@ -126,7 +160,8 @@ internal class UtilityKeyboardMotion(private val scope: CoroutineScope) {
     private fun settle(velocity: Offset) {
         val current = center()
         val v = Offset(velocity.x.coerceIn(-2200 * density, 2200 * density), velocity.y.coerceIn(-1800 * density, 1800 * density))
-        val target = bound(current + v * 0.16f)
+        val target = drawn(bound(current + v * 0.16f))
+        rest(target)
         // Near an edge, projected momentum must not throw the surface past
         // its bounds. A critically damped spring can absorb this much speed.
         fun arrivalSpeed(speed: Float, distance: Float) = if (speed * distance <= 0f) 0f

@@ -82,6 +82,8 @@ internal fun UtilityRoundtable(
     onSettled: (UtilityPage, Int) -> Unit,
     onKeyboardBounds: (android.graphics.RectF) -> Unit = {},
     onEditController: () -> Unit = {},
+    /** Opens the keyboard's own settings. */
+    onTyping: () -> Unit = {},
     keyboardMinimized: Boolean = false,
     onKeyboardMinimized: (Boolean) -> Unit = {},
     onClose: () -> Unit = onBack,
@@ -121,6 +123,8 @@ internal fun UtilityRoundtable(
         UtilityMenuGeometry.menu(area, UtilityMenuGeometry.Point(geometryAnchor.x, geometryAnchor.y), available.size, density.density, density.fontScale)
     }
     val surfaceMaxWidth = (area.width - 24 * density.density).toInt().coerceAtLeast(1)
+    // Every millimetre helps the thumbs on a phone.
+    val keyboardMaxWidth = (area.width - 2 * KeyboardMargin * density.density).toInt().coerceAtLeast(1)
     val radialTarget = if (geometry.compact) 0f else 1f
     val radial = animateFloatAsState(
         radialTarget,
@@ -135,6 +139,14 @@ internal fun UtilityRoundtable(
         keyboardMotion.onFlickDown = if (page == UtilityPage.Keyboard && !keyboardMinimized) ({ onKeyboardMinimized(true) }) else null
     }
     LaunchedEffect(page) { keyboardMotion.stop() }
+    val typing = page == UtilityPage.Keyboard && !keyboardMinimized
+    LaunchedEffect(typing) { app.polarbear.keyboard.KeyboardModel.of(host).shown(typing) }
+    // Windows end above the keyboard while it rests at the bottom of their screen.
+    val screen = androidx.compose.ui.platform.LocalView.current.rootView.height.toFloat()
+    val docked = keyboardMotion.docked
+    val makesRoom = typing && !dockHidden && docked > 0f && screen > 0f && app.polarbear.keyboard.KeyboardSettings.of(host).makeRoom
+    val covered = if (makesRoom) (docked + screen - area.bottom) * 1000f / screen else 0f
+    LaunchedEffect(covered.roundToInt()) { app.polarbear.keyboard.TypingEngine.room(covered.roundToInt()) }
     val travel = remember { UtilityTravel(page) }
     val pageNow = rememberUpdatedState(page)
     LaunchedEffect(page) { travel.travelTo(page) }
@@ -315,8 +327,8 @@ internal fun UtilityRoundtable(
             when (page) {
                 UtilityPage.Dock -> face?.let { it.size / 2 } ?: (24 + 8 * (density.fontScale - 1f).coerceAtLeast(0f)).dp
                 UtilityPage.Menu -> if (geometry.compact) 26.dp else (32 + 6 * (density.fontScale - 1f).coerceAtLeast(0f)).dp
-                UtilityPage.Keyboard -> if (keyboardMinimized) 28.dp else 18.dp
-                UtilityPage.Gaming, UtilityPage.Settings -> 24.dp
+                UtilityPage.Keyboard -> if (keyboardMinimized) 28.dp else 16.dp
+                UtilityPage.Gaming, UtilityPage.Settings, UtilityPage.Typing -> 24.dp
             },
             tween(420, easing = PortalEmphasized),
             label = "utility surface corner",
@@ -399,12 +411,14 @@ internal fun UtilityRoundtable(
                             palette,
                             keyboardMotion.grip(page == UtilityPage.Keyboard && LocalUtilityContentActive.current, chip = true),
                         ) { onKeyboardMinimized(false) }
-                        shown == UtilityPage.Keyboard -> UtilityKeyboard(
+                        shown == UtilityPage.Keyboard -> app.polarbear.keyboard.PortalKeyboard(
                             palette,
-                            with(density) { surfaceMaxWidth.toDp() },
-                            with(density) { (area.height - 24 * density.density).coerceAtLeast(120 * density.density).toDp() },
-                            onClose,
-                            onMinimize = { onKeyboardMinimized(true) },
+                            with(density) { keyboardMaxWidth.toDp() },
+                            with(density) { area.height.toDp() },
+                            // With a text field waiting, a small button stays to bring it back.
+                            onHide = { if (SessionControls.textInputFocused.value) onKeyboardMinimized(true) else onClose() },
+                            onLean = keyboardMotion::leanTo,
+                            onSettings = onTyping,
                             grip = keyboardMotion.grip(page == UtilityPage.Keyboard && LocalUtilityContentActive.current),
                         )
                         shown == UtilityPage.Gaming -> app.polarbear.gaming.GameSettingsContent(
@@ -422,6 +436,14 @@ internal fun UtilityRoundtable(
                             settingsOpen = page == UtilityPage.Settings,
                             onBack = onBack,
                             onDisplayMove = onClose,
+                            onTyping = onTyping,
+                        )
+                        shown == UtilityPage.Typing -> app.polarbear.keyboard.KeyboardSettingsContent(
+                            palette,
+                            with(density) { (area.width - 24 * density.density).coerceAtLeast(1f).toDp() },
+                            with(density) { (area.height - 24 * density.density).coerceAtLeast(1f).toDp() },
+                            open = page == UtilityPage.Typing,
+                            onBack = onBack,
                         )
                         shown == UtilityPage.Menu && compact -> CompactRoundtable(
                             actions,
@@ -496,7 +518,7 @@ internal fun UtilityRoundtable(
         ) { children, constraints ->
             val child = children.single().measure(
                 Constraints(
-                    maxWidth = surfaceMaxWidth,
+                    maxWidth = keyboardMaxWidth,
                     maxHeight = (area.height - 24 * density.density).toInt().coerceAtLeast(1),
                 ),
             )
