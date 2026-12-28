@@ -118,8 +118,9 @@ an app that requests to keep the display awake can hold it on. Turn the timeout
 off in Portal settings to keep the display on whenever Portal is visible.
 
 **Touch pointer** turns the screen into a touchpad, which makes small buttons
-and window edges easier to hit. Switch it on or off from the pill's menu or in
-Portal settings; it takes effect at once, and Portal remembers it. Drag
+and window edges easier to hit. It is on from the start when you first set up
+Portal on a phone, and off on a tablet. Change it in Portal settings; it takes
+effect at once, and Portal remembers it. Drag
 one finger anywhere to move the mouse pointer. Tap to click, tap twice to
 double-click, and tap with two fingers to right-click. Two fingers scroll, and
 pinching zooms in apps that support it. To move a window or select text, tap,

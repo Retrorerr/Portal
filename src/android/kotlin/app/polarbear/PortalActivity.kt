@@ -980,6 +980,12 @@ open class PortalActivity : GameActivity() {
         nativeSetTouchPointer(enabled)
     }
 
+    /** Portal's first setup: small buttons are hard to hit with a finger on a phone. */
+    internal fun chooseTouchPointer() {
+        if (deviceNoun(this) != "phone" || getPreferences(MODE_PRIVATE).contains(PREF_TOUCH_POINTER)) return
+        setTouchPointerEnabled(true)
+    }
+
     /**
      * 3.2.1 published a "Portal menu" launcher shortcut for the Linux Portal
      * app's hidden-capsule mode. Both are gone; drop the shortcut so a pinned

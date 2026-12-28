@@ -96,7 +96,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import app.polarbear.ComposeOverlay
+import app.polarbear.PortalActivity
 import app.polarbear.Workspaces
+import app.polarbear.Workspaces.findActivity
 import app.polarbear.setup.components.ARCH_INCLUDED_APPS
 import app.polarbear.setup.components.INCLUDED_APPS
 import app.polarbear.setup.components.KeepDesktopScreenshots
@@ -271,7 +273,12 @@ fun PortalSetupScreen(
     val isArch = selectedDistro == Workspaces.DISTRO_ARCH
     val isOmarchy = selectedDistro == Workspaces.DISTRO_OMARCHY
     var catalogVersion by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) { if (!previewOnly) Workspaces.refresh() }
+    val host = LocalContext.current.findActivity() as? PortalActivity
+    LaunchedEffect(Unit) {
+        if (previewOnly) return@LaunchedEffect
+        Workspaces.refresh()
+        if (Workspaces.state.value.setupReturn == null) host?.chooseTouchPointer()
+    }
     LaunchedEffect(selectedDistro) {
         if (!previewOnly) {
             OptionalAppCatalog.refresh()
@@ -557,6 +564,7 @@ fun PortalSetupScreen(
                             SetupStage.Install -> stageScope.InstallStage(
                                 phase = phase,
                                 workspace = workspace,
+                                touchPointer = workspace == null && host?.touchPointer == true,
                                 progressState = installProgressState,
                                 nativeProgress = nativeInstallState.progress,
                                 message = nativeInstallState.message,

@@ -610,6 +610,7 @@ internal fun StageScope.AppsStage(
 internal fun StageScope.InstallStage(
     phase: SetupPhase,
     workspace: WorkspaceSetup?,
+    touchPointer: Boolean,
     progressState: State<Float>,
     nativeProgress: Int,
     message: String,
@@ -632,10 +633,12 @@ internal fun StageScope.InstallStage(
         SetupPhase.Ready -> if (name != null) "$name is ready" else "Portal is ready"
         else -> if (name != null) "Setting up $name" else "Installing Portal"
     }
-    val body = if (phase == SetupPhase.Installing) {
-        "This takes a few minutes. You can use other apps meanwhile; setup keeps going in the background."
-    } else {
-        null
+    val body = when {
+        phase == SetupPhase.Installing ->
+            "This takes a few minutes. You can use other apps meanwhile; setup keeps going in the background."
+        phase == SetupPhase.Ready && touchPointer ->
+            "Your screen works like a touchpad: drag to move the pointer, tap to click. You can change this in Portal settings."
+        else -> null
     }
     StageLayout(
         about = {
