@@ -442,6 +442,8 @@ fn migrate_multiarch_dpkg_info(fs_root: &Path) -> bool {
 /// Run Debian's own PAM generator only when no common stack exists.  If a
 /// user has already supplied any common stack file, do not let the package
 /// helper rewrite it; an incomplete custom PAM setup is reported instead.
+/// Before setup is complete there is no user, so a partial stack is a generator
+/// that was cut off, and it runs again.
 fn sync_pam_defaults(fs_root: &Path) -> bool {
     let common = [
         "etc/pam.d/common-auth",
@@ -458,10 +460,16 @@ fn sync_pam_defaults(fs_root: &Path) -> bool {
         return true;
     }
     if present != 0 {
-        log::warn!(
-            "Guest PAM common stack is incomplete; preserving existing files and refusing to overwrite it"
-        );
-        return false;
+        if crate::core::provisioning::RuntimeArtifact::is_installed(fs_root) {
+            log::warn!(
+                "Guest PAM common stack is incomplete; preserving existing files and refusing to overwrite it"
+            );
+            return false;
+        }
+        log::warn!("Setup was interrupted while generating the PAM common stack; starting it over");
+        for path in common {
+            let _ = fs::remove_file(fs_root.join(path));
+        }
     }
     if !fs_root.join("usr/sbin/pam-auth-update").is_file() {
         log::warn!("Guest libpam-runtime is missing pam-auth-update; PAM defaults unavailable");
