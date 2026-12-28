@@ -564,9 +564,9 @@ fn set_window_geometry(
     // controller cannot take, and build them again when the hint arrived.
     // So a quarter turn that the hint does not show yet is assumed: back to
     // the panel's orientation, or away from it the way this device last
-    // went. A wrong guess still shows upright (the buffer transform says how
-    // the buffers lie) and `follow_transform_hint` corrects it.
-    let quarter = |t: u32| t == BUFFER_TRANSFORM_ROT_90 || t == BUFFER_TRANSFORM_ROT_270;
+    // went. [`fresh_transform`] corrects a wrong side before anything is
+    // drawn; one that slips through still shows upright, because the buffer
+    // transform says how the buffers lie.
     if let Some((old_w, old_h, old_transform)) = previous {
         let sides_swapped = w != h && old_w == h && old_h == w;
         if sides_swapped && quarter(transform) == quarter(old_transform) {
@@ -600,6 +600,26 @@ fn set_window_geometry(
         "anland.geometry window={w}x{h} buffers={bw}x{bh} transform_hint={hint:?} buffer_transform={transform}"
     );
     Ok(transform)
+}
+
+fn quarter(transform: u32) -> bool {
+    transform == BUFFER_TRANSFORM_ROT_90 || transform == BUFFER_TRANSFORM_ROT_270
+}
+
+/// The transform for the buffers just collected, when `assumed` was chosen
+/// before the window knew how the display stands now. A window learns that as
+/// buffers go through its queue, which collecting them did. Only a turn that
+/// keeps the buffers' shape can still be taken.
+fn fresh_transform(anw: &AnwApi, window: *mut c_void, assumed: u32) -> u32 {
+    let wanted = wanted_buffer_transform(unsafe { anw.transform_hint(window) });
+    if wanted == assumed || quarter(wanted) != quarter(assumed) {
+        return assumed;
+    }
+    if quarter(wanted) {
+        LAST_QUARTER_TRANSFORM.store(wanted, Ordering::Relaxed);
+    }
+    log::info!("anland.geometry buffer transform {assumed} -> {wanted} before drawing");
+    wanted
 }
 
 /// The pre-rotation last used for a display turned a quarter from the panel
@@ -1652,6 +1672,10 @@ impl AnlandSession {
         )?;
         inner.buffer_transform.store(transform, Ordering::Release);
         inner.transform_mismatches.store(0, Ordering::Release);
+        // Collecting the buffers shows what is still in them once more: the
+        // desktop as it was drawn for the old transform, which would lie
+        // sideways or upside down with the new one.
+        unsafe { inner.anw.set_buffers_transform(window, old_transform) };
         let requested_ubwc = ubwc::request_usage(
             &inner.anw,
             window,
@@ -1673,6 +1697,9 @@ impl AnlandSession {
         // event retries with the producer waiting in fallback).
         collect_buffers(inner, total, w, h, requested_ubwc)
             .map_err(|e| format!("collect after resize to {w}x{h}: {e}"))?;
+        let settled = fresh_transform(&inner.anw, window, transform);
+        unsafe { inner.anw.set_buffers_transform(window, settled) };
+        inner.buffer_transform.store(settled, Ordering::Release);
         *inner.screen.lock().unwrap() = (w, h);
         *inner.surface_gen.lock().unwrap() = gen;
         *inner.last_pointer.lock().unwrap() = None;

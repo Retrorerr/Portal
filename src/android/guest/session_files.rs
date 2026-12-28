@@ -498,6 +498,12 @@ pub(super) fn sync_portal_runtime_assets(assets: &GuestAssets<'_>) {
         "etc/xdg/plasmaparc",
         "[General]\nDefaultOutputDeviceOsd=false\n",
     );
+    // Android turns the picture when the screen is rotated. KWin sees its own
+    // output turn as well and would play a second turn after it.
+    assets.text(
+        "etc/xdg/kwinrc",
+        "[Plugins]\nscreentransformEnabled=false\n",
+    );
     if crate::core::config::active_distro().uses_apk_binary_overlays() {
         // Debian Trixie's locked runtime still carries wl-clipboard 2.2.1,
         // which predates KWin's ext-data-control support. Bundle the matching
