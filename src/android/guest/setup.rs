@@ -1629,7 +1629,7 @@ fn run_installation(registration: SetupRegistration) {
                 ProvisioningSnapshot::update(
                     ProvisioningPhase::Configuring,
                     progress,
-                    "Waiting for an internet connection…",
+                    crate::core::provisioning::waiting_message(&failure.diagnostic),
                 ),
             );
             crate::core::provisioning::offline_backoff(offline_waits)

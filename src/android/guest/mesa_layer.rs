@@ -264,7 +264,7 @@ fn provision_inner(report: &impl Fn(String)) -> anyhow::Result<()> {
         {
             offline_waits += 1;
             log::warn!("mesa KGSL layer download lost its connection: {e:#}; waiting to resume");
-            report("Waiting for an internet connection…".to_string());
+            report(crate::core::provisioning::waiting_message(&format!("{e:#}")).to_string());
             std::thread::sleep(crate::core::provisioning::offline_backoff(offline_waits));
             continue;
         }
@@ -546,7 +546,10 @@ pub fn apply_refresh(
             && offline_waits < 20
         {
             offline_waits += 1;
-            progress(0, "Waiting for an internet connection…".to_owned());
+            progress(
+                0,
+                crate::core::provisioning::waiting_message(&format!("{error:#}")).to_owned(),
+            );
             std::thread::sleep(crate::core::provisioning::offline_backoff(offline_waits));
             continue;
         }

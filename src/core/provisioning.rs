@@ -124,6 +124,18 @@ pub fn tag_network_error(error: anyhow::Error) -> anyhow::Error {
     }
 }
 
+/// What to say while waiting out the network error printed as `error`. A
+/// refused certificate means there is a connection, but the device's date is
+/// wrong or a Wi-Fi sign-in page answers for the server: only the user can
+/// fix those, and "no internet" would send them looking in the wrong place.
+pub fn waiting_message(error: &str) -> &'static str {
+    if error.to_ascii_lowercase().contains("certificate") {
+        "Waiting for a secure connection…"
+    } else {
+        "Waiting for an internet connection…"
+    }
+}
+
 /// Seconds to wait before the next try while offline: quick at first so a
 /// brief drop costs nothing, then a steady 15 s.
 pub fn offline_backoff(waits: u32) -> Duration {
@@ -814,7 +826,7 @@ impl RuntimeArtifact {
                     &report,
                     ProvisioningPhase::Downloading,
                     progress,
-                    "Waiting for an internet connection…",
+                    waiting_message(&format!("{error:#}")),
                 );
                 std::thread::sleep(offline_backoff(offline_waits));
                 continue;
@@ -2234,6 +2246,22 @@ mod tests {
             artifact.classify_runtime(&root),
             RuntimeClassification::Invalid
         );
+    }
+
+    #[test]
+    fn a_refused_certificate_is_not_called_offline() {
+        for (error, message) in [
+            (
+                "error sending request: invalid peer certificate: Expired",
+                "Waiting for a secure connection…",
+            ),
+            (
+                "error sending request: dns error",
+                "Waiting for an internet connection…",
+            ),
+        ] {
+            assert_eq!(waiting_message(error), message);
+        }
     }
 
     #[test]

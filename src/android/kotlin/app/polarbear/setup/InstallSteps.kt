@@ -49,6 +49,10 @@ fun installStep(progress: Int, message: String, distroLabel: String = "Debian"):
     if (message.startsWith("Waiting for an internet connection")) {
         return InstallStep(index, "Waiting for an internet connection", waiting = true)
     }
+    // Shown while the server's certificate is refused: see waiting_message in provisioning.rs.
+    if (message.startsWith("Waiting for a secure connection")) {
+        return InstallStep(index, "Check your date or Wi-Fi sign-in", waiting = true)
+    }
     if (message.startsWith("Something went wrong")) {
         return InstallStep(index, "Something went wrong, trying again")
     }
