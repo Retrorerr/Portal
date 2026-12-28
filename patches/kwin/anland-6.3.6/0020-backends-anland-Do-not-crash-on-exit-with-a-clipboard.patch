@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Portal <116828772+Retrorerr@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 13:00:00 +0000
+Subject: [PATCH] backends/anland: Do not crash on exit while an app owns the clipboard
+
+KWin disconnects its Wayland clients while it destroys the WaylandServer,
+after waylandServer() has become null. The client that owns the clipboard
+takes the selection with it, the seat reports that change, and
+onClipboardChanged() then read the seat through the null pointer: KWin
+crashed on nearly every logout and KCrash started DrKonqi for it.
+
+Use the source that the signal carries. It is null in that case, which
+already means that there is nothing to send.
+---
+diff --git a/src/backends/anland/anland_backend.cpp b/src/backends/anland/anland_backend.cpp
+--- a/src/backends/anland/anland_backend.cpp
++++ b/src/backends/anland/anland_backend.cpp
+@@ -202,9 +202,7 @@
+     // Connect to KWin's clipboard change signal once.  The handler is guarded
+     // by m_inFallback so it only fires when a consumer is connected.
+     if (SeatInterface *seat = waylandServer()->seat()) {
+-        connect(seat, &SeatInterface::selectionChanged, this, [this](AbstractDataSource *) {
+-            onClipboardChanged();
+-        });
++        connect(seat, &SeatInterface::selectionChanged, this, &AnlandBackend::onClipboardChanged);
+     }
+ 
+     if (CompositorInterface *compositor = waylandServer()->compositor()) {
+@@ -811,12 +809,14 @@
+  * De-duplicates: if the text is identical to the last known value, the
+  * send is skipped (avoids the consumer re-posting the same text back to KWin).
+  */
+-void AnlandBackend::onClipboardChanged()
++void AnlandBackend::onClipboardChanged(AbstractDataSource *source)
+ {
+     if (m_inFallback)
+         return;
+ 
+-    AbstractDataSource *source = waylandServer()->seat()->selection();
++    // The signal hands over the source; do not ask waylandServer() for it. On
++    // exit KWin disconnects its clients after that pointer is gone, and the
++    // client that owns the clipboard takes the selection with it.
+     std::optional<FileDescriptor> readFd = requestClipboardData(source);
+     if (!readFd)
+         return;
+diff --git a/src/backends/anland/anland_backend.h b/src/backends/anland/anland_backend.h
+--- a/src/backends/anland/anland_backend.h
++++ b/src/backends/anland/anland_backend.h
+@@ -30,6 +30,7 @@
+ namespace KWin
+ {
+ 
++class AbstractDataSource;
+ class AnlandOutput;
+ class AnlandInputDevice;
+ class AnlandTabletDevice;
+@@ -104,7 +105,7 @@
+     void enterFallback();
+ 
+     // Clipboard sync — bidirectional bridge between KWin selection / consumer
+-    void onClipboardChanged();
++    void onClipboardChanged(AbstractDataSource *source);
+     void sendClipboardToConsumer(const QByteArray &text);
+     void sendClipboardToKWin(const QByteArray &text);
+ 
