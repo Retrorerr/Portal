@@ -215,6 +215,8 @@ pub struct Session {
     pub engine: Engine,
     pub settings: Settings,
     pub shell: Shell,
+    /// A line began with a program that is not known. It may be new.
+    pub unknown_command: bool,
     /// Today, in days since 1970.
     pub day: u32,
     /// Names this desktop uses (programs, apps), lowercase: never corrected.
@@ -248,6 +250,7 @@ impl Session {
             engine,
             settings: Settings::default(),
             shell: Shell::default(),
+            unknown_command: false,
             day: 0,
             names: HashSet::new(),
             seen: VecDeque::new(),
@@ -697,7 +700,7 @@ impl Session {
         self.edits.push(Edit::Enter);
         if self.mode() == Mode::Shell {
             if let Some(line) = self.line.replace(String::new()) {
-                self.shell.ran(&line);
+                self.unknown_command |= !self.shell.ran(&line);
             }
         }
         self.forget_word();

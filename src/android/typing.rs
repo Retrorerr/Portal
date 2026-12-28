@@ -13,7 +13,7 @@ use crate::core::{
         dictionaries,
         lexicon::{Lexicon, LexiconBytes},
         session::{Caps, Edit, Field, Offer, Session, Settings},
-        shell::read_history,
+        shell::{read_aliases, read_history},
         user::UserModel,
         Geometry, Key, PathPoint, Strength, Tap,
     },
@@ -140,6 +140,11 @@ fn learned_path() -> PathBuf {
     folder().join("learned")
 }
 
+/// Commands that were held and forgotten, a line each.
+fn hidden_path() -> PathBuf {
+    folder().join("hidden-commands")
+}
+
 /// A file mapped into memory: a word list is read a few pages at a time.
 struct Mapped {
     start: *const u8,
@@ -217,6 +222,9 @@ impl Typist {
             Ok(Err(error)) => log::warn!("Learned words are unreadable: {error:#}"),
             Err(_) => {}
         }
+        if let Ok(hidden) = std::fs::read_to_string(hidden_path()) {
+            session.shell.set_hidden(hidden.lines().map(String::from));
+        }
         Self {
             session,
             shown: false,
@@ -261,7 +269,13 @@ impl Typist {
                 session.space(uptime_ms());
             }
             Op::Backspace => session.backspace(),
-            Op::Enter => session.enter(),
+            Op::Enter => {
+                session.enter();
+                if std::mem::take(&mut session.unknown_command) {
+                    self.names_from = None;
+                    self.read_names();
+                }
+            }
             Op::Insert(text) => session.insert(&text),
             Op::Pick(index) => {
                 self.unsaved = true;
@@ -291,6 +305,7 @@ impl Typist {
             Op::ForgetWords => {
                 self.unsaved = true;
                 session.engine.user = UserModel::default();
+                session.shell.set_hidden([]);
             }
             Op::ListWords(answer) => {
                 let words: Vec<String> = session
@@ -326,6 +341,7 @@ impl Typist {
             Op::Reset => session.reset(),
             Op::Leave => session.leave(),
             Op::Workspace => {
+                session.shell.leave();
                 self.names_from = None;
                 if self.shown {
                     self.read_names();
@@ -485,13 +501,18 @@ impl Typist {
         if !std::mem::take(&mut self.unsaved) {
             return;
         }
-        let path = learned_path();
-        let part = path.with_extension("part");
-        let saved = std::fs::create_dir_all(folder())
-            .and_then(|()| std::fs::write(&part, self.session.engine.user.to_bytes()))
-            .and_then(|()| std::fs::rename(&part, &path));
-        if let Err(error) = saved {
-            log::warn!("Learned words could not be saved: {error}");
+        let hidden: Vec<&str> = self.session.shell.hidden().collect();
+        for (path, bytes) in [
+            (learned_path(), self.session.engine.user.to_bytes()),
+            (hidden_path(), hidden.join("\n").into_bytes()),
+        ] {
+            let part = path.with_extension("part");
+            let saved = std::fs::create_dir_all(folder())
+                .and_then(|()| std::fs::write(&part, bytes))
+                .and_then(|()| std::fs::rename(&part, &path));
+            if let Err(error) = saved {
+                log::warn!("Learned words could not be saved: {error}");
+            }
         }
     }
 
@@ -573,13 +594,43 @@ fn fetch(name: &str) -> anyhow::Result<()> {
 
 impl Names {
     fn read(rootfs: &Path) -> Self {
-        let mut programs: Vec<String> = std::fs::read_dir(rootfs.join("usr/bin"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .filter(|name| !name.starts_with(['.', '[']))
-            .collect();
+        let home = rootfs.join(active_desktop_home_rel(rootfs));
+        let mut programs: Vec<String> = [
+            rootfs.join("usr/bin"),
+            rootfs.join("usr/sbin"),
+            rootfs.join("usr/local/bin"),
+            home.join(".local/bin"),
+            home.join(".cargo/bin"),
+        ]
+        .iter()
+        .filter_map(|folder| std::fs::read_dir(folder).ok())
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| !name.starts_with(['.', '[']))
+        .collect();
+        for file in [
+            ".bashrc",
+            ".bash_aliases",
+            ".zshrc",
+            ".config/fish/config.fish",
+        ] {
+            programs.extend(
+                read_end(&home.join(file))
+                    .iter()
+                    .flat_map(|text| read_aliases(text)),
+            );
+        }
+        programs.extend(
+            std::fs::read_dir(home.join(".config/fish/functions"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|entry| {
+                    let name = entry.file_name().into_string().ok()?;
+                    Some(name.strip_suffix(".fish")?.to_owned())
+                }),
+        );
         programs.extend(
             [
                 "cd", "alias", "export", "source", "history", "exit", "jobs", "umask",
@@ -607,7 +658,6 @@ impl Names {
                 );
             }
         }
-        let home = rootfs.join(active_desktop_home_rel(rootfs));
         let history = [
             ".bash_history",
             ".zsh_history",

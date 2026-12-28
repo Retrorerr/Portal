@@ -10,7 +10,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 internal data class TypedSuggestion(val kind: Char, val applied: Boolean, val text: String) {
-    val isWord get() = kind == WORD || kind == TYPED
     companion object { const val TYPED = 't'; const val WORD = 'w'; const val EMOJI = 'e'; const val COMMAND = 'c' }
 }
 

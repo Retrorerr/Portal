@@ -222,7 +222,7 @@ private fun Suggestions(model: KeyboardModel, palette: PortalPalette, active: St
             Modifier.fillMaxSize().cells(
                 press, active,
                 at = { point -> slots(face.suggestions).indexOfFirst { point.x < it.right } },
-                onHold = { index -> face.suggestions.getOrNull(index)?.takeIf { it.isWord }?.let { model.tick(); onForget(it) } },
+                onHold = { index -> face.suggestions.getOrNull(index)?.takeIf { it.kind != TypedSuggestion.EMOJI }?.let { model.tick(); onForget(it) } },
                 onTap = ::pick,
             ),
         ) {

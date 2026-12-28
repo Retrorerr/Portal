@@ -65,13 +65,13 @@ Open it with **Keyboard** in Portal's controls, or switch on **Use Portal keyboa
 **Typing**
 
 - Mistakes are corrected when you press Space or a full stop. Press Backspace right after to get back what you typed; that word is then left alone. **Correct mistakes** sets how eager it is.
-- Tap a word above the keys to use it. The one in quotes is what you typed: tap it to keep a new word as it is. Touch and hold a word to stop it being offered.
+- Tap a word above the keys to use it. The one in quotes is what you typed: tap it to keep a new word as it is. Touch and hold a word or a command to stop it being offered.
 - Glide from letter to letter to write a whole word.
 - Flick a key down, or hold it, for the small symbol on it. Hold a letter for its accents.
 - Slide along the space bar to move the cursor. Slide left from Backspace to mark whole words, and lift to delete them.
 - Two spaces make a full stop. Tap Shift twice for capitals only.
 - Passwords, addresses and code are never corrected or learned.
-- It adapts to the app in front. In a terminal it offers commands, in lower case: those you have used, then the programs you have, and after `sudo` or `git` what usually follows. `-` and `/` sit beside the space bar. In a code editor it offers names that are already in the text.
+- It adapts to the app in front. In a terminal it offers commands, in lower case: those you have used (mistyped ones are left out), then the programs you have, and after `sudo` or `git` what usually follows. `-` and `/` sit beside the space bar. In a code editor it offers names that are already in the text.
 
 **The desktop's keys**
 
