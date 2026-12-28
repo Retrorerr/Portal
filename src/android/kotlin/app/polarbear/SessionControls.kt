@@ -24,11 +24,15 @@ object SessionControls {
     @JvmStatic private external fun nativeDesktopKey(code: Int, down: Boolean)
     @JvmStatic private external fun nativeDesktopFrames(): Long
     @JvmStatic private external fun nativeDesktopRenderedOn(surface: Surface): Boolean
+    @JvmStatic private external fun nativeDesktopRenderedSize(): Long
     /** Frames Portal presented to the desktop surface; 0 (unknown) means sample anyway. */
     internal fun desktopFrames(): Long = try { nativeDesktopFrames() } catch (_: UnsatisfiedLinkError) { 0L }
     /** Whether the most recent desktop frame was drawn on this surface. */
     internal fun desktopRenderedOn(surface: Surface): Boolean =
         surface.isValid && try { nativeDesktopRenderedOn(surface) } catch (_: UnsatisfiedLinkError) { false }
+    /** Whether the most recent desktop frame was drawn for a window of this size. */
+    internal fun desktopRenderedFor(width: Int, height: Int): Boolean =
+        try { nativeDesktopRenderedSize() == (width.toLong() shl 32 or height.toLong()) } catch (_: UnsatisfiedLinkError) { true }
     var desktopKeyboardVisible by androidx.compose.runtime.mutableStateOf(false)
         private set
     internal var desktopKeyboardRevision by androidx.compose.runtime.mutableIntStateOf(0)

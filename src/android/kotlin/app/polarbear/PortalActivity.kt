@@ -757,7 +757,18 @@ open class PortalActivity : GameActivity() {
         if (holder === nativeHolder) super.surfaceRedrawNeeded(holder)
     }
 
+    private val desktopTurn = DesktopTurn()
+
+    // Android keeps the old picture and turns it once every window has drawn
+    // at its new size. The desktop does so a moment after this returns.
+    override fun surfaceRedrawNeededAsync(holder: SurfaceHolder, drawingFinished: Runnable) {
+        surfaceRedrawNeeded(holder)
+        val surface = mSurfaceView?.takeIf { it.holder === holder && holder === nativeHolder && !ComposeOverlay.isShowing() }
+        desktopTurn.redraw(surface, mSurfaceView?.display?.rotation, drawingFinished)
+    }
+
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        if (holder === mSurfaceView?.holder) desktopTurn.finish("surface gone")
         if (holder === nativeHolder) releaseNativeSurface()
     }
 

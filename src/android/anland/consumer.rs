@@ -3198,7 +3198,8 @@ fn render_loop(inner: Arc<Inner>) {
         } else {
             trace::counter(c"anland.queuedSelection", select_id);
             inner.frames_queued.fetch_add(1, Ordering::Relaxed);
-            crate::android::utils::desktop_frames::rendered_on(window);
+            let screen = *inner.screen.lock().unwrap();
+            crate::android::utils::desktop_frames::rendered_on(window, screen);
             let queued_ns = sys::now_ns();
             note_rendered_frame(&inner, &mut frame_streak, queued_ns);
             frames_since_drain = frames_since_drain.saturating_add(1);

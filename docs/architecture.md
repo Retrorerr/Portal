@@ -58,6 +58,8 @@ Portal's files in the guest go through `GuestAssets`, which writes a file only w
 
 Android supplies the surface, size, rotation, density and refresh rate. The renderer policy in `src/core/renderer_policy.rs` uses the saved `renderer-mode` choice. Fresh installations on supported Qualcomm KGSL devices default to Anland. Debian also supports the software path. Arch requires acceleration.
 
+When the screen turns, Android keeps a picture of the old screen until every window has drawn at its new size, then turns and fades it into the new one. `DesktopTurn.kt` answers for the desktop (`surfaceRedrawNeededAsync`): once a frame rendered for the turned window is up and shows no more black than the old picture did, or after 0.7 s. KWin looks for the turned window's buffers every 4 ms for the first second after it lost the old ones, so the wait is short.
+
 - **Anland.** Guest KWin renders with Mesa into shared dma-bufs. The broker and Android consumer exchange buffers and synchronization fences, then present to the Android surface. The consumer tracks presentation for each surface generation and sends input to KWin. A buffer from an old generation cannot establish readiness after reattachment.
 - **Smithay and QPainter.** KWin is a nested Wayland client. Smithay owns the outer globals, configure acknowledgements, input and presentation feedback. QPainter supplies shared-memory buffers which Portal uploads to GLES. The host checks the expected KWin client, configure, buffer and presentation before announcing readiness.
 

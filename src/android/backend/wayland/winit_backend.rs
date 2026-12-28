@@ -719,8 +719,12 @@ where
         // Request frame callback.
         self.window.pre_present_notify();
         self.egl_surface.swap_buffers(damage.as_deref_mut())?;
+        let surface_size = self.window_size();
         crate::android::utils::desktop_frames::presented();
-        crate::android::utils::desktop_frames::rendered_on(self.native_window_ptr());
+        crate::android::utils::desktop_frames::rendered_on(
+            self.native_window_ptr(),
+            (surface_size.w.max(0) as u32, surface_size.h.max(0) as u32),
+        );
         let surface_after = self.egl_surface.get_surface_handle();
         self.frame_timestamps
             .after_swap(frame_id, surface_before, surface_after, kwin_generation);

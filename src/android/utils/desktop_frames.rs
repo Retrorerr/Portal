@@ -24,10 +24,26 @@ pub fn presented() {
     PRESENTED.fetch_add(1, Ordering::Release);
 }
 
-/// Records a frame the desktop rendered, queued to `window`. Buffers queued
-/// only to set a window up hold no desktop and are not recorded.
-pub fn rendered_on(window: *mut c_void) {
+/// The size of the window that frame was drawn for, as `width << 32 | height`.
+static RENDERED_SIZE: AtomicI64 = AtomicI64::new(0);
+
+/// Records a frame the desktop rendered for `size`, queued to `window`.
+/// Buffers queued only to set a window up hold no desktop and are not recorded.
+pub fn rendered_on(window: *mut c_void, size: (u32, u32)) {
+    RENDERED_SIZE.store(
+        i64::from(size.0) << 32 | i64::from(size.1),
+        Ordering::Release,
+    );
     RENDERED_WINDOW.store(window as usize, Ordering::Release);
+}
+
+/// The window size the most recent desktop frame was drawn for.
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_SessionControls_nativeDesktopRenderedSize(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+) -> jlong {
+    RENDERED_SIZE.load(Ordering::Acquire)
 }
 
 /// Whether the return animation can reveal this surface's desktop.
