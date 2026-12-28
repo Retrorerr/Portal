@@ -409,6 +409,10 @@ const PINCH_FROM: f64 = 0.15;
 /// The same right after a scroll, about 35%: Android at times takes the rest
 /// of a scroll for a pinch.
 const PINCH_FROM_SCROLL: f64 = 0.3;
+/// How much of it must follow the first sample, about 7%. Fingers that settle
+/// apart as they land and then scroll make Android start at up to 125%, but
+/// they stop there.
+const PINCH_GOES_ON: f64 = 0.07;
 /// The change must come within this time; fingers drift slowly on a long scroll.
 const PINCH_WITHIN_NS: i64 = 500_000_000;
 /// A scroll this recent makes a pinch doubtful.
@@ -419,6 +423,8 @@ const PINCH_AFTER_SCROLL_NS: i64 = 400_000_000;
 #[derive(Default)]
 pub struct PinchGate {
     from: f64,
+    /// Logarithm of the first sample's scale.
+    first: Option<f64>,
     /// Time and logarithm of the scale, back to [`PINCH_WITHIN_NS`] ago.
     recent: VecDeque<(i64, f64)>,
     /// The scale at which zooming began, once it has.
@@ -434,6 +440,7 @@ impl PinchGate {
         } else {
             PINCH_FROM
         };
+        self.first = None;
         self.base = None;
         self.recent.clear();
         // The first sample already carries some of the change.
@@ -450,6 +457,7 @@ impl PinchGate {
         if !now.is_finite() {
             return None;
         }
+        let first = *self.first.get_or_insert(now);
         while self.recent.len() > 1
             && self
                 .recent
@@ -458,10 +466,11 @@ impl PinchGate {
         {
             self.recent.pop_front();
         }
-        let clear = self
-            .recent
-            .iter()
-            .any(|(_, before)| (now - before).abs() >= self.from);
+        let clear = (now - first).abs() >= PINCH_GOES_ON
+            && self
+                .recent
+                .iter()
+                .any(|(_, before)| (now - before).abs() >= self.from);
         self.recent.push_back((time_ns, now));
         clear.then(|| {
             self.base = Some(scale);

@@ -376,6 +376,21 @@ fn scrolling_fingers_that_drift_do_not_zoom() {
 }
 
 #[test]
+fn fingers_that_settle_apart_and_scroll_do_not_zoom() {
+    // What Android 16 reports for 6 mm of settling before a scroll.
+    let mut gate = PinchGate::default();
+    gate.start(0, None);
+    for (sample, scale) in [1.234, 1.26, 1.28, 1.29].into_iter().enumerate() {
+        assert_eq!(gate.feed(scale, sample as i64 * REPORT), None);
+    }
+    assert_eq!(gate.end(1.29), None);
+    // A quick pinch that starts the same way but goes on.
+    gate.start(0, None);
+    assert_eq!(gate.feed(1.21, 0), None);
+    assert!(gate.feed(1.31, 3 * REPORT).is_some());
+}
+
+#[test]
 fn the_rest_of_a_scroll_does_not_zoom() {
     assert_eq!(pinch(Some(-20 * MS), 1.3, 200 * MS), (None, None));
     assert!(pinch(Some(-20 * MS), 2.5, 300 * MS).0.is_some());
@@ -387,6 +402,7 @@ fn the_rest_of_a_scroll_does_not_zoom() {
 fn a_pinch_starts_over_after_the_last() {
     let mut gate = PinchGate::default();
     gate.start(0, None);
+    assert_eq!(gate.feed(1.2, 40 * MS), None);
     assert!(gate.feed(1.5, 50 * MS).is_some());
     assert!(gate.end(1.5).is_some());
     assert_eq!(gate.end(1.5), None);
