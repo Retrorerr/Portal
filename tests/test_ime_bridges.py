@@ -11,6 +11,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
 BRIDGE = ASSETS / "portal-ime-bridge.py"
@@ -307,6 +308,79 @@ class Bridge(unittest.TestCase):
             self.assertEqual(self.line(), f"PRIVATE:wayland:{token}:1")
             self.assertEqual(self.line(), f"FIELD:wayland:{token}:{kind}:")
             self.nothing_more()
+
+
+@unittest.skipUnless(hasattr(socket, "AF_UNIX"), "needs Unix sockets")
+class RoomForTheKeyboard(unittest.TestCase):
+    GLOBALS = ("wl_compositor", "wl_shm", "wl_output", "zwlr_layer_shell_v1", "zxdg_output_manager_v1")
+    COMPOSITOR, SHM, _, SHELL, OUTPUTS, SURFACE, LAYER, OUTPUT, REGION, POOL, BUFFER = range(4, 15)
+
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.listener = socket.socket(socket.AF_UNIX)
+        self.addCleanup(self.listener.close)
+        self.listener.bind(f"{work.name}/wayland-1")
+        self.listener.listen(1)
+        self.listener.settimeout(5)
+        environment = patch.dict(os.environ, {"WAYLAND_DISPLAY": "wayland-1", "XDG_RUNTIME_DIR": work.name})
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.room = runpy.run_path(str(BRIDGE))["Room"]()
+
+    def accept(self):
+        ours, _ = self.listener.accept()
+        self.addCleanup(ours.close)
+        desktop = Compositor(ours)
+        desktop.expect(1, 1)
+        desktop.expect(1, 0)
+        return desktop
+
+    def set_up(self, desktop):
+        desktop.send(*(wl_global(name, interface) for name, interface in enumerate(self.GLOBALS, 1)),
+                     event(3, 0, one(0)))
+        for _ in self.GLOBALS:
+            desktop.expect(2, 0)
+        for obj, opcode in ((self.COMPOSITOR, 0), (self.SHELL, 0), (self.OUTPUTS, 1), (self.LAYER, 0),
+                            (self.LAYER, 1), (self.COMPOSITOR, 1), (self.SURFACE, 5), (self.SHM, 0),
+                            (self.POOL, 0), (self.SURFACE, 6)):
+            desktop.expect(obj, opcode)
+        desktop.send(event(self.OUTPUT, 1, pair(600, 1000)))
+
+    def reserved(self, desktop):
+        zone, = struct.unpack("<i", desktop.expect(self.LAYER, 2))
+        desktop.expect(self.SURFACE, 6)
+        return zone
+
+    def test_it_follows_the_keyboard_and_a_turned_screen(self):
+        self.room.ask("400")
+        desktop = self.accept()
+        self.set_up(desktop)
+        self.assertEqual(self.reserved(desktop), 400)
+        desktop.send(event(self.OUTPUT, 1, pair(1000, 600)))
+        self.assertEqual(self.reserved(desktop), 240)
+        self.room.ask("0")
+        self.assertEqual(self.reserved(desktop), 0)
+
+    def test_it_comes_back_with_a_screen(self):
+        self.room.ask("400")
+        desktop = self.accept()
+        self.set_up(desktop)
+        self.assertEqual(self.reserved(desktop), 400)
+        desktop.send(event(self.LAYER, 1))  # closed
+        self.set_up(self.accept())
+
+    def test_a_desktop_without_layers_is_left_alone(self):
+        self.room.ask("400")
+        desktop = self.accept()
+        desktop.send(wl_global(1, "wl_compositor"), event(3, 0, one(0)))
+        with self.assertRaises(EOFError):
+            desktop.request()
+
+    def test_nonsense_is_ignored(self):
+        self.room.ask("much")
+        self.room.ask("0")
+        self.assertIsNone(self.room.ident)
 
 
 if __name__ == "__main__":

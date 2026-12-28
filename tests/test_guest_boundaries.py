@@ -209,7 +209,7 @@ class GuestBoundaries(unittest.TestCase):
                 stack.enter_context(patch("os." + name))
             stack.enter_context(patch("os.open", return_value=7))
             stack.enter_context(patch("os.write", side_effect=lambda fd, data: written.append(data) or len(data)))
-            bridge["run_v2"]()
+            bridge["run_v2"](Mock())
             self.assertTrue(ready_path.is_file())
         events = [item.decode() for item in written if item.startswith((b"ACTIVATE:", b"PRIVATE:", b"DEACTIVATE:"))]
         self.assertEqual(events, [
@@ -252,7 +252,7 @@ class GuestBoundaries(unittest.TestCase):
             for name in ["mkfifo", "chmod", "close"]:
                 stack.enter_context(patch("os." + name))
             stack.enter_context(patch("os.open", return_value=7))
-            bridge["run_v2"]()
+            bridge["run_v2"](Mock())
             self.assertFalse(ready_path.exists())
 
     def test_ibus_pending_input_is_scoped_to_the_original_field(self):

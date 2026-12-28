@@ -353,11 +353,13 @@ class Room(threading.Thread):
     def run(self):
         while True:
             os.read(self.asked, 64)
-            if self.thousandths:
-                try:
+            try:
+                # The desktop takes the strip away with its screen.
+                while self.thousandths:
                     self.serve()
-                except (OSError, struct.error) as error:
-                    log(f"Room for the keyboard: {error}")
+                    time.sleep(1)
+            except (OSError, struct.error):
+                log("This desktop makes no room for the keyboard")
 
     def connect(self):
         display = os.environ.get("WAYLAND_DISPLAY", "")
