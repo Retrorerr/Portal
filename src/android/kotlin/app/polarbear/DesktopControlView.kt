@@ -1,6 +1,7 @@
 package app.polarbear
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.hardware.input.InputManager
 import android.os.Build
 import android.os.Handler
@@ -841,6 +842,10 @@ internal object DesktopCursor {
     }
 }
 
-/** What Portal calls the device it runs on, for labels such as Return to phone. */
-internal fun deviceNoun(context: Context): String =
-    if (context.resources.configuration.smallestScreenWidthDp >= 600) "tablet" else "phone"
+/** What Portal calls the device it runs on, for labels such as Return to phone. A folding phone is a phone on both its screens. */
+internal fun deviceNoun(context: Context): String {
+    val packages = context.packageManager
+    val folds = packages.hasSystemFeature(PackageManager.FEATURE_SENSOR_HINGE_ANGLE) &&
+        packages.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
+    return if (folds || context.resources.configuration.smallestScreenWidthDp < 600) "phone" else "tablet"
+}
