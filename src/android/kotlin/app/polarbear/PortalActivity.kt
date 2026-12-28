@@ -684,7 +684,18 @@ open class PortalActivity : GameActivity() {
             return true
         }
 
+        // Android holds pointer motion back until the next frame unless asked
+        // for it at once, which a finger on a touchpad feels as lag.
+        private var followsTouchpad = false
+
         override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+            val touchpad = event.source == InputDevice.SOURCE_MOUSE &&
+                event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
+            if (touchpad != followsTouchpad && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                followsTouchpad = touchpad
+                requestUnbufferedDispatch(
+                    if (touchpad) InputDevice.SOURCE_CLASS_POINTER else InputDevice.SOURCE_CLASS_NONE)
+            }
             followMouse(event)
             return super.dispatchGenericMotionEvent(event)
         }
