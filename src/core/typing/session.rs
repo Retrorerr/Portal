@@ -98,6 +98,26 @@ struct Undo {
     ending: String,
 }
 
+/// The text before the caret after one of our edits.
+#[derive(Debug, Default)]
+struct State {
+    text: String,
+    /// The edit that led here: characters taken away, then text put in.
+    deleted: usize,
+    added: String,
+}
+
+/// When an app reports its text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Timing {
+    #[default]
+    Unknown,
+    /// Soon after each edit.
+    Prompt,
+    /// With the next edit, so the last one is never in it. Chromium's.
+    Late,
+}
+
 /// The text around the caret, as far as it is known.
 #[derive(Debug, Default)]
 struct Around {
@@ -114,15 +134,27 @@ struct Around {
     reported: bool,
     /// Texts before the caret that reports may still show, oldest first; the last is the
     /// one there now.
-    states: VecDeque<String>,
+    states: VecDeque<State>,
+    timing: Timing,
+    /// The last report fitted nothing and was taken for one that was late.
+    guessed: bool,
+    /// A report that fitted nothing was taken for the latest text. Had it been late, these
+    /// texts would follow.
+    otherwise: Vec<String>,
 }
 
 impl Around {
-    fn note(&mut self) {
-        let state = format!("{}{}", self.before, self.word);
-        if self.states.back() != Some(&state) {
-            self.states.push_back(state);
+    /// Remembers the text after an edit, and the edit itself.
+    fn note(&mut self, deleted: usize, added: &str) {
+        if self.states.is_empty() {
+            // What our edits start from, known or not.
+            self.states.push_back(State::default());
         }
+        self.states.push_back(State {
+            text: format!("{}{}", self.before, self.word),
+            deleted,
+            added: added.to_owned(),
+        });
         if self.states.len() > KEEP_STATES {
             self.states.pop_front();
         }
@@ -131,7 +163,8 @@ impl Around {
     /// The word is done: from here on it is text like any other.
     fn settle(&mut self) {
         let word = std::mem::take(&mut self.word);
-        self.push(&word);
+        self.before.push_str(&word);
+        self.trim();
     }
 
     /// Takes `text`, which stands right before the word, into the word.
@@ -147,28 +180,86 @@ impl Around {
     fn push(&mut self, text: &str) {
         self.selected = false;
         self.before.push_str(text);
+        self.trim();
+        self.note(0, text);
+    }
+
+    fn trim(&mut self) {
         let extra = self.before.chars().count().saturating_sub(KEEP_BEFORE);
         if extra > 0 {
             self.before = self.before.chars().skip(extra).collect();
             self.whole = false;
         }
-        self.note();
     }
 
     fn pop(&mut self, count: usize) {
         for _ in 0..count - usize::from(std::mem::take(&mut self.selected)).min(count) {
             self.before.pop();
             // An app may tell of each one.
-            self.note();
+            self.note(1, "");
         }
-        self.note();
     }
 
     fn forget(&mut self) {
         *self = Self {
             reported: self.reported,
+            timing: self.timing,
             ..Self::default()
         };
+    }
+
+    /// The state a report shows that fits none of them, if it was written before our last
+    /// edits arrived: what the edits put in must stand at its end.
+    fn latest_fit(&self, reported: &str) -> usize {
+        let mut fit = 0;
+        let mut added = String::new();
+        for (at, state) in self.states.iter().enumerate().skip(1) {
+            for _ in 0..state.deleted {
+                added.pop();
+            }
+            added.push_str(&state.added);
+            let last = at + 1 == self.states.len();
+            if reported.ends_with(&added) && !(last && self.timing == Timing::Late) {
+                fit = at;
+            }
+        }
+        fit
+    }
+
+    /// The text of each state from `at` on, had the app `reported` that one.
+    fn replay(&self, reported: &str, mut selected: bool, at: usize) -> Vec<String> {
+        let mut text = reported.to_owned();
+        let mut texts = vec![text.clone()];
+        for state in self.states.iter().skip(at + 1) {
+            for _ in usize::from(std::mem::take(&mut selected) && state.deleted > 0)..state.deleted
+            {
+                text.pop();
+            }
+            text.push_str(&state.added);
+            texts.push(text.clone());
+        }
+        texts
+    }
+
+    /// The app reported state `at`: what stands there now follows from our edits since. False
+    /// if the word being typed is not at its end.
+    fn adopt(&mut self, reported: &str, selected: bool, at: usize) -> bool {
+        let texts = self.replay(reported, selected, at);
+        self.states.drain(..at.min(self.states.len()));
+        self.states.resize_with(texts.len(), State::default);
+        self.selected = selected && texts.len() == 1;
+        for (state, text) in self.states.iter_mut().zip(&texts) {
+            state.text.clone_from(text);
+        }
+        let text = texts.last().map_or("", String::as_str);
+        let rest = text.strip_suffix(self.word.as_str());
+        let kept = rest.is_some();
+        rest.unwrap_or(text).clone_into(&mut self.before);
+        if !kept {
+            self.word.clear();
+        }
+        self.trim();
+        kept
     }
 }
 
@@ -348,37 +439,62 @@ impl Session {
     pub fn report(&mut self, before: &str, after: &str, selected: bool) {
         // Web editors keep a space at the end of a line this way.
         let before = &before.replace('\u{a0}', " ");
-        self.around.reported = true;
-        let states = &self.around.states;
-        let newest = states.back().is_some_and(|state| same_end(state, before));
+        let around = &mut self.around;
+        around.reported = true;
+        around.whole = before.chars().count() < KEEP_BEFORE;
+        let last = around.states.len().saturating_sub(1);
         // The oldest that fits: a rewritten word goes through the same letters twice.
-        if let Some(at) = states.iter().position(|state| same_end(state, before)) {
-            self.around.states.drain(..at);
-            if !newest {
-                // Written before our last edits arrived.
-                return;
+        let fits = around
+            .states
+            .iter()
+            .position(|state| same_end(&state.text, before));
+        let kept = if let Some(at) = fits {
+            if at == last && last > 0 {
+                around.timing = Timing::Prompt;
+            } else if around.guessed {
+                around.timing = Timing::Late;
             }
-            self.around.whole = before.chars().count() < KEEP_BEFORE;
-        } else {
-            // Something else moved the caret, or changed the text before the word.
-            let word = std::mem::take(&mut self.around.word);
-            let rest = before
-                .strip_suffix(word.as_str())
-                .filter(|rest| !word.is_empty() && !rest.ends_with(char::is_alphanumeric));
-            self.around.forget();
-            if let Some(rest) = rest {
-                rest.clone_into(&mut self.around.before);
-                self.around.word = word;
-                self.undo = None;
+            around.guessed = false;
+            around.otherwise.clear();
+            if before.len() > around.states[at].text.len() {
+                // It tells more than we knew.
+                around.adopt(before, selected, at)
             } else {
-                before.clone_into(&mut self.around.before);
-                self.forget_word();
+                around.states.drain(..at);
+                around.selected = selected && at == last;
+                true
             }
-            self.around.whole = before.chars().count() < KEEP_BEFORE;
-            self.around.note();
+        } else {
+            // The caret moved, or something else changed the text. The report may still be
+            // older than our last edits: taken for the latest, it would cost them, and every
+            // later one would too.
+            self.undo = None;
+            if around.guessed {
+                around.timing = Timing::Prompt;
+            } else if around.otherwise.iter().any(|text| same_end(text, before)) {
+                around.timing = Timing::Late;
+            }
+            around.otherwise.clear();
+            let at = around.latest_fit(before);
+            // Nothing says that it is still the word we were at.
+            let elsewhere = (at < last || last == 0) && around.word.is_empty();
+            if around.timing == Timing::Prompt {
+                around.guessed = false;
+                if at < last {
+                    around.otherwise = around.replay(before, selected, at);
+                }
+                around.adopt(before, selected, last) && !elsewhere
+            } else {
+                around.guessed = at < last;
+                around.adopt(before, selected, at) && (at < last || !elsewhere)
+            }
+        };
+        after.clone_into(&mut around.after);
+        if kept {
+            self.place_word();
+        } else {
+            self.forget_word();
         }
-        after.clone_into(&mut self.around.after);
-        self.around.selected = selected;
         self.see_names(before, after);
         self.refresh();
     }
@@ -513,6 +629,15 @@ impl Session {
     /// A new word at the caret.
     fn begin(&mut self) {
         self.due_space();
+        self.word = Word::default();
+        self.place_word();
+    }
+
+    /// What stands around the word being typed.
+    fn place_word(&mut self) {
+        if self.word.glided.is_some() {
+            return;
+        }
         let before = &self.around.before;
         let start = before
             .char_indices()
@@ -520,12 +645,9 @@ impl Session {
             .take_while(|(_, ch)| ch.is_alphanumeric() || is_mark(*ch) || is_apostrophe(*ch))
             .last()
             .map_or(before.len(), |(at, _)| at);
-        self.word = Word {
-            prefix: before[start..].to_owned(),
-            inside: starts_word(&self.around.after),
-            blind: before.is_empty() && !self.around.whole,
-            ..Word::default()
-        };
+        before[start..].clone_into(&mut self.word.prefix);
+        self.word.inside = starts_word(&self.around.after);
+        self.word.blind = before.is_empty() && !self.around.whole;
     }
 
     fn due_space(&mut self) {
@@ -822,14 +944,14 @@ impl Session {
             self.press_backspace(extra);
             for _ in 0..extra {
                 self.around.word.pop();
-                self.around.note();
+                self.around.note(1, "");
             }
         }
         if same < wanted.len() {
             let rest: String = wanted[same..].iter().collect();
             self.around.word.push_str(&rest);
             self.around.selected = false;
-            self.around.note();
+            self.around.note(0, &rest);
             // One step for the app where it can be one.
             if let Some(Edit::Commit(last)) = self.edits.last_mut() {
                 last.push_str(&rest);

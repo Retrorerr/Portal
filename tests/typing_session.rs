@@ -561,3 +561,114 @@ fn a_word_begun_in_the_dark_may_be_the_rest_of_one() {
         .collect();
     assert_eq!(written, "teh ");
 }
+
+/// Types into an app that reports its text only with the next commit, and then as it was
+/// before that commit, as Chromium does. Backspaces it never tells of. `picks` are words to
+/// tap once the keys of the same place are typed.
+fn type_late(app: &mut App, keys_typed: &str, pick: Option<&str>) {
+    let step = |app: &mut App| {
+        for edit in app.session.take_edits() {
+            match edit {
+                Edit::Commit(text) => {
+                    let before = app.text.clone();
+                    app.text.push_str(&text);
+                    if !before.is_empty() {
+                        app.session.report(&before, "", false);
+                    }
+                }
+                Edit::Delete(count) => {
+                    for _ in 0..count {
+                        app.text.pop().expect("something to delete");
+                    }
+                }
+                Edit::Enter => app.text.clear(),
+            }
+        }
+    };
+    for ch in keys_typed.chars() {
+        app.now += 1000;
+        match ch {
+            ' ' => app.session.space(app.now),
+            '<' => app.session.backspace(),
+            '\n' => app.session.enter(),
+            _ => {
+                let key = keys().keys.into_iter().find(|key| key.ch == ch);
+                app.session.tap(Tap {
+                    ch,
+                    x: key.map_or(0.0, |key| key.x),
+                    y: key.map_or(0.0, |key| key.y),
+                    exact: key.is_none(),
+                });
+            }
+        }
+        step(app);
+    }
+    if let Some(word) = pick {
+        let at = app.session.suggestions().iter();
+        let at = at.clone().position(|offer| offer.text == word);
+        app.session
+            .pick(at.unwrap_or_else(|| panic!("{word} is not offered for {}", app.text)));
+        step(app);
+    }
+}
+
+/// A field with `text` where nothing but the focus is known.
+fn unread(kind: FieldKind, text: &str) -> App {
+    let mut app = App::new(kind, FieldFlags::default(), "");
+    app.session.focus(Field {
+        kind,
+        ..Field::default()
+    });
+    text.clone_into(&mut app.text);
+    app
+}
+
+#[test]
+fn an_app_that_tells_of_each_edit_one_late_loses_no_letter() {
+    for kind in [FieldKind::Text, FieldKind::Code] {
+        for text in ["", "one ", "cat ", "that t "] {
+            let mut app = unread(kind, text);
+            type_late(&mut app, "this wrok", Some("work"));
+            assert_eq!(app.text, format!("{text}this work"));
+            // The caret goes to the end again, by a touch.
+            app.session.leave();
+            type_late(&mut app, " tset", Some("test"));
+            assert_eq!(app.text, format!("{text}this work test"));
+            app.session.leave();
+            type_late(&mut app, " thsi<<<his helo", Some("hello"));
+            assert_eq!(app.text, format!("{text}this work test this hello"));
+        }
+    }
+}
+
+#[test]
+fn slips_are_corrected_in_an_app_that_reports_late() {
+    let mut app = unread(FieldKind::Text, "one");
+    type_late(&mut app, " teh tset teh ", None);
+    assert_eq!(app.text, "one the test the ");
+    type_late(&mut app, "<", None);
+    assert_eq!(app.text, "one the test teh");
+    app.session.leave();
+    type_late(&mut app, " wrok\nthsi wrok ", None);
+    assert!(app.text.ends_with("this work "), "{}", app.text);
+    // The touch leaves the caret behind a letter the next word begins with.
+    let mut app = unread(FieldKind::Text, "one t");
+    app.session.leave();
+    type_late(&mut app, "teh wrok ", None);
+    assert_eq!(app.text, "one tteh work ");
+}
+
+#[test]
+fn an_app_that_reports_at_once_may_change_what_is_typed() {
+    // In capitals, say.
+    let mut app = unread(FieldKind::Text, "");
+    for ch in "teh tset ".chars() {
+        app.keys(&ch.to_string());
+        app.text = app.text.to_uppercase();
+        app.session.report(&app.text.clone(), "", false);
+    }
+    assert_eq!(app.text.chars().count(), 9);
+    app.keys("wrok");
+    app.pick("work");
+    assert_eq!(app.text, "TEH TSET work");
+}

@@ -26,6 +26,8 @@ CATEGORIES = {
     "code": "TextEditor;Development;IDE;",
     "org.kde.kate": "Qt;KDE;Development;TextEditor;",
     "org.kde.kwrite": "Qt;KDE;Utility;TextEditor;",
+    "chat": "Utility;Development;",
+    "ide": "Development;IDE;",
     "bare": None,
 }
 
@@ -64,6 +66,11 @@ class ActiveWindowTests(unittest.TestCase):
 
     def test_code_and_file_names_are_no_prose(self):
         for names in (["code"], ["org.gnome.Nautilus"], ["org.kde.kate"], ["org.kde.kwrite"]):
+            self.window.active(names)
+        self.assertEqual(self.sent, ["code", ""])
+
+    def test_a_chat_for_developers_is_prose(self):
+        for names in (["ide"], ["chat"]):
             self.window.active(names)
         self.assertEqual(self.sent, ["code", ""])
 

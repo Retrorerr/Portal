@@ -15,7 +15,9 @@ import time
 OBJECT = "/app/polarbear/ActiveWindow"
 INTERFACE = "app.polarbear.ActiveWindow"
 SCRIPT = "portal-active-window"
-KINDS = {"TerminalEmulator": "terminal", "Development": "code", "FileManager": "code"}
+# Development alone says little: chat apps have it too. An editor of program text adds one of these.
+KINDS = (({"TerminalEmulator"}, "terminal"), ({"FileManager"}, "code"),
+         ({"Development", "IDE"}, "code"), ({"Development", "TextEditor"}, "code"))
 HYPRLAND_CHECK = 5
 KWIN_STARTS = 20
 
@@ -109,5 +111,5 @@ class ActiveWindow:
             app = self.open_apps.desktop_app_info().new(f"{found[0]['id']}.desktop")
         except TypeError:
             return ""  # Removed since.
-        categories = (app.get_categories() or "").split(";")
-        return next((kind for category, kind in KINDS.items() if category in categories), "")
+        categories = set((app.get_categories() or "").split(";"))
+        return next((kind for needed, kind in KINDS if needed <= categories), "")
