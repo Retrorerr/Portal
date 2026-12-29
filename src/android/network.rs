@@ -22,6 +22,11 @@ pub fn sync(rootfs: &Path) {
     }
 }
 
+/// The DNS servers Android last reported, or `None` if it has not yet.
+pub fn dns_servers() -> Option<Vec<String>> {
+    crate::core::guest_dns::servers_in(&LATEST.lock().ok()?)
+}
+
 #[no_mangle]
 pub extern "system" fn Java_app_polarbear_AndroidNetwork_nativeNetworkChanged(
     mut env: JNIEnv<'_>,

@@ -41,6 +41,10 @@ internal object AndroidNetwork {
                 onChange()
             }
 
+            // While Android blocks Portal's traffic it names no active network
+            // nor routes, and no other callback comes when that ends.
+            override fun onBlockedStatusChanged(network: Network, blocked: Boolean) = onChange()
+
             override fun onCapabilitiesChanged(network: Network, value: NetworkCapabilities) {
                 capabilities = value
                 publish()

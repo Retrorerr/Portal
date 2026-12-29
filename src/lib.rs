@@ -21,6 +21,7 @@ pub mod core {
     pub mod function_keys;
     pub mod guest_browser;
     pub mod guest_compat;
+    pub mod guest_dns;
     #[cfg(unix)]
     pub mod guest_file;
     pub mod guest_procfs;
