@@ -160,5 +160,14 @@ configure_idle_lock || echo "Portal could not configure the guest idle lock" >&2
 # Start each session with fresh user unit state, as a new user manager would.
 rm -rf "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/portal-systemd"
 
+# uwsm-app restarts its daemon when it finds no pipes. The programs Omarchy
+# starts together would each do so, and the last restart ends the daemon that
+# has just taken a request. Its client then waits forever and keeps the lock, so
+# nothing opens for the rest of the session. With the pipes there, it only
+# starts the daemon, which takes pipes that exist.
+for pipe in "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"/uwsm-app-daemon-{in,out}; do
+    [[ -p $pipe ]] || mkfifo -m 600 "$pipe" || true
+done
+
 hyprland_kept_note
 exec "${hyprland_kept:+$kept_dir/copy/bin/}start-hyprland" --path "$compositor" -- -c "$portal/portal-omarchy.lua"
