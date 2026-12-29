@@ -59,6 +59,9 @@ internal object AppWindows {
     /** The veil goes away for an app that came in front of it, whose card must not open up for it. */
     private var veilLeaves = false
 
+    /** A link or file opens in the desktop, so nobody should have to open the veil first. */
+    private var skipsVeil = false
+
     /** Apps with files on their way to Linux, once for each time. */
     private val bringing = mutableListOf<String>()
 
@@ -270,6 +273,7 @@ internal object AppWindows {
     /** Portal's activity exists, so the desktop can move to the card that waits for it. */
     fun portalCreated(portal: PortalActivity) {
         LinuxApps.attach(portal)
+        endOtherPortals(portal, portal.taskId)
         val waiting = windows.lastOrNull { it.startingPortal } ?: return
         behind = true
         portal.window.decorView.post {
@@ -282,6 +286,16 @@ internal object AppWindows {
         main.postDelayed({ waiting.startingPortal = false }, 3_000)
     }
 
+    /** Ends Portal's cards from earlier processes. Opening one of them would start everything anew. */
+    private fun endOtherPortals(context: Context, own: Int?) {
+        for (task in context.getSystemService(ActivityManager::class.java)?.appTasks.orEmpty()) runCatching {
+            val info = task.taskInfo
+            if (info.baseIntent.component?.className != PortalActivity::class.java.name || info.taskId == own) return@runCatching
+            task.finishAndRemoveTask()
+            Log.i(TAG, "ended Portal's earlier card ${info.taskId}")
+        }.onFailure { Log.w(TAG, "could not end an earlier card", it) }
+    }
+
     private fun startPortalBehind(window: AppWindowActivity) {
         if (window.startingPortal) return
         Workspaces.openNext(window.app.workspace)?.let { reason ->
@@ -291,9 +305,7 @@ internal object AppWindows {
         window.startingPortal = true
         // Its card may still be there from a process Android ended, and Portal
         // can only be there once.
-        window.getSystemService(ActivityManager::class.java)?.appTasks
-            ?.filter { it.taskInfo?.baseIntent?.component?.className == PortalActivity::class.java.name }
-            ?.forEach { runCatching { it.finishAndRemoveTask() } }
+        endOtherPortals(window, null)
         val portal = Intent(window, PortalActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
         window.startActivity(portal, ActivityOptions.makeTaskLaunchBehind().toBundle())
@@ -301,10 +313,29 @@ internal object AppWindows {
 
     fun open(context: Context, app: LinuxApps.App) = context.startActivity(AppWindowActivity.intent(context, app))
 
-    fun openPortal(context: Context) = context.startActivity(
-        Intent(context, PortalActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-    )
+    /** From Portal's own list: an app without an icon on the home screen is a window of the desktop. */
+    fun openFromPortal(context: Context, app: LinuxApps.App) {
+        if (LinuxApps.onHomeScreen(context, app)) return open(context, app)
+        DesktopBridge.openApps(listOf(app.id))
+        ComposeOverlay.skipToDesktop()
+    }
+
+    /** Has the app open a link or file among the desktop's other windows. [portalIntent] was started before. */
+    fun openInDesktop(context: Context, app: LinuxApps.App, address: String) {
+        skipsVeil = true
+        overlayChanged()
+        if (!address.startsWith("content:")) return DesktopBridge.openWith(app.id, listOf(address))
+        val everywhere = context.applicationContext
+        thread(name = "open-with-linux", isDaemon = true) {
+            val brought = OpenWithLinux.bring(everywhere, listOf(address))
+            if (brought.isNotEmpty()) DesktopBridge.openWith(app.id, brought)
+        }
+    }
+
+    fun openPortal(context: Context) = context.startActivity(portalIntent(context))
+
+    fun portalIntent(context: Context): Intent = Intent(context, PortalActivity::class.java)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
 
     /**
      * What the desktop shows before it is ready. The way in after a start is
@@ -312,7 +343,20 @@ internal object AppWindows {
      * What needs the user (the first setup, a desktop that did not start) is Portal's.
      */
     fun overlayChanged() {
-        val window = PortalActivity.current?.appWindow ?: return
+        val portal = PortalActivity.current ?: return
+        val window = portal.appWindow
+        if (window == null) {
+            if (!skipsVeil) return
+            when {
+                RecoveryScreen.isShowing() || ComposeOverlay.setsUp() -> skipsVeil = false
+                !ComposeOverlay.desktopIsReady() -> Unit
+                else -> {
+                    skipsVeil = false
+                    main.post { ComposeOverlay.skipToDesktop() }
+                }
+            }
+            return
+        }
         when {
             RecoveryScreen.isShowing() -> window.reveal()
             !ComposeOverlay.isShowing() -> Unit
@@ -366,13 +410,17 @@ internal object AppWindows {
             "front" -> LinuxApps.find(app)?.let { other ->
                 // It opened a link or a file with another app.
                 val from = PortalActivity.current?.appWindow ?: return
-                if (message.optBoolean("instead") && from.app.id != app) {
+                val instead = message.optBoolean("instead") && from.app.id != app
+                // Without an icon on the home screen it is an ordinary window of the desktop.
+                val inCard = window != null || LinuxApps.onHomeScreen(from, other) ||
+                    instead && LinuxApps.onHomeScreen(from, from.app)
+                if (instead) {
                     // It only passed the link on and never has a window to show.
                     // It ends first, or Android may take it for the other's card.
                     if (showing == from.app.id) showing = null
                     from.endWithApp()
                 }
-                from.startActivity(AppWindowActivity.intent(from, other))
+                if (inCard) from.startActivity(AppWindowActivity.intent(from, other)) else openPortal(from)
             }
         }
     }

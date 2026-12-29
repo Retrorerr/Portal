@@ -79,6 +79,23 @@ internal object LinuxApps {
 
     fun find(id: String): App? = catalog.apps.firstOrNull { it.id == id }
 
+    /** Whether the app has an icon on the home screen, and so a card of its own. Asks Android. */
+    fun onHomeScreen(context: Context, app: App): Boolean = app.shortcut in (pinnedNow(context) ?: pinned)
+
+    /** Also for a desktop's launcher whose default browser has an icon, see portal-open-apps.py. */
+    fun opensInCard(context: Context, app: App, catalog: Catalog): Boolean {
+        if (onHomeScreen(context, app)) return true
+        if (catalog.defaults["x-scheme-handler/https"] != app.id) return false
+        val browser = catalog.apps.firstOrNull { it.id == catalog.defaults["text/html"] } ?: return false
+        return onHomeScreen(context, browser)
+    }
+
+    /** Null while Android does not say, as before the first unlock. */
+    private fun pinnedNow(context: Context): Set<String>? = runCatching {
+        context.getSystemService(ShortcutManager::class.java)?.pinnedShortcuts.orEmpty()
+            .filter { it.isEnabled }.mapTo(HashSet()) { it.id }
+    }.getOrNull()
+
     /** The app an [AppWindowActivity] was started for. */
     fun from(context: Context, intent: Intent): App? {
         val address = intent.data?.takeIf { it.scheme == SCHEME } ?: return null
@@ -242,10 +259,7 @@ internal object LinuxApps {
     }
 
     fun refreshPinned(context: Context) = io.execute {
-        val now = runCatching {
-            context.getSystemService(ShortcutManager::class.java)?.pinnedShortcuts.orEmpty()
-                .filter { it.isEnabled }.mapTo(HashSet()) { it.id }
-        }.getOrDefault(hashSetOf())
+        val now = pinnedNow(context).orEmpty()
         main.post { pinned = now }
     }
 

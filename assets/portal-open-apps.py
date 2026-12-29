@@ -153,10 +153,10 @@ class OpenApps:
         windows = json.loads(args.unpack()[0])
         threading.Thread(target=self.send, args=(windows,), daemon=True).start()
 
-    def open(self, wanted, environment):
-        """Open the named apps in the desktop that `environment` is for."""
+    def open(self, wanted, environment, addresses=()):
+        """Open the named apps, with `addresses`, in the desktop that `environment` is for."""
         for app in wanted[:MAX_APPS]:
-            self.launch(app, [], environment)
+            self.launch(app, list(addresses), environment)
 
     def launch(self, app, addresses, environment):
         """Open one app, with files or pages if there are `addresses`."""

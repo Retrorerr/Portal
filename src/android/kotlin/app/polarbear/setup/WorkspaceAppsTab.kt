@@ -120,7 +120,7 @@ private fun InstalledApps(apps: List<LinuxApps.App>, palette: PortalPalette, onM
                 CategoryLabel("Your apps", palette, Modifier.padding(top = 4.dp))
                 CardNote(
                     if (apps.isEmpty()) "They show up here once the desktop has started."
-                    else "Tap one to open it on its own, or add it to your home screen.",
+                    else "Tap one to open it. Added to your home screen, it opens on its own.",
                     palette, Modifier.padding(horizontal = 14.dp),
                 )
             }
@@ -132,7 +132,7 @@ private fun InstalledApps(apps: List<LinuxApps.App>, palette: PortalPalette, onM
             AppRow(
                 app, app.shortcut in LinuxApps.pinned, palette,
                 onAdd = { LinuxApps.pin(context, app) { asked -> refused = !asked } },
-                onOpen = { AppWindows.open(context, app) },
+                onOpen = { AppWindows.openFromPortal(context, app) },
             )
         }
     }

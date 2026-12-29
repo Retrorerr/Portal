@@ -1,4 +1,5 @@
 import importlib.util
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -295,7 +296,7 @@ class HyprlandTests(unittest.TestCase):
         hyprland.lock, hyprland.run, hyprland.app = app_windows.threading.RLock(), 1, "firefox"
         hyprland.windows = types.SimpleNamespace(owner=lambda names, pid: names[0], event=events.append)
         hyprland.list = lambda: [{"address": address, "class": "firefox", "floating": True} for address in ("0x2", "0x3")]
-        hyprland.take = taken.append
+        hyprland.take = lambda window: taken.append(window["address"])
         # Another app covered the screen before.
         hyprland.filled, hyprland.ids = {"0x1"}, {"0x1": "org.kde.konsole"}
         hyprland.changed("openwindow", "0x2")
@@ -303,6 +304,33 @@ class HyprlandTests(unittest.TestCase):
         self.assertEqual([event["event"] for event in events], ["count", "shown"])
         hyprland.changed("openwindow", "0x3")  # Its dialog.
         self.assertEqual(taken, ["0x2"])
+
+
+    def test_a_window_that_asks_for_the_whole_screen_again(self):
+        monitor = {"id": 0, "x": 0, "y": 0, "width": 1272, "height": 2772, "scale": 2, "transform": 0,
+                   "reserved": [0, 39, 0, 0]}
+        self.assertIsNone(app_windows.smaller([636, 1300], monitor))
+        self.assertEqual(app_windows.smaller([636, 1386], monitor), (64, 208, 509, 1010))
+        self.assertIsNone(app_windows.smaller([636, 1386], {**monitor, "transform": 1}))
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = f"{directory}/state/grown.json"
+            app_windows.Grown(path).add("firefox")
+            hyprland = app_windows.Hyprland.__new__(app_windows.Hyprland)
+            hyprland.lock, hyprland.app, hyprland.grown = app_windows.threading.RLock(), None, app_windows.Grown(path)
+            calls = []
+            hyprland.dispatch = lambda *more: calls.extend(more)
+            hyprland.ask = lambda request: app_windows.json.dumps([monitor])
+            size = [636, 1386]
+            hyprland.list = lambda: [{"address": address, "initialClass": name, "floating": True, "monitor": 0, "size": size}
+                                     for address, name in (("0x1", "firefox"), ("0x2", "game"))]
+            hyprland.opened_among_others("0x2")
+            self.assertEqual(calls, [])
+            hyprland.opened_among_others("0x1")
+            self.assertEqual(len(calls), 2)
+            size[1] = 900
+            hyprland.opened_among_others("0x1")
+            self.assertEqual(len(calls), 2)
 
 
 class ScriptTests(unittest.TestCase):

@@ -104,7 +104,7 @@ Text fields get text rather than key presses, so every language works whatever k
 A Linux app can have its own icon on your home screen and its own card among Android's recent apps.
 
 - Open **Workspace settings → Apps** (the gear button on the veil) and tap **Add** beside an app. Android asks you to confirm the icon. Touch and hold the icon to remove it again, as with any other.
-- Tap an app in that list, or its icon, to open it alone on the whole screen, without the desktop's panels. If Linux is not running, the app's icon waits on the screen while it starts.
+- Tap its icon to open it alone on the whole screen, without the desktop's panels. Apps without an icon open as ordinary windows in Portal, also for links and files from other Android apps. If Linux is not running, the app's icon waits on the screen while it starts.
 - It is the same app as on the desktop, with the same windows, tabs and logins. Open Portal to see it there again.
 - Swipe its card away to close it. An app with unsaved work stays open and asks first; Portal tells you, and you answer on its desktop.
 - Swiping Portal's own card away ends Linux, and with it all of these apps.

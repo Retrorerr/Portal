@@ -20,7 +20,7 @@ From Android: media (command, and position_ms for a seek)
               image, a picture copied in Android, always PNG
               open (address), a web page shared with Portal
               windows, asks for apps
-              start (apps), the ids of apps to open
+              start (apps, open), the ids of apps to open, and with what
               linux-app-icons (apps), asks for the pictures of these
               open-file (id), a file from Android: its name, then its pieces,
               or broken when no more of them come. Below it is portal-file:id
@@ -634,6 +634,12 @@ def main():
         except (OSError, EOFError, ValueError):
             os._exit(0)
 
+    def to_open(message):
+        addresses = [incoming.address(str(address)) for address in message.get("open", ())]
+        if None in addresses:
+            link.send({"type": "file-lost"})
+        return [address for address in addresses if address]
+
     def listen():
         while True:
             message, picture = link.receive()
@@ -647,8 +653,11 @@ def main():
             elif message.get("type") == "windows":
                 in_background(open_apps.report)
             elif message.get("type") == "start":
-                apps = [str(app) for app in message.get("apps", ())]
-                in_background(when_desktop_is_up, runtime, lambda desktop, apps=apps: open_apps.open(apps, desktop))
+                apps, addresses = [str(app) for app in message.get("apps", ())], to_open(message)
+                # One that was asked to open something, and could not get it, stays closed.
+                if addresses or not message.get("open"):
+                    in_background(when_desktop_is_up, runtime, lambda desktop, apps=apps, addresses=addresses:
+                                  open_apps.open(apps, desktop, addresses))
             elif message.get("type") == "linux-app-icons":
                 in_background(catalog.send_icons, [str(app) for app in message.get("apps", ())])
             elif message.get("type") == "open-file":
@@ -658,10 +667,7 @@ def main():
                     print(f"portal-desktop-bridge: a file was not kept: {error}", flush=True)
             elif message.get("type") == "app-window":
                 if message.get("app"):
-                    addresses = [incoming.address(str(address)) for address in message.get("open", ())]
-                    if None in addresses:
-                        link.send({"type": "file-lost"})
-                    run = app_windows.want(str(message["app"]), [address for address in addresses if address])
+                    run = app_windows.want(str(message["app"]), to_open(message))
                     in_background(when_desktop_is_up, runtime, lambda desktop, run=run: app_windows.show(run, desktop))
                 else:
                     in_background(app_windows.show_desktop, app_windows.want(None))

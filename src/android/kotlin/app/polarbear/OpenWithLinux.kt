@@ -23,7 +23,8 @@ import org.json.JSONObject
 
 /**
  * Links, files and mail addresses from other Android apps, opened by the Linux
- * app the workspace opens them with, in that app's own card. Android offers
+ * app the workspace opens them with: in that app's own card if it is on the home
+ * screen, and in Portal's desktop otherwise. Android offers
  * Portal for a kind of thing only while such an app is installed.
  */
 internal object OpenWithLinux {
@@ -174,13 +175,15 @@ abstract class OpenWithLinuxActivity : Activity() {
             Toast.makeText(applicationContext, reason, Toast.LENGTH_LONG).show()
             return
         }
-        val card = AppWindowActivity.intent(this, app, listOf(address.toString()))
+        val inCard = LinuxApps.opensInCard(this, app, catalog)
+        val card = if (inCard) AppWindowActivity.intent(this, app, listOf(address.toString())) else AppWindows.portalIntent(this)
         if (scheme == "content") {
             card.clipData = ClipData.newRawUri(null, address)
             card.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         try {
             startActivity(card)
+            if (!inCard) AppWindows.openInDesktop(this, app, address.toString())
         } catch (_: SecurityException) {
             Toast.makeText(applicationContext, "The other app did not let Portal read this.", Toast.LENGTH_SHORT).show()
         }

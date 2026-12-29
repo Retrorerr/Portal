@@ -381,6 +381,50 @@ class KWin:
                  ids=[window for window, of in list(self.ids.items()) if of == app])
 
 
+class Grown:
+    """The apps that were alone on the screen once, by window class. Kept in a file."""
+
+    def __init__(self, path):
+        self.path = path
+        try:
+            with open(path, encoding="utf-8") as file:
+                self.names = {str(name) for name in json.load(file)}
+        except (OSError, ValueError, TypeError):
+            self.names = set()
+
+    def __contains__(self, name):
+        return name in self.names
+
+    def add(self, name):
+        if name and name not in self.names:
+            self.names.add(name)
+            self.write()
+
+    def write(self):
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            with open(f"{self.path}.new", "w", encoding="utf-8") as file:
+                json.dump(sorted(self.names), file)
+            os.replace(f"{self.path}.new", self.path)
+        except OSError as error:
+            print(f"portal-app-windows: {error}", flush=True)
+
+
+def smaller(size, monitor):
+    """Where to put a window that covers Hyprland's whole monitor, or None for one that does not."""
+    scale = monitor.get("scale") or 1
+    width, height = monitor["width"] / scale, monitor["height"] / scale
+    if monitor.get("transform", 0) % 2:
+        width, height = height, width
+    if size[0] < width - 2 or size[1] < height - 2:
+        return None
+    left, top, right, bottom = monitor.get("reserved") or (0, 0, 0, 0)
+    free_width, free_height = width - left - right, height - top - bottom
+    wide, high = round(free_width * 0.8), round(free_height * 0.75)
+    return (round(monitor.get("x", 0) + left + (free_width - wide) / 2),
+            round(monitor.get("y", 0) + top + (free_height - high) / 2), wide, high)
+
+
 class Hyprland:
     """Hyprland reports its windows on one socket and takes commands on another."""
 
@@ -390,6 +434,7 @@ class Hyprland:
         self.ids = {}
         self.app = self.run = None
         self.lock = threading.RLock()
+        self.grown = Grown(os.path.join(windows.GLib.get_user_state_dir(), "portal-app-windows.json"))
         threading.Thread(target=self.listen, daemon=True).start()
 
     def ask(self, request):
@@ -427,13 +472,15 @@ class Hyprland:
             # 0 is the one used last.
             mine = self.sort(sorted(self.list(), key=lambda window: -window.get("focusHistoryID", 0)))
             if mine:
-                self.take(mine[-1]["address"])
+                self.take(mine[-1])
             self.windows.event({"event": "ready", "run": run, "open": len(mine)})
             if mine:
                 self.windows.event({"event": "shown", "run": run})
         return True
 
-    def take(self, address):
+    def take(self, window):
+        address = window["address"]
+        self.grown.add(window.get("initialClass"))
         self.filled.add(address)
         window = f'window = "address:{address}"'
         # 2 covers the bars. 1 tells the app that it is maximized.
@@ -445,10 +492,49 @@ class Hyprland:
             open_now = {window["address"] for window in self.list()}
             calls = [f'window.fullscreen_state({{ internal = 0, client = 0, window = "address:{address}" }})'
                      for address in sorted(self.filled & open_now)]
+            filled = sorted(self.filled & open_now)
             self.filled.clear()
             if calls:
                 self.dispatch(*calls)
+            for address in filled:
+                self.make_fit(address)
         self.windows.desktop_shows()
+
+    def make_fit(self, address):
+        """Make a loose window smaller that covers the screen, bars included.
+
+        An app, or a desktop that reopens windows where they were, remembers how
+        large it was when it was alone. True when there was such a window.
+        """
+        window = next((window for window in self.list() if window["address"] == address), None)
+        if window is None or not window.get("floating") or window.get("fullscreen"):
+            return False
+        monitor = next((monitor for monitor in json.loads(self.ask("j/monitors"))
+                        if monitor["id"] == window.get("monitor")), None)
+        place = monitor and smaller(window["size"], monitor)
+        if not place:
+            return False
+        x, y, width, height = place
+        of = f'relative = false, window = "address:{address}"'
+        self.dispatch(f"window.resize({{ x = {width}, y = {height}, {of} }})",
+                      f"window.move({{ x = {x}, y = {y}, {of} }})")
+        return True
+
+    def opened_among_others(self, address):
+        """An app that was alone before opened a window in the whole desktop."""
+        try:
+            window = next((window for window in self.list() if window["address"] == address), None)
+            name = window and window.get("initialClass")
+            if name not in self.grown:
+                return
+            # The desktop's own rules may still make it float.
+            for _ in range(8):
+                with self.lock:
+                    if self.app is not None or self.make_fit(address):
+                        return
+                time.sleep(0.1)
+        except (OSError, ValueError, KeyError) as error:
+            print(f"portal-app-windows: Hyprland: {error!r}", flush=True)
 
     def close(self, app):
         with self.lock:
@@ -485,6 +571,8 @@ class Hyprland:
             time.sleep(0.2)
         with self.lock:
             if self.app is None:
+                if name == "openwindow":
+                    threading.Thread(target=self.opened_among_others, args=(address,), daemon=True).start()
                 return
             if name == "closewindow":
                 self.filled.discard(address)
@@ -506,7 +594,7 @@ class Hyprland:
                     "names": self.names(window)}) == "yes":
                 self.ids[address] = self.app
                 self.count()
-                self.take(address)
+                self.take(window)
                 self.windows.event({"event": "shown", "run": self.run})
 
 

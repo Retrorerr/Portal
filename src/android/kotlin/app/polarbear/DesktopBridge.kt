@@ -163,13 +163,19 @@ internal object DesktopBridge {
 
     fun openApps(ids: List<String>) = whenConnected(JSONObject().put("type", "start").put("apps", JSONArray(ids)))
 
+    /** Has an app open the addresses, as an ordinary window of the desktop. */
+    fun openWith(app: String, open: List<String>) = whenConnected(
+        JSONObject().put("type", "start").put("apps", JSONArray(listOf(app))).put("open", JSONArray(open)),
+        "start $app $open",
+    )
+
     /** Shows one app alone and has it open the addresses, or all of the desktop for null. */
     fun showApp(app: String?, open: List<String>) = whenConnected(
         JSONObject().put("type", APP_WINDOW).put("app", app ?: JSONObject.NULL).put("open", JSONArray(open)),
     )
 
-    private fun whenConnected(message: JSONObject) {
-        synchronized(waiting) { waiting[message.getString("type")] = message }
+    private fun whenConnected(message: JSONObject, kind: String = message.getString("type")) {
+        synchronized(waiting) { waiting[kind] = message }
         if (connected) sendWaiting()
     }
 
