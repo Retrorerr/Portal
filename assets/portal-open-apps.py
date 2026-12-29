@@ -103,6 +103,19 @@ class OpenApps:
         entry, scheme = self.entry(app), address.partition(":")[0].lower()
         return entry is not None and f"x-scheme-handler/{scheme}" in (entry.get_supported_types() or ())
 
+    def browser_behind(self, app):
+        """The default browser, if `app` is only the desktop's launcher for it, or None.
+
+        A default browser is set for links and for pages alike, but such a
+        launcher takes no pages. So the app for those tells which one it opens.
+        """
+        links, pages = (self.default_for(kind) for kind in ("x-scheme-handler/https", "text/html"))
+        return pages if app == links != pages else None
+
+    def default_for(self, kind):
+        entry = self.Gio.AppInfo.get_default_for_type(kind, False)
+        return entry.get_id().removesuffix(".desktop") if entry is not None and entry.get_id() else None
+
     def started_by_bus(self, app):
         entry = self.entry(app)
         return entry is not None and self.desktop_app_info().get_boolean(entry, "DBusActivatable")

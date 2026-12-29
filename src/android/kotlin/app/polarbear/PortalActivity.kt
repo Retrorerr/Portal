@@ -320,6 +320,11 @@ open class PortalActivity : GameActivity() {
         main.postDelayed(once, LEAVING_MS)
     }
 
+    internal val inFront: Boolean get() = started
+
+    /** This window still shows a picture of the desktop, from when it went to a card. */
+    internal val desktopCovered: Boolean get() = cover.visibility == View.VISIBLE
+
     /** All of the desktop is in this window again. */
     internal fun desktopReturned() = cover.lift(::hasLocalDesktopFrame)
 

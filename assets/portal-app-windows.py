@@ -17,6 +17,10 @@ Android gets, about the app it asked for:
 and `front` with another app's id when that one came forward instead, as a
 browser does for a link. With `instead`, the app that was asked for only passed
 on to that one what it was to open, and has no window of its own.
+
+A message can get lost on the way or come at a bad moment. While Android still
+covers the desktop it therefore asks how things stand, and gets `now` with the
+app asked for last and the `last` thing that was told about it.
 """
 
 import json
@@ -33,6 +37,8 @@ DESKTOP_SCRIPT = "portal-app-window-desktop"
 CLOSE_SCRIPT = "portal-app-window-close"
 # For a large app's first start on a busy phone.
 PATIENCE = 90
+# For one that has ended: a program it left the work to may still open a window.
+ENDED_PATIENCE = 20
 # An app may close one window just before it opens the next, and an updater or
 # a sign-in window that comes first takes longer to hand over.
 BETWEEN_WINDOWS = 1.5
@@ -265,23 +271,48 @@ def launched_by(pid):
     return ""
 
 
+def processes(app):
+    return {pid for pid in os.listdir("/proc") if pid.isdigit() and launched_by(pid) == app}
+
+
 def running(app):
-    return any(launched_by(pid) == app for pid in os.listdir("/proc") if pid.isdigit())
+    return bool(processes(app))
 
 
-def owner(names, pid, app, apps, match, waiting, launched=launched_by):
+def parent(pid):
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as file:
+            return file.read().rpartition(")")[2].split()[1]
+    except (OSError, IndexError):
+        return ""
+
+
+def came_later(now, before):
+    """Those of `now` that neither were there `before` nor were started by one that was."""
+    later = set()
+    for pid in now:
+        while pid in now and pid not in before:
+            above = parent(pid)
+            if above not in now:
+                later.add(pid)
+            pid = above
+    return later
+
+
+def owner(names, pid, app, apps, match, waiting, launched=launched_by, launcher=False):
     """The id of the app a window belongs to, or "".
 
     `names` are what the desktop calls it, best first. `app` is the one on
     screen, and `waiting` tells that it has not opened its first window yet.
-    `apps` and `match` are those of portal-open-apps.
+    `apps` and `match` are those of portal-open-apps. A `launcher` only starts
+    the default browser, so the windows are the browser's.
     """
     ours = next((entry for entry in apps if entry[0] == app), (app, "", None))
     known = {plain(ours[0]), plain(ours[2]), plain(last_part(ours[0]))} - {""}
     if known & {plain(name) for name in names}:
         return app
     started = launched(pid)
-    if waiting and started == app:
+    if waiting and started == app and not launcher:
         return app  # A terminal opened for a command-line program, say.
     found = match([names], apps)
     if found:
@@ -461,12 +492,14 @@ class Hyprland:
                     self.count()
                 return
             window = next((window for window in self.list() if window["address"] == address), None)
-            # Dialogs float above the window they belong to.
-            if window is None or window.get("floating") and name == "openwindow" and self.filled:
+            # Dialogs float above the window they belong to, and some desktops
+            # let every window float.
+            has_window = self.app in self.ids.values()
+            if window is None or window.get("floating") and name == "openwindow" and has_window:
                 return
             if address in self.filled and window.get("fullscreen"):
                 return
-            if name == "activewindowv2" and self.app not in self.ids.values():
+            if name == "activewindowv2" and not has_window:
                 return  # The next window gets the focus when the app's last one closes.
             if self.sort([window]) or self.windows.event({
                     "event": "front", "run": self.run, "pid": window.get("pid"),
@@ -488,10 +521,12 @@ class AppWindows:
         self.app = None
         self.run = 0
         self.waiting = False  # Its first window has not opened yet.
+        self.last = None  # What Android was told about the app, if that decides what it shows.
         self.open = 0  # Its windows, without dialogs.
         self.launched = {}  # app -> when
         self.addresses, self.environment = [], {}  # Files or web pages it has yet to open.
         self.installed = []
+        self.browser = None  # The one behind the app, if that is a launcher.
         node = self.Gio.DBusNodeInfo.new_for_xml(
             f'<node><interface name="{INTERFACE}"><method name="Event">'
             '<arg type="s" direction="in"/><arg type="s" direction="out"/></method></interface></node>')
@@ -537,7 +572,16 @@ class AppWindows:
         return Hyprland(self, directory) if os.path.exists(f"{directory}/.socket.sock") else None
 
     def tell(self, state, app=None, **more):
-        self.link.send({"type": "app-window", "app": app or self.app, "state": state, **more})
+        message = {"type": "app-window", "app": app or self.app, "state": state, **more}
+        if state in ("shown", "empty", "closed", "failed", "missing") and message["app"] == self.app \
+                or more.get("instead"):
+            self.last = message
+        self.link.send(message)
+
+    def now(self):
+        """Android asks how things stand."""
+        with self.lock:
+            self.link.send({"type": "app-window", "app": self.app, "state": "now", "last": self.last})
 
     def want(self, app, addresses=()):
         """An app, or None for the desktop, is to be on screen next.
@@ -549,7 +593,7 @@ class AppWindows:
             if app != self.app:
                 self.addresses = []
             self.run += 1
-            self.app = app
+            self.app, self.last = app, None
             self.addresses = [*self.addresses, *addresses]
             self.waiting = True
             return self.run
@@ -562,20 +606,28 @@ class AppWindows:
                     return
                 app, self.environment = self.app, environment
                 self.installed = self.open_apps.installed()
+                self.browser = self.open_apps.browser_behind(app)
             if not any(entry[0] == app for entry in self.installed):
                 self.addresses = []
                 self.tell("missing", app)
-            elif not self.put_on_screen(app, run):
+            elif not self.try_to(self.put_on_screen, app, run) and run == self.run:
                 self.tell("failed", app)
 
     def show_desktop(self, run):
         with self.turn:
             if run != self.run:
                 return
-            if self.desktop is None:
-                self.desktop_shows()  # No app was on it yet.
-            else:
-                self.desktop.desktop()
+            # No app was on it yet, or it does not answer.
+            if self.desktop is None or not self.try_to(self.desktop.desktop):
+                self.desktop_shows()
+
+    def try_to(self, work, *arguments):
+        """False also when the desktop did not answer: Android waits to hear of it."""
+        try:
+            return work(*arguments) is not False
+        except (OSError, ValueError, KeyError, self.GLib.Error) as error:
+            print(f"portal-app-windows: {error!r}", flush=True)
+            return False
 
     def desktop_shows(self):
         if self.app is None:
@@ -586,7 +638,8 @@ class AppWindows:
             self.desktop.close(app)
 
     def owner(self, names, pid):
-        return owner(names, pid, self.app, self.installed, self.match, self.waiting)
+        return owner(names, pid, self.app, self.installed, self.match, self.waiting,
+                     launcher=self.browser is not None)
 
     def event(self, message):
         """Something happened to a window. The answer is for the desktop."""
@@ -630,7 +683,7 @@ class AppWindows:
             if not other or other == app:
                 return "yes"
             # A launcher has ended by the time the program it started has a window.
-            self.tell("front", other, instead=self.waiting and not running(app))
+            self.tell("front", other, instead=self.waiting and (other == self.browser or not running(app)))
         return ""
 
     def passed_on(self, app, addresses):
@@ -641,6 +694,8 @@ class AppWindows:
         """
         # The last one is the one used last.
         for other in reversed(list(self.compositor().ids.values())):
+            if self.browser not in (None, other):
+                continue
             if other and other != app and all(self.open_apps.takes(other, address) for address in addresses):
                 return other
         return None
@@ -664,21 +719,26 @@ class AppWindows:
             addresses, self.addresses = self.addresses, []
         self.waiting = not self.open
         self.launched[app] = time.monotonic()
+        # A browser that a launcher started earlier looks like the launcher, and
+        # so does the process it starts for a new tab.
+        before = processes(app) if self.browser else set()
         self.open_apps.launch(app, addresses, self.environment)
         # The session bus starts some apps, and those can't be seen to end.
-        may_pass_on = bool(addresses) and not self.open_apps.started_by_bus(app)
-        began, ended = time.monotonic(), None
+        seen_to_end = not self.open_apps.started_by_bus(app)
+        may_pass_on = bool(addresses)
+        began, left, ended = time.monotonic(), None, None
         while time.monotonic() - began < PATIENCE:
             time.sleep(0.5)
             if run != self.run or not self.waiting:
                 return
-            if not may_pass_on:
+            if not seen_to_end:
                 continue
-            if running(app):
-                ended = None
-            elif ended is None:
-                ended = time.monotonic()
-            elif time.monotonic() - ended >= BETWEEN_WINDOWS:
+            now, there = time.monotonic(), processes(app)
+            left = None if came_later(there, before) else left or now
+            ended = None if there else ended or now
+            if ended and now - ended >= ENDED_PATIENCE:
+                break
+            if may_pass_on and left and now - left >= BETWEEN_WINDOWS:
                 other = self.passed_on(app, addresses)
                 if other:
                     self.tell("front", other, instead=True)

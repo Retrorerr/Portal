@@ -87,6 +87,14 @@ class AppWindowActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        val wanted = LinuxApps.from(this, intent) ?: return
+        if (!::app.isInitialized || wanted.address != app.address) {
+            // After an update or a restart Android brings a card back without its
+            // document flag, and then takes it for the card of any app.
+            endWithApp()
+            startActivity(Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NEW_DOCUMENT))
+            return
+        }
         setIntent(intent)
         val more = open(intent)
         if (more.isEmpty()) return
@@ -145,6 +153,9 @@ class AppWindowActivity : AppCompatActivity() {
         splash.clear()
         cover.lift { portal.hasLocalDesktopFrame() }
     }
+
+    /** The desktop is to show the app here, and this window still covers it. */
+    internal val waitsForDesktop: Boolean get() = cover.visibility == View.VISIBLE && !splash.tells
 
     internal fun waitForApp() {
         splash.clear()

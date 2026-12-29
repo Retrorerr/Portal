@@ -26,6 +26,7 @@ From Android: media (command, and position_ms for a seek)
               or broken when no more of them come. Below it is portal-file:id
               app-window (app, open), the app to show alone with what it is to
               open, or null for the desktop
+              app-state, asks how things stand with that app
               close-app (app), closes its windows as their own buttons would
 
 Copied text travels separately: see localdesktop-clipboard-sync.
@@ -664,6 +665,8 @@ def main():
                     in_background(when_desktop_is_up, runtime, lambda desktop, run=run: app_windows.show(run, desktop))
                 else:
                     in_background(app_windows.show_desktop, app_windows.want(None))
+            elif message.get("type") == "app-state":
+                in_background(app_windows.now)
             elif message.get("type") == "close-app":
                 in_background(app_windows.close, str(message.get("app")))
 

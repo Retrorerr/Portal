@@ -29,6 +29,9 @@ internal object AppWindows {
     /** An unseen desktop, with no card left, is kept this long for the next app. */
     private const val KEEP_DESKTOP_MS = 120_000L
     private const val DESKTOP_PATIENCE_MS = 1_500L
+    /** Longer than a cover takes to lift. */
+    private const val CHECK_MS = 1_200L
+    private const val MAX_UNANSWERED = 5
 
     private val main = Handler(Looper.getMainLooper())
     private val windows = LinkedHashSet<AppWindowActivity>()
@@ -39,6 +42,9 @@ internal object AppWindows {
             field = app
             onScreen = false
         }
+
+    /** The desktop was last told to show one app, which may have closed since. */
+    private var alone = false
 
     /** Linux said that [showing] is there. */
     private var onScreen = false
@@ -141,6 +147,7 @@ internal object AppWindows {
     }
 
     private fun show(window: AppWindowActivity) {
+        watchCover()
         val app = window.app.id
         val open = window.takeAddresses()
         if (showing == app && open.isEmpty()) {
@@ -150,7 +157,7 @@ internal object AppWindows {
         showing = app
         if (open.none { it.startsWith("content:") }) {
             // It starts with the files that are on their way, not before them.
-            if (open.isNotEmpty() || app !in bringing) DesktopBridge.showApp(app, open)
+            if (open.isNotEmpty() || app !in bringing) showAlone(app, open)
             return
         }
         bringing += app
@@ -159,9 +166,77 @@ internal object AppWindows {
             main.post {
                 bringing -= app
                 // Another app may have come in front meanwhile. This one opens them when it is back.
-                if (showing == app) DesktopBridge.showApp(app, brought) else window.openLater(brought)
+                if (showing == app) showAlone(app, brought) else window.openLater(brought)
             }
         }
+    }
+
+    private var unanswered = 0
+    private val check = Runnable(::checkCover)
+
+    /**
+     * What a window shows follows from messages, and one of them can be missing
+     * or come at a bad moment. So as long as the window in front covers the
+     * desktop, Linux is asked how things stand, and that counts.
+     */
+    private fun watchCover() {
+        main.removeCallbacks(check)
+        main.postDelayed(check, CHECK_MS)
+    }
+
+    private fun checkCover() {
+        val portal = PortalActivity.current ?: return
+        val window = portal.appWindow
+        val covered = if (window == null) portal.inFront && portal.desktopCovered else window.started && window.waitsForDesktop
+        if (!covered) {
+            unanswered = 0
+            return
+        }
+        watchCover()
+        if (window != null && !(DesktopBridge.connected && opensHere(window))) return
+        if (++unanswered > MAX_UNANSWERED) {
+            // Whatever the desktop shows is better than a picture of it.
+            Log.w(TAG, "the desktop does not answer")
+            unanswered = 0
+            if (window == null) portal.desktopReturned() else window.reveal()
+            return
+        }
+        DesktopBridge.send(JSONObject().put("type", "app-state"))
+    }
+
+    /** Nothing else has to happen before the desktop can show the app. */
+    private fun opensHere(window: AppWindowActivity): Boolean {
+        val state = Workspaces.state.value
+        return state.switching == null && (state.active == window.app.workspace || state.active.isEmpty()) &&
+            window.app.id !in bringing
+    }
+
+    /** How things stand, see [watchCover]. [app] is the one Linux shows alone. */
+    private fun standsAt(app: String?, last: JSONObject?) {
+        unanswered = 0
+        val portal = PortalActivity.current ?: return
+        val window = portal.appWindow
+        when {
+            window == null -> if (!portal.desktopCovered) Unit else if (app != null) showWhole() else portal.desktopReturned()
+            !window.waitsForDesktop || !opensHere(window) -> Unit
+            app != window.app.id -> {
+                Log.w(TAG, "the desktop shows $app instead of ${window.app.id}")
+                showing = null
+                show(window)
+            }
+            last != null -> received(last)
+        }
+    }
+
+    private fun showAlone(app: String, open: List<String>) {
+        alone = true
+        DesktopBridge.showApp(app, open)
+    }
+
+    private fun showWhole() {
+        showing = null
+        alone = false
+        DesktopBridge.showApp(null, emptyList())
     }
 
     /** Portal's own window is the one in use now. */
@@ -178,14 +253,16 @@ internal object AppWindows {
     private fun showDesktop(portal: PortalActivity) {
         behind = false
         main.removeCallbacks(endUnseen)
-        if (portal.appWindow == null) return
+        // The desktop is back in this window already when an app closed by itself,
+        // but still shows only that app, below this window's last picture.
+        if (portal.appWindow == null && !alone && !portal.desktopCovered) return
+        watchCover()
         portal.hostDesktop(null)
-        if (showing == null) {
+        if (!alone) {
             portal.desktopReturned()
             return
         }
-        showing = null
-        DesktopBridge.showApp(null, emptyList())
+        showWhole()
         // Linux says when it is done, unless it has ended.
         main.postDelayed({ if (showing == null) portal.desktopReturned() }, DESKTOP_PATIENCE_MS)
     }
@@ -253,6 +330,10 @@ internal object AppWindows {
     fun received(message: JSONObject) {
         val app = message.optString("app")
         val state = message.optString("state")
+        if (state == "now") {
+            standsAt(if (message.isNull("app")) null else app, message.optJSONObject("last"))
+            return
+        }
         Log.i(TAG, "$state $app")
         val window = windows.firstOrNull { it.app.id == app }
         when (state) {
@@ -264,6 +345,7 @@ internal object AppWindows {
             "empty" -> {
                 if (showing == app) onScreen = false
                 window?.waitForApp()
+                watchCover()
             }
             "minimized" -> window?.moveTaskToBack(true)
             "closed" -> {
@@ -284,12 +366,13 @@ internal object AppWindows {
             "front" -> LinuxApps.find(app)?.let { other ->
                 // It opened a link or a file with another app.
                 val from = PortalActivity.current?.appWindow ?: return
-                from.startActivity(AppWindowActivity.intent(from, other))
                 if (message.optBoolean("instead") && from.app.id != app) {
                     // It only passed the link on and never has a window to show.
+                    // It ends first, or Android may take it for the other's card.
                     if (showing == from.app.id) showing = null
                     from.endWithApp()
                 }
+                from.startActivity(AppWindowActivity.intent(from, other))
             }
         }
     }
@@ -297,12 +380,14 @@ internal object AppWindows {
     /** The desktop is tried again: back to the app's own picture until it is there. */
     fun desktopStarts() {
         showing = null
+        alone = false
         PortalActivity.current?.appWindow?.waitForApp()
     }
 
     /** The desktop ended or was replaced, and shows itself when it starts. */
     fun desktopStarted() {
         showing = null
+        alone = false
         val active = Workspaces.state.value.active
         windows.filter { it.app.workspace == active }.forEach(AppWindowActivity::withdrawQuestion)
         val window = PortalActivity.current?.appWindow ?: return
@@ -327,8 +412,7 @@ internal object AppWindows {
         if (window.closesApp) DesktopBridge.send(JSONObject().put("type", "close-app").put("app", window.app.id))
         if (window.isFinishing && showing == window.app.id) {
             // One that stays open to ask something is an ordinary window of the desktop again.
-            showing = null
-            DesktopBridge.showApp(null, emptyList())
+            showWhole()
         }
         if (windows.isEmpty() && behind) main.postDelayed(endUnseen, KEEP_DESKTOP_MS)
     }

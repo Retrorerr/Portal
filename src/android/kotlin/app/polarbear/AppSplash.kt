@@ -88,6 +88,9 @@ internal class AppSplash(context: Context, private val app: LinuxApps.App, priva
         seen = isVisible
     }
 
+    /** Whether the user is told or asked something. */
+    val tells: Boolean get() = notice != null
+
     fun setIcon(bitmap: Bitmap?) {
         icon = bitmap?.asImageBitmap()
         iconless = bitmap == null
