@@ -572,21 +572,25 @@ static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	/* SELinux lets an app search host directories such as /dev but
 	 * not read them. A read-only directory open serves as a dirfd
 	 * (bubblewrap's mount point walk, *at calls, fchdir); an O_PATH
-	 * fd does all that, and it lists as empty. */
+	 * fd does all that, and it lists as empty. Not every program says
+	 * that it opens a directory (Ladybird's walk of /dev), so look. */
 	int path_fallback = 0;
-	if (fd == TAWC_EACCES && (flags & O_DIRECTORY) &&
-	    (flags & O_ACCMODE) == O_RDONLY && !(flags & (O_CREAT | O_PATH))) {
-		fd = tawc_openat(t.fd, p, O_PATH | (flags & (O_DIRECTORY |
-				 O_NOFOLLOW | O_CLOEXEC)), 0);
-		path_fallback = fd >= 0;
+	int reads = (flags & O_ACCMODE) == O_RDONLY &&
+		    !(flags & (O_CREAT | O_PATH));
+	if (fd == TAWC_EACCES && reads) {
+		long dir = tawc_openat(t.fd, p, O_PATH | O_DIRECTORY |
+				       (flags & (O_NOFOLLOW | O_CLOEXEC)), 0);
+		/* What isn't one stays refused. */
+		if (dir >= 0 || (flags & O_DIRECTORY)) fd = dir;
+		path_fallback = dir >= 0;
 	}
 	/* A mounted directory the app may not even search (/dev/snd). */
 	if (fd == TAWC_EACCES && t.is_root &&
-	    ((flags & O_PATH) ||
-	     ((flags & O_DIRECTORY) && (flags & O_ACCMODE) == O_RDONLY &&
-	      !(flags & O_CREAT)))) {
-		fd = tawcroot_path_open_opath(t.fd, "", flags);
-		path_fallback = fd >= 0 && !(flags & O_PATH);
+	    ((flags & O_PATH) || reads)) {
+		long own = tawcroot_path_open_opath(t.fd, "",
+				flags | (reads ? O_DIRECTORY : 0));
+		if (own >= 0 || (flags & (O_PATH | O_DIRECTORY))) fd = own;
+		path_fallback = own >= 0 && reads;
 		if (fd >= 0 && !(flags & O_CLOEXEC))
 			TAWC_RAW(TAWC_SYS_fcntl, fd, F_SETFD, 0, 0, 0, 0);
 	}

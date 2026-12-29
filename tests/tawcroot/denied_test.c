@@ -70,6 +70,14 @@ static void lists_empty(const char *path)
 	CHECK(fd >= 0);
 	CHECK(!(fcntl(fd, F_GETFL) & O_PATH));
 	close(fd);
+	/* Without saying that it is a directory. */
+	fd = open(path, O_RDONLY | O_CLOEXEC);
+	CHECK(fd >= 0);
+	CHECK(!(fcntl(fd, F_GETFL) & O_PATH));
+	CHECK(fcntl(fd, F_GETFD) == FD_CLOEXEC);
+	DIR *by_fd = fdopendir(fd);
+	CHECK(by_fd != NULL && readdir(by_fd) == NULL);
+	if (by_fd) closedir(by_fd);
 	DIR *dir = opendir(path);
 	CHECK(dir != NULL);
 	if (!dir) return;
