@@ -74,6 +74,7 @@ patches that no longer apply, and release as above.
 | 0020 | The compositor made several fences per frame that nobody waited for, half of its CPU time. |
 | 0021 | A fence took 370 µs of CPU time and every frame needs one. They now come from a KGSL timeline, 25 µs. |
 | 0022 | Reading pixels back (screenshots, recording, X11 apps, browser canvases) went through uncached memory: 5 to 9 times faster now. |
+| 0023 | Leftover debug switches walked the whole environment up to six times per draw. Each is now read once: a draw that switches textures costs half the CPU time. |
 
 ## Drivers from before this
 
