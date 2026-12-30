@@ -90,7 +90,7 @@ size_t tawcroot_dispatch_trap_list(int *out, size_t out_cap)
 {
 	size_t n = 0;
 	for (int nr = 0; nr < TAWCROOT_DISPATCH_MAX; nr++) {
-		if (!g_dispatch[nr]) continue;
+		if (!g_dispatch[nr] || tawcroot_namespace_pid_call(nr)) continue;
 		if (n < out_cap) out[n] = nr;
 		n++;
 	}

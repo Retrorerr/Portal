@@ -24,6 +24,8 @@ struct tawc_namespace {
 };
 extern struct tawc_namespace tawcroot_namespace;
 void tawcroot_namespace_register(void);
+/* Whether a call is trapped only once a process is in a PID namespace. */
+int tawcroot_namespace_pid_call(int nr);
 void tawcroot_namespace_restore(void);
 long tawcroot_namespace_open(const char *path, int flags);
 int tawcroot_namespace_probe(const char *path);

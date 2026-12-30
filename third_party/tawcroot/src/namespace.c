@@ -2,6 +2,8 @@
  * or command-line detection. State follows the runtime's exec-state transport. */
 #include <linux/sched.h>
 #include <linux/capability.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 #include <asm/unistd.h>
 #include <sys/stat.h>
 #include "namespace.h"
@@ -9,6 +11,7 @@
 #include "path_scratch.h"
 #include "proc_shadow.h"
 #include "dispatch.h"
+#include "filter_build.h"
 #include "errno_neg.h"
 #include "identity.h"
 #include "fdtab.h"
@@ -302,6 +305,29 @@ static long charge_user(void)
     return 0;
 }
 
+/* getpid and getppid answer differently only inside a PID namespace, so
+ * they are trapped only there. Everywhere else they run natively: libglvnd
+ * asks for the pid in every EGL and GLX call, and a trap costs 2 us. */
+int tawcroot_namespace_pid_call(int nr)
+{
+    return nr == TAWC_SYS_getpid || nr == TAWC_SYS_getppid;
+}
+
+/* A second filter on top of the session's, inherited by every descendant.
+ * The caller is a fresh single-threaded child. */
+extern char tawcroot_raw_syscall_ret[];
+static long trap_pid_calls(void)
+{
+    const int calls[] = { TAWC_SYS_getpid, TAWC_SYS_getppid };
+    struct sock_filter prog[32];
+    long n = tawcroot_build_filter(prog, sizeof prog / sizeof prog[0], calls, 2,
+                                   (uint64_t)(uintptr_t)&tawcroot_raw_syscall_ret[0],
+                                   0, TAWCROOT_AUDIT_ARCH);
+    if (n < 0) return n;
+    struct sock_fprog fprog = { .len = (unsigned short)n, .filter = prog };
+    return tawc_seccomp(SECCOMP_SET_MODE_FILTER, 0, &fprog);
+}
+
 static long clone_namespace(const tawcroot_syscall_args *a, ucontext_t *uc)
 {
     unsigned long flags = (unsigned long)a->a;
@@ -317,8 +343,10 @@ static long clone_namespace(const tawcroot_syscall_args *a, ucontext_t *uc)
     tawcroot_lane_forked(result, mask);
     if (!result) {
         if (!(flags & CLONE_FS)) tawcroot_fs_detach();
-        if ((flags & CLONE_NEWPID) || tawcroot_namespace.pid_pending)
+        if ((flags & CLONE_NEWPID) || tawcroot_namespace.pid_pending) {
+            if (!tawcroot_namespace.init_pid && trap_pid_calls() < 0) tawc_exit_group(125);
             tawcroot_namespace.init_pid = (int)tawc_getpid();
+        }
         tawcroot_namespace.pid_pending = 0;
         if (flags & CLONE_NEWNET) tawcroot_namespace.net = 1;
         if (flags & CLONE_NEWNS) tawcroot_namespace.mnt = 1;
