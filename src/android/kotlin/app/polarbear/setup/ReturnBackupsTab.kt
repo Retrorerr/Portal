@@ -57,6 +57,7 @@ import app.polarbear.DesktopMemory
 import app.polarbear.SettingsDivider
 import app.polarbear.Snapshots
 import app.polarbear.Snapshots.Job
+import app.polarbear.WithInfo
 import app.polarbear.setup.components.ChecklistButton
 import app.polarbear.setup.components.ChecklistCardExit
 import app.polarbear.setup.components.PortalEmphasized
@@ -103,12 +104,17 @@ internal fun WorkspaceBackupsTab(otherBusy: Boolean, palette: PortalPalette) {
                 )
             }
             SettingsCard(palette) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        CardTitle("Snapshots", palette)
-                        CardNote(if (state.snapshots.isEmpty()) "None yet" else "${DesktopMemory.gigabytes(state.storageBytes)} of storage", palette)
+                WithInfo("snapshots", SNAPSHOTS_INFO, palette) { button ->
+                    Row(Modifier.padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CardTitle("Snapshots", palette)
+                                button()
+                            }
+                            CardNote(if (state.snapshots.isEmpty()) "None yet" else "${DesktopMemory.gigabytes(state.storageBytes)} of storage", palette)
+                        }
+                        PanelButton("Take one now", primary = false, palette = palette, enabled = free, onClick = Snapshots::take)
                     }
-                    PanelButton("Take one now", primary = false, palette = palette, enabled = free, onClick = Snapshots::take)
                 }
                 if (state.snapshots.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
@@ -146,6 +152,11 @@ internal fun WorkspaceBackupsTab(otherBusy: Boolean, palette: PortalPalette) {
         }
     }
 }
+
+private const val SNAPSHOTS_INFO =
+    "A snapshot keeps this workspace’s system, apps and settings as they are now. If something breaks later, tap one to " +
+        "go back to it. Your own files are left alone. Each takes up only what changed since the last, and old ones are " +
+        "deleted by themselves."
 
 /** The list starts with this many. */
 private const val NEWEST = 3
