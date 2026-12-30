@@ -1,22 +1,17 @@
 package app.polarbear.keyboard
 
 import android.content.Context
-import android.media.AudioAttributes
-import android.media.AudioManager
-import android.media.SoundPool
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
-import java.io.File
 
 /**
- * On a thread of its own: each vibration and sound is a call into another process, which the
- * drawing of the key must not wait for. A key under the finger: a short, crisp tick, softer for letters than for keys that change
+ * On a thread of its own: each vibration is a call into another process, which the drawing of the
+ * key must not wait for. A key under the finger: a short, crisp tick, softer for letters than for keys that change
  * something. Made of the vibrator's own primitives where it has them.
  */
 internal class KeyboardFeel(context: Context) {
-    private val audio = context.getSystemService(AudioManager::class.java)
     private val vibrator: Vibrator? = motor(context)
 
     private val hand = android.os.Handler(
@@ -55,66 +50,30 @@ internal class KeyboardFeel(context: Context) {
         return VibrationEffect.createOneShot(if (feel == KeyFeel.Hold) 16 else 10, amplitude)
     }
 
-    private var pool: SoundPool? = null
-    private var lastSound = 0L
-    private var nextSound = 0L
-    private val sounds = IntArray(KeySounds.size)
+    private val clicks = KeyClicks()
 
-    /** Reads the sounds, some time before the first key. */
-    fun warm(sound: Int) { if (sound > 0) hand.post(::load) }
-
-    /**
-     * Android's own key sounds, played as media: as system sounds they are silent with the ringer,
-     * which on many tablets is never on, whatever is chosen here.
-     */
-    private fun load() {
-        if (pool != null) return
-        val made = SoundPool.Builder().setMaxStreams(4).setAudioAttributes(
-            AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build(),
-        ).build()
-        pool = made
-        val folder = SoundFolders.firstOrNull { File(it, KeySounds[0]).canRead() } ?: return
-        KeySounds.forEachIndexed { i, name -> sounds[i] = try { made.load("$folder/$name", 1) } catch (_: Exception) { 0 } }
-    }
+    /** Some time before the first key. */
+    fun warm(sound: Int) { if (sound > 0) clicks.warm() }
 
     /** [haptics] from 0 for none to 3, [sound] from 0 to 100. */
     fun play(feel: KeyFeel, haptics: Int, sound: Int, role: KeyRole?) {
-        if (haptics > 0 || sound > 0) hand.post { playNow(feel, haptics, sound, role) }
+        if (haptics > 0 && vibrator != null) hand.post { vibrate(vibrator, feel, haptics) }
+        if (sound <= 0 || feel != KeyFeel.Tap && feel != KeyFeel.Special) return
+        // As the ear hears it: half way along the slider is half as loud.
+        clicks.play(when (role) {
+            KeyRole.Space -> KeyClicks.SPACE
+            KeyRole.Backspace -> KeyClicks.BACKSPACE
+            KeyRole.Enter -> KeyClicks.ENTER
+            else -> KeyClicks.LETTER
+        }, (sound / 100f) * (sound / 100f))
     }
 
-    private fun playNow(feel: KeyFeel, haptics: Int, sound: Int, role: KeyRole?) {
-        if (haptics > 0) {
-            if (haptics != level) prepare(haptics)
-            try { effects[feel.ordinal]?.let { vibrator?.vibrate(it) } } catch (_: Exception) {}
-        }
-        if (sound <= 0 || feel != KeyFeel.Tap && feel != KeyFeel.Special) return
-        load()
-        val now = android.os.SystemClock.uptimeMillis()
-        if (now < nextSound) return
-        nextSound = now + if (now - lastSound > ASLEEP_AFTER_MS) WAKING_MS else SAME_STEP_MS
-        lastSound = now
-        val which = when (role) { KeyRole.Space -> 1; KeyRole.Backspace -> 2; KeyRole.Enter -> 3; else -> 0 }
-        // As the ear hears it: half way along the slider is half as loud.
-        val volume = (sound / 100f) * (sound / 100f)
-        val id = sounds[which].takeIf { it != 0 } ?: sounds[0]
-        if (id != 0) pool?.play(id, volume, volume, 1, 0, 1f)
-        else audio?.playSoundEffect(SystemSounds[which], volume)
+    private fun vibrate(vibrator: Vibrator, feel: KeyFeel, haptics: Int) {
+        if (haptics != level) prepare(haptics)
+        try { effects[feel.ordinal]?.let { vibrator.vibrate(it) } } catch (_: Exception) {}
     }
 
     companion object {
-        /**
-         * Android mixes sound in steps of some 20 ms: two clicks in one step start together and
-         * are one click, twice as loud. While it wakes from a silence, that step is longer.
-         */
-        private const val SAME_STEP_MS = 25L
-        private const val WAKING_MS = 80L
-        private const val ASLEEP_AFTER_MS = 2500L
-        private val KeySounds = listOf("KeypressStandard.ogg", "KeypressSpacebar.ogg", "KeypressDelete.ogg", "KeypressReturn.ogg")
-        private val SystemSounds = intArrayOf(
-            AudioManager.FX_KEYPRESS_STANDARD, AudioManager.FX_KEYPRESS_SPACEBAR, AudioManager.FX_KEYPRESS_DELETE, AudioManager.FX_KEYPRESS_RETURN,
-        )
-        private val SoundFolders = listOf("/product/media/audio/ui", "/system/media/audio/ui", "/system_ext/media/audio/ui")
-
         /** Whether the device can vibrate at all: many tablets cannot. */
         fun vibrates(context: Context): Boolean = motor(context) != null
 
