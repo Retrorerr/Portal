@@ -156,21 +156,22 @@ class SetupService : Service() {
             synchronized(stateLock) {
                 lastState = state
                 if (state.running) {
+                    val percent = shownPercent()
                     val status = friendlyStatus(state)
                     // The last step draws the desktop, so it needs the screen.
                     if (state.progress >= 99) {
                         letSleep()
-                    } else if (!running || state.progress != lastShownPercent) {
+                    } else if (!running || percent != lastShownPercent) {
                         stayAwake(app)
                     }
                     if (!running) {
                         running = true
-                        lastShownPercent = state.progress
+                        lastShownPercent = percent
                         lastShownMessage = status
                         shouldStart = true
-                    } else if (state.progress != lastShownPercent || status != lastShownMessage) {
+                    } else if (percent != lastShownPercent || status != lastShownMessage) {
                         // Only whole-percent or wording changes reach the shade.
-                        lastShownPercent = state.progress
+                        lastShownPercent = percent
                         lastShownMessage = status
                         shouldNotify = true
                     }
@@ -225,6 +226,9 @@ class SetupService : Service() {
             }
         }
 
+        /** What the setup screen's own bar shows. */
+        private fun shownPercent(): Int = ComposeOverlay.installPaceSnapshot.percent
+
         private fun friendlyStatus(state: ComposeOverlay.InstallUiState?): String {
             if (state == null) return "Getting ready…"
             if (needsPortalOpen(state)) return "Open Portal to finish setup"
@@ -241,7 +245,7 @@ class SetupService : Service() {
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
             val builder = Notification.Builder(context, CHANNEL_ID)
-            val percent = state?.progress ?: 0
+            val percent = shownPercent()
             val title = if (needsPortalOpen(state)) "Almost done · tap to open Portal" else "Installing Portal · $percent%"
             return builder
                 .setSmallIcon(portalNotificationSmallIcon(context))

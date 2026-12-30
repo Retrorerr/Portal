@@ -7,7 +7,7 @@ mod runtime;
 
 mod core {
     pub(crate) use super::provisioning;
-    pub(crate) use localdesktop::core::{config, distro, update_sources};
+    pub(crate) use localdesktop::core::{config, distro, setup_gate, update_sources};
 }
 
 #[path = "../src/android/update_net.rs"]
@@ -688,7 +688,7 @@ fn source_routes_only_release_image_and_preserves_session_handoff() {
         assert!(setup.contains(function));
     }
     assert!(setup.contains("on_complete();"));
-    assert!(setup.contains("artifact.provision("));
+    assert!(setup.contains("artifact.provision_through("));
     assert!(setup.contains("mark_installation_complete"));
     assert!(setup.contains("build_committed_wayland_backend"));
     assert!(setup.contains("run_all_stages(stages(), &options, &registration)"));
@@ -1072,4 +1072,111 @@ fn plasma_startup_does_not_time_out_while_portal_has_no_window() {
     let run = include_str!("../src/android/app/run.rs");
     assert!(run.contains("set_display_paused(true)"));
     assert_eq!(run.matches("set_display_paused(false)").count(), 2);
+}
+
+/// A server whose first answer stalls halfway until `go`, for stopping a
+/// download in the middle.
+fn stalling_server(
+    bytes: Vec<u8>,
+    go: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::sync::atomic::Ordering;
+    serve(move |stream, request| {
+        let half = bytes.len() / 2;
+        let from = request
+            .lines()
+            .find_map(|line| {
+                line.to_ascii_lowercase()
+                    .strip_prefix("range: bytes=")
+                    .map(str::to_owned)
+            })
+            .and_then(|range| range.trim_end_matches('-').parse::<usize>().ok());
+        if let Some(from) = from {
+            let _ = write!(
+                stream,
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {from}-{}/{}\r\nConnection: close\r\n\r\n",
+                bytes.len() - from,
+                bytes.len() - 1,
+                bytes.len(),
+            );
+            let _ = stream.write_all(&bytes[from..]);
+            return;
+        }
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            bytes.len()
+        );
+        let _ = stream.write_all(&bytes[..half]);
+        let _ = stream.flush();
+        while !go.load(Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let _ = stream.write_all(&bytes[half..half + 1]);
+        let _ = stream.flush();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    })
+}
+
+#[test]
+fn a_paused_download_goes_on_from_its_last_byte() {
+    use localdesktop::core::setup_gate::SetupGate;
+    use std::sync::{atomic::AtomicBool, atomic::Ordering, Arc};
+    use std::time::Duration;
+
+    let temp = tempfile::tempdir().unwrap();
+    let (mut artifact, bytes) = zstd_fixture(temp.path(), "pause-v1");
+    let half = bytes.len() / 2;
+    let go = Arc::new(AtomicBool::new(false));
+    let (url, requests) = stalling_server(bytes, go.clone());
+    artifact.url = url;
+    let artifact = Arc::new(artifact);
+    let gate = Arc::new(SetupGate::new());
+    let base = temp.path().to_path_buf();
+    let worker = std::thread::spawn({
+        let (gate, artifact) = (gate.clone(), artifact.clone());
+        move || artifact.provision_through(&gate, &base, |_| {})
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    gate.pause();
+    go.store(true, Ordering::Relaxed);
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(!worker.is_finished());
+    assert_eq!(requests.lock().unwrap().len(), 1, "a pause starts nothing");
+    gate.resume();
+    worker.join().unwrap().unwrap();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(
+        requests[1].contains(&format!("bytes={}-", half + 1)),
+        "{requests:?}"
+    );
+    assert!(artifact.is_image_ready(&temp.path().join("runtime-B")));
+}
+
+#[test]
+fn a_cancelled_download_ends_even_while_paused() {
+    use localdesktop::core::setup_gate::{SetupCancelled, SetupGate};
+    use std::sync::{atomic::AtomicBool, Arc};
+    use std::time::Duration;
+
+    let temp = tempfile::tempdir().unwrap();
+    let (mut artifact, bytes) = zstd_fixture(temp.path(), "cancel-v1");
+    let (url, _) = stalling_server(bytes, Arc::new(AtomicBool::new(true)));
+    artifact.url = url;
+    let gate = Arc::new(SetupGate::new());
+    let base = temp.path().to_path_buf();
+    let worker = std::thread::spawn({
+        let gate = gate.clone();
+        move || artifact.provision_through(&gate, &base, |_| {})
+    });
+    gate.pause();
+    std::thread::sleep(Duration::from_millis(200));
+    gate.cancel();
+    let error = worker.join().unwrap().unwrap_err();
+    assert!(
+        error.downcast_ref::<SetupCancelled>().is_some(),
+        "{error:#}"
+    );
+    assert!(!temp.path().join("runtime-B").exists());
 }

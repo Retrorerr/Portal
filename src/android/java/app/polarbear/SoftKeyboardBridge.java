@@ -168,8 +168,16 @@ public final class SoftKeyboardBridge {
     }
 
     private static boolean hasPhysicalKeyboard() {
-        InputManager manager = monitoredInputManager;
-        if (manager == null || isHardKeyboardHidden()) {
+        return hasPhysicalKeyboard(monitoredInputManager, configContext);
+    }
+
+    /** Whether a keyboard is attached and ready to type on, also before the desktop's monitor starts. */
+    public static boolean hasPhysicalKeyboard(Context context) {
+        return hasPhysicalKeyboard((InputManager) context.getSystemService(Context.INPUT_SERVICE), context);
+    }
+
+    private static boolean hasPhysicalKeyboard(InputManager manager, Context context) {
+        if (manager == null || isHardKeyboardHidden(context)) {
             return false;
         }
         for (int id : manager.getInputDeviceIds()) {
@@ -217,8 +225,7 @@ public final class SoftKeyboardBridge {
      * Android's own verdict that no hardware keyboard can be used (none attached, or a lid or
      * folio keyboard closed away); it then shows soft input itself, and so must Portal.
      */
-    private static boolean isHardKeyboardHidden() {
-        Context context = configContext;
+    private static boolean isHardKeyboardHidden(Context context) {
         if (context == null) {
             return false;
         }
@@ -243,7 +250,7 @@ public final class SoftKeyboardBridge {
         if (manager == null) {
             return false;
         }
-        boolean keyboardHidden = isHardKeyboardHidden();
+        boolean keyboardHidden = isHardKeyboardHidden(configContext);
         for (int id : manager.getInputDeviceIds()) {
             InputDevice device = manager.getInputDevice(id);
             if (!isUsableExternal(device)) {

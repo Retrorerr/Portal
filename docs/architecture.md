@@ -48,7 +48,7 @@ A setup error keeps its cause: `core/setup_failure.rs` turns the error itself, a
 ## Code layout
 
 - `src/core/` holds everything that doesn't need Android: provisioning, distributions, setup plans, update sources, input policies, parsers. Host tests cover it.
-- `src/android/guest/` prepares and starts the guest. `setup.rs` orders the stages; `session_files.rs`, `overlays.rs` and `assets.rs` refresh Portal's own files at every start; `launch.rs` runs the desktop. The app installer is `optional_apps.rs`, with one module for each source: `steam.rs`, `arch_aur.rs`, `arch_mirrors.rs`, `arch_modules.rs`, `arch_shell_switch.rs`.
+- `src/android/guest/` prepares and starts the guest. `setup.rs` orders the stages; `setup_control.rs` pauses and cancels them and paces the progress bar; `session_files.rs`, `overlays.rs` and `assets.rs` refresh Portal's own files at every start; `launch.rs` runs the desktop. The app installer is `optional_apps.rs`, with one module for each source: `steam.rs`, `arch_aur.rs`, `arch_mirrors.rs`, `arch_modules.rs`, `arch_shell_switch.rs`.
 - `src/android/anland/` presents the desktop. `consumer.rs` is the render loop; `pacer.rs` decides which vsync a frame lands on, `vsync.rs` is the display's clock, `wake.rs` starts an idle loop, `ubwc.rs` chooses compressed buffers and `sys.rs` holds the file-descriptor plumbing.
 - `src/android/kotlin/` is the Android interface. Kotlin and Rust call each other by name; `tests/test_jni_surface.py` compares both sides.
 

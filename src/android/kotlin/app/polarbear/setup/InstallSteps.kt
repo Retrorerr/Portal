@@ -139,7 +139,7 @@ fun installStep(progress: Int, message: String, distroLabel: String = "Debian"):
 }
 
 /** Where setup stopped, said from the user's side of the step track. */
-fun pausedLabel(index: Int): String = when (index) {
+fun stoppedLabel(index: Int): String = when (index) {
     0 -> "Stopped while downloading"
     1 -> "Stopped while unpacking"
     2 -> "Stopped while setting up"

@@ -349,6 +349,31 @@ pub fn publish_install_state(
     );
 }
 
+/// How far the install's bar is, 0 to 1, and whether the user can pause or
+/// cancel right now. Apart from the snapshot, so a tick of the bar can never
+/// bring back an older one.
+pub fn publish_install_progress(android_app: &AndroidApp, shown: f32, stoppable: bool) {
+    super::ndk::run_in_jvm(
+        move |env, app| {
+            let activity = activity_object(app);
+            let Ok(class) = overlay_class(env, &activity) else {
+                clear_exception(env, "find ComposeOverlay for install progress");
+                return;
+            };
+            if let Err(error) = env.call_static_method(
+                class,
+                "updateInstallProgress",
+                "(FZ)V",
+                &[JValue::Float(shown), JValue::Bool(stoppable.into())],
+            ) {
+                log::error!("Compose overlay updateInstallProgress failed: {error}");
+                clear_exception(env, "updateInstallProgress");
+            }
+        },
+        android_app.clone(),
+    );
+}
+
 /// Publish the explicit Anland repair stream separately from installation
 /// completion. Return-to-Plasma can therefore animate a real graphics repair
 /// without ever treating it as a second install or guessing from UI state.
@@ -1007,6 +1032,36 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeRetryInstall(
     _class: JObject<'_>,
 ) -> jni::sys::jboolean {
     u8::from(crate::android::guest::setup::retry_install())
+}
+
+/// JNI: pause the running install. False when it can't be paused now.
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativePauseInstall(
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
+) -> jni::sys::jboolean {
+    u8::from(crate::android::guest::setup_control::pause_install())
+}
+
+/// JNI: go on with a paused install.
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeResumeInstall(
+    _env: JNIEnv<'_>,
+    _class: JObject<'_>,
+) -> jni::sys::jboolean {
+    u8::from(crate::android::guest::setup_control::resume_install())
+}
+
+/// JNI, off the main thread: stop the install and erase it. Null when setup
+/// is back at its choices, else why not.
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeCancelInstall(
+    env: JNIEnv<'_>,
+    _class: JObject<'_>,
+) -> jni::sys::jstring {
+    crate::android::guest::setup_control::cancel_install()
+        .and_then(|refusal| env.new_string(refusal).ok())
+        .map_or(std::ptr::null_mut(), JString::into_raw)
 }
 
 /// JNI bridge for the Return screen's Update action. The native coordinator

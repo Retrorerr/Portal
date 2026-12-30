@@ -64,6 +64,12 @@ object ComposeOverlay {
     @JvmStatic external fun nativeBeginInstall(planJson: String): Boolean
     /** Retry only an already-persisted native plan; never synthesize UI defaults. */
     @JvmStatic external fun nativeRetryInstall(): Boolean
+    /** Pause the running install; false when it can't be paused now. */
+    @JvmStatic external fun nativePauseInstall(): Boolean
+    /** Go on with a paused install. */
+    @JvmStatic external fun nativeResumeInstall(): Boolean
+    /** Off the main thread: stop the install and erase it; null once setup is back at its choices. */
+    @JvmStatic external fun nativeCancelInstall(): String?
     /** Explicit repair action for an already-installed QPainter/legacy runtime. */
     @JvmStatic external fun nativeRepairEnableAnland(): Boolean
     /** Return to the existing committed-runtime recovery page after a repair failure. */
@@ -163,7 +169,8 @@ object ComposeOverlay {
         val complete: Boolean,
     ) {
         val failed: Boolean get() = error != null || phase == "Failed"
-        val running: Boolean get() = !complete && !failed && phase != "Idle"
+        val paused: Boolean get() = phase == "Paused" && !failed
+        val running: Boolean get() = !complete && !failed && !paused && phase != "Idle"
     }
 
     const val ANLAND_REPAIR_UNAVAILABLE = 0
@@ -547,6 +554,48 @@ object ComposeOverlay {
         installStateSnapshot = next
         mainHandler.post { installStateValue.value = installStateSnapshot }
         appContext?.let { SetupService.sync(it, next) }
+    }
+
+    /** How far the install's bar is, 0 to 1, and whether the user can pause or cancel it now. */
+    data class InstallPace(val shown: Float = 0f, val stoppable: Boolean = false) {
+        val percent: Int get() = (shown * 100f).toInt().coerceIn(0, 100)
+    }
+    @Volatile internal var installPaceSnapshot = InstallPace()
+        private set
+    private val installPaceValue = mutableStateOf(InstallPace())
+
+    @Composable
+    fun installPace(): State<InstallPace> = installPaceValue
+
+    /** Native: the bar moved, twice a second while setup works. */
+    @JvmStatic fun updateInstallProgress(shown: Float, stoppable: Boolean) {
+        installPaceSnapshot = InstallPace(shown.coerceIn(0f, 1f), stoppable)
+        mainHandler.post { installPaceValue.value = installPaceSnapshot }
+        appContext?.let { SetupService.sync(it, installStateSnapshot) }
+    }
+
+    @JvmStatic fun pauseInstall(): Boolean = asked("nativePauseInstall") { nativePauseInstall() }
+
+    @JvmStatic fun resumeInstall(): Boolean = asked("nativeResumeInstall") { nativeResumeInstall() }
+
+    private inline fun asked(name: String, ask: () -> Boolean): Boolean = try {
+        ask()
+    } catch (e: Throwable) {
+        Log.e(TAG, "$name failed", e)
+        false
+    }
+
+    /** Stop the install and erase it. [done], on the main thread, gets why it couldn't, or null. */
+    fun cancelInstall(done: (String?) -> Unit) {
+        Thread({
+            val refusal = try {
+                nativeCancelInstall()
+            } catch (e: Throwable) {
+                Log.e(TAG, "nativeCancelInstall failed", e)
+                "Portal couldn’t cancel setup."
+            }
+            mainHandler.post { done(refusal) }
+        }, "portal-cancel-setup").start()
     }
 
     // For the setup foreground service, which must outlive the overlay.
@@ -1160,6 +1209,7 @@ object ComposeOverlay {
             // hierarchy was being attached, always from this UI thread.
             desktopReadyState.value = desktopReadyLatched.get() && desktopSettled
             installStateValue.value = installStateSnapshot
+            installPaceValue.value = installPaceSnapshot
             anlandRepairStateValue.value = anlandRepairStateSnapshot
             systemUpdateStateValue.value = systemUpdateStateSnapshot
             optionalAppsValue.value = optionalAppsSnapshot

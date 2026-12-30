@@ -197,6 +197,7 @@ const MAIN_INSTALL_ENTRIES: &[&str] = &[
     ARCH_AMBXST_SETUP_FILE,
     ARCH_NOCTALIA_HYPR_SETUP_FILE,
     ARCH_OMARCHY_SETUP_FILE,
+    SETUP_PAUSED_FILE,
 ];
 /// Deferred jobs may outlive a display and wait behind a foreground
 /// installer. They must still belong to this exact installation at every
@@ -327,6 +328,8 @@ pub const ARCH_AMBXST_SETUP_FILE: &str = "arch-setup-ambxst-v1";
 /// Noctalia Shell on direct-Anland Hyprland before the desktop opens.
 pub const ARCH_NOCTALIA_HYPR_SETUP_FILE: &str = "arch-setup-noctalia-hypr-v1";
 pub const ARCH_OMARCHY_SETUP_FILE: &str = "arch-setup-omarchy-v1";
+/// Where the user paused the first setup, until they resume or cancel it.
+pub const SETUP_PAUSED_FILE: &str = "setup-paused-v1.json";
 /// Where a workspace's files go while they are deleted (`.deleting-<id>`,
 /// never a valid id), so an interrupted delete leaves nothing that reads as
 /// an install and [`finish_deletes`] can tell what is left of it.

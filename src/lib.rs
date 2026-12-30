@@ -52,6 +52,8 @@ pub mod core {
     pub mod report_privacy;
     pub mod runtime;
     pub mod setup_failure;
+    pub mod setup_gate;
+    pub mod setup_pace;
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub mod signal;
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -128,6 +130,7 @@ mod android {
         pub mod session_files;
         pub mod snapshots;
         pub mod setup;
+        pub mod setup_control;
         pub mod steam;
         pub mod system_updates;
         pub mod user_config;

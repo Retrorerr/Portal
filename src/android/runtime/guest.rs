@@ -547,13 +547,16 @@ impl GuestRuntime {
 
         let exit_fd = open_pidfd(child.id());
         let started = Instant::now();
+        let held = super::tawcroot::held();
+        let ran = || {
+            let held = super::tawcroot::held().saturating_sub(held);
+            started.elapsed().saturating_sub(held)
+        };
         let mut terminate_deadline = None;
         let mut terminating = false;
         let status = loop {
             let cancelled = cancel.as_ref().is_some_and(|cancel| cancel.is_raised());
-            let overdue = spec
-                .time_limit
-                .is_some_and(|limit| started.elapsed() >= limit);
+            let overdue = spec.time_limit.is_some_and(|limit| ran() >= limit);
             if (cancelled || overdue) && !terminating {
                 #[cfg(target_os = "android")]
                 let signalled_group = signal_process_group(process_group, libc::SIGTERM);
@@ -646,7 +649,7 @@ impl GuestRuntime {
                             .map(|deadline| deadline.saturating_duration_since(Instant::now()));
                         wait_for_exit(exit_fd.as_ref(), running, None, left);
                     } else {
-                        let left = spec.time_limit.map(|limit| limit.saturating_sub(running));
+                        let left = spec.time_limit.map(|limit| limit.saturating_sub(ran()));
                         wait_for_exit(exit_fd.as_ref(), running, cancel.as_deref(), left);
                     }
                 }

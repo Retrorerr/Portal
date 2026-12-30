@@ -8,6 +8,7 @@
 //! configuration (including the pinned Mesa layer and durable renderer
 //! selection) has succeeded.
 
+use crate::core::setup_gate::{SetupCancelled, SetupGate};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -157,6 +158,8 @@ pub enum ProvisioningPhase {
     Promoting,
     Configuring,
     Finalising,
+    /// The user paused setup; it goes on from here.
+    Paused,
     Complete,
     Failed,
 }
@@ -171,6 +174,7 @@ impl ProvisioningPhase {
             Self::Promoting => "Promoting",
             Self::Configuring => "Configuring Portal",
             Self::Finalising => "Finalising",
+            Self::Paused => "Paused",
             Self::Complete => "Complete",
             Self::Failed => "Failed",
         }
@@ -186,6 +190,16 @@ pub struct ProvisioningSnapshot {
     pub progress: u16,
     pub message: String,
     pub error: Option<String>,
+    /// While the runtime is downloaded and unpacked.
+    pub amounts: Option<RuntimeAmounts>,
+}
+
+/// Bytes of the runtime archive.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RuntimeAmounts {
+    pub downloaded: u64,
+    pub unpacked: u64,
+    pub total: u64,
 }
 
 impl ProvisioningSnapshot {
@@ -195,7 +209,13 @@ impl ProvisioningSnapshot {
             progress: progress.min(99),
             message: message.into(),
             error: None,
+            amounts: None,
         }
+    }
+
+    /// Setup waits for a connection rather than working (see [`waiting_message`]).
+    pub fn is_waiting(&self) -> bool {
+        self.message.starts_with("Waiting for ")
     }
 
     pub fn failed(message: impl Into<String>) -> Self {
@@ -205,6 +225,7 @@ impl ProvisioningSnapshot {
             progress: 0,
             error: Some(message.clone()),
             message,
+            amounts: None,
         }
     }
 
@@ -214,6 +235,7 @@ impl ProvisioningSnapshot {
             progress: 100,
             message: message.into(),
             error: None,
+            amounts: None,
         }
     }
 }
@@ -521,14 +543,26 @@ impl RuntimeArtifact {
 
     /// The caller has just verified `archive` (provisioning only reaches this
     /// after its own check or the download's), so it is not hashed again here.
+    #[cfg(test)]
     pub(crate) fn extract(
         &self,
         archive: &Path,
         staging: &Path,
         report: &impl Fn(String),
     ) -> anyhow::Result<()> {
+        self.extract_through(&UnpackControl::default(), archive, staging, report)
+    }
+
+    fn extract_through(
+        &self,
+        control: &UnpackControl,
+        archive: &Path,
+        staging: &Path,
+        report: &impl Fn(String),
+    ) -> anyhow::Result<()> {
         reset_staging(staging)?;
-        let (reader, decoder) = spawn_decoder(fs::File::open(archive)?);
+        control.read.store(0, Ordering::Relaxed);
+        let (reader, decoder) = spawn_decoder(control.reader(fs::File::open(archive)?));
         let mut tar = tar::Archive::new(reader);
         let mut count = 0u64;
         let mut last = Instant::now();
@@ -616,6 +650,16 @@ impl RuntimeArtifact {
     /// left for `mark_installation_complete` in the setup coordinator.
     pub fn provision(
         &self,
+        base: &Path,
+        report: impl Fn(ProvisioningSnapshot),
+    ) -> anyhow::Result<()> {
+        self.provision_through(&Arc::default(), base, report)
+    }
+
+    /// [`Self::provision`], which can be paused and cancelled at `gate`.
+    pub fn provision_through(
+        &self,
+        gate: &Arc<SetupGate>,
         base: &Path,
         report: impl Fn(ProvisioningSnapshot),
     ) -> anyhow::Result<()> {
@@ -744,7 +788,22 @@ impl RuntimeArtifact {
         // Unpacking overlaps the download; it outlives a dropped connection
         // and simply waits for the resumed bytes.
         let mut streaming: Option<StreamingExtract> = None;
+        let control = UnpackControl {
+            gate: gate.clone(),
+            read: Arc::default(),
+        };
+        let unpacking = |progress: u16, message: String| {
+            let mut snapshot =
+                ProvisioningSnapshot::update(ProvisioningPhase::Extracting, progress, message);
+            snapshot.amounts = Some(RuntimeAmounts {
+                downloaded: self.compressed_bytes,
+                unpacked: control.read.load(Ordering::Relaxed),
+                total: self.compressed_bytes,
+            });
+            report(snapshot);
+        };
         loop {
+            gate.pass()?;
             let result = (|| -> anyhow::Result<()> {
                 if self.verify(&archive).is_err() {
                     if streaming.is_none() {
@@ -753,39 +812,38 @@ impl RuntimeArtifact {
                             &partial,
                             &archive,
                             &staging,
+                            &control,
                         )?);
                     }
                     // Promotes the `.part` to the archive only after its own
                     // exact size and SHA-256 check, so no second pass here.
-                    self.download_archive(&client, &archive, &partial, &checkpoint, &report)
-                        .map_err(tag_network_error)?;
+                    self.download_archive(
+                        &control,
+                        &client,
+                        &archive,
+                        &partial,
+                        &checkpoint,
+                        &report,
+                    )
+                    .map_err(tag_network_error)?;
                 }
 
                 // The archive can already be present on a retry if the
                 // rename succeeded before checkpoint cleanup failed.
                 let streamed = streaming.take().is_some_and(|stream| {
                     stream.finish(&self.sha256, &|count| {
-                        Self::emit(
-                            &report,
-                            ProvisioningPhase::Extracting,
-                            55,
-                            format!("Extracting {distro} runtime: {count} entries"),
-                        );
+                        unpacking(55, format!("Extracting {distro} runtime: {count} entries"));
                     })
                 });
+                gate.pass()?;
                 if streamed {
                     self.seal_staging(&staging)?;
                 } else {
-                    Self::emit(
-                        &report,
-                        ProvisioningPhase::Extracting,
-                        52,
-                        format!("Extracting the validated {distro} runtime…"),
-                    );
-                    let extract_report = |message: String| {
-                        Self::emit(&report, ProvisioningPhase::Extracting, 55, message);
-                    };
-                    self.extract(&archive, &staging, &extract_report)?;
+                    control.read.store(0, Ordering::Relaxed);
+                    unpacking(52, format!("Extracting the validated {distro} runtime…"));
+                    self.extract_through(&control, &archive, &staging, &|message| {
+                        unpacking(55, message);
+                    })?;
                 }
                 Self::emit(
                     &report,
@@ -812,6 +870,12 @@ impl RuntimeArtifact {
                 Ok(()) => return Ok(()),
                 Err(error) => error,
             };
+            // Stopped by the user: no failure, and it goes on from the last
+            // checkpoint once they say so.
+            if gate.is_closed() {
+                gate.pass()?;
+                continue;
+            }
             let progress = if path_exists(&archive) {
                 45
             } else {
@@ -828,7 +892,7 @@ impl RuntimeArtifact {
                     progress,
                     waiting_message(&format!("{error:#}")),
                 );
-                std::thread::sleep(offline_backoff(offline_waits));
+                gate.sleep(offline_backoff(offline_waits));
                 continue;
             }
             failures += 1;
@@ -844,7 +908,7 @@ impl RuntimeArtifact {
                 progress,
                 "Something went wrong; trying again…",
             );
-            std::thread::sleep(Duration::from_secs(2));
+            gate.sleep(Duration::from_secs(2));
         }
     }
 
@@ -1217,6 +1281,7 @@ impl RuntimeArtifact {
 
     fn download_archive(
         &self,
+        control: &UnpackControl,
         client: &reqwest::blocking::Client,
         archive: &Path,
         partial: &Path,
@@ -1225,10 +1290,21 @@ impl RuntimeArtifact {
     ) -> anyhow::Result<()> {
         let segments = self.download_segments()?;
         let distro = self.distro().short_name();
-        Self::emit(
-            report,
-            ProvisioningPhase::Downloading,
+        let downloading = |progress: u16, downloaded: u64, message: String| {
+            let mut snapshot =
+                ProvisioningSnapshot::update(ProvisioningPhase::Downloading, progress, message);
+            snapshot.amounts = Some(RuntimeAmounts {
+                downloaded,
+                unpacked: control.read.load(Ordering::Relaxed),
+                total: self.compressed_bytes,
+            });
+            report(snapshot);
+        };
+        downloading(
             self.download_progress(partial),
+            regular_file_length(partial)
+                .unwrap_or(0)
+                .min(self.compressed_bytes),
             format!("Downloading {distro} runtime…"),
         );
         let mut actual_length = regular_file_length(partial).unwrap_or(0);
@@ -1356,14 +1432,17 @@ impl RuntimeArtifact {
                     save_checkpoint(&file, downloaded)?;
                     checkpointed = downloaded;
                 }
+                if control.gate.is_closed() {
+                    save_checkpoint(&file, downloaded)?;
+                    anyhow::bail!(SetupStopped);
+                }
                 if last.elapsed() >= Duration::from_secs(1) {
                     let progress = 5
                         + ((downloaded.saturating_mul(40) / self.compressed_bytes.max(1)) as u16)
                             .min(40);
-                    Self::emit(
-                        report,
-                        ProvisioningPhase::Downloading,
+                    downloading(
                         progress,
+                        downloaded,
                         format!(
                             "Downloading {distro} runtime: {} / {} MiB",
                             downloaded / 1_048_576,
@@ -1649,6 +1728,51 @@ fn spawn_decoder<R: Read + Send + 'static>(
     )
 }
 
+/// The download stopped at a closed gate, with its bytes safe on disk.
+#[derive(Debug)]
+struct SetupStopped;
+
+impl std::fmt::Display for SetupStopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Setup was paused")
+    }
+}
+
+impl std::error::Error for SetupStopped {}
+
+/// Holds the unpacker at the gate, and counts the archive bytes it has read.
+#[derive(Clone, Default)]
+struct UnpackControl {
+    gate: Arc<SetupGate>,
+    read: Arc<AtomicU64>,
+}
+
+impl UnpackControl {
+    fn reader<R>(&self, inner: R) -> GatedReader<R> {
+        GatedReader {
+            inner,
+            control: self.clone(),
+        }
+    }
+}
+
+struct GatedReader<R> {
+    inner: R,
+    control: UnpackControl,
+}
+
+impl<R: Read> Read for GatedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.control
+            .gate
+            .pass()
+            .map_err(|SetupCancelled| io::Error::other(SetupCancelled))?;
+        let count = self.inner.read(buf)?;
+        self.control.read.fetch_add(count as u64, Ordering::Relaxed);
+        Ok(count)
+    }
+}
+
 struct HashingReader<R> {
     inner: R,
     hash: Sha256,
@@ -1757,8 +1881,15 @@ struct StreamingExtract {
 }
 
 impl StreamingExtract {
-    fn start(length: u64, partial: &Path, archive: &Path, staging: &Path) -> anyhow::Result<Self> {
+    fn start(
+        length: u64,
+        partial: &Path,
+        archive: &Path,
+        staging: &Path,
+        control: &UnpackControl,
+    ) -> anyhow::Result<Self> {
         reset_staging(staging)?;
+        control.read.store(0, Ordering::Relaxed);
         let abort = Arc::new(AtomicBool::new(false));
         let entries = Arc::new(AtomicU64::new(0));
         let follow = FollowReader {
@@ -1769,6 +1900,7 @@ impl StreamingExtract {
             length,
             abort: abort.clone(),
         };
+        let follow = control.reader(follow);
         let staging = staging.to_path_buf();
         let count = entries.clone();
         let handle = std::thread::Builder::new()
@@ -2073,6 +2205,7 @@ mod tests {
             &partial,
             &directory.path().join("download"),
             &staging,
+            &UnpackControl::default(),
         )
         .unwrap();
         let mut file = fs::File::create(&partial).unwrap();
@@ -2097,6 +2230,7 @@ mod tests {
             &partial,
             &directory.path().join("download"),
             &directory.path().join("staging"),
+            &UnpackControl::default(),
         )
         .unwrap();
         // Same image, but not the pinned digest: the tree must not be used.

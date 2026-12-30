@@ -100,6 +100,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -125,10 +126,13 @@ import app.polarbear.setup.components.DesktopScreenshot
 import app.polarbear.setup.components.KeyServiceState
 import app.polarbear.setup.components.PortalGlyph
 import app.polarbear.setup.components.PortalIcon
+import app.polarbear.setup.components.accentLight
 import app.polarbear.setup.components.openAccessibilitySettings
 import app.polarbear.setup.components.rememberKeyServiceState
 import app.polarbear.setup.components.INCLUDED_APPS
+import app.polarbear.setup.components.InstallControls
 import app.polarbear.setup.components.InstallStatusPanel
+import app.polarbear.setup.components.KeyboardTip
 import app.polarbear.setup.components.LocalPortalVeil
 import app.polarbear.setup.components.PortalEmphasized
 import app.polarbear.setup.components.PortalEmphasizedAccelerate
@@ -630,6 +634,14 @@ internal fun StageScope.InstallStage(
     startedAt: Long,
     desktopReady: Boolean,
     checklist: Boolean,
+    snug: SnugStage,
+    /** The user can pause and cancel now. */
+    stoppable: Boolean,
+    cancelling: Boolean,
+    cancelRefusal: String?,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onCancel: () -> Unit,
     preview: Boolean,
     retryAvailable: Boolean = true,
     onTryAgain: () -> Unit,
@@ -638,20 +650,28 @@ internal fun StageScope.InstallStage(
     exportRunning: Boolean,
 ) {
     var leaving by remember { mutableStateOf(false) }
+    var asking by remember { mutableStateOf(false) }
+    val paused = phase == SetupPhase.Paused
+    // A new workspace's failed setup has its own way back, under Try again.
+    val controls = cancelling || stoppable && (phase != SetupPhase.Failed || workspace == null)
+    LaunchedEffect(controls) { if (!controls) asking = false }
     val name = workspace?.name
     val title = when (phase) {
-        SetupPhase.Failed -> "Setup paused"
+        SetupPhase.Failed -> "Setup stopped"
+        SetupPhase.Paused -> "Setup paused"
         SetupPhase.Ready -> if (name != null) "$name is ready" else "Portal is ready"
         else -> if (name != null) "Setting up $name" else "Installing Portal"
     }
     val body = when {
         phase == SetupPhase.Installing ->
             "This takes a few minutes. You can use other apps meanwhile; setup keeps going in the background."
+        paused -> "Everything downloaded so far is kept. You can close Portal and go on another time."
         phase == SetupPhase.Ready && touchPointer ->
             "Your screen works like a touchpad: drag to move the pointer, tap to click. You can change this in Portal settings."
         else -> null
     }
     StageLayout(
+        snug = snug,
         about = {
             StageMark()
             Spacer(Modifier.height(if (metrics.short) 12.dp else 18.dp))
@@ -689,7 +709,7 @@ internal fun StageScope.InstallStage(
             // The install takes minutes: offer the Android setting Portal
             // cannot change itself while the user waits.
             AnimatedVisibility(
-                visible = checklist && (phase == SetupPhase.Installing || phase == SetupPhase.Failed),
+                visible = checklist && (phase == SetupPhase.Installing || phase == SetupPhase.Failed || paused),
                 enter = fadeIn(tween(420, delayMillis = 360, easing = PortalEmphasizedDecelerate)) +
                     expandVertically(tween(560, delayMillis = 300, easing = PortalEmphasized)),
                 exit = fadeOut(tween(200, easing = PortalEmphasizedAccelerate)) +
@@ -697,6 +717,7 @@ internal fun StageScope.InstallStage(
             ) {
                 SetupChecklist(palette = palette, modifier = Modifier.padding(top = 22.dp).fillMaxWidth())
             }
+            KeyboardTip(working = phase == SetupPhase.Installing, preview = preview, palette = palette)
         },
         actions = {
             val failed = phase == SetupPhase.Failed
@@ -747,6 +768,28 @@ internal fun StageScope.InstallStage(
                     }
                 }
             }
+            AnimatedVisibility(
+                visible = controls,
+                enter = fadeIn(tween(320, delayMillis = 120, easing = PortalEmphasizedDecelerate)) +
+                    expandVertically(tween(460, easing = PortalEmphasized), clip = false),
+                exit = fadeOut(tween(200, easing = PortalEmphasizedAccelerate)) +
+                    shrinkVertically(tween(420, easing = PortalEmphasized), clip = false),
+            ) {
+                InstallControls(
+                    paused = paused,
+                    pausable = !failed,
+                    asking = asking || cancelling,
+                    cancelling = cancelling,
+                    refusal = cancelRefusal,
+                    backName = workspace?.backName,
+                    palette = palette,
+                    onPause = onPause,
+                    onResume = onResume,
+                    onAsk = { asking = it },
+                    onConfirm = onCancel,
+                    modifier = if (failed) Modifier.padding(top = 12.dp) else Modifier,
+                )
+            }
         },
     )
 }
@@ -760,7 +803,8 @@ private enum class InstallAction { None, TryAgain, Leave }
  * [about], [choices] and [actions] arranged for the card. [summary] stays
  * in view beside the action on a stacked card and goes under the description
  * on a split one. [fitChoices]: the choices size themselves to the room they
- * get (a picture) instead of scrolling, on a split card.
+ * get (a picture) instead of scrolling, on a split card. [snug] is told
+ * what the stage takes up.
  */
 @Composable
 private fun StageScope.StageLayout(
@@ -770,6 +814,7 @@ private fun StageScope.StageLayout(
     summary: (@Composable ColumnScope.() -> Unit)? = null,
     centered: Boolean = false,
     fitChoices: Boolean = false,
+    snug: SnugStage? = null,
 ) {
     val entering = Modifier.stageDissolve(visibility)
     if (metrics.split) {
@@ -781,7 +826,7 @@ private fun StageScope.StageLayout(
                 modifier = Modifier.weight(SetupDimens.SplitStart).fillMaxHeight(),
                 verticalArrangement = Arrangement.Center,
             ) {
-                StageScroll(Modifier.weight(1f, fill = false).then(entering)) {
+                StageScroll(Modifier.weight(1f, fill = false).then(entering), onHeight = snug?.let { { height -> it.about = height } }) {
                     about()
                     if (summary != null) {
                         Spacer(Modifier.height(if (metrics.short) 14.dp else metrics.sectionGap))
@@ -804,14 +849,18 @@ private fun StageScope.StageLayout(
                             content = choices,
                         )
                     } else {
-                        StageScroll(Modifier.weight(1f, fill = false).then(entering), content = choices)
+                        StageScroll(
+                            Modifier.weight(1f, fill = false).then(entering),
+                            onHeight = snug?.let { { height -> it.choices = height } },
+                            content = choices,
+                        )
                     }
                 }
-                StageActions(actions)
+                StageActions(snug, actions)
             }
         }
     } else {
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize(), verticalArrangement = if (snug != null) Arrangement.Center else Arrangement.Top) {
             if (fitChoices && choices != null) {
                 FitScroll(
                     modifier = Modifier.weight(1f).then(entering),
@@ -821,7 +870,13 @@ private fun StageScope.StageLayout(
                     flex = choices,
                 )
             } else {
-                StageScroll(Modifier.weight(1f).then(entering), center = true, centered = centered) {
+                StageScroll(
+                    // A snug card is as tall as this asks, so it must not fill it.
+                    Modifier.weight(1f, fill = snug == null).then(entering),
+                    center = true,
+                    centered = centered,
+                    onHeight = snug?.let { { height -> it.about = height } },
+                ) {
                     about()
                     if (choices != null) {
                         Spacer(Modifier.height(metrics.sectionGap))
@@ -835,7 +890,7 @@ private fun StageScope.StageLayout(
                 val gap = if (fitChoices) metrics.sectionGap else 10.dp
                 Column(Modifier.fillMaxWidth().padding(top = gap).then(entering)) { summary() }
             }
-            StageActions(actions)
+            StageActions(snug, actions)
         }
     }
 }
@@ -849,6 +904,7 @@ private fun StageScroll(
     modifier: Modifier,
     center: Boolean = false,
     centered: Boolean = false,
+    onHeight: ((Int) -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val state = rememberScrollState()
@@ -856,7 +912,8 @@ private fun StageScroll(
         modifier = modifier
             .fillMaxWidth()
             .setupScrollRegion(state)
-            .verticalScroll(state),
+            .verticalScroll(state)
+            .then(if (onHeight != null) Modifier.onSizeChanged { onHeight(it.height) } else Modifier),
         verticalArrangement = if (center) Arrangement.Center else Arrangement.Top,
         horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
         content = content,
@@ -971,9 +1028,10 @@ private fun Modifier.setupScrollRegion(state: ScrollState): Modifier {
 private val ScrollBleed = 10.dp
 
 @Composable
-private fun StageScope.StageActions(content: @Composable ColumnScope.() -> Unit) {
+private fun StageScope.StageActions(snug: SnugStage?, content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier = Modifier
+            .then(if (snug != null) Modifier.onSizeChanged { snug.actions = it.height } else Modifier)
             .fillMaxWidth()
             // Air above and below for the button's glow, which fades out inside the card.
             .padding(
@@ -1600,6 +1658,7 @@ private fun ArchOptionCard(
                 .size(22.dp)
                 .clip(RoundedCornerShape(7.dp))
                 .background(if (checked) palette.accent else Color.Transparent)
+                .drawBehind { if (checked) accentLight() }
                 .border(1.5.dp, if (checked) palette.accent else palette.surfaceBorder, RoundedCornerShape(7.dp)),
             contentAlignment = Alignment.Center,
         ) {

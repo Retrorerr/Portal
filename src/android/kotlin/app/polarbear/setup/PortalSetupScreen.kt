@@ -21,6 +21,7 @@ import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -79,12 +80,14 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
@@ -110,6 +113,7 @@ import app.polarbear.setup.components.PortalEmphasized
 import app.polarbear.setup.components.PortalEmphasizedAccelerate
 import app.polarbear.setup.components.PortalEmphasizedDecelerate
 import app.polarbear.setup.components.PortalFrostStyle
+import app.polarbear.setup.components.PortalProgressRest
 import app.polarbear.setup.components.portalBloom
 import app.polarbear.setup.components.rememberAppIcons
 import app.polarbear.setup.components.rememberPlasmaSnapshot
@@ -126,7 +130,7 @@ import kotlin.math.roundToInt
 
 private const val PREVIEW_TAG = "PortalComposeSetup"
 private const val READY_BACKGROUND_ALPHA = 0.83f
-internal enum class SetupPhase { Configure, Installing, Failed, Ready }
+internal enum class SetupPhase { Configure, Installing, Paused, Failed, Ready }
 
 
 // Official Portal aperture geometry (assets/portal-icon-foreground.svg),
@@ -203,27 +207,22 @@ fun PortalSetupScreen(
     var lastPress by remember { mutableStateOf(Offset.Unspecified) }
     val realInstallState by ComposeOverlay.installState()
     val diagnosticsExport by ComposeOverlay.diagnosticsExportState()
-    var scriptedInstall by remember { mutableStateOf<ComposeOverlay.InstallUiState?>(null) }
-    var scriptedRun by remember { mutableIntStateOf(0) }
-    var scriptedDesktopReady by remember { mutableStateOf(false) }
-    if (previewOnly && previewInstall != null && scriptedRun > 0) {
-        LaunchedEffect(scriptedRun) {
-            playScriptedInstall(
-                fail = previewInstall == "fail" && scriptedRun == 1,
-                resume = scriptedRun > 1,
-                update = { scriptedInstall = it },
-            )
-            if (scriptedInstall?.complete == true) {
-                delay(2_400)
-                scriptedDesktopReady = true
-            }
-        }
+    val installPace by ComposeOverlay.installPace()
+    val scripted = remember { ScriptedInstall() }
+    if (previewOnly && previewInstall != null && scripted.run > 0) {
+        LaunchedEffect(scripted.run) { scripted.play(fail = previewInstall == "fail" && scripted.run == 1) }
     }
-    val nativeInstallState = scriptedInstall ?: realInstallState
+    // What was on screen when the user cancelled stays there until setup is
+    // back at its choices, or Portal opens the workspace it goes back to.
+    var cancelledFrom by remember { mutableStateOf<ComposeOverlay.InstallUiState?>(null) }
+    var cancelRefusal by remember { mutableStateOf<String?>(null) }
+    val nativeInstallState = cancelledFrom ?: scripted.state ?: realInstallState
+    val pace = if (scripted.state != null) scripted.pace else installPace
     val phase = when {
-        previewOnly && scriptedInstall == null -> SetupPhase.Configure
+        previewOnly && nativeInstallState !== scripted.state && cancelledFrom == null -> SetupPhase.Configure
         nativeInstallState.complete -> SetupPhase.Ready
         nativeInstallState.failed -> SetupPhase.Failed
+        nativeInstallState.paused -> SetupPhase.Paused
         nativeInstallState.running -> SetupPhase.Installing
         else -> SetupPhase.Configure
     }
@@ -247,11 +246,20 @@ fun PortalSetupScreen(
     // before it (a relaunch), so no duration is claimed.
     var installStartedAt by remember { mutableLongStateOf(0L) }
     var installSubmissionError by remember { mutableStateOf<String?>(null) }
-    val installProgressState: State<Float> = animateFloatAsState(
-        targetValue = nativeInstallState.progress / 100f,
-        animationSpec = tween(360),
-        label = "native installation progress",
-    )
+    val installProgress = remember { Animatable(0f) }
+    LaunchedEffect(phase, pace.shown, cancelledFrom == null) {
+        val gap = pace.shown - installProgress.value
+        when {
+            cancelledFrom != null -> Unit
+            phase == SetupPhase.Configure -> installProgress.snapTo(0f)
+            phase == SetupPhase.Ready -> installProgress.animateTo(1f, tween(900, easing = PortalEmphasized))
+            // Picking up an install that is well under way.
+            gap > 0.04f -> installProgress.animateTo(pace.shown, tween(900, easing = PortalEmphasized))
+            // The bar moves twice a second. Gliding for a little longer than
+            // that, it never comes to a stop between two of them.
+            else -> installProgress.animateTo(pace.shown, tween(700, easing = LinearEasing))
+        }
+    }
 
     val context = LocalContext.current
     // The Android setting that keeps the desktop's processes alive. Until it
@@ -312,6 +320,7 @@ fun PortalSetupScreen(
             }
         }
     }
+    val cancelScope = rememberCoroutineScope()
     val selectDistro: (String) -> Unit = { distro ->
         installSubmissionError = null
         if (previewOnly) {
@@ -357,7 +366,7 @@ fun PortalSetupScreen(
     val beginLocalInstall: () -> Unit = {
         if (previewOnly && previewInstall != null) {
             if (phase == SetupPhase.Configure) installStartedAt = SystemClock.elapsedRealtime()
-            if (phase == SetupPhase.Configure || phase == SetupPhase.Failed) scriptedRun++
+            if (phase == SetupPhase.Configure || phase == SetupPhase.Failed) scripted.start()
         } else if (previewOnly) {
             installSubmissionError = "Preview only: nothing is installed."
         } else if (phase == SetupPhase.Configure && !beginAccepted) {
@@ -403,6 +412,35 @@ fun PortalSetupScreen(
                 // replacing it with a generic prompt to tap Try again.
                 if (nativeInstallState.error.isNullOrBlank()) {
                     installSubmissionError = "Portal couldn’t resume this saved installation automatically."
+                }
+            }
+        }
+    }
+    val cancelInstall: () -> Unit = {
+        if (cancelledFrom == null) {
+            cancelRefusal = null
+            cancelledFrom = nativeInstallState
+            val finish: (String?) -> Unit = { refusal ->
+                cancelRefusal = refusal
+                cancelledFrom = null
+                if (refusal == null) {
+                    acceptedPlan = null
+                    installStartedAt = 0L
+                    installSubmissionError = null
+                    stage = SetupStage.Apps
+                }
+            }
+            if (previewOnly) {
+                cancelScope.launch {
+                    scripted.pause()
+                    delay(1_200)
+                    scripted.cancel()
+                    finish(null)
+                }
+            } else {
+                ComposeOverlay.cancelInstall { refusal ->
+                    // A new workspace goes altogether, and Portal back to where it came from.
+                    if (refusal == null && workspace != null) Workspaces.abandonSetup(context, finish) else finish(refusal)
                 }
             }
         }
@@ -469,6 +507,7 @@ fun PortalSetupScreen(
     }
     SetupBackHandler(enabled = canGoBack, onBack = goBack)
 
+    val snugStage = remember { SnugStage() }
     var cardCorner by remember { mutableStateOf(PortalDimens.SurfaceCorner) }
     PortalTheme(mode = paintedAppearance, animate = false) {
     Box(
@@ -489,7 +528,7 @@ fun PortalSetupScreen(
             readyPrelude = phase == SetupPhase.Ready && !showPrepare,
             cardCorner = cardCorner,
         )
-        SetupCard(palette = palette, cardBounds = cardBounds) { metrics ->
+        SetupCard(palette = palette, cardBounds = cardBounds, snug = snugStage.takeIf { shown == SetupStage.Install }) { metrics ->
             val corner = if (metrics.compact) 28.dp else PortalDimens.SurfaceCorner
             SideEffect { if (cardCorner != corner) cardCorner = corner }
             Column(Modifier.fillMaxSize()) {
@@ -513,7 +552,7 @@ fun PortalSetupScreen(
                         val stageScope = StageScope(
                             shared = this@SharedTransitionLayout,
                             visibility = this,
-                            metrics = metrics,
+                            metrics = if (current == SetupStage.Install) metrics.snug else metrics,
                             palette = palette,
                             launchMarkModifier = launchMarkModifier,
                         )
@@ -565,7 +604,7 @@ fun PortalSetupScreen(
                                 phase = phase,
                                 workspace = workspace,
                                 touchPointer = workspace == null && host?.touchPointer == true,
-                                progressState = installProgressState,
+                                progressState = installProgress.asState(),
                                 nativeProgress = nativeInstallState.progress,
                                 message = nativeInstallState.message,
                                 errorMessage = installSubmissionError
@@ -579,8 +618,15 @@ fun PortalSetupScreen(
                                     )
                                 },
                                 startedAt = installStartedAt,
-                                desktopReady = desktopReady || scriptedDesktopReady,
+                                desktopReady = desktopReady || scripted.desktopReady,
                                 checklist = checklistApplies,
+                                snug = snugStage,
+                                stoppable = pace.stoppable,
+                                cancelling = cancelledFrom != null,
+                                cancelRefusal = cancelRefusal,
+                                onPause = { if (previewOnly) scripted.pause() else ComposeOverlay.pauseInstall() },
+                                onResume = { if (previewOnly) scripted.resume() else ComposeOverlay.resumeInstall() },
+                                onCancel = cancelInstall,
                                 preview = previewOnly,
                                 retryAvailable = !retryRejected,
                                 onTryAgain = beginLocalInstall,
@@ -605,14 +651,25 @@ private val StringSetSaver = listSaver<Set<String>, String>(
 /**
  * The setup card on the ambient background: sized for the screen (see
  * [setupMetrics]), centred in the safe area, and reporting its bounds so the
- * ambient frost can gather around it.
+ * ambient frost can gather around it. Around a [snug] stage it closes in to
+ * what that stage takes up.
  */
 @Composable
 internal fun SetupCard(
     palette: PortalPalette,
     cardBounds: androidx.compose.runtime.MutableState<Rect>,
+    snug: SnugStage? = null,
     content: @Composable (SetupMetrics) -> Unit,
 ) {
+    val closing = animateFloatAsState(
+        if (snug != null) 1f else 0f,
+        tween(680, easing = PortalEmphasized),
+        PortalProgressRest,
+        label = "card closes in",
+    )
+    // The way back out starts from the size the stage left.
+    val lastSnug = remember { arrayOfNulls<SnugStage>(1) }
+    if (snug != null) lastSnug[0] = snug
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -622,7 +679,21 @@ internal fun SetupCard(
         val metrics = setupMetrics(maxWidth, maxHeight)
         Box(
             modifier = Modifier
-                .size(metrics.cardWidth, metrics.cardHeight)
+                // Read in layout: closing in only lays the card out again.
+                .layout { measurable, _ ->
+                    val t = closing.value
+                    val full = metrics.cardHeight.toPx()
+                    val asked = lastSnug[0]?.height(metrics.split) ?: 0
+                    val around = (metrics.topBarHeight + metrics.paddingV * 2 + SetupDimens.SnugAir).toPx()
+                    val height = (asked + around).coerceIn(full * SetupDimens.SnugMinShare, full)
+                    val placeable = measurable.measure(
+                        Constraints.fixed(
+                            lerp(metrics.cardWidth.toPx(), metrics.snug.cardWidth.toPx(), t).roundToInt(),
+                            lerp(full, height, t).roundToInt(),
+                        ),
+                    )
+                    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+                }
                 .onGloballyPositioned {
                     // Unclipped bounds in the ambient root coordinate space.
                     cardBounds.value = Rect(
@@ -820,69 +891,6 @@ internal fun PortalMark(palette: PortalPalette, height: Dp, modifier: Modifier =
         contentScale = ContentScale.Fit,
         modifier = modifier.size(width = height * (345f / 514f), height = height),
     )
-}
-
-/**
- * Debug preview: the native install's messages at roughly real proportions,
- * about a minute end to end. [fail] stops during setup like a dropped
- * connection would; [resume] carries on from there.
- */
-private suspend fun playScriptedInstall(
-    fail: Boolean,
-    resume: Boolean,
-    update: (ComposeOverlay.InstallUiState) -> Unit,
-) {
-    fun state(progress: Int, message: String, error: String? = null, complete: Boolean = false) =
-        update(ComposeOverlay.InstallUiState(if (error != null) "Failed" else "Installing", progress, message, error, complete))
-    if (!resume) {
-        state(5, "Downloading Debian runtime…")
-        delay(900)
-        for (mib in 0..920 step 23) {
-            state(5 + mib * 40 / 920, "Downloading Debian runtime: $mib / 920 MiB")
-            delay(320)
-        }
-        state(45, "Debian runtime download complete; checking it…")
-        delay(1_200)
-        for (entries in 101_888..146_417 step 1_731) {
-            state(55, "Extracting Debian runtime: $entries entries")
-            delay(450)
-        }
-        state(70, "Debian runtime committed; configuring Portal…")
-        delay(800)
-        state(75, "Configuring Portal (mesa-kgsl-layer)")
-        delay(1_400)
-        state(84, "Configuring Portal (desktop-login)")
-        delay(2_600)
-        if (fail) {
-            state(84, "Configuring Portal (desktop-login)", error = "Portal lost its internet connection. Check it and tap Try again.")
-            return
-        }
-    } else {
-        state(84, "Configuring Portal (desktop-login)")
-        delay(2_000)
-    }
-    state(85, "Installing optional apps: refreshing package lists")
-    delay(1_600)
-    val apps = listOf("GIMP", "VLC", "Steam")
-    apps.forEachIndexed { index, name ->
-        for (step in 0..5) {
-            state(85 + index * 3 + step / 3, "Installing optional app ${index + 1} of ${apps.size}: $name (downloading)")
-            delay(400)
-        }
-        for (step in 0..3) {
-            state(87 + index * 3, "Installing optional app ${index + 1} of ${apps.size}: $name (installing)")
-            delay(450)
-        }
-    }
-    for (mb in 0..310 step 31) {
-        state(94 + mb / 160, "Downloading Steam client: $mb / 310 MB")
-        delay(300)
-    }
-    state(96, "Configuring Portal (desktop-login)")
-    delay(1_000)
-    state(99, "Applying your appearance and display size…")
-    delay(2_200)
-    state(100, "Portal is ready", complete = true)
 }
 
 /**

@@ -38,7 +38,7 @@ pub fn install_arch_modules(
         (true, Some(s)) => format!("Setting up AUR and {}", s.display_name()),
         (false, Some(s)) => format!("Setting up {}", s.display_name()),
     };
-    report(0.02, format!("{label} (selecting fastest mirror)"));
+    report(0.01, format!("{label} (selecting fastest mirror)"));
     rank_arch_mirrors_if_default(&root());
 
     let packages = arch_shell::packages(&root(), desktop, apps, need_plasma, install_aur);
@@ -87,10 +87,12 @@ fn install_arch_packages(
         ArchDesktopShell::IllogicalImpulse | ArchDesktopShell::Ambxst => {
             (0.10_f32, 0.36_f32, 0.48_f32, 0.24_f32)
         }
-        _ => (0.12_f32, 0.48_f32, 0.62_f32, 0.26_f32),
+        // As the time goes for Plasma: downloading, pacman's checks, installing,
+        // and its hooks at the end.
+        _ => (0.03_f32, 0.35_f32, 0.48_f32, 0.39_f32),
     };
     let cmd = format!("pacman -Syu --noconfirm --needed {}", packages.join(" "));
-    report(0.06, format!("{label} (refreshing package lists)"));
+    report(0.02, format!("{label} (refreshing package lists)"));
 
     let cache_dir = root().join("var/cache/pacman/pkg");
     let baseline_bytes = pacman_cache_bytes(&cache_dir);
@@ -99,7 +101,7 @@ fn install_arch_packages(
         total_download_bytes: None,
         total_packages: 0,
         installed_packages: 0,
-        fraction: 0.06,
+        fraction: 0.02,
     }));
     let finished = Arc::new(AtomicBool::new(false));
 

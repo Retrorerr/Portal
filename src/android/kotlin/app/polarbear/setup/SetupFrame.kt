@@ -42,8 +42,11 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import app.polarbear.setup.components.PortalEmphasized
 import app.polarbear.setup.components.PortalEmphasizedAccelerate
 import app.polarbear.setup.components.PortalEmphasizedDecelerate
+import app.polarbear.setup.components.accentLight
 import app.polarbear.setup.components.dissolveBlur
 
 /** The stages of first-run setup, in the order they are met. */
@@ -90,6 +94,9 @@ internal data class SetupMetrics(
     /** Room for a picture above a stacked stage's steps, with text at [fontScale]. */
     fun roomForPicture(fontScale: Float): Boolean = split && !short || !split && cardHeight >= 690.dp * fontScale
     val topBarHeight: Dp get() = if (short) 38.dp else 44.dp
+    /** The same card around the install stage. */
+    val snug: SetupMetrics
+        get() = if (split && !compact) copy(cardWidth = minOf(cardWidth, SetupDimens.SnugCardMaxWidth)) else this
     /** Between the two halves of a split card. */
     val paneGap: Dp get() = if (compact) 28.dp else 44.dp
     /** Between a stage's description and its choices, stacked. */
@@ -106,6 +113,25 @@ internal data class SetupMetrics(
         } else {
             (cardWidth - paddingH * 2) * ActionShare
         }
+}
+
+/**
+ * What the install stage takes up, measured as it is laid out, in px. Its card
+ * closes in to this: unlike the choices before it, it has little to show.
+ */
+@Stable
+internal class SnugStage {
+    var about by mutableIntStateOf(0)
+    var choices by mutableIntStateOf(0)
+    var actions by mutableIntStateOf(0)
+
+    /** The height the stage asks for; 0 before it was laid out. */
+    fun height(split: Boolean): Int = when {
+        about == 0 -> 0
+        split -> maxOf(about, choices + actions)
+        // Stacked, the description and the choices are one column.
+        else -> about + actions
+    }
 }
 
 /** The primary button's share of its room, leaving its glow space to fade out inside the card. */
@@ -142,6 +168,11 @@ internal object SetupDimens {
     val PhoneGutter: Dp = 10.dp
     val SplitCardMaxWidth: Dp = 960.dp
     val SplitCardMaxHeight: Dp = 640.dp
+    val SnugCardMaxWidth: Dp = 880.dp
+    /** The least of a card's full height that the install stage leaves it. */
+    const val SnugMinShare = 0.62f
+    /** Left around the install stage, above what it asks for. */
+    val SnugAir: Dp = 28.dp
     val StackedCardMaxWidth: Dp = 600.dp
     val StackedCardMaxHeight: Dp = 880.dp
     /** Share of a split card's width given to the stage's description. */
@@ -269,6 +300,7 @@ internal fun StepDots(count: Int, index: Int, palette: PortalPalette, modifier: 
                 else -> palette.textMuted.copy(alpha = 0.32f)
             }
             drawRoundRect(color, topLeft = Offset(x, 0f), size = Size(w, d), cornerRadius = CornerRadius(d / 2f))
+            accentLight(Offset(x, 0f), Size(w, d), CornerRadius(d / 2f), near)
             x += w + g
         }
     }

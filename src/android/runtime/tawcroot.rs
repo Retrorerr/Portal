@@ -157,7 +157,7 @@ impl Instance {
     pub fn kill_members(&self) -> usize {
         let mut killed = 0;
         for _ in 0..5 {
-            let members = marker_holders(&self.dir);
+            let members = marker_holders(|target| target == self.dir);
             if members.is_empty() {
                 break;
             }
@@ -179,10 +179,39 @@ impl Drop for Instance {
     }
 }
 
-/// Processes with an open fd on `dir`. Only the app's own processes are
+/// How long guest commands have been held stopped, in all.
+static HELD_MS: AtomicU64 = AtomicU64::new(0);
+
+pub fn note_held(time: Duration) {
+    HELD_MS.fetch_add(time.as_millis() as u64, Ordering::Relaxed);
+}
+
+/// Time a command spent stopped doesn't count against its limit.
+pub fn held() -> Duration {
+    Duration::from_millis(HELD_MS.load(Ordering::Relaxed))
+}
+
+/// Sends a signal to every engine process there is, whichever command
+/// started it. Returns how many there were.
+#[cfg(target_os = "android")]
+pub fn signal_guests(signal: libc::c_int) -> usize {
+    let guests = marker_holders(|target| {
+        target
+            .parent()
+            .is_some_and(|parent| parent.ends_with(INSTANCES_DIR))
+    });
+    for pid in &guests {
+        unsafe {
+            libc::kill(*pid, signal);
+        }
+    }
+    guests.len()
+}
+
+/// Processes with an open fd on a directory that `is_marker` accepts. Only the app's own processes are
 /// visible to it, and only those can be engine guests.
 #[cfg(target_os = "android")]
-fn marker_holders(dir: &Path) -> Vec<libc::pid_t> {
+fn marker_holders(is_marker: impl Fn(&Path) -> bool) -> Vec<libc::pid_t> {
     let me = std::process::id() as libc::pid_t;
     let Ok(procs) = fs::read_dir("/proc") else {
         return Vec::new();
@@ -201,7 +230,7 @@ fn marker_holders(dir: &Path) -> Vec<libc::pid_t> {
                     .to_str()
                     .and_then(|name| name.parse::<u32>().ok())
                     .is_some_and(|n| n >= 1000)
-                    && fs::read_link(fd.path()).is_ok_and(|target| target == dir)
+                    && fs::read_link(fd.path()).is_ok_and(|target| is_marker(&target))
             })
         })
         .collect()

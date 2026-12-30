@@ -13,6 +13,8 @@ Portal runs Linux directly on a supported ARM64 Android device. Debian 13 with K
 
 Keep Portal open while it prepares your workspace. The setup screen reports each stage and can export diagnostics if provisioning fails. Portal asks for notification permission so it can tell you when it has to stay open to finish. Closing Android's activity during extraction or package installation can delay completion, but setup stages are designed to resume safely.
 
+**Pause** stops the download and the installers until you tap **Resume**, also after closing Portal in between. **Cancel** erases what was downloaded, after asking, and takes you back to the choices, or to the workspace you came from. Both go away for the last moments, when the desktop starts for the first time. Without a keyboard attached, setup also shows once where to find [Portal's own](#the-portal-keyboard).
+
 Choose your appearance and interface size. On **Choose your desktop**, tap a system to see its options. Tap the screenshot to enlarge it, then tap again or press Back to close it. The previews were captured on a tablet. Wallpapers, apps and keyboard layouts can vary.
 
 After installation, swipe up to enter your workspace. Debian starts KDE Plasma 6 on Wayland. If Plasma fails during early startup, Portal records the failure and opens a recovery session instead of silently switching the normal desktop to X11.
@@ -22,7 +24,7 @@ After installation, swipe up to enter your workspace. Debian starts KDE Plasma 6
 Portal's return screen, and the veil you can recall over the running desktop, show what is waiting:
 
 - **Updates** covers Portal itself, its graphics driver layer, and the workspace's Debian or Arch packages. ChatGPT and Claude updates arrive with the workspace's package updates. Tap the capsule to see the list, then **Update**. The first time Portal updates itself, Android asks you to let Portal install apps; after that, Android asks to install the new version and closes Portal to finish. Nothing appears when everything is current.
-- The round gear button next to **Workspaces** opens **Workspace settings** for the open workspace. **Apps** there lists your installed apps (see [Linux apps as Android apps](#linux-apps-as-android-apps)). **Get more apps** has the optional apps from setup, such as Steam. Add or remove any of them at any time; installs carry on beside the running desktop. **General** renames the Linux user (see [Diagnostics and recovery](#diagnostics-and-recovery)) and, on Arch, sets up the AUR. On Arch, **Shell** switches the desktop shell.
+- The round gear button next to **Workspaces** opens **Workspace settings** for the open workspace. **Apps** there lists your installed apps (see [Linux apps as Android apps](#linux-apps-as-android-apps)). **Get more apps** has the optional apps from setup, such as Steam (on Omarchy, which installs the rest from its own menu, it is just **Set up Steam**). Add or remove any of them at any time; installs carry on beside the running desktop. **General** renames the Linux user (see [Diagnostics and recovery](#diagnostics-and-recovery)) and, on Arch, sets up the AUR. On Arch, **Shell** switches the desktop shell.
 
 Portal 2.4.x predates the updater, so install the current version once by hand from the [latest release](https://github.com/Retrorerr/Portal/releases/latest). Later versions arrive in the app.
 

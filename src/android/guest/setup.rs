@@ -21,6 +21,7 @@ use super::{
         sync_bwrap_shim, sync_sudo_access, sync_system_services, try_sync_session_runtime_files,
         CHROMIUM_ENTRIES_HELPER,
     },
+    setup_control::{self, gate, BarTicker},
     user_config::setup_plasma_wayland,
 };
 use crate::{
@@ -202,6 +203,8 @@ pub(super) struct SetupCoordinator {
     pub(super) install_plan: Option<InstallPlan>,
     pub(super) initial_preferences_handoff: InitialPreferencesHandoff,
     pub(super) pending_initial_preferences_failure: Option<String>,
+    /// The worker is past the last point where it can be paused or cancelled.
+    pub(super) finishing: bool,
 }
 
 /// A provisional guest is permitted only to apply a user-accepted initial
@@ -229,6 +232,7 @@ impl Default for SetupCoordinator {
             install_plan: None,
             initial_preferences_handoff: InitialPreferencesHandoff::Idle,
             pending_initial_preferences_failure: None,
+            finishing: false,
         }
     }
 }
@@ -446,7 +450,7 @@ fn setup_debian_runtime(options: &SetupOptions) -> StageOutput {
             std::io::copy(&mut fs::File::open(offline)?, &mut output)?;
             output.sync_all()?;
         }
-        artifact.provision(&base, |snapshot| {
+        artifact.provision_through(gate(), &base, |snapshot| {
             diagnostics::host_event("runtime-provisioning", &snapshot.message);
             report(snapshot);
         })
@@ -528,6 +532,7 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
             let reached = Arc::new(std::sync::atomic::AtomicU16::new(from));
             let extras_report: super::optional_apps::SetupAppsProgress =
                 Arc::new(move |done, message| {
+                    setup_control::step_share("optional-apps", done);
                     let progress = from + (f32::from(to - from) * done.clamp(0.0, 1.0)) as u16;
                     let progress = reached.fetch_max(progress, Ordering::Relaxed).max(progress);
                     report(ProvisioningSnapshot::update(
@@ -549,8 +554,9 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
                 let Err(error) = first else {
                     return Ok(());
                 };
+                gate().pass()?;
                 log::warn!("Arch extras setup failed, trying once more: {error:#}");
-                thread::sleep(Duration::from_secs(3));
+                gate().sleep(Duration::from_secs(3));
                 let Err(error) = install(want_aur, shell, apps) else {
                     return Ok(());
                 };
@@ -566,6 +572,7 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
                     fallback.filter(|_| extras).map(|used| (false, used, 0)),
                 ];
                 for (aur, used, apps) in attempts.into_iter().flatten() {
+                    gate().pass()?;
                     log::error!(
                         "Arch setup continues with {}, aur={aur} apps={apps:#x}",
                         used.id()
@@ -661,6 +668,7 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
     // A second attempt starts its count over; the bar holds where it was.
     let reached = Arc::new(std::sync::atomic::AtomicU16::new(from));
     let apps_report: super::optional_apps::SetupAppsProgress = Arc::new(move |done, message| {
+        setup_control::step_share("optional-apps", done);
         let progress = from + (f32::from(to - from) * done.clamp(0.0, 1.0)) as u16;
         let progress = reached.fetch_max(progress, Ordering::Relaxed).max(progress);
         report(ProvisioningSnapshot::update(
@@ -674,8 +682,9 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
         // core::optional_apps; the UI only chooses which apps are included.
         let mut installed = super::optional_apps::install_for_setup(&missing, apps_report.clone());
         if let Err(error) = &installed {
+            gate().pass()?;
             log::warn!("Optional app installation failed, trying once more: {error:#}");
-            thread::sleep(Duration::from_secs(3));
+            gate().sleep(Duration::from_secs(3));
             installed = super::optional_apps::install_for_setup(&missing, apps_report);
         }
         match installed {
@@ -686,6 +695,7 @@ fn setup_optional_apps(options: &SetupOptions) -> StageOutput {
             // An extra app must never stand between the user and the
             // desktop: the app manager installs it once Plasma is up.
             Err(error) => {
+                gate().pass()?;
                 log::warn!("Deferring optional apps to the app manager: {error:#}");
                 diagnostics::host_event("optional-apps-deferred", &format!("{error:#}"));
                 defer_optional_apps(&missing)?;
@@ -1134,6 +1144,7 @@ pub(super) fn publish_snapshot(registration: &SetupRegistration, snapshot: Provi
     if let Ok(mut coordinator) = setup_coordinator().lock() {
         coordinator.snapshot = snapshot.clone();
     }
+    let snapshot = setup_control::observe(snapshot);
     if let Some(android_app) = registration.android_app() {
         crate::android::utils::compose_overlay::publish_install_state(&android_app, &snapshot);
     }
@@ -1443,6 +1454,10 @@ fn run_all_stages(
             dns_follower = Some(GuestDnsFollower::start());
         }
         let (start, end) = spans[index];
+        gate()
+            .pass()
+            .map_err(|error| setup_failure(index + 1, name, &error.into()))?;
+        setup_control::begin_step(name);
         publish_snapshot(
             registration,
             ProvisioningSnapshot::update(
@@ -1613,6 +1628,16 @@ fn run_installation(registration: SetupRegistration) {
     // Setup heals itself before it asks for help: a lost connection is waited
     // out for as long as it lasts, and any other failure gets one automatic
     // re-run (stages are idempotent and resume where they stopped).
+    setup_control::worker_runs(true);
+    let plan = setup_coordinator().lock().ok().and_then(|mut coordinator| {
+        coordinator.finishing = false;
+        coordinator.install_plan.clone()
+    });
+    if let Some(plan) = &plan {
+        let steps: Vec<_> = stages().iter().map(|(name, _)| *name).collect();
+        setup_control::start_bar(&steps, plan);
+    }
+    let ticker = BarTicker::start(registration.clone());
     let mut automatic_retries = 0;
     let mut offline_waits = 0;
     let result = loop {
@@ -1620,6 +1645,12 @@ fn run_installation(registration: SetupRegistration) {
         let Ok(Err(failure)) = &result else {
             break result;
         };
+        // Whoever cancelled erases what is left and publishes that.
+        if gate().is_cancelled() {
+            drop(ticker);
+            setup_control::worker_runs(false);
+            return;
+        }
         if !can_rerun_in_place(failure) {
             break result;
         }
@@ -1663,9 +1694,15 @@ fn run_installation(registration: SetupRegistration) {
         } else {
             break result;
         };
-        thread::sleep(delay);
+        gate().sleep(delay);
     };
+    drop(ticker);
     finish_installation(&registration, result);
+    if let Ok(mut coordinator) = setup_coordinator().lock() {
+        coordinator.finishing = false;
+    }
+    setup_control::publish_stopped_bar(&registration);
+    setup_control::worker_runs(false);
 }
 
 fn run_installation_attempt(
@@ -1697,6 +1734,9 @@ fn run_installation_attempt(
         };
         run_all_stages(stages(), &options, &registration)
             .and_then(|()| {
+                setup_control::enter_finish()
+                    .map_err(|error| setup_failure(12, "initial-preferences", &error.into()))?;
+                setup_control::begin_step(setup_control::FIRST_DESKTOP);
                 apply_initial_preferences_before_commit(&registration, &android_app, &install_plan)
             })
             .and_then(|()| finalise_installation(&registration))
@@ -1790,11 +1830,14 @@ fn set_operation_complete(registration: &SetupRegistration) {
 }
 
 fn start_installation_worker(registration: SetupRegistration, plan: InstallPlan) -> bool {
-    let snapshot = ProvisioningSnapshot::update(
-        ProvisioningPhase::Preparing,
-        0,
-        "Preparing Portal installation…",
-    );
+    // Stopped at the gate from the start when the user left setup paused.
+    let snapshot = setup_control::restore_pause().unwrap_or_else(|| {
+        ProvisioningSnapshot::update(
+            ProvisioningPhase::Preparing,
+            0,
+            "Preparing Portal installation…",
+        )
+    });
     {
         let Ok(mut coordinator) = setup_coordinator().lock() else {
             return false;
@@ -1884,6 +1927,7 @@ pub fn begin_install(plan_json: &str) -> bool {
             return false;
         }
     };
+    setup_control::forget_pause();
     start_installation_worker(registration, accepted)
 }
 
@@ -1943,6 +1987,7 @@ pub fn retry_install() -> bool {
             return false;
         }
     };
+    setup_control::forget_pause();
     start_installation_worker(registration, plan)
 }
 
@@ -1983,7 +2028,7 @@ pub fn publish_current_install_state(android_app: &AndroidApp) {
         .lock()
         .ok()
         .map(|coordinator| coordinator.snapshot.clone());
-    if let Some(snapshot) = snapshot {
+    if let Some(snapshot) = snapshot.map(setup_control::observe) {
         crate::android::utils::compose_overlay::publish_install_state(android_app, &snapshot);
     }
 }
