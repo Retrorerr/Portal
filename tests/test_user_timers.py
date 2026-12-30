@@ -111,7 +111,7 @@ class TimerTests(UnitTestCase):
                              (["--on-active=1m", "-p", "User=root", "true"], "User=root"),
                              (["--on-active=1m", "--unit=taken", "true"], "already"),
                              (["--on-active=1m", "--unit=../up", "true"], "not valid"),
-                             (["--on-clock-change", "true"], "on-clock-change")):
+                             (["--on-full-moon", "true"], "on-full-moon")):
             with self.subTest(args=args):
                 result = self.launch(*args)
                 self.assertEqual(result.returncode, 2, result.stderr)
@@ -138,14 +138,69 @@ class TimerTests(UnitTestCase):
     def test_unit_file_timers(self):
         self.oneshot("job.service", "ExecStart=/bin/sh -c 'echo ran >> @ROOT@/ran'")
         self.unit("job.timer", "[Timer]\nOnActiveSec=100ms\n[Install]\nWantedBy=timers.target\n")
-        self.unit("clock.timer", "[Timer]\nOnClockChange=yes\n[Install]\nWantedBy=timers.target\n")
-        self.ctl("enable", "job.timer", "clock.timer")
+        self.unit("never.timer", "[Timer]\nOnClockChange=no\n[Install]\nWantedBy=timers.target\n")
+        self.ctl("enable", "job.timer", "never.timer")
         # As at the start of a session.
         self.assertEqual(self.ctl("start", "default.target").returncode, 0)
         self.assertTrue(eventually(lambda: self.text("ran")))
         self.assertTrue(eventually(lambda: self.ctl("show", "-P", "SubState", "job.timer").stdout == "elapsed\n"))
-        self.assertEqual(self.active("clock.timer"), "inactive")
-        self.assertNotEqual(self.ctl("start", "clock.timer").returncode, 0)
+        self.assertEqual(self.active("never.timer"), "inactive")
+        self.assertNotEqual(self.ctl("start", "never.timer").returncode, 0)
+
+    def test_clock_and_time_zone_changes(self):
+        zone, offset = self.root / "etc/localtime", self.root / "offset"
+        zone.parent.mkdir()
+        zone.symlink_to("/usr/share/zoneinfo/Europe/London")
+        offset.write_text("0")
+        # A test can't set the clock, so one it can set takes its place.
+        script = self.script.read_text()
+        for real, stand_in in (('Path("/etc/localtime")', f'Path("{zone}")'),
+                               ("return time.time() - time.monotonic()", f'return float(Path("{offset}").read_text())'),
+                               ("min(60, max(60 if", "min(0.1, max(60 if"),
+                               ("if len(descriptors) == len(wakers) else", "if not changes.clock else")):
+            self.assertEqual(script.count(real), 1, real)
+            script = script.replace(real, stand_in)
+        self.script.write_text(script)
+        self.oneshot("told.service", "ExecStart=/bin/sh -c 'echo x >> @ROOT@/told'")
+        for setting, change in (
+                ("OnClockChange", lambda turn: offset.write_text(str(turn * 100))),
+                ("OnTimezoneChange", lambda turn: (zone.unlink(), zone.symlink_to(f"/usr/share/zoneinfo/Etc/GMT+{turn}")))):
+            with self.subTest(setting=setting):
+                (self.root / "told").unlink(missing_ok=True)
+                self.unit("told.timer", f"[Timer]\n{setting}=yes\n")
+                started = time.monotonic()
+                self.assertEqual(self.ctl("start", "told.timer").returncode, 0)
+                self.assertLess(time.monotonic() - started, 4)
+                self.assertEqual(self.ctl("show", "-P", "SubState", "told.timer").stdout, "waiting\n")
+                self.assertIsNone(self.timers("told.timer")[0]["next"])
+                (zone.parent / "hosts").write_text("unrelated")
+                time.sleep(0.5)
+                self.assertIsNone(self.text("told"))
+                for turn in (1, 2):
+                    change(turn)
+                    self.assertTrue(eventually(lambda turn=turn: self.text("told") == "x\n" * turn), turn)
+                time.sleep(0.3)
+                self.assertEqual(self.text("told"), "x\n" * 2)
+                self.assertEqual(self.active("told.timer"), "active")
+                self.ctl("stop", "told.timer")
+                self.assertEqual(self.active("told.timer"), "inactive")
+
+    def test_clock_alarm_survives_a_change_nobody_looked_at(self):
+        alarm = services.Alarm(time.CLOCK_REALTIME)
+        for code, expected in ((services.errno.ECANCELED, False), (services.errno.EINVAL, None)):
+            with patch.object(os, "timerfd_settime", side_effect=OSError(code, "x")):
+                if expected is None:
+                    self.assertRaises(OSError, alarm.set, time.time() + 60)
+                else:
+                    self.assertIs(alarm.set(time.time() + 60), expected)
+        self.assertTrue(alarm.set(time.time() + 60))
+        os.close(alarm.fd)
+
+    def test_transient_clock_timer(self):
+        self.assertEqual(self.launch("--on-clock-change", "--on-timezone-change", "--unit=both", "true").returncode, 0)
+        self.assertEqual(self.active("both.timer"), "active")
+        self.ctl("stop", "both.timer")
+        self.assertEqual(list((self.state / "transient").iterdir()), [])
 
     def test_persistent_timer_catches_up(self):
         self.oneshot("daily.service", "ExecStart=/bin/sh -c 'echo ran >> @ROOT@/caught'")

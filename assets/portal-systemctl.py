@@ -19,6 +19,7 @@ XDG autostart entries, as systemd's xdg-autostart-generator units would.
 Services get no isolation or resource limits: Android already confines them,
 and offers an app no way to add more.
 """
+import errno
 import fnmatch
 import gc
 import glob
@@ -1138,6 +1139,9 @@ BOOT_CLOCK = getattr(time, "CLOCK_BOOTTIME", getattr(time, "CLOCK_MONOTONIC", No
 # Those counted from a fixed moment, which can pass only once.
 ONCE = ("OnActiveSec", "OnBootSec", "OnStartupSec")
 SPANS = (*ONCE, "OnUnitActiveSec", "OnUnitInactiveSec")
+# Those that wait for something to happen, for as long as the timer runs.
+EVENTS = ("OnClockChange", "OnTimezoneChange")
+LOCALTIME = Path("/etc/localtime")
 
 
 def boot_time():
@@ -1158,12 +1162,13 @@ def session_start():
 
 
 def timer_triggers(unit):
-    """([(base, seconds)], [Calendar]) of a timer. Raises ValueError."""
+    """([(base, seconds)], [Calendar], [event]) of a timer. Raises ValueError."""
     timer = unit.get("Timer", {})
     spans = [(key, parse_timespan(raw, default=None)) for key in SPANS for raw in timer.get(key, [])]
     if any(seconds is None for _, seconds in spans):
         raise ValueError("timer value")
-    return spans, [Calendar(raw) for raw in timer.get("OnCalendar", [])]
+    return (spans, [Calendar(raw) for raw in timer.get("OnCalendar", [])],
+            [event for event in EVENTS if truthy(last(timer, event, "no"))])
 
 
 class Alarm:
@@ -1179,15 +1184,74 @@ class Alarm:
         self.watch_clock = getattr(os, "TFD_TIMER_CANCEL_ON_SET", 0) if clock != BOOT_CLOCK else 0
 
     def set(self, moment):
-        if self.fd is not None:
-            os.timerfd_settime(self.fd, flags=os.TFD_TIMER_ABSTIME | self.watch_clock,
-                               initial=max(moment, 0.001) if moment is not None else 0)
+        """False when the clock was set since the alarm was last looked at,
+        so that `moment` may no longer be the right one."""
+        try:
+            if self.fd is not None:
+                os.timerfd_settime(self.fd, flags=os.TFD_TIMER_ABSTIME | self.watch_clock,
+                                   initial=max(moment, 0.001) if moment is not None else 0)
+        except OSError as error:
+            if error.errno != errno.ECANCELED:
+                raise
+            return False
+        return True
 
     def clear(self):
         try:
             os.read(self.fd, 8)
         except OSError:
             pass
+
+
+class Changes:
+    """Notices what EVENTS stand for. An Alarm on the wall clock wakes its
+    owner for the first; `fd`, if it could be had, does for the second."""
+
+    def __init__(self, events):
+        self.clock, self.zone = ("OnClockChange" in events), ("OnTimezoneChange" in events)
+        self.fd = self.watch() if self.zone else None
+        self.offset, self.place = self.clock_offset(), self.time_zone()
+
+    @staticmethod
+    def watch():
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        # IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE. The folder, since the link
+        # itself is replaced.
+        if fd >= 0 and libc.inotify_add_watch(fd, os.fsencode(LOCALTIME.parent), 0x8 | 0x80 | 0x100) >= 0:
+            return fd
+        if fd >= 0:
+            os.close(fd)
+        return None
+
+    @staticmethod
+    def clock_offset():
+        """Moves only when the clock is set, or when the device slept, which
+        stops the monotonic clock. systemd counts both as a change."""
+        return time.time() - time.monotonic()
+
+    @staticmethod
+    def time_zone():
+        """None while the link is being replaced."""
+        try:
+            info = LOCALTIME.lstat()
+            return os.readlink(LOCALTIME) if LOCALTIME.is_symlink() else (info.st_ino, info.st_mtime_ns)
+        except OSError:
+            return None
+
+    def happened(self):
+        """Whether there was a change since the last call."""
+        if self.fd is not None:
+            try:
+                os.read(self.fd, 65536)
+            except OSError:
+                pass
+        offset, place = self.clock_offset(), self.time_zone() or self.place
+        # Reading two clocks takes a moment, so a tiny difference means nothing.
+        changed = (self.clock and abs(offset - self.offset) > 0.5) or (self.zone and place != self.place)
+        self.offset, self.place = offset, place
+        return changed
 
 
 class TimerSupervisor(Supervisor):
@@ -1209,7 +1273,7 @@ class TimerSupervisor(Supervisor):
         unit = parse_unit(self.name) or {}
         timer = unit.get("Timer", {})
         try:
-            spans, calendars = timer_triggers(unit)
+            spans, calendars, events = timer_triggers(unit)
         except ValueError as error:
             print(f"{self.name}: cannot parse {error}", file=sys.stderr)
             return self.finish("failed")
@@ -1225,15 +1289,20 @@ class TimerSupervisor(Supervisor):
         bases = {"OnActiveSec": began, "OnBootSec": session_start(), "OnStartupSec": session_start(),
                  "OnUnitActiveSec": began if status_of(service) == "active" else None}
         alarms = [Alarm(BOOT_CLOCK), Alarm(getattr(time, "CLOCK_REALTIME", 0))]
-        descriptors = [alarm.fd for alarm in alarms if alarm.fd is not None]
+        changes = Changes(events)
+        wakers = [*(alarm.fd for alarm in alarms), *([changes.fd] if changes.zone else [])]
+        descriptors = [fd for fd in wakers if fd is not None]
         set_status(self.name, "active")
         while not self.stopping:
             delay = random.uniform(0, spread) if spread else 0
             due_boot = min((bases[key] + seconds + delay for key, seconds in spans if bases.get(key) is not None),
                            default=None)
+            left = []
             while not self.stopping:
                 if hasattr(time, "tzset"):
                     time.tzset()
+                if changes.happened():
+                    break
                 if seen > time.time() + 60:
                     # The clock was set back.
                     seen = time.time()
@@ -1241,19 +1310,23 @@ class TimerSupervisor(Supervisor):
                 due_wall = due_wall and due_wall + delay
                 left = [moment - now for moment, now in ((due_boot, boot_time()), (due_wall, time.time()))
                         if moment is not None]
-                if not left or min(left) <= 0:
+                soonest = min(left, default=None)
+                if soonest is None and not events or soonest is not None and soonest <= 0:
                     break
-                self.note(due_wall if due_wall and due_wall - time.time() <= min(left) else time.time() + min(left),
-                          last_wall)
-                for alarm, moment in zip(alarms, (due_boot, due_wall)):
-                    alarm.set(moment)
-                # A clock without an alarm is looked at once a minute instead.
+                self.note(None if soonest is None else due_wall
+                          if due_wall and due_wall - time.time() <= soonest else time.time() + soonest, last_wall)
+                # An alarm hears of a clock change only while it is set.
+                if not all([alarm.set(moment) for alarm, moment in
+                            zip(alarms, (due_boot, due_wall or (time.time() + 1e8 if changes.clock else None)))]):
+                    continue
+                # What has nothing to wake for it is looked at once a minute.
                 self.wait_until(lambda: self.stopping or select.select(descriptors, [], [], 0)[0],
-                                None if len(descriptors) == 2 else min(60, max(min(left), 0.01)), alarms=descriptors)
+                                None if len(descriptors) == len(wakers) else
+                                min(60, max(60 if soonest is None else soonest, 0.01)), alarms=descriptors)
                 for alarm in alarms:
                     if alarm.fd is not None:
                         alarm.clear()
-            if self.stopping or not left:
+            if self.stopping or not (left or events):
                 break
             last_boot, last_wall = boot_time(), time.time()
             seen = last_wall
@@ -1355,7 +1428,7 @@ HONOURED = {"Type", "Restart", "RestartSec", "RemainAfterExit", "KillMode", "Kil
 LABELS = {"After", "Before", "PartOf", "Wants", "SourcePath", "Documentation", "SyslogIdentifier", "Slice", "OOMPolicy",
           "ExitType", "SendSIGHUP"}
 LIMITS = re.compile(r"^(Memory|CPU|StartupCPU|IO|StartupIO|Tasks|ManagedOOM|OOMScoreAdjust$|Delegate$)|Accounting$")
-TIMER_SETTINGS = {*SPANS, "OnCalendar", "Persistent", "RandomizedDelaySec", "RemainAfterElapse", "AccuracySec"}
+TIMER_SETTINGS = {*SPANS, *EVENTS, "OnCalendar", "Persistent", "RandomizedDelaySec", "RemainAfterElapse", "AccuracySec"}
 
 
 def transient_units(args):
@@ -1419,6 +1492,8 @@ def transient_units(args):
             value = args.pop(0)
         if option[2:] in TIMER_OPTIONS:
             sections["Timer"].append((TIMER_OPTIONS[option[2:]], value))
+        elif option in ("--on-clock-change", "--on-timezone-change"):
+            sections["Timer"].append(({"--on-clock-change": "OnClockChange"}.get(option, "OnTimezoneChange"), "yes"))
         elif option == "--timer-property":
             key, equals, setting_value = value.partition("=")
             if not equals or key not in TIMER_SETTINGS or "\n" in setting_value:
@@ -1465,10 +1540,10 @@ def transient_units(args):
                             "--background", "--job-mode", "--send-sighup", "--ignore-failure", "--no-pager"):
             raise Refused(f"option requires a systemd manager: {option}")
     try:
-        spans, calendars = timer_triggers({"Timer": as_section(sections["Timer"])})
+        triggers = timer_triggers({"Timer": as_section(sections["Timer"])})
     except ValueError as error:
         raise Refused(f"Failed to parse calendar or timer value: {error}") from None
-    if not spans and not calendars:
+    if not any(triggers):
         raise Refused("A timer needs a time: --on-active=, --on-calendar= or another --on option.")
     if name is None:
         name = f"run-p{os.getpid()}-i{random.randrange(1 << 32)}"
