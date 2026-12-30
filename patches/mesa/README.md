@@ -71,6 +71,9 @@ patches that no longer apply, and release as above.
 | 0017 | WebGPU in Chromium browsers: Vulkan and OpenGL could not share semaphores or images. |
 | 0018 | Video in Chromium browsers turned green with Vulkan: both planes of a video frame now share one buffer. |
 | 0019 | Apps that went idle kept the graphics memory they had freed. They now give it back within a few seconds. |
+| 0020 | The compositor made several fences per frame that nobody waited for, half of its CPU time. |
+| 0021 | A fence took 370 µs of CPU time and every frame needs one. They now come from a KGSL timeline, 25 µs. |
+| 0022 | Reading pixels back (screenshots, recording, X11 apps, browser canvases) went through uncached memory: 5 to 9 times faster now. |
 
 ## Drivers from before this
 

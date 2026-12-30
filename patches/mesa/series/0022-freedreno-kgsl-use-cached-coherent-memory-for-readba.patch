@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Retrorerr <116828772+Retrorerr@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 17:21:28 +0000
+Subject: [PATCH] freedreno/kgsl: use cached coherent memory for readbacks and
+ commands
+
+The KGSL winsys ignored FD_BO_CACHED_COHERENT, so everything the CPU read was
+in write-combined memory. Reading back a 1273x2534 image took 18 ms of CPU
+time; with memory that the GPU snoops it is 2 ms. Turnip already does this.
+
+The kernel answers with the flags it used and drops IOCOHERENT where the GPU
+cannot snoop, so ask it once with a small allocation.
+
+Use it for GL's *_READ buffers too: they are staging buffers, but only
+coherent mappings got cached memory.
+---
+ src/freedreno/drm/kgsl/kgsl_bo.c              |  4 +++
+ src/freedreno/drm/kgsl/kgsl_device.c          | 27 +++++++++++++++++++
+ .../drivers/freedreno/freedreno_resource.c    |  6 ++++-
+ 3 files changed, 36 insertions(+), 1 deletion(-)
+
+diff --git a/src/freedreno/drm/kgsl/kgsl_bo.c b/src/freedreno/drm/kgsl/kgsl_bo.c
+index a905a6d..c5c4edb 100644
+--- a/src/freedreno/drm/kgsl/kgsl_bo.c
++++ b/src/freedreno/drm/kgsl/kgsl_bo.c
+@@ -409,6 +409,10 @@ kgsl_bo_new(struct fd_device *dev, uint32_t size, uint32_t flags)
+     if (flags & FD_BO_GPUREADONLY)
+         req.flags |= KGSL_MEMFLAGS_GPUREADONLY;
+ 
++    if (flags & FD_BO_CACHED_COHERENT)
++        req.flags |= KGSL_MEMFLAGS_IOCOHERENT |
++                     (KGSL_CACHEMODE_WRITEBACK << KGSL_CACHEMODE_SHIFT);
++
+     ret = kgsl_pipe_safe_ioctl(dev->fd, IOCTL_KGSL_GPUMEM_ALLOC_ID, &req);
+ 
+     if (ret) {
+diff --git a/src/freedreno/drm/kgsl/kgsl_device.c b/src/freedreno/drm/kgsl/kgsl_device.c
+index 54108b4..076b0c7 100644
+--- a/src/freedreno/drm/kgsl/kgsl_device.c
++++ b/src/freedreno/drm/kgsl/kgsl_device.c
+@@ -9,6 +9,32 @@ static const struct fd_device_funcs funcs = {
+     .destroy = kgsl_device_destroy,
+ };
+ 
++/* Cached memory that the GPU snoops.  Without it every command buffer, vertex
++ * upload and readback goes through write-combined memory, which the CPU reads
++ * a cache line at a time.
++ */
++static bool
++kgsl_has_cached_coherent(int fd)
++{
++    const uint32_t flags = KGSL_MEMFLAGS_IOCOHERENT |
++        (KGSL_CACHEMODE_WRITEBACK << KGSL_CACHEMODE_SHIFT);
++    struct kgsl_gpumem_alloc_id req = {
++        .flags = flags,
++        .size = 0x1000,
++    };
++
++    if (kgsl_pipe_safe_ioctl(fd, IOCTL_KGSL_GPUMEM_ALLOC_ID, &req))
++        return false;
++
++    struct kgsl_gpumem_free_id free_req = { .id = req.id };
++    kgsl_pipe_safe_ioctl(fd, IOCTL_KGSL_GPUMEM_FREE_ID, &free_req);
++
++    /* The kernel answers with the flags it used.  It drops IOCOHERENT where
++     * the GPU cannot snoop.
++     */
++    return (req.flags & flags) == flags;
++}
++
+ struct fd_device *
+ kgsl_device_new(int fd)
+ {
+@@ -34,6 +60,7 @@ kgsl_device_new(int fd)
+     util_queue_init(&dev->submit_queue, "sq", 8, 1, 0, NULL);
+ 
+     dev->bo_size = sizeof(struct kgsl_bo);
++    dev->has_cached_coherent = kgsl_has_cached_coherent(fd);
+     /* Creating a native out-fence (e.g. KWin handing an EGLNativeFence to
+      * SurfaceFlinger) must not disable dma-buf implicit sync for other shared
+      * BOs on this pipe: KGSL Wayland clients still rely on implicit fences.
+diff --git a/src/gallium/drivers/freedreno/freedreno_resource.c b/src/gallium/drivers/freedreno/freedreno_resource.c
+index fdb54dd..c3e0879 100644
+--- a/src/gallium/drivers/freedreno/freedreno_resource.c
++++ b/src/gallium/drivers/freedreno/freedreno_resource.c
+@@ -251,8 +251,12 @@ realloc_bo(struct fd_resource *rsc, uint32_t size)
+    uint32_t flags =
+       ((prsc->target == PIPE_BUFFER) ? FD_BO_HINT_BUFFER : FD_BO_HINT_IMAGE) |
+       COND(rsc->layout.tile_mode, FD_BO_NOMAP) |
++      /* Staging buffers are GL's *_READ buffers.  Staging textures without the
++       * flag are only written by the CPU, which write-combining is good at.
++       */
+       COND((prsc->usage == PIPE_USAGE_STAGING) &&
+-           (prsc->flags & PIPE_RESOURCE_FLAG_MAP_COHERENT),
++           ((prsc->flags & PIPE_RESOURCE_FLAG_MAP_COHERENT) ||
++            (prsc->target == PIPE_BUFFER)),
+            FD_BO_CACHED_COHERENT) |
+       COND(prsc->bind & PIPE_BIND_SHARED, FD_BO_SHARED) |
+       COND(prsc->bind & PIPE_BIND_SCANOUT, FD_BO_SCANOUT);

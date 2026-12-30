@@ -1,0 +1,419 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Retrorerr <116828772+Retrorerr@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 17:21:28 +0000
+Subject: [PATCH] freedreno/kgsl: fence shared buffers once per flush of the
+ app
+
+KGSL has no implicit sync, so the winsys attaches a fence to every shared
+buffer of a submission. It did that for each submission, and a compositor
+makes several per frame: half of KWin's CPU time went into fences nobody
+waited for.
+
+Other processes may only expect to see work after the app flushed. Collect
+the shared buffers and give them one fence then. Flushes that only want a
+fence object, such as glFenceSync, are marked and do not count.
+---
+ src/freedreno/drm/freedreno_drmif.h           |  1 +
+ src/freedreno/drm/freedreno_pipe.c            | 13 +++
+ src/freedreno/drm/freedreno_priv.h            | 13 +++
+ src/freedreno/drm/freedreno_ringbuffer_sp.c   | 35 ++++++++
+ src/freedreno/drm/freedreno_ringbuffer_sp.h   |  2 +
+ src/freedreno/drm/kgsl/kgsl_pipe.c            |  6 ++
+ src/freedreno/drm/kgsl/kgsl_priv.h            |  8 ++
+ src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c   | 81 +++++++++++++------
+ .../drivers/freedreno/freedreno_context.c     |  8 ++
+ src/gallium/include/pipe/p_defines.h          |  2 +
+ src/mesa/main/syncobj.c                       |  3 +-
+ 11 files changed, 147 insertions(+), 25 deletions(-)
+
+diff --git a/src/freedreno/drm/freedreno_drmif.h b/src/freedreno/drm/freedreno_drmif.h
+index bdf1dde..1598f72 100644
+--- a/src/freedreno/drm/freedreno_drmif.h
++++ b/src/freedreno/drm/freedreno_drmif.h
+@@ -208,6 +208,7 @@ struct fd_pipe *fd_pipe_ref(struct fd_pipe *pipe);
+ struct fd_pipe *fd_pipe_ref_locked(struct fd_pipe *pipe);
+ void fd_pipe_del(struct fd_pipe *pipe);
+ void fd_pipe_purge(struct fd_pipe *pipe);
++void fd_pipe_fence_shared(struct fd_pipe *pipe);
+ const struct fd_dev_id * fd_pipe_dev_id(struct fd_pipe *pipe);
+ int fd_pipe_get_param(struct fd_pipe *pipe, enum fd_param_id param,
+                       uint64_t *value);
+diff --git a/src/freedreno/drm/freedreno_pipe.c b/src/freedreno/drm/freedreno_pipe.c
+index c2a008f..bf78c5c 100644
+--- a/src/freedreno/drm/freedreno_pipe.c
++++ b/src/freedreno/drm/freedreno_pipe.c
+@@ -143,10 +143,23 @@ fd_pipe_purge(struct fd_pipe *pipe)
+       fd_fence_del(unflushed_fence);
+    }
+ 
++   fd_pipe_fence_shared(pipe);
++
+    if (pipe->funcs->finish)
+       pipe->funcs->finish(pipe);
+ }
+ 
++/**
++ * Called when the application flushes: from here on other processes may rely
++ * on finding our fences on the buffers we share with them.
++ */
++void
++fd_pipe_fence_shared(struct fd_pipe *pipe)
++{
++   if (pipe->funcs->fence_shared)
++      pipe->funcs->fence_shared(pipe);
++}
++
+ int
+ fd_pipe_get_param(struct fd_pipe *pipe, enum fd_param_id param, uint64_t *value)
+ {
+diff --git a/src/freedreno/drm/freedreno_priv.h b/src/freedreno/drm/freedreno_priv.h
+index 8d4c3c9..64f1f99 100644
+--- a/src/freedreno/drm/freedreno_priv.h
++++ b/src/freedreno/drm/freedreno_priv.h
+@@ -321,6 +321,12 @@ struct fd_pipe_funcs {
+     * the pipe implementation)
+     */
+    void (*flush)(struct fd_pipe *pipe, uint32_t fence);
++
++   /**
++    * Make the submits so far visible to other users of the shared buffers
++    * they access (if the implementation puts that off until it is needed)
++    */
++   void (*fence_shared)(struct fd_pipe *pipe);
+    void (*finish)(struct fd_pipe *pipe);
+ 
+    int (*get_param)(struct fd_pipe *pipe, enum fd_param_id param,
+@@ -340,6 +346,13 @@ struct fd_pipe_control {
+ 
+ struct fd_pipe {
+    struct fd_device *dev;
++
++   /**
++    * Shared buffers of enqueued submits wait for fence_shared().  Protected
++    * by fd_device::submit_lock
++    */
++   bool shared_unfenced;
++
+    enum fd_pipe_id id;
+    struct fd_dev_id dev_id;
+    uint8_t gen;
+diff --git a/src/freedreno/drm/freedreno_ringbuffer_sp.c b/src/freedreno/drm/freedreno_ringbuffer_sp.c
+index 9bf91cc..7824822 100644
+--- a/src/freedreno/drm/freedreno_ringbuffer_sp.c
++++ b/src/freedreno/drm/freedreno_ringbuffer_sp.c
+@@ -365,6 +365,11 @@ fd_submit_sp_flush(struct fd_submit *submit, int in_fence_fd, bool use_fence_fd)
+    /* An output fence alone does not mean client buffers are explicitly synced.
+     * In particular, KGSL must retain implicit waits in that case.
+     */
++   if (use_fence_fd)
++      pipe->shared_unfenced = false;
++   else if (has_shared)
++      pipe->shared_unfenced = true;
++
+    if ((in_fence_fd != -1) && !dev->disable_explicit_sync_heuristic)
+       pipe->no_implicit_sync = true;
+ 
+@@ -433,6 +438,36 @@ fd_pipe_sp_flush(struct fd_pipe *pipe, uint32_t fence)
+    pthread_mutex_unlock(&flush_mtx);
+ }
+ 
++static void
++fence_shared_cleanup(void *job, void *gdata, int thread_index)
++{
++   fd_pipe_del(job);
++}
++
++/* Run attach() for the pipe once everything submitted so far has reached the
++ * kernel, unless a submit with a fence already took care of it.
++ */
++void
++fd_pipe_sp_fence_shared(struct fd_pipe *pipe, util_queue_execute_func attach)
++{
++   struct fd_device *dev = pipe->dev;
++
++   simple_mtx_lock(&dev->submit_lock);
++
++   if (pipe->shared_unfenced) {
++      pipe->shared_unfenced = false;
++
++      if (fd_device_threaded_submit(dev)) {
++         util_queue_add_job(&dev->submit_queue, fd_pipe_ref(pipe), NULL, attach,
++                            fence_shared_cleanup, 0);
++      } else {
++         attach(pipe, NULL, 0);
++      }
++   }
++
++   simple_mtx_unlock(&dev->submit_lock);
++}
++
+ static void
+ fd_submit_sp_destroy(struct fd_submit *submit)
+ {
+diff --git a/src/freedreno/drm/freedreno_ringbuffer_sp.h b/src/freedreno/drm/freedreno_ringbuffer_sp.h
+index 006182c..eeffaa7 100644
+--- a/src/freedreno/drm/freedreno_ringbuffer_sp.h
++++ b/src/freedreno/drm/freedreno_ringbuffer_sp.h
+@@ -121,6 +121,8 @@ struct fd_ringbuffer_sp {
+ FD_DEFINE_CAST(fd_ringbuffer, fd_ringbuffer_sp);
+ 
+ void fd_pipe_sp_flush(struct fd_pipe *pipe, uint32_t fence);
++void fd_pipe_sp_fence_shared(struct fd_pipe *pipe,
++                             util_queue_execute_func attach);
+ uint32_t fd_submit_append_bo(struct fd_submit_sp *submit, struct fd_bo *bo);
+ struct fd_submit *fd_submit_sp_new(struct fd_pipe *pipe,
+                                    flush_submit_list_fn flush_submit_list);
+diff --git a/src/freedreno/drm/kgsl/kgsl_pipe.c b/src/freedreno/drm/kgsl/kgsl_pipe.c
+index b5e9742..71c37f7 100644
+--- a/src/freedreno/drm/kgsl/kgsl_pipe.c
++++ b/src/freedreno/drm/kgsl/kgsl_pipe.c
+@@ -147,6 +147,10 @@ kgsl_pipe_destroy(struct fd_pipe *pipe)
+         .drawctxt_id = kgsl_pipe->queue_id,
+     };
+ 
++    /* Emptied by fd_pipe_purge() */
++    assert(!util_dynarray_num_elements(&kgsl_pipe->unfenced_bos, struct fd_bo *));
++    util_dynarray_fini(&kgsl_pipe->unfenced_bos);
++
+     fd_pipe_sp_ringpool_fini(pipe);
+     kgsl_pipe_safe_ioctl(pipe->dev->fd, IOCTL_KGSL_DRAWCTXT_DESTROY, &req);
+     free(kgsl_pipe);
+@@ -185,6 +189,7 @@ static const struct fd_pipe_funcs pipe_funcs = {
+     .submit_new = kgsl_submit_sp_new,
+     .reset_status = kgsl_reset_status,
+     .flush = fd_pipe_sp_flush,
++    .fence_shared = kgsl_pipe_fence_shared,
+     .wait = kgsl_pipe_wait,
+     .get_param = kgsl_pipe_get_param,
+     .set_param = kgsl_pipe_set_param,
+@@ -205,6 +210,7 @@ struct fd_pipe *kgsl_pipe_new(struct fd_device *dev, enum fd_pipe_id id,
+     pipe = &kgsl_pipe->base;
+     pipe->dev = dev;
+     pipe->funcs = &pipe_funcs;
++    util_dynarray_init(&kgsl_pipe->unfenced_bos, NULL);
+ 
+     struct kgsl_devinfo info;
+     if(kgsl_get_prop(dev->fd, KGSL_PROP_DEVICE_INFO, &info, sizeof(info)))
+diff --git a/src/freedreno/drm/kgsl/kgsl_priv.h b/src/freedreno/drm/kgsl/kgsl_priv.h
+index 83d9f54..76168fc 100644
+--- a/src/freedreno/drm/kgsl/kgsl_priv.h
++++ b/src/freedreno/drm/kgsl/kgsl_priv.h
+@@ -6,6 +6,7 @@
+ #endif
+ 
+ #include "freedreno_priv.h"
++#include "util/u_dynarray.h"
+ 
+ /* TODO the KGSL kernel interface should probably be moved */
+ /* into someplace common that both turnip and freedreno can use */
+@@ -34,6 +35,12 @@ struct kgsl_pipe {
+      * one (see kgsl_ringbuffer_sp.c implicit sync).
+      */
+     char timeline[32];
++
++    /* dma-bufs used by submits whose fence isn't attached yet, and the last
++     * of those submits' timestamp. Only touched by the submit queue.
++     */
++    struct util_dynarray unfenced_bos;
++    uint32_t unfenced_timestamp;
+ };
+ FD_DEFINE_CAST(fd_pipe, kgsl_pipe);
+ 
+@@ -41,6 +48,7 @@ struct fd_pipe *kgsl_pipe_new(struct fd_device *dev, enum fd_pipe_id id,
+                               uint32_t prio);
+ int kgsl_pipe_safe_ioctl(int fd, unsigned long request, void *arg);
+ struct fd_submit *kgsl_submit_sp_new(struct fd_pipe *pipe);
++void kgsl_pipe_fence_shared(struct fd_pipe *pipe);
+ 
+ struct kgsl_bo {
+     struct fd_bo base;
+diff --git a/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c b/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c
+index 29a4d5f..4bd628e 100644
+--- a/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c
++++ b/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c
+@@ -42,7 +42,12 @@ timestamp_to_fd(struct fd_pipe *pipe, uint32_t timestamp)
+  *    from other contexts, unless the pipe uses explicit sync (msm's
+  *    MSM_SUBMIT_NO_IMPLICIT); our own fences are skipped because the
+  *    context executes in order,
+- *  - after the submit, attach its fence to the buffer.
++ *  - after the submit, attach its fence to the buffer. Creating a fence costs
++ *    the CPU more than ten times what the submit itself does, and the other
++ *    process can't expect to find it before the application has flushed. So a
++ *    frame's submits only note their buffers, and one fence for the last of
++ *    them is attached to all: that of a submit which needs a fence anyway, or
++ *    one made when the application flushes.
+  *
+  * Every BO backed by a dma-buf (KGSL_BO_IMPORT: imports and the dma-heap
+  * allocations used for shared/scanout BOs) takes part.
+@@ -57,6 +62,16 @@ bo_dmabuf_fd(struct fd_bo *bo)
+     return kgsl_bo->import_fd;
+ }
+ 
++static bool
++has_bo(struct util_dynarray *bos, struct fd_bo *bo)
++{
++    util_dynarray_foreach (bos, struct fd_bo *, b) {
++        if (*b == bo)
++            return true;
++    }
++    return false;
++}
++
+ static void
+ collect_dmabuf_bos(struct list_head *submit_list, struct util_dynarray *bos)
+ {
+@@ -65,17 +80,8 @@ collect_dmabuf_bos(struct list_head *submit_list, struct util_dynarray *bos)
+ 
+         for (unsigned i = 0; i < fd_submit->nr_bos; i++) {
+             struct fd_bo *bo = fd_submit->bos[i];
+-            bool seen = false;
+-
+-            if (bo_dmabuf_fd(bo) < 0)
+-                continue;
+-            util_dynarray_foreach (bos, struct fd_bo *, b) {
+-                if (*b == bo) {
+-                    seen = true;
+-                    break;
+-                }
+-            }
+-            if (!seen)
++
++            if (bo_dmabuf_fd(bo) >= 0 && !has_bo(bos, bo))
+                 util_dynarray_append_typed(bos, struct fd_bo *, fd_bo_ref(bo));
+         }
+     }
+@@ -157,16 +163,46 @@ implicit_in_fence(struct kgsl_pipe *kgsl_pipe, struct util_dynarray *bos)
+     return in_fence_fd;
+ }
+ 
++/* Attach the fence to the buffers of all submits up to it. */
+ static void
+-attach_out_fence(struct util_dynarray *bos, int fence_fd)
++attach_out_fence(struct kgsl_pipe *kgsl_pipe, int fence_fd)
+ {
++    struct util_dynarray *bos = &kgsl_pipe->unfenced_bos;
++
++    if (!kgsl_pipe->timeline[0])
++        learn_timeline(kgsl_pipe, fence_fd);
++
+     util_dynarray_foreach (bos, struct fd_bo *, b) {
+         struct dma_buf_import_sync_file import = {
+             .flags = DMA_BUF_SYNC_WRITE,
+             .fd = fence_fd,
+         };
+         drmIoctl(bo_dmabuf_fd(*b), DMA_BUF_IOCTL_IMPORT_SYNC_FILE, &import);
++        fd_bo_del(*b);
+     }
++    util_dynarray_clear(bos);
++}
++
++static void
++fence_shared(void *job, void *gdata, int thread_index)
++{
++    struct kgsl_pipe *kgsl_pipe = to_kgsl_pipe((struct fd_pipe *)job);
++
++    if (!util_dynarray_num_elements(&kgsl_pipe->unfenced_bos, struct fd_bo *))
++        return;
++
++    int fd = timestamp_to_fd(&kgsl_pipe->base, kgsl_pipe->unfenced_timestamp);
++
++    /* Without a fence the import fails, and the buffers are let go. */
++    attach_out_fence(kgsl_pipe, fd);
++    if (fd >= 0)
++        close(fd);
++}
++
++void
++kgsl_pipe_fence_shared(struct fd_pipe *pipe)
++{
++    fd_pipe_sp_fence_shared(pipe, fence_shared);
+ }
+ 
+ static int
+@@ -273,18 +309,15 @@ flush_submit_list(struct list_head *submit_list)
+         fd_submit->out_fence->fence_fd = fd;
+     }
+ 
+-    if (util_dynarray_num_elements(&dmabuf_bos, struct fd_bo *)) {
+-        int fd = fd_submit->out_fence->use_fence_fd ?
+-            fd_submit->out_fence->fence_fd : timestamp_to_fd(pipe, req.timestamp);
+-
+-        if (fd >= 0) {
+-            if (!kgsl_pipe->timeline[0])
+-                learn_timeline(kgsl_pipe, fd);
+-            attach_out_fence(&dmabuf_bos, fd);
+-            if (fd != fd_submit->out_fence->fence_fd)
+-                close(fd);
+-        }
++    util_dynarray_foreach (&dmabuf_bos, struct fd_bo *, b) {
++        if (!has_bo(&kgsl_pipe->unfenced_bos, *b))
++            util_dynarray_append_typed(&kgsl_pipe->unfenced_bos, struct fd_bo *,
++                                       fd_bo_ref(*b));
+     }
++    kgsl_pipe->unfenced_timestamp = req.timestamp;
++
++    if (fd_submit->out_fence->use_fence_fd)
++        attach_out_fence(kgsl_pipe, fd_submit->out_fence->fence_fd);
+ 
+ out:
+     if (fd_submit->in_fence_fd != -1) {
+diff --git a/src/gallium/drivers/freedreno/freedreno_context.c b/src/gallium/drivers/freedreno/freedreno_context.c
+index e2291d2..2a4c9ec 100644
+--- a/src/gallium/drivers/freedreno/freedreno_context.c
++++ b/src/gallium/drivers/freedreno/freedreno_context.c
+@@ -30,6 +30,9 @@ fd_context_flush(struct pipe_context *pctx, struct pipe_fence_handle **fencep,
+    struct fd_context *ctx = fd_context(pctx);
+    struct pipe_fence_handle *fence = NULL;
+    struct fd_batch *batch = fd_bc_last_batch(ctx);
++   /* Flushes after which other processes may not expect to see our work: */
++   const unsigned internal =
++      PIPE_FLUSH_DEFERRED | PIPE_FLUSH_INTERMEDIATE | PIPE_FLUSH_FENCE_ONLY;
+ 
+    DBG("%p: %p: flush: flags=%x, fencep=%p", ctx, batch, flags, fencep);
+ 
+@@ -45,6 +48,8 @@ fd_context_flush(struct pipe_context *pctx, struct pipe_fence_handle **fencep,
+       batch = fd_context_batch(ctx);
+    } else if (!batch) {
+       ctx->explicit_present_fence = false;
++      if (!(flags & internal))
++         fd_pipe_fence_shared(ctx->pipe);
+       return;
+    }
+ 
+@@ -121,6 +126,9 @@ fd_context_flush(struct pipe_context *pctx, struct pipe_fence_handle **fencep,
+ out:
+    ctx->explicit_present_fence = false;
+ 
++   if (!(flags & internal))
++      fd_pipe_fence_shared(ctx->pipe);
++
+    if (fencep)
+       fd_pipe_fence_ref(fencep, fence);
+ 
+diff --git a/src/gallium/include/pipe/p_defines.h b/src/gallium/include/pipe/p_defines.h
+index f612217..d7b2e1f 100644
+--- a/src/gallium/include/pipe/p_defines.h
++++ b/src/gallium/include/pipe/p_defines.h
+@@ -361,6 +361,8 @@ enum pipe_flush_flags
+    PIPE_FLUSH_BOTTOM_OF_PIPE = (1 << 6),
+    /* this is triggered internally and does not signal the end of commands */
+    PIPE_FLUSH_INTERMEDIATE = (1 << 7),
++   /** Only a fence is wanted: the application hasn't asked for a flush. */
++   PIPE_FLUSH_FENCE_ONLY = (1 << 8),
+ };
+ 
+ /**
+diff --git a/src/mesa/main/syncobj.c b/src/mesa/main/syncobj.c
+index b7a8df8..222ea2f 100644
+--- a/src/mesa/main/syncobj.c
++++ b/src/mesa/main/syncobj.c
+@@ -294,7 +294,8 @@ _mesa_fence_sync(struct gl_context *ctx, GLenum condition, GLbitfield flags)
+       assert(syncObj->fence == NULL);
+ 
+       /* Deferred flush are only allowed when there's a single context. See issue 1430 */
+-      ctx->pipe->flush(ctx->pipe, &syncObj->fence, ctx->Shared->RefCount == 1 ? PIPE_FLUSH_DEFERRED : 0);
++      ctx->pipe->flush(ctx->pipe, &syncObj->fence, PIPE_FLUSH_FENCE_ONLY |
++                       (ctx->Shared->RefCount == 1 ? PIPE_FLUSH_DEFERRED : 0));
+ 
+       simple_mtx_lock(&ctx->Shared->Mutex);
+       _mesa_set_add(ctx->Shared->SyncObjects, syncObj);

@@ -1,0 +1,312 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Retrorerr <116828772+Retrorerr@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 17:21:28 +0000
+Subject: [PATCH] freedreno/kgsl, turnip/kgsl: get fences from a software
+ timeline
+
+A KGSL_TIMESTAMP_EVENT fence is backed by a hardware fence, and creating one
+took about 370 us of CPU time on an Adreno 840. Exporting a fence is done for
+every frame, by the compositor and by every app.
+
+Signal a KGSL timeline with an auxiliary command of the same context instead
+and take the fence from the timeline: about 25 us. Kernels without timelines
+keep using the event. A fence of a context that hangs is signaled as well,
+sooner than an event fence.
+---
+ src/freedreno/drm/kgsl/kgsl_pipe.c          |  7 ++
+ src/freedreno/drm/kgsl/kgsl_priv.h          | 11 +++
+ src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c | 84 +++++++++++++++++++-
+ src/freedreno/vulkan/tu_knl_kgsl.cc         | 85 +++++++++++++++++++++
+ src/freedreno/vulkan/tu_queue.h             |  9 +++
+ 5 files changed, 192 insertions(+), 4 deletions(-)
+
+diff --git a/src/freedreno/drm/kgsl/kgsl_pipe.c b/src/freedreno/drm/kgsl/kgsl_pipe.c
+index 71c37f7..8c974ff 100644
+--- a/src/freedreno/drm/kgsl/kgsl_pipe.c
++++ b/src/freedreno/drm/kgsl/kgsl_pipe.c
+@@ -153,6 +153,13 @@ kgsl_pipe_destroy(struct fd_pipe *pipe)
+ 
+     fd_pipe_sp_ringpool_fini(pipe);
+     kgsl_pipe_safe_ioctl(pipe->dev->fd, IOCTL_KGSL_DRAWCTXT_DESTROY, &req);
++
++    /* After the context, which signals what it still had queued: destroying
++     * the timeline signals fences that are left, finished or not.
++     */
++    if (kgsl_pipe->sw_timeline == KGSL_TIMELINE_READY)
++        kgsl_pipe_safe_ioctl(pipe->dev->fd, IOCTL_KGSL_TIMELINE_DESTROY,
++                             &kgsl_pipe->sw_timeline_id);
+     free(kgsl_pipe);
+ }
+ 
+diff --git a/src/freedreno/drm/kgsl/kgsl_priv.h b/src/freedreno/drm/kgsl/kgsl_priv.h
+index 76168fc..d8232ba 100644
+--- a/src/freedreno/drm/kgsl/kgsl_priv.h
++++ b/src/freedreno/drm/kgsl/kgsl_priv.h
+@@ -41,6 +41,17 @@ struct kgsl_pipe {
+      */
+     struct util_dynarray unfenced_bos;
+     uint32_t unfenced_timestamp;
++
++    /* KGSL timeline the context signals for its fences, and the last value
++     * queued on it. Only touched by the submit queue.
++     */
++    enum {
++        KGSL_TIMELINE_UNTRIED,
++        KGSL_TIMELINE_READY,
++        KGSL_TIMELINE_UNSUPPORTED,
++    } sw_timeline;
++    uint32_t sw_timeline_id;
++    uint64_t sw_timeline_seqno;
+ };
+ FD_DEFINE_CAST(fd_pipe, kgsl_pipe);
+ 
+diff --git a/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c b/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c
+index 4bd628e..aa36f56 100644
+--- a/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c
++++ b/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c
+@@ -28,6 +28,82 @@ timestamp_to_fd(struct fd_pipe *pipe, uint32_t timestamp)
+     return fd;
+ }
+ 
++/*
++ * Fence for all work submitted so far, by way of a KGSL timeline: queue a
++ * signal behind that work and get a fence for the signal's value.
++ *
++ * A fence made from a timestamp is backed by a hardware fence on recent
++ * kernels, so that the display can wait for it without the CPU. Setting one
++ * up keeps the calling CPU busy for 300 to 600 us on Snapdragon 8 Elite, more
++ * than everything else a frame does in the kernel. Timeline fences take 25 us
++ * and signal just as soon.
++ */
++static int
++timeline_to_fd(struct fd_pipe *pipe)
++{
++    struct kgsl_pipe *kgsl_pipe = to_kgsl_pipe(pipe);
++
++    if (kgsl_pipe->sw_timeline == KGSL_TIMELINE_UNTRIED) {
++        struct kgsl_timeline_create create = { .seqno = 0 };
++
++        if (kgsl_pipe_safe_ioctl(pipe->dev->fd, IOCTL_KGSL_TIMELINE_CREATE, &create)) {
++            kgsl_pipe->sw_timeline = KGSL_TIMELINE_UNSUPPORTED;
++        } else {
++            kgsl_pipe->sw_timeline = KGSL_TIMELINE_READY;
++            kgsl_pipe->sw_timeline_id = create.id;
++        }
++    }
++
++    if (kgsl_pipe->sw_timeline != KGSL_TIMELINE_READY)
++        return -1;
++
++    struct kgsl_timeline_val val = {
++        .timeline = kgsl_pipe->sw_timeline_id,
++        .seqno = kgsl_pipe->sw_timeline_seqno + 1,
++    };
++    struct kgsl_gpu_aux_command_timeline signal = {
++        .timelines = (uintptr_t) &val,
++        .timelines_size = sizeof(val),
++        .count = 1,
++    };
++    struct kgsl_gpu_aux_command_generic cmd = {
++        .type = KGSL_GPU_AUX_COMMAND_TIMELINE,
++        .priv = (uintptr_t) &signal,
++        .size = sizeof(signal),
++    };
++    struct kgsl_gpu_aux_command req = {
++        .flags = KGSL_GPU_AUX_COMMAND_TIMELINE,
++        .context_id = kgsl_pipe->queue_id,
++        .cmdlist = (uintptr_t) &cmd,
++        .cmdsize = sizeof(cmd),
++        .numcmds = 1,
++    };
++
++    if (kgsl_pipe_safe_ioctl(pipe->dev->fd, IOCTL_KGSL_GPU_AUX_COMMAND, &req))
++        return -1;
++    kgsl_pipe->sw_timeline_seqno = val.seqno;
++
++    struct kgsl_timeline_fence_get get = {
++        .timeline = kgsl_pipe->sw_timeline_id,
++        .seqno = val.seqno,
++        .handle = -1,
++    };
++
++    if (kgsl_pipe_safe_ioctl(pipe->dev->fd, IOCTL_KGSL_TIMELINE_FENCE_GET, &get))
++        return -1;
++
++    return get.handle;
++}
++
++/* Fence for the submit with the given timestamp, which must be the last. */
++static int
++last_submit_to_fd(struct fd_pipe *pipe, uint32_t timestamp)
++{
++    int fd = timeline_to_fd(pipe);
++
++    return fd >= 0 ? fd : timestamp_to_fd(pipe, timestamp);
++}
++
+ /*
+  * Implicit sync for dma-bufs.
+  *
+@@ -42,8 +118,8 @@ timestamp_to_fd(struct fd_pipe *pipe, uint32_t timestamp)
+  *    from other contexts, unless the pipe uses explicit sync (msm's
+  *    MSM_SUBMIT_NO_IMPLICIT); our own fences are skipped because the
+  *    context executes in order,
+- *  - after the submit, attach its fence to the buffer. Creating a fence costs
+- *    the CPU more than ten times what the submit itself does, and the other
++ *  - after the submit, attach its fence to the buffer. Creating a fence can
++ *    cost the CPU ten times what the submit itself does, and the other
+  *    process can't expect to find it before the application has flushed. So a
+  *    frame's submits only note their buffers, and one fence for the last of
+  *    them is attached to all: that of a submit which needs a fence anyway, or
+@@ -191,7 +267,7 @@ fence_shared(void *job, void *gdata, int thread_index)
+     if (!util_dynarray_num_elements(&kgsl_pipe->unfenced_bos, struct fd_bo *))
+         return;
+ 
+-    int fd = timestamp_to_fd(&kgsl_pipe->base, kgsl_pipe->unfenced_timestamp);
++    int fd = last_submit_to_fd(&kgsl_pipe->base, kgsl_pipe->unfenced_timestamp);
+ 
+     /* Without a fence the import fails, and the buffers are let go. */
+     attach_out_fence(kgsl_pipe, fd);
+@@ -299,7 +375,7 @@ flush_submit_list(struct list_head *submit_list)
+     fd_submit->out_fence->kfence = req.timestamp;
+ 
+     if (fd_submit->out_fence->use_fence_fd) {
+-        int fd = timestamp_to_fd(pipe, req.timestamp);
++        int fd = last_submit_to_fd(pipe, req.timestamp);
+         if (fd < 0) {
+             ret = -errno;
+             ERROR_MSG("Failed to create sync file for timestamp (%s)", strerror(-ret));
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+index 3d8996b..5b75fa8 100644
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -112,6 +112,7 @@ kgsl_submitqueue_new(struct tu_device *dev, struct tu_queue *queue)
+       return ret;
+ 
+    queue->msm_queue_id = req.drawctxt_id;
++   simple_mtx_init(&queue->kgsl_timeline.lock, mtx_plain);
+ 
+    return 0;
+ }
+@@ -124,6 +125,14 @@ kgsl_submitqueue_close(struct tu_device *dev, struct tu_queue *queue)
+    };
+ 
+    safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_DRAWCTXT_DESTROY, &req);
++
++   /* After the context, which signals what it still had queued: destroying the
++    * timeline signals the fences that are left, finished or not.
++    */
++   if (queue->kgsl_timeline.ready)
++      safe_ioctl(queue->device->fd, IOCTL_KGSL_TIMELINE_DESTROY,
++                 &queue->kgsl_timeline.id);
++   simple_mtx_destroy(&queue->kgsl_timeline.lock);
+ }
+ 
+ static void kgsl_bo_finish(struct tu_device *dev, struct tu_bo *bo);
+@@ -987,10 +996,86 @@ timestamp_to_fd(struct tu_queue *queue, uint32_t timestamp)
+    return fd;
+ }
+ 
++/* Returns a sync file for all the work submitted to the queue so far, or -1.
++ *
++ * A KGSL_TIMESTAMP_EVENT fence costs hundreds of microseconds of CPU time,
++ * because the kernel backs it with a hardware fence.  A fence on a software
++ * timeline that an (empty) command of this queue advances is an order of
++ * magnitude cheaper, and presenting needs one for every frame.
++ */
++static int
++timeline_to_fd(struct tu_queue *queue)
++{
++   const int kgsl_fd = queue->device->fd;
++   int fd = -1;
++
++   simple_mtx_lock(&queue->kgsl_timeline.lock);
++
++   if (!queue->kgsl_timeline.tried) {
++      struct kgsl_timeline_create create = {};
++
++      queue->kgsl_timeline.tried = true;
++      if (!safe_ioctl(kgsl_fd, IOCTL_KGSL_TIMELINE_CREATE, &create)) {
++         queue->kgsl_timeline.id = create.id;
++         queue->kgsl_timeline.ready = true;
++      }
++   }
++
++   if (queue->kgsl_timeline.ready) {
++      struct kgsl_timeline_val val = {
++         .seqno = queue->kgsl_timeline.seqno + 1,
++         .timeline = queue->kgsl_timeline.id,
++      };
++      struct kgsl_gpu_aux_command_timeline signal = {
++         .timelines = reinterpret_cast<uintptr_t>(&val),
++         .count = 1,
++         .timelines_size = sizeof(val),
++      };
++      struct kgsl_gpu_aux_command_generic cmd = {
++         .priv = reinterpret_cast<uintptr_t>(&signal),
++         .size = sizeof(signal),
++         .type = KGSL_GPU_AUX_COMMAND_TIMELINE,
++      };
++      struct kgsl_gpu_aux_command req = {
++         .flags = KGSL_GPU_AUX_COMMAND_TIMELINE,
++         .cmdlist = reinterpret_cast<uintptr_t>(&cmd),
++         .cmdsize = sizeof(cmd),
++         .numcmds = 1,
++         .context_id = queue->msm_queue_id,
++      };
++
++      if (!safe_ioctl(kgsl_fd, IOCTL_KGSL_GPU_AUX_COMMAND, &req)) {
++         struct kgsl_timeline_fence_get get = {
++            .seqno = val.seqno,
++            .timeline = queue->kgsl_timeline.id,
++            .handle = -1,
++         };
++
++         queue->kgsl_timeline.seqno = val.seqno;
++         if (!safe_ioctl(kgsl_fd, IOCTL_KGSL_TIMELINE_FENCE_GET, &get))
++            fd = get.handle;
++      }
++   }
++
++   simple_mtx_unlock(&queue->kgsl_timeline.lock);
++
++   return fd;
++}
++
+ static int
+ kgsl_syncobj_ts_to_fd(const struct kgsl_syncobj *syncobj)
+ {
+    assert(syncobj->state == KGSL_SYNCOBJ_STATE_TS);
++
++   /* The timeline fence covers everything submitted so far, so it only stands
++    * for the last submission.
++    */
++   if ((uint32_t) p_atomic_read(&syncobj->queue->fence) == syncobj->timestamp) {
++      int fd = timeline_to_fd(syncobj->queue);
++      if (fd >= 0)
++         return fd;
++   }
++
+    return timestamp_to_fd(syncobj->queue, syncobj->timestamp);
+ }
+ 
+diff --git a/src/freedreno/vulkan/tu_queue.h b/src/freedreno/vulkan/tu_queue.h
+index 48f2ea9..1061bcc 100644
+--- a/src/freedreno/vulkan/tu_queue.h
++++ b/src/freedreno/vulkan/tu_queue.h
+@@ -36,6 +36,15 @@ struct tu_queue
+    unsigned render_pass_idx;
+ 
+    int fence;           /* timestamp/fence of the last queue submission */
++
++   /* KGSL software timeline behind exported sync files, see timeline_to_fd() */
++   struct {
++      simple_mtx_t lock;
++      bool tried;
++      bool ready;
++      uint32_t id;
++      uint64_t seqno;
++   } kgsl_timeline;
+ };
+ VK_DEFINE_HANDLE_CASTS(tu_queue, vk.base, VkQueue, VK_OBJECT_TYPE_QUEUE)
+ 
