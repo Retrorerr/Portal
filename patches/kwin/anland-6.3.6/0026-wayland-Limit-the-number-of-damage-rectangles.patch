@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Portal <116828772+Retrorerr@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 13:00:00 +0000
+Subject: [PATCH] wayland: Limit the number of damage rectangles
+
+Toolkits report every item that moved on its own. A scrolled Qt list sends
+some eighty rectangles per frame, which cover most of the area between them.
+Each was added to the pending damage by itself, and the result was then
+mapped, united and culled several times, although the texture upload takes
+the bounding box as soon as there are three of them.
+
+Replace damage of more than 16 rectangles by its bounding box, as other
+compositors do.
+---
+diff --git a/src/wayland/surface.cpp b/src/wayland/surface.cpp
+--- a/src/wayland/surface.cpp
++++ b/src/wayland/surface.cpp
+@@ -304,9 +304,23 @@
+     pending->buffer = Display::bufferForResource(buffer);
+ }
+ 
++// Toolkits report every item that moved on its own, so a scrolled list arrives
++// as some eighty rectangles that cover nearly all of the area between them.
++// Adding them up, mapping them to the outputs and culling with them then costs
++// more than painting the few pixels that so exact a region leaves out.
++template<typename T>
++static void limitDamage(T &damage)
++{
++    constexpr int maxRects = 16;
++    if (damage.rectCount() > maxRects) {
++        damage = T(damage.boundingRect());
++    }
++}
++
+ void SurfaceInterfacePrivate::surface_damage(Resource *, int32_t x, int32_t y, int32_t width, int32_t height)
+ {
+     pending->damage += QRect(x, y, width, height);
++    limitDamage(pending->damage);
+ }
+ 
+ void SurfaceInterfacePrivate::surface_frame(Resource *resource, uint32_t callback)
+@@ -412,6 +426,7 @@
+ void SurfaceInterfacePrivate::surface_damage_buffer(Resource *resource, int32_t x, int32_t y, int32_t width, int32_t height)
+ {
+     pending->bufferDamage += QRect(x, y, width, height);
++    limitDamage(pending->bufferDamage);
+ }
+ 
+ void SurfaceInterfacePrivate::surface_offset(Resource *resource, int32_t x, int32_t y)

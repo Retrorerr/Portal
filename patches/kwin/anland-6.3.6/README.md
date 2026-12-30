@@ -11,7 +11,7 @@ directory inside Debian 13 (trixie) on a native ARM64 runner.
 | --- | --- |
 | Debian KWin 6.3.6 | `kwin_6.3.6.orig.tar.xz`, SHA-256 `27f2205f06d58f1d1f480d2a94ae24022c2f95b9c1fdc5a549f8e143713fce12` |
 | lfdevs Debian packaging with the Anland backend | [lfdevs/kwin](https://github.com/lfdevs/kwin) tag `anland-5.13-debian-4_6.3.6-95`, commit `beea4c3d22f08100b1b3acda1bd502e87bb1a347` |
-| Portal patches | `0001-*.patch` to `0025-*.patch` here, appended to the lfdevs quilt series |
+| Portal patches | `0001-*.patch` to `0026-*.patch` here, appended to the lfdevs quilt series |
 
 The lfdevs tag is the source of the `kwin` 4:6.3.6-95 packages installed in
 Portal's guest (lfdevs/anland-termux release 5.13.3, pinned in
@@ -128,16 +128,17 @@ Portal's guest (lfdevs/anland-termux release 5.13.3, pinned in
 * `0020` stops KWin crashing when it exits while an app owns the clipboard:
   the last clients go after `waylandServer()` has become null, and the
   clipboard bridge asked it for the seat.
-* `0021` to `0025` make a frame cheaper. On an Adreno 840 a scrolled file
+* `0021` to `0026` make a frame cheaper. On an Adreno 840 a scrolled file
   manager frame went from about nine render passes to one, and KWin from
-  8.6% to 6% of a core:
+  17% to about 7% of a core (with Mesa patches `0020` and `0021`):
   * `0021` creates fences only where someone waits for them;
   * `0022` tells apps to draw their next frame before KWin paints, not after;
   * `0023` rounds damage to the pixels it really covers, so a maximized window
     no longer redraws the panel below it with every frame;
   * `0024` keeps the rendered cursor until its image changes;
   * `0025` recolors the background behind menus and panels in place instead of
-    copying it.
+    copying it;
+  * `0026` replaces damage of more than 16 rectangles by its bounding box.
 
 The library is linked without `-Bsymbolic`, as Debian builds it, which
 `assets/guest-arm64/anland-damage.c` relies on to interpose KWin's repaint
