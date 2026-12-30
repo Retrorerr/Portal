@@ -56,6 +56,8 @@ internal class KeyboardFeel(context: Context) {
     }
 
     private var pool: SoundPool? = null
+    private var lastSound = 0L
+    private var nextSound = 0L
     private val sounds = IntArray(KeySounds.size)
 
     /** Reads the sounds, some time before the first key. */
@@ -87,6 +89,10 @@ internal class KeyboardFeel(context: Context) {
         }
         if (sound <= 0 || feel != KeyFeel.Tap && feel != KeyFeel.Special) return
         load()
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now < nextSound) return
+        nextSound = now + if (now - lastSound > ASLEEP_AFTER_MS) WAKING_MS else SAME_STEP_MS
+        lastSound = now
         val which = when (role) { KeyRole.Space -> 1; KeyRole.Backspace -> 2; KeyRole.Enter -> 3; else -> 0 }
         // As the ear hears it: half way along the slider is half as loud.
         val volume = (sound / 100f) * (sound / 100f)
@@ -96,6 +102,13 @@ internal class KeyboardFeel(context: Context) {
     }
 
     companion object {
+        /**
+         * Android mixes sound in steps of some 20 ms: two clicks in one step start together and
+         * are one click, twice as loud. While it wakes from a silence, that step is longer.
+         */
+        private const val SAME_STEP_MS = 25L
+        private const val WAKING_MS = 80L
+        private const val ASLEEP_AFTER_MS = 2500L
         private val KeySounds = listOf("KeypressStandard.ogg", "KeypressSpacebar.ogg", "KeypressDelete.ogg", "KeypressReturn.ogg")
         private val SystemSounds = intArrayOf(
             AudioManager.FX_KEYPRESS_STANDARD, AudioManager.FX_KEYPRESS_SPACEBAR, AudioManager.FX_KEYPRESS_DELETE, AudioManager.FX_KEYPRESS_RETURN,
