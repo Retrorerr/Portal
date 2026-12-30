@@ -1385,7 +1385,8 @@ fn sync_qt_anim_rate(assets: &GuestAssets<'_>) {
 /// Zeroes the loader's leftovers below `main()` in every process (the session
 /// preloads it first). Steam's `steam-launch-wrapper` reads an uninitialised
 /// path buffer and exits 255 once three libraries are preloaded, so no game
-/// started. Source: `assets/guest-arm64/portal-stackclean.c`.
+/// started. It also returns the memory that finished threads freed. Source:
+/// `assets/guest-arm64/portal-stackclean.c`.
 fn sync_stackclean(assets: &GuestAssets<'_>) {
     assets.binary(
         "usr/local/lib/portal/portal-stackclean.so",
