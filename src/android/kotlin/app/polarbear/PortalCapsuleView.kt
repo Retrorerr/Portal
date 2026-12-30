@@ -171,7 +171,7 @@ internal class PortalCapsuleView(
         val destination = Offset(target.x,target.y)
         settleTarget = destination; settleSaves = false; settleHeld = false
         settle = scope.launch {
-            if (!ready) { anchor.snapTo(destination); ready = true }
+            if (!ready) { anchor.snapTo(destination); ready = true; SessionControls.tabRests() }
             else anchor.animateTo(destination, spring(dampingRatio = 0.88f, stiffness = 230f))
         }
     }
@@ -230,6 +230,7 @@ internal class PortalCapsuleView(
             }
             val action = pendingAction.also { pendingAction = null }
             try { action?.invoke() } finally { releaseInput() }
+            SessionControls.tabRests()
         }
     }
     /**
@@ -287,6 +288,7 @@ internal class PortalCapsuleView(
         settleTarget = point; settleSaves = false; settleHeld = false
         // Undispatched, so a page opened right after starts from this point.
         settle = scope.launch(start = CoroutineStart.UNDISPATCHED) { anchor.snapTo(point); ready = true }
+        post { if (isAttachedToWindow) SessionControls.tabRests() }
     }
 
     fun reveal() { changePage(UtilityPage.Menu) }
@@ -456,6 +458,7 @@ internal class PortalCapsuleView(
                             initialVelocity = velocity.let { Offset(it.x.coerceIn(-2400*density,2400*density),it.y.coerceIn(-2000*density,2000*density)) })
                         freeMotion = false
                         onPositionChanged(if (dockRight) 1f else 0f, anchor.value.y/height.coerceAtLeast(1))
+                        SessionControls.tabRests()
                     }
                 }
                 parent?.requestDisallowInterceptTouchEvent(false)
@@ -473,6 +476,7 @@ internal class PortalCapsuleView(
             if (settleSaves) {
                 freeMotion = false
                 onPositionChanged(if (dockRight) 1f else 0f, anchor.value.y/height.coerceAtLeast(1))
+                SessionControls.tabRests()
             }
         }
     }

@@ -92,14 +92,15 @@ internal class UtilityKeyboardMotion(private val scope: CoroutineScope) {
             atBottom -> Offset(bound(current).x, initialCenter().y)
             else -> drawn(bound(current + Offset(0f, shift)))
         }
-        relocate(if (initialized) current else target, target)
+        // As fast as the surface itself grows, or its bottom edge would dip and come back.
+        relocate(if (initialized) current else target, target, SurfaceStiffness)
     }
-    private fun relocate(current: Offset, target: Offset) {
+    private fun relocate(current: Offset, target: Offset, stiffness: Float = 230f) {
         rest(target)
         settling?.cancel()
         settling = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             position.snapTo(current); initialized = true; dragging = false
-            position.animateTo(target, spring(dampingRatio = 1f, stiffness = 230f))
+            position.animateTo(target, spring(dampingRatio = 1f, stiffness = stiffness))
         }
     }
     fun stop() {

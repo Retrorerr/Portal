@@ -4,6 +4,8 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -94,6 +96,7 @@ internal fun KeyPlane(model: KeyboardModel, palette: PortalPalette, active: Stat
     DisposableEffect(model) { onDispose { timer.removeCallbacksAndMessages(null); model.touch.cancel() } }
 
     val steering = remember { derivedStateOf { model.revision; model.touch.steering } }
+    val strength = animateFloatAsState(if (steering.value) 0.35f else 1f, tween(140), label = "keys while steering")
     Box(
         modifier
             .size(with(density) { plan.spec.width.toDp() }, with(density) { plan.height.toDp() })
@@ -136,7 +139,7 @@ internal fun KeyPlane(model: KeyboardModel, palette: PortalPalette, active: Stat
     ) {
         // Kept as a picture: the lights and previews above, and the keyboard's own moves, then
         // cost one image a frame rather than every key again.
-        Canvas(Modifier.matchParentSize().graphicsLayer { alpha = if (steering.value) 0.35f else 1f; compositingStrategy = CompositingStrategy.Offscreen }) {
+        Canvas(Modifier.matchParentSize().graphicsLayer { alpha = strength.value; compositingStrategy = CompositingStrategy.Offscreen }) {
             drawKeys(model, model.plan ?: return@Canvas, colors, paints)
         }
         TouchExplorer(model)

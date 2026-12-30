@@ -1,11 +1,14 @@
 package app.polarbear.keyboard
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.AudioManager
+import android.media.SoundPool
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import java.io.File
 
 /**
  * On a thread of its own: each vibration and sound is a call into another process, which the
@@ -14,10 +17,7 @@ import android.os.VibratorManager
  */
 internal class KeyboardFeel(context: Context) {
     private val audio = context.getSystemService(AudioManager::class.java)
-    private val vibrator: Vibrator? = try {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) context.getSystemService(VibratorManager::class.java)?.defaultVibrator
-        else @Suppress("DEPRECATION") (context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator)
-    } catch (_: Exception) { null }?.takeIf { it.hasVibrator() }
+    private val vibrator: Vibrator? = motor(context)
 
     private val hand = android.os.Handler(
         android.os.HandlerThread("portal-feel", android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY).apply { start() }.looper,
@@ -55,20 +55,59 @@ internal class KeyboardFeel(context: Context) {
         return VibrationEffect.createOneShot(if (feel == KeyFeel.Hold) 16 else 10, amplitude)
     }
 
-    fun play(feel: KeyFeel, haptics: Int, sound: Boolean, role: KeyRole?) {
-        if (haptics > 0 || sound) hand.post { playNow(feel, haptics, sound, role) }
+    private var pool: SoundPool? = null
+    private val sounds = IntArray(KeySounds.size)
+
+    /** Reads the sounds, some time before the first key. */
+    fun warm(sound: Int) { if (sound > 0) hand.post(::load) }
+
+    /**
+     * Android's own key sounds, played as media: as system sounds they are silent with the ringer,
+     * which on many tablets is never on, whatever is chosen here.
+     */
+    private fun load() {
+        if (pool != null) return
+        val made = SoundPool.Builder().setMaxStreams(4).setAudioAttributes(
+            AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build(),
+        ).build()
+        pool = made
+        val folder = SoundFolders.firstOrNull { File(it, KeySounds[0]).canRead() } ?: return
+        KeySounds.forEachIndexed { i, name -> sounds[i] = try { made.load("$folder/$name", 1) } catch (_: Exception) { 0 } }
     }
 
-    private fun playNow(feel: KeyFeel, haptics: Int, sound: Boolean, role: KeyRole?) {
+    /** [haptics] from 0 for none to 3, [sound] from 0 to 100. */
+    fun play(feel: KeyFeel, haptics: Int, sound: Int, role: KeyRole?) {
+        if (haptics > 0 || sound > 0) hand.post { playNow(feel, haptics, sound, role) }
+    }
+
+    private fun playNow(feel: KeyFeel, haptics: Int, sound: Int, role: KeyRole?) {
         if (haptics > 0) {
             if (haptics != level) prepare(haptics)
             try { effects[feel.ordinal]?.let { vibrator?.vibrate(it) } } catch (_: Exception) {}
         }
-        if (sound && (feel == KeyFeel.Tap || feel == KeyFeel.Special)) audio?.playSoundEffect(when (role) {
-            KeyRole.Space -> AudioManager.FX_KEYPRESS_SPACEBAR
-            KeyRole.Backspace -> AudioManager.FX_KEYPRESS_DELETE
-            KeyRole.Enter -> AudioManager.FX_KEYPRESS_RETURN
-            else -> AudioManager.FX_KEYPRESS_STANDARD
-        }, 0.6f)
+        if (sound <= 0 || feel != KeyFeel.Tap && feel != KeyFeel.Special) return
+        load()
+        val which = when (role) { KeyRole.Space -> 1; KeyRole.Backspace -> 2; KeyRole.Enter -> 3; else -> 0 }
+        // As the ear hears it: half way along the slider is half as loud.
+        val volume = (sound / 100f) * (sound / 100f)
+        val id = sounds[which].takeIf { it != 0 } ?: sounds[0]
+        if (id != 0) pool?.play(id, volume, volume, 1, 0, 1f)
+        else audio?.playSoundEffect(SystemSounds[which], volume)
+    }
+
+    companion object {
+        private val KeySounds = listOf("KeypressStandard.ogg", "KeypressSpacebar.ogg", "KeypressDelete.ogg", "KeypressReturn.ogg")
+        private val SystemSounds = intArrayOf(
+            AudioManager.FX_KEYPRESS_STANDARD, AudioManager.FX_KEYPRESS_SPACEBAR, AudioManager.FX_KEYPRESS_DELETE, AudioManager.FX_KEYPRESS_RETURN,
+        )
+        private val SoundFolders = listOf("/product/media/audio/ui", "/system/media/audio/ui", "/system_ext/media/audio/ui")
+
+        /** Whether the device can vibrate at all: many tablets cannot. */
+        fun vibrates(context: Context): Boolean = motor(context) != null
+
+        private fun motor(context: Context): Vibrator? = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) context.getSystemService(VibratorManager::class.java)?.defaultVibrator
+            else @Suppress("DEPRECATION") (context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator)
+        } catch (_: Exception) { null }?.takeIf { it.hasVibrator() }
     }
 }

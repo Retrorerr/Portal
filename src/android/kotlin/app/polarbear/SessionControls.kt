@@ -49,6 +49,8 @@ object SessionControls {
     private val main = Handler(Looper.getMainLooper())
     /** A field wanted a keyboard when last asked. */
     private var keyboardWanted = false
+    /** Portal's was asked for while it could not come up, as in the first moment back in Portal. */
+    private var keyboardDue = false
     // Focus hopping between two fields reports the loss first. Wait for the gain.
     private val putKeyboardAside = object : Runnable {
         override fun run() { if (!TouchControls.textKeyboardUnwanted()) main.postDelayed(this, FOCUS_HOP_MS) }
@@ -56,13 +58,23 @@ object SessionControls {
     private const val FOCUS_HOP_MS = 350L
 
     /**
-     * Called where Android's keyboard is about to show; true when Portal's took its place: always
-     * if the person chose so, and also while its small button is out.
+     * Called where Android's keyboard is about to show; true when Portal's takes its place: always
+     * if the person chose so, and also while its small button is out. Before it can come up it is
+     * only due, and Android's does not fill in for it.
      */
     @JvmStatic fun showPortalKeyboard(): Boolean {
         if (!replaceAndroidKeyboard && !TouchControls.keyboardIsMinimized) return false
         main.removeCallbacks(putKeyboardAside)
-        return TouchControls.showTextKeyboard()
+        keyboardDue = !TouchControls.showTextKeyboard()
+        return replaceAndroidKeyboard || !keyboardDue
+    }
+
+    /** The edge tab is at rest, so a keyboard that is due can come out of it. */
+    internal fun tabRests() {
+        if (!keyboardDue) return
+        keyboardDue = false
+        refreshTextInput()
+        if (keyboardWanted && replaceAndroidKeyboard) showPortalKeyboard()
     }
     @Volatile private var utilityVisible = false
     private var utilityOwner: Any? = null
@@ -97,6 +109,7 @@ object SessionControls {
         }
         textInputFocused.value = try { nativeTextInputActive() } catch (_: UnsatisfiedLinkError) { false }
         val wanted = try { nativeKeyboardWanted() } catch (_: UnsatisfiedLinkError) { false }
+        if (!wanted) keyboardDue = false
         if (wanted == keyboardWanted) return
         keyboardWanted = wanted
         main.removeCallbacks(putKeyboardAside)

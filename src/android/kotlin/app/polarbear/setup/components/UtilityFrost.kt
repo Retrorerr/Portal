@@ -239,7 +239,8 @@ internal fun rememberUtilityFrost(
                 // An unknown count (0) samples on every tick as before.
                 val frames = app.polarbear.SessionControls.desktopFrames()
                 val changed = !busyNow() && (frames == 0L || frames != sampledFrames)
-                val due = geometryChanged || changed
+                // A sample still fading in is finished first: cut short, it jumps.
+                val due = (geometryChanged || changed) && (carriedNow() || !frost.blend.isRunning)
                 if (wanted == null) {
                     sourceRect.set(0, 0, width, height)
                 } else {
@@ -297,11 +298,12 @@ internal fun rememberUtilityFrost(
     LaunchedEffect(frost) {
         snapshotFlow { frame.value }.collectLatest { next ->
             val outgoing = frost.current
-            val fade = next != null && outgoing != null && !movingNow()
+            val moves = movingNow()
+            val fade = next != null && outgoing != null && !carriedNow()
             frost.previous = if (fade) outgoing else null
             frost.current = next
             frost.blend.snapTo(if (fade) 0f else 1f)
-            if (fade) { frost.blend.animateTo(1f, tween(100)); frost.previous = null }
+            if (fade) { frost.blend.animateTo(1f, tween(if (moves) 100 else 260)); frost.previous = null }
         }
     }
     return frost

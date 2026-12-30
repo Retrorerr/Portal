@@ -53,8 +53,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun KeyboardPanelContent(model: KeyboardModel, palette: PortalPalette, active: State<Boolean>) {
-    when (model.panel) {
+internal fun KeyboardPanelContent(panel: KeyboardPanel, model: KeyboardModel, palette: PortalPalette, active: State<Boolean>) {
+    when (panel) {
         KeyboardPanel.Keys -> {}
         KeyboardPanel.Emoji -> EmojiPanel(model, palette, active)
         KeyboardPanel.Clipboard -> ClipboardPanel(model, palette, active)

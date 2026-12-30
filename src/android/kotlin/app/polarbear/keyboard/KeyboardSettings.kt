@@ -73,6 +73,9 @@ internal class KeyboardSettings private constructor(private val store: SharedPre
     var previews by Flag("previews", true)
     var haptics by Amount("haptics", 2, 0..3)
     var sounds by Flag("sounds", false)
+    var soundVolume by Amount("sound_volume", 70, 5..100)
+    /** 0 while they are off. */
+    val soundLevel get() = if (sounds) soundVolume else 0
     var holdDelay by Amount("hold_delay", 300, 150..600)
 
     // Size and place, apart for a tall screen and a wide one

@@ -2,6 +2,7 @@ package app.polarbear.keyboard
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -100,11 +101,19 @@ internal fun KeyboardSettingsContent(palette: PortalPalette, width: Dp, maxHeigh
             SettingsDivider(palette)
             SettingsToggle("Make room in windows", "They end above the keyboard while it is at the bottom", settings.makeRoom, palette) { settings.makeRoom = it }
         }
+        val context = LocalContext.current
+        val vibrates = remember { KeyboardFeel.vibrates(context) }
+        val model = remember { KeyboardModel.of(context) }
         SettingsSectionHeading("Feel", palette)
         SettingsGroup(palette) {
-            OptionRow("Vibration", "Under each key", listOf(0, 1, 2, 3), settings.haptics, { listOf("Off", "Light", "Medium", "Strong")[it] }, palette) { settings.haptics = it }
-            SettingsDivider(palette)
-            SettingsToggle("Key sounds", null, settings.sounds, palette) { settings.sounds = it }
+            if (vibrates) {
+                OptionRow("Vibration", "Under each key", listOf(0, 1, 2, 3), settings.haptics, { listOf("Off", "Light", "Medium", "Strong")[it] }, palette) { settings.haptics = it }
+                SettingsDivider(palette)
+            }
+            SettingsToggle("Key sounds", null, settings.sounds, palette) { settings.sounds = it; model.trySound() }
+            AnimatedVisibility(settings.sounds) {
+                SliderRow("Volume", settings.soundVolume.toFloat(), 5f..100f, "${settings.soundVolume}%", palette, { settings.soundVolume = Math.round(it / 5f) * 5 }) { model.trySound() }
+            }
         }
         Tools(settings, palette)
         SettingsSectionHeading("Clipboard", palette)

@@ -144,15 +144,29 @@ internal fun UtilityRoundtable(
     LaunchedEffect(typing) { keyboard.shown(typing) }
     // Windows end above the keyboard while it rests at the bottom of their screen.
     val rootView = androidx.compose.ui.platform.LocalView.current.rootView
-    val roomArea = rememberUpdatedState(area.takeIf { typing && !dockHidden })
-    LaunchedEffect(keyboard) {
+    // They end there once the keyboard all but covers the place: sooner, the gap they leave shows
+    // the desktop's background and whatever lies under them for a moment.
+    var covers by remember { mutableStateOf(false) }
+    LaunchedEffect(typing) { if (typing) delay(COVER_MS); covers = typing }
+    val roomArea = rememberUpdatedState(area.takeIf { typing && covers && !dockHidden })
+    val resumed = rememberIsResumed()
+    LaunchedEffect(keyboard, resumed.value) {
+        val since = android.os.SystemClock.uptimeMillis()
         snapshotFlow {
             val within = roomArea.value
             val screen = rootView.height.toFloat()
             val docked = keyboardMotion.docked
             if (within == null || docked <= 0f || screen <= 0f || !keyboard.settings.makeRoom) 0
             else ((docked + screen - within.bottom) * 1000f / screen).roundToInt()
-        }.distinctUntilChanged().collect { app.polarbear.keyboard.TypingEngine.room(it) }
+        }.distinctUntilChanged().collectLatest { room ->
+            // Leaving Portal puts the keyboard away and coming back brings it out again. The
+            // windows stay as they are through both, unless it does not come.
+            if (room == 0) {
+                if (!resumed.value) return@collectLatest
+                delay(since + RETURN_MS - android.os.SystemClock.uptimeMillis())
+            }
+            app.polarbear.keyboard.TypingEngine.room(room)
+        }
     }
     val travel = remember { UtilityTravel(page) }
     val pageNow = rememberUpdatedState(page)
@@ -179,7 +193,7 @@ internal fun UtilityRoundtable(
         },
         moving = moving,
         carried = { dragging() || keyboardMotion.dragging },
-        busy = { typing && keyboard.inUse },
+        busy = { typing && keyboard.glassRests },
         parked = parked,
     )
     // The glass comes a few frames into a move that wakes the surface, so what it changes is
@@ -236,7 +250,7 @@ internal fun UtilityRoundtable(
     val parkedNow by rememberUpdatedState(parked)
     val opacity = remember { Animatable(1f) }
     LaunchedEffect(opacity) {
-        snapshotFlow { parkedNow() }.collectLatest { opacity.animateTo(if (it) 0.48f else 1f, tween(620, easing = PortalEmphasized)) }
+        snapshotFlow { parkedNow() }.collectLatest { opacity.animateTo(if (it) 0.48f else 1f, tween(if (it) 620 else 220, easing = PortalEmphasized)) }
     }
     val lift = remember { Animatable(1f) }
     LaunchedEffect(lift) {
@@ -556,6 +570,11 @@ internal fun UtilityRoundtable(
         }
     }
 }
+
+/** The keyboard is most of the way there by then. */
+private const val COVER_MS = 240L
+/** Back in Portal, a keyboard that was out is out again by then. */
+private const val RETURN_MS = 900L
 
 /**
  * The travel's springs. Their values are fractions of moves that can cross the

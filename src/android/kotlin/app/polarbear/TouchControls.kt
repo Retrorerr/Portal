@@ -676,7 +676,7 @@ object TouchControls {
     }
 
     fun closeUtilityMenu(): Boolean = handle?.dismiss() ?: false
-    /** False only when there is no Portal keyboard to show, so Android's may. */
+    /** False while Portal's keyboard has nothing to come out of. */
     fun showTextKeyboard(): Boolean = handle?.showTextKeyboard() ?: false
     fun textKeyboardUnwanted(): Boolean = handle?.textKeyboardUnwanted() ?: true
     val keyboardIsMinimized get() = handle?.keyboardIsMinimized == true

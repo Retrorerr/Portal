@@ -140,10 +140,11 @@ fn read_text_inner(
         )
         .and_then(jni::objects::JValueGen::l)
         .map_err(|e| jni_error("read clip description", e))?;
+    // Browsers mark a copy as text/html only; its item holds the plain text too.
     let mime = env
-        .new_string("text/plain")
+        .new_string("text/*")
         .map_err(|e| jni_error("create MIME string", e))?;
-    let plain = env
+    let is_text = env
         .call_method(
             &description,
             "hasMimeType",
@@ -164,7 +165,7 @@ fn read_text_inner(
     let key = env
         .new_string("android.content.extra.IS_SENSITIVE")
         .map_err(|e| jni_error("create flag", e))?;
-    if !plain
+    if !is_text
         || !clip_allowed(env, &activity, owner, false, &clip)?
         || (!extras.is_null()
             && env
@@ -283,7 +284,7 @@ fn write_text_inner(
     Ok(())
 }
 
-/// Read the Android primary clipboard, accepting only explicit plain text.
+/// Read the Android primary clipboard, accepting only text.
 fn read_text(android_app: &AndroidApp, owner: &str) -> Result<Option<String>, ClipboardError> {
     run_in_jvm(
         |env, app| read_text_inner(env, app, owner),

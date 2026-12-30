@@ -572,7 +572,10 @@ open class PortalActivity : GameActivity() {
     internal fun desktopFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         // Android lets only the focused app read a copy made elsewhere.
-        if (hasFocus) ClipboardPictures.androidMayHaveCopied(this)
+        if (hasFocus) {
+            ClipboardPictures.androidMayHaveCopied(this)
+            app.polarbear.keyboard.KeyboardModel.returned()
+        }
         // Android legitimately clears bar visibility on focus changes;
         // reapply without touching geometry.
         if (hasFocus) {

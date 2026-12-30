@@ -30,10 +30,30 @@ private const val C = 46
 /** One keyboard for the app: what its keys mean right now, and where they go. Main thread only. */
 internal class KeyboardModel private constructor(private val context: Context) : KeyboardTarget {
     val settings = KeyboardSettings.of(context)
-    val clips = ClipHistory(context, settings)
+    val clips = ClipHistory(context, settings, ::copied)
     private val feel = KeyboardFeel(context)
     private val desktop get() = SessionControls.desktopKeyboard
     private val main = Handler(Looper.getMainLooper())
+
+    /** What was copied a moment ago, offered for a tap until something else is typed. */
+    var offered by mutableStateOf<String?>(null); private set
+    private val withdraw = Runnable { offered = null }
+
+    private fun copied(text: String) {
+        offered = text
+        main.removeCallbacks(withdraw)
+        main.postDelayed(withdraw, OFFER_TIME)
+    }
+
+    fun putOffered() {
+        val text = offered ?: return
+        tick()
+        offered = null
+        // Anything longer goes over as it was copied, not letter by letter.
+        if (TypingEngine.face.text && '\n' !in text && text.length <= SHORT_CLIP) TypingEngine.insert(text) else paste()
+    }
+
+    fun trySound() = feel.play(KeyFeel.Tap, 0, settings.soundLevel, null)
 
     var page by mutableStateOf(KeyPage.Letters); private set
     var panel by mutableStateOf(KeyboardPanel.Keys); private set
@@ -51,6 +71,9 @@ internal class KeyboardModel private constructor(private val context: Context) :
             if (left > 0) main.postDelayed(this, left) else inUse = false
         }
     }
+    private var shownAt = 0L
+    /** Coming up makes the windows around it move, so the glass still follows the desktop for a while. */
+    val glassRests get() = inUse && SystemClock.uptimeMillis() - shownAt > SETTLED
     fun touched() {
         lastTouch = SystemClock.uptimeMillis()
         if (!inUse) { inUse = true; main.postDelayed(rest, REST) }
@@ -303,7 +326,7 @@ internal class KeyboardModel private constructor(private val context: Context) :
     }
 
     override fun feel(feel: KeyFeel) =
-        this.feel.play(feel, settings.haptics, settings.sounds, touch.pressed.lastOrNull()?.role)
+        this.feel.play(feel, settings.haptics, settings.soundLevel, touch.pressed.lastOrNull()?.role)
 
     // --- Drawing -------------------------------------------------------------
 
@@ -316,6 +339,7 @@ internal class KeyboardModel private constructor(private val context: Context) :
         for (key in lit) if (key !in now) fading[key] = SystemClock.uptimeMillis()
         for (key in now) fading.remove(key)
         lit = now
+        if (now.isNotEmpty()) offered = null
         revision++
     }
 
@@ -327,7 +351,7 @@ internal class KeyboardModel private constructor(private val context: Context) :
     // --- Buttons and panels -----------------------------------------------------
 
     fun run(tool: KeyboardTool, onSettings: () -> Unit) {
-        feel.play(KeyFeel.Special, settings.haptics, settings.sounds, null)
+        feel.play(KeyFeel.Special, settings.haptics, settings.soundLevel, null)
         fun toggle(wanted: KeyboardPanel) = show(if (panel == wanted) KeyboardPanel.Keys else wanted)
         when (tool) {
             KeyboardTool.Clipboard -> toggle(KeyboardPanel.Clipboard)
@@ -350,7 +374,7 @@ internal class KeyboardModel private constructor(private val context: Context) :
     fun cut() = if (inTerminal) chord(CTRL, SHIFT, C) else chord(CTRL, X)
     fun paste() = if (inTerminal) chord(CTRL, SHIFT, V) else chord(CTRL, V)
 
-    fun tick() = feel.play(KeyFeel.Special, settings.haptics, settings.sounds, null)
+    fun tick() = feel.play(KeyFeel.Special, settings.haptics, settings.soundLevel, null)
 
     /** Read off the main thread, some time before the panel opens. */
     var emojiTable by mutableStateOf<EmojiTable?>(null); private set
@@ -381,6 +405,7 @@ internal class KeyboardModel private constructor(private val context: Context) :
         val face = TypingEngine.face
         if (face.text && '\n' !in text) { TypingEngine.insert(text); return }
         val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
+        clips.own = text
         clipboard.setPrimaryClip(ClipData.newPlainText(null, text))
         main.postDelayed({ paste() }, CLIP_TRAVEL)
     }
@@ -388,10 +413,25 @@ internal class KeyboardModel private constructor(private val context: Context) :
     /** The keyboard comes up or goes away. */
     fun shown(shown: Boolean) {
         TypingEngine.shown(shown)
-        if (shown) { touched(); return }
+        if (shown) {
+            if (leaving) { main.removeCallbacks(clean); clean.run() }
+            shownAt = SystemClock.uptimeMillis()
+            touched()
+            feel.warm(settings.soundLevel)
+            return
+        }
         touch.cancel()
         desktop.reset()
         shiftChosen = 0; shiftHeld = false; capsRefused = false
+        // It leaves looking as it did, and is itself again once out of sight.
+        leaving = true
+        main.removeCallbacks(clean)
+        main.postDelayed(clean, OUT_OF_SIGHT)
+    }
+
+    private var leaving = false
+    private val clean = Runnable {
+        leaving = false
         toolsPinned = false
         asking = null; answer = ""
         pictures.rest()
@@ -401,6 +441,10 @@ internal class KeyboardModel private constructor(private val context: Context) :
     companion object {
         const val FADE_TIME = 160L
         private const val REST = 3000L
+        private const val OUT_OF_SIGHT = 300L
+        private const val SETTLED = 1500L
+        private const val OFFER_TIME = 60_000L
+        private const val SHORT_CLIP = 200
         private const val SEEN_FIRST = 72
         private const val TAB_MOVES = 1000L
         private const val TAB = 15
@@ -419,6 +463,8 @@ internal class KeyboardModel private constructor(private val context: Context) :
 
         @Suppress("StaticFieldLeak") // The application's context.
         private var instance: KeyboardModel? = null
+        /** Portal is the app in front again, and something may have been copied in another. */
+        fun returned() { instance?.clips?.look() }
         fun of(context: Context): KeyboardModel =
             instance ?: KeyboardModel(context.applicationContext).also { instance = it }
     }

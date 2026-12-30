@@ -1,7 +1,15 @@
 package app.polarbear.keyboard
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -42,6 +50,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.polarbear.LocalUtilityContentActiveState
 import app.polarbear.setup.PortalPalette
+import app.polarbear.setup.components.PortalEmphasized
+import app.polarbear.setup.components.PortalEmphasizedAccelerate
+import app.polarbear.setup.components.PortalEmphasizedDecelerate
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 
 private val HandleHeight = 15.dp
 private val Side = 5.dp
@@ -113,13 +126,25 @@ internal fun PortalKeyboard(
             Box(Modifier.align(Alignment.Center).size(34.dp, 4.dp).clip(RoundedCornerShape(2.dp)).background(palette.textPrimary.copy(alpha = 0.2f)))
         }
         KeyboardStrip(model, palette, size.strip, active, onClose, onSettings)
-        if (model.panel == KeyboardPanel.Keys) KeyPlane(model, palette, active, headroom)
-        else {
-            val keys = with(LocalDensity.current) { (model.plan?.height ?: 0f).toDp() }
-            Box(Modifier.fillMaxWidth().height(keys)) { KeyboardPanelContent(model, palette, active) }
+        AnimatedContent(model.panel, transitionSpec = { Swap }, label = "keyboard panel") { panel ->
+            // One on its way out takes no more touches.
+            val here = remember { derivedStateOf { active.value && model.panel == panel } }
+            if (panel == KeyboardPanel.Keys) KeyPlane(model, palette, here, headroom)
+            else {
+                val keys = with(LocalDensity.current) { (model.plan?.height ?: 0f).toDp() }
+                Box(Modifier.fillMaxWidth().height(keys)) { KeyboardPanelContent(panel, model, palette, here) }
+            }
         }
     }
 }
+
+/** One thing makes way for another in the same place. */
+private val Swap = ContentTransform(
+    fadeIn(tween(200, delayMillis = 40, easing = PortalEmphasizedDecelerate)) +
+        scaleIn(tween(260, easing = PortalEmphasized), initialScale = 0.985f),
+    fadeOut(tween(100, easing = PortalEmphasizedAccelerate)),
+    sizeTransform = null,
+)
 
 /** Sees every touch first, and takes none. */
 private fun Modifier.inUse(model: KeyboardModel) = pointerInput(model) {
@@ -132,43 +157,99 @@ private fun Modifier.inUse(model: KeyboardModel) = pointerInput(model) {
 private fun KeyboardStrip(
     model: KeyboardModel, palette: PortalPalette, height: Dp, active: State<Boolean>, onClose: () -> Unit, onSettings: () -> Unit,
 ) {
-    val asking = model.asking
-    // Only whether there are any: the words themselves are read where they are drawn.
-    val offering by remember { derivedStateOf { TypingEngine.face.suggestions.isNotEmpty() } }
-    val tools = model.panel != KeyboardPanel.Keys || model.toolsPinned || !offering
+    // Only whether there are any: the words themselves are read where they are drawn. Between two
+    // words there are none for a moment, which is no reason to bring the buttons.
+    var offering by remember { mutableStateOf(TypingEngine.face.suggestions.isNotEmpty()) }
+    LaunchedEffect(Unit) {
+        snapshotFlow { TypingEngine.face.suggestions.isNotEmpty() }.collectLatest { any -> if (!any) delay(250); offering = any }
+    }
+    val panelled = model.panel != KeyboardPanel.Keys
+    val tools = panelled || model.toolsPinned || !offering
+    val toolsAt = remember { intArrayOf(0) }
     // What is about to be forgotten, asked once more in place of the suggestions.
     var forgetting by remember { mutableStateOf<TypedSuggestion?>(null) }
     LaunchedEffect(Unit) { snapshotFlow { TypingEngine.face.suggestions }.collect { forgetting = null } }
+    val asked = model.asking
+    val word = forgetting
+    val shows = when {
+        asked != null -> StripFace(StripKind.Answer, asked)
+        word != null -> StripFace(StripKind.Forget, word = word)
+        tools -> StripFace(if (panelled || offering) StripKind.ToolsAndBack else StripKind.Tools)
+        else -> StripFace(StripKind.Words)
+    }
     Row(Modifier.fillMaxWidth().height(height).padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        when {
-            asking != null -> {
-                StripButton(Marks.Back, "Back", palette, active) { model.tick(); model.endAsking() }
-                Answer(model, asking, palette, active, Modifier.weight(1f))
+        AnimatedContent(shows, Modifier.weight(1f).fillMaxHeight(), transitionSpec = { Swap }, contentKey = { it.kind }, label = "keyboard strip") { shown ->
+            Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                when (shown.kind) {
+                    StripKind.Answer -> {
+                        StripButton(Marks.Back, "Back", palette, active) { model.tick(); model.endAsking() }
+                        Answer(model, shown.asking!!, palette, active, Modifier.weight(1f))
+                    }
+                    StripKind.Forget -> {
+                        val gone = shown.word!!
+                        Text("Forget “${gone.text}”?", Modifier.weight(1f).padding(horizontal = 10.dp), color = palette.textPrimary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        StripText("Keep", palette, active) { forgetting = null }
+                        StripText("Forget", palette, active, accent = true) { model.tick(); TypingEngine.pick(TypingEngine.face.suggestions.indexOf(gone), forget = true); forgetting = null }
+                    }
+                    StripKind.Tools, StripKind.ToolsAndBack -> {
+                        if (shown.kind == StripKind.ToolsAndBack) StripButton(Marks.Back, if (panelled) "Letters" else "Suggestions", palette, active) {
+                            model.tick()
+                            if (model.panel != KeyboardPanel.Keys) model.show(KeyboardPanel.Keys) else model.toolsPinned = false
+                        }
+                        else Copied(model, palette, active)
+                        val scroll = rememberScrollState(toolsAt[0])
+                        Row(
+                            Modifier.weight(1f).fillMaxHeight().horizontalScroll(scroll),
+                            horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            for (tool in model.settings.tools) StripButton(Marks.of(tool), tool.label, palette, active, on = lit(model, tool)) {
+                                toolsAt[0] = scroll.value
+                                model.run(tool, onSettings)
+                            }
+                        }
+                    }
+                    StripKind.Words -> {
+                        StripButton(Marks.Tools, "Tools", palette, active) { model.tick(); toolsAt[0] = 0; model.toolsPinned = true }
+                        Copied(model, palette, active)
+                        Suggestions(model, palette, active, Modifier.weight(1f)) { forgetting = it }
+                    }
+                }
             }
-            model.panel != KeyboardPanel.Keys -> StripButton(Marks.Back, "Letters", palette, active) { model.tick(); model.show(KeyboardPanel.Keys) }
-            offering -> StripButton(if (tools) Marks.Back else Marks.Tools, if (tools) "Suggestions" else "Tools", palette, active) {
-                model.tick(); model.toolsPinned = !model.toolsPinned
-            }
-        }
-        val word = forgetting
-        when {
-            asking != null -> {}
-            word != null -> {
-                Text("Forget “${word.text}”?", Modifier.weight(1f).padding(horizontal = 10.dp), color = palette.textPrimary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                StripText("Keep", palette, active) { forgetting = null }
-                StripText("Forget", palette, active, accent = true) { model.tick(); TypingEngine.pick(TypingEngine.face.suggestions.indexOf(word), forget = true); forgetting = null }
-            }
-            tools -> Row(
-                Modifier.weight(1f).fillMaxHeight().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically,
-            ) {
-                for (tool in model.settings.tools) StripButton(Marks.of(tool), tool.label, palette, active, on = lit(model, tool)) { model.run(tool, onSettings) }
-            }
-            else -> Suggestions(model, palette, active, Modifier.weight(1f)) { forgetting = it }
         }
         StripButton(Marks.Close, "Close keyboard", palette, active) { model.tick(); onClose() }
     }
 }
+
+/** What was just copied, one tap from being pasted. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RowScope.Copied(model: KeyboardModel, palette: PortalPalette, active: State<Boolean>) {
+    val offered = model.offered
+    // Still to be read while it goes.
+    val last = remember { arrayOf("") }
+    if (offered != null) last[0] = offered.trim().replace(Regex("\\s+"), " ").take(80)
+    AnimatedVisibility(
+        offered != null, Modifier.fillMaxHeight(),
+        enter = fadeIn(tween(200, delayMillis = 60, easing = PortalEmphasizedDecelerate)) + expandHorizontally(tween(260, easing = PortalEmphasized)),
+        exit = fadeOut(tween(100, easing = PortalEmphasizedAccelerate)) + shrinkHorizontally(tween(220, easing = PortalEmphasized)),
+    ) {
+        val interaction = remember { MutableInteractionSource() }
+        val colors = remember(palette) { KeyColors(palette, true) }
+        Row(
+            Modifier.fillMaxHeight().padding(horizontal = 4.dp, vertical = 2.dp).press(interaction, palette, rest = colors.key)
+                .combinedClickable(interaction, indication = null, role = Role.Button, onClickLabel = "Paste") { if (active.value) model.putOffered() }
+                .padding(horizontal = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MarkIcon(Marks.of(KeyboardTool.Clipboard), palette.accentText, size = 17.dp)
+            Text(last[0], Modifier.widthIn(max = if (model.plan?.spec?.wide == true) 200.dp else 110.dp), color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+private enum class StripKind { Words, Tools, ToolsAndBack, Forget, Answer }
+/** What the strip shows; one on its way out keeps showing what it did. */
+private data class StripFace(val kind: StripKind, val asking: Asking? = null, val word: TypedSuggestion? = null)
 
 private fun lit(model: KeyboardModel, tool: KeyboardTool) = when (tool) {
     KeyboardTool.Clipboard -> model.panel == KeyboardPanel.Clipboard
@@ -217,6 +298,8 @@ private fun Suggestions(model: KeyboardModel, palette: PortalPalette, active: St
         return widths.map { width -> Rect(x, 0f, x + width, size.height.toFloat()).also { x = it.right } }
     }
     fun pick(index: Int) { model.tick(); TypingEngine.pick(index) }
+    // The last ones stay to be seen while the strip turns to something else.
+    val last = remember { arrayOf(emptyList<TypedSuggestion>()) }
     Box(modifier.fillMaxHeight().onSizeChanged { size = it }) {
         Canvas(
             Modifier.fillMaxSize().cells(
@@ -226,7 +309,8 @@ private fun Suggestions(model: KeyboardModel, palette: PortalPalette, active: St
                 onTap = ::pick,
             ),
         ) {
-            val offers = face.suggestions
+            val offers = face.suggestions.ifEmpty { last[0] }
+            last[0] = offers
             slots(offers).forEachIndexed { index, slot ->
                 val offer = offers[index]
                 if (index == press.index) drawPress(press, slot, palette.textPrimary, 10.dp.toPx())

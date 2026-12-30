@@ -110,6 +110,7 @@ internal fun GameSettingsContent(palette: PortalPalette, width: Dp, maxHeight: D
     TouchControls.controllerOn.value
     TouchControls.showWithPad.value
     val haptics by TouchControls.haptics
+    val vibrates = app.polarbear.keyboard.KeyboardFeel.vibrates(androidx.compose.ui.platform.LocalContext.current)
     val rumble by TouchControls.rumble
     val analog by TouchControls.analog
     val visible = TouchControls.controllerVisible
@@ -199,14 +200,16 @@ internal fun GameSettingsContent(palette: PortalPalette, width: Dp, maxHeight: D
 
         SettingsSectionHeading("Feel", palette)
         SettingsGroup(palette) {
-            SettingsToggle("Button vibration", if (haptics) "You feel a tap on every press" else "Presses don't vibrate", haptics, palette) {
-                TouchControls.setHaptics(it)
+            if (vibrates) {
+                SettingsToggle("Button vibration", if (haptics) "You feel a tap on every press" else "Presses don't vibrate", haptics, palette) {
+                    TouchControls.setHaptics(it)
+                }
+                SettingsDivider(palette)
+                SettingsToggle("Rumble", if (rumble) "The $noun vibrates when a game rumbles" else "The $noun stays still", rumble, palette) {
+                    TouchControls.setRumble(it)
+                }
+                SettingsDivider(palette)
             }
-            SettingsDivider(palette)
-            SettingsToggle("Rumble", if (rumble) "The $noun vibrates when a game rumbles" else "The $noun stays still", rumble, palette) {
-                TouchControls.setRumble(it)
-            }
-            SettingsDivider(palette)
             SettingsToggle("Analog triggers", if (analog) "Press LT and RT lower down to press harder" else "LT and RT are fully pressed or not at all", analog, palette) {
                 TouchControls.setAnalogTriggers(it)
             }

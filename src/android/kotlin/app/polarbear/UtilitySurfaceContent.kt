@@ -40,6 +40,8 @@ private val UtilityStates = listOf(
     UtilityPage.Typing to false,
 )
 private const val PREPARE_KEYS_MS = 4_000L
+/** How fast the surface changes its size. */
+internal const val SurfaceStiffness = 380f
 private val KeyboardStateIndex = UtilityStates.indexOf(UtilityPage.Keyboard to false)
 
 /** Retain the measured keyboard so repeated openings never rebuild its keys. */
@@ -76,6 +78,8 @@ internal fun UtilitySurfaceContent(
     }
     val tracker = remember { SurfaceSizeTracker() }
     val resizingState = remember { mutableStateOf(false) }
+    // The surface as it is now, on its way from one page's size to another's.
+    val surface = remember { mutableStateOf(IntSize.Zero) }
     val onResizingNow = rememberUpdatedState(onResizing)
     val onTargetSizeNow = rememberUpdatedState(onTargetSize)
     val settledNow = rememberUpdatedState(settled)
@@ -113,17 +117,18 @@ internal fun UtilitySurfaceContent(
                         state.first == UtilityPage.Typing -> typingCreated
                         else -> true
                     }
-                    UtilityPageLayer(state, state == target, created, resizingState, settledNow, { visible[index] = it }, content)
+                    UtilityPageLayer(state, state == target, created, surface, resizingState, settledNow, { visible[index] = it }, content)
                 }
             }
         },
         modifier = modifier
             .onSizeChanged {
                 tracker.measured = it
+                surface.value = it
                 syncResizing()
             }
             .animateContentSize(
-                spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 380f),
+                spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = SurfaceStiffness),
                 alignment = Alignment.Center,
             ),
     ) { children, constraints ->
@@ -168,14 +173,19 @@ private fun UtilityPageLayer(
     state: Pair<UtilityPage, Boolean>,
     selected: Boolean,
     created: Boolean,
+    surface: State<IntSize>,
     resizing: State<Boolean>,
     settled: State<() -> Boolean>,
     onVisible: (State<Boolean>) -> Unit,
     content: @Composable (Pair<UtilityPage, Boolean>) -> Unit,
 ) {
+    // The keys grow out of the edge tab, and go back into it, with the surface that carries them:
+    // at full size they slid past its edge like a page behind a hole.
+    val grows = state == (UtilityPage.Keyboard to false)
     val alpha = animateFloatAsState(
         if (selected) 1f else 0f,
-        if (selected) tween(300, delayMillis = 100, easing = PortalEmphasizedDecelerate)
+        if (selected && grows) tween(220, delayMillis = 30, easing = PortalEmphasizedDecelerate)
+        else if (selected) tween(300, delayMillis = 100, easing = PortalEmphasizedDecelerate)
         else tween(140, easing = PortalEmphasizedAccelerate),
         label = "utility ${state.first} content",
     )
@@ -196,7 +206,7 @@ private fun UtilityPageLayer(
     Box(
         Modifier.graphicsLayer {
             this.alpha = alpha.value
-            val s = scale.value
+            val s = if (grows) fitting(surface.value, size) else scale.value
             scaleX = s
             scaleY = s
         },
@@ -209,6 +219,11 @@ private fun UtilityPageLayer(
         }
     }
 }
+
+/** How much of a page's own size it has while the surface is smaller than the page. */
+private fun fitting(surface: IntSize, page: androidx.compose.ui.geometry.Size): Float =
+    if (surface == IntSize.Zero || page.width < 1f || page.height < 1f) 1f
+    else maxOf(surface.width / page.width, surface.height / page.height).coerceAtMost(1f)
 
 @Composable
 private fun UtilityPagePublished(published: State<Boolean>, content: @Composable () -> Unit) {
