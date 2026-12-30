@@ -105,7 +105,6 @@ import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import app.polarbear.setup.LocalPortalPalette
-import app.polarbear.setup.PortalColors
 import app.polarbear.setup.PortalPalette
 import app.polarbear.setup.PortalTheme
 import app.polarbear.setup.components.PortalEmphasized
@@ -785,13 +784,13 @@ internal fun PadButton(
     val scale = animateFloatAsState(if (interactive && pressed) 0.91f else 1f, spring(dampingRatio = 0.82f, stiffness = 650f), label = "pad button press")
     val fill = animateColorAsState(
         when {
-            accent -> palette.accent
+            accent -> palette.accentFill
             interactive && pressed -> palette.pressedFill
             else -> palette.surfaceTop
         },
         tween(180, easing = PortalEmphasized), label = "pad button fill",
     )
-    val ink = if (accent) PortalColors.Charcoal else palette.textPrimary
+    val ink = if (accent) palette.onAccent else palette.textPrimary
     val action = if (interactive) {
         Modifier.clickable(interactionSource = interaction, indication = null, role = Role.Button, onClickLabel = description, onClick = onClick)
             .semantics(mergeDescendants = true) { contentDescription = description }

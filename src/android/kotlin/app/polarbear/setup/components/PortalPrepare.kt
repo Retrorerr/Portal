@@ -422,7 +422,7 @@ internal fun ProcessSnipe(
             val corner = CornerRadius(h * 0.035f)
             val topLeft = Offset(screen.x - hw, screen.y - hh)
             val body = Size(hw * 2f, hh * 2f)
-            drawRoundRect(lerpColor(ink.copy(alpha = 0.05f), accent, settled), topLeft, body, corner)
+            drawRoundRect(lerpColor(ink.copy(alpha = 0.05f), palette.accentFill, settled), topLeft, body, corner)
             drawRoundRect(frame, topLeft, body, corner, style = Stroke(1.6f * unit))
             val panel = 1f - settled
             if (panel > 0.01f) {
@@ -443,7 +443,7 @@ internal fun ProcessSnipe(
                 measure.getSegment(0f, measure.length * check, shownPath, true)
                 drawPath(
                     path = shownPath,
-                    color = palette.buttonInterior,
+                    color = palette.onAccent,
                     style = Stroke(2.4f * unit, cap = StrokeCap.Round, join = StrokeJoin.Round),
                 )
             }
@@ -664,7 +664,7 @@ private fun PrepareStep(
                         .background(palette.surfaceBorder)
                         .drawBehind {
                             val h = size.height * railFill.value.coerceIn(0f, 1f)
-                            if (h > 0f) drawRect(palette.accent, size = Size(size.width, h))
+                            if (h > 0f) drawRect(palette.accentFill, size = Size(size.width, h))
                         },
                 )
             }
@@ -757,12 +757,12 @@ private fun StepBadge(number: Int, phase: StepPhase, palette: PortalPalette) {
                 .size(26.dp)
                 .clip(CircleShape)
                 .drawBehind {
-                    drawRect(palette.accent.copy(alpha = fill.value))
+                    drawRect(palette.accentFill, alpha = fill.value)
                     accentLight(fill.value)
                 }
                 .border(
                     1.dp,
-                    if (done || active) palette.accent else palette.surfaceBorder,
+                    if (done) Color.Transparent else if (active) palette.accent else palette.surfaceBorder,
                     CircleShape,
                 ),
             contentAlignment = Alignment.Center,
@@ -786,7 +786,7 @@ private fun StepBadge(number: Int, phase: StepPhase, palette: PortalPalette) {
                 measure.getSegment(0f, measure.length * t, shownPath, true)
                 drawPath(
                     path = shownPath,
-                    color = palette.buttonInterior,
+                    color = palette.onAccent,
                     style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
                 )
             }

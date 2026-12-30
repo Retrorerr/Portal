@@ -46,7 +46,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.polarbear.gaming.NavRow
-import app.polarbear.setup.PortalColors
 import app.polarbear.setup.PortalPalette
 import app.polarbear.setup.components.PortalGlyph
 import app.polarbear.setup.components.PortalIcon
@@ -366,7 +365,7 @@ internal fun QuietButton(
     val scale = animateFloatAsState(if (pressed && active) 0.96f else 1f, tween(110), label = "quiet button scale")
     val fill = animateColorAsState(
         when {
-            accent -> palette.accent
+            accent -> palette.accentFill
             pressed -> palette.pressedFill
             else -> palette.surfaceTop
         },
@@ -383,7 +382,7 @@ internal fun QuietButton(
             .clip(QuietButtonShape)
             .drawBehind {
                 drawRect(fill.value)
-                if (accent) accentLight(fill.value.alpha)
+                if (accent) accentLight(fill.value.alpha / palette.accentFill.alpha)
             }
             .then(
                 if (accent) Modifier
@@ -400,7 +399,7 @@ internal fun QuietButton(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
-        val color = if (accent) PortalColors.Charcoal else palette.textPrimary
+        val color = if (accent) palette.onAccent else palette.textPrimary
         if (animateLabel) {
             AnimatedContent(text, transitionSpec = { fadeIn(tween(180)).togetherWith(fadeOut(tween(100))) }, label = "button label") { label ->
                 Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = color, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)

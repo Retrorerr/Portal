@@ -397,7 +397,7 @@ private fun IdeaChip(
     val pressed by tap.collectIsPressedAsState()
     val scale = animateFloatAsState(if (enabled && pressed) 0.96f else 1f, tween(110), label = "idea press")
     val fill = animateColorAsState(
-        if (selected) palette.accent else if (enabled && pressed) palette.pressedFill else palette.accent.copy(alpha = 0f),
+        if (selected) palette.accentFill else if (enabled && pressed) palette.pressedFill else palette.accentFill.copy(alpha = 0f),
         tween(180),
         label = "idea fill",
     )
@@ -414,7 +414,7 @@ private fun IdeaChip(
             .drawBehind {
                 val c = fill.value
                 if (c.alpha > 0.001f) drawRect(c)
-                if (selected) accentLight(c.alpha)
+                if (selected) accentLight(c.alpha / palette.accentFill.alpha)
                 if (!selected) {
                     val strokePx = 1.dp.toPx()
                     val r = size.height / 2f
@@ -435,7 +435,7 @@ private fun IdeaChip(
             text = label,
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
-            color = if (selected) PortalColors.Charcoal else palette.textMuted,
+            color = if (selected) palette.onAccent else palette.textMuted,
             maxLines = 1,
         )
     }

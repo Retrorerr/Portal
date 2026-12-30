@@ -612,7 +612,7 @@ internal fun AppActionPill(text: String, primary: Boolean, palette: PortalPalett
     val pressed by tap.collectIsPressedAsState()
     val scale = animateFloatAsState(if (pressed) 0.95f else 1f, tween(110), label = "app action press")
     val fill = animateColorAsState(
-        if (primary) palette.accent else if (pressed) palette.pressedFill else palette.accent.copy(alpha = 0f),
+        if (primary) palette.accentFill else if (pressed) palette.pressedFill else palette.accentFill.copy(alpha = 0f),
         tween(180),
         label = "app action fill",
     )
@@ -629,7 +629,7 @@ internal fun AppActionPill(text: String, primary: Boolean, palette: PortalPalett
             .drawBehind {
                 val c = fill.value
                 drawRect(c)
-                if (primary) accentLight(c.alpha)
+                if (primary) accentLight(c.alpha / palette.accentFill.alpha)
                 if (!primary) {
                     val strokePx = 1.dp.toPx()
                     val r = size.height / 2f
@@ -655,7 +655,7 @@ internal fun AppActionPill(text: String, primary: Boolean, palette: PortalPalett
                 label,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = if (primary) PortalColors.Charcoal else palette.textMuted,
+                color = if (primary) palette.onAccent else palette.textMuted,
                 maxLines = 1,
                 softWrap = false,
             )

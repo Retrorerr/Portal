@@ -1657,15 +1657,15 @@ private fun ArchOptionCard(
             modifier = Modifier
                 .size(22.dp)
                 .clip(RoundedCornerShape(7.dp))
-                .background(if (checked) palette.accent else Color.Transparent)
+                .background(if (checked) palette.accentFill else Color.Transparent)
                 .drawBehind { if (checked) accentLight() }
-                .border(1.5.dp, if (checked) palette.accent else palette.surfaceBorder, RoundedCornerShape(7.dp)),
+                .border(1.5.dp, if (checked) Color.Transparent else palette.surfaceBorder, RoundedCornerShape(7.dp)),
             contentAlignment = Alignment.Center,
         ) {
             if (checked) {
                 Canvas(Modifier.size(12.dp)) {
                     val stroke = 2.dp.toPx()
-                    val ink = PortalColors.Charcoal
+                    val ink = palette.onAccent
                     drawLine(
                         ink,
                         Offset(size.width * 0.16f, size.height * 0.54f),

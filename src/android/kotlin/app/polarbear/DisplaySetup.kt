@@ -642,7 +642,7 @@ internal fun SetupButton(
         modifier
             .graphicsLayer { val s = press.value; scaleX = s; scaleY = s }
             .accentShadow(shape, palette)
-            .clip(shape).background(palette.accent).drawBehind { accentLight() }
+            .clip(shape).background(palette.accentFill).drawBehind { accentLight() }
             .clickable(interactionSource = interaction, indication = null, enabled = !granted, role = Role.Button, onClick = onClick)
             .semantics { if (granted) contentDescription = "Done" },
         contentAlignment = Alignment.Center,
@@ -655,7 +655,7 @@ internal fun SetupButton(
             },
             label = "display setup button",
         ) { done ->
-            val ink = PortalColors.Charcoal
+            val ink = palette.onAccent
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (done) {
                     Canvas(Modifier.size(20.dp)) {
@@ -686,7 +686,7 @@ private fun StepDots(count: Int, current: Int, palette: PortalPalette) {
     Row(Modifier.padding(top = 4.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         for (i in 0 until count) {
             val color by animateColorAsState(
-                if (i == current) palette.accent else palette.textMuted.copy(alpha = 0.35f), tween(240), label = "setup dot",
+                if (i == current) palette.accentFill else palette.textMuted.copy(alpha = 0.35f), tween(240), label = "setup dot",
             )
             val width by animateDpAsState(if (i == current) 16.dp else 6.dp, spring(dampingRatio = 1f, stiffness = 420f), label = "setup dot width")
             Box(Modifier.size(width = width, height = 6.dp).clip(CircleShape).background(color))

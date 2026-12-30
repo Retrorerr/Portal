@@ -55,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -350,11 +351,11 @@ internal fun ChecklistStep(
             modifier = Modifier
                 .size(26.dp)
                 .clip(CircleShape)
-                .background(if (state == StepState.Done) palette.accent else palette.trackFill)
+                .background(if (state == StepState.Done) palette.accentFill else palette.trackFill)
                 .drawBehind { if (state == StepState.Done) accentLight() }
                 .border(
                     1.dp,
-                    if (state == StepState.Done) palette.accent else palette.surfaceBorder,
+                    if (state == StepState.Done) Color.Transparent else palette.surfaceBorder,
                     CircleShape,
                 ),
             contentAlignment = Alignment.Center,
@@ -363,7 +364,7 @@ internal fun ChecklistStep(
                 text = if (state == StepState.Done) "✓" else number.toString(),
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = if (state == StepState.Done) palette.buttonInterior else palette.textSecondary,
+                color = if (state == StepState.Done) palette.onAccent else palette.textSecondary,
             )
         }
         Spacer(Modifier.width(14.dp))

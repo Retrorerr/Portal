@@ -295,7 +295,7 @@ internal fun StepDots(count: Int, index: Int, palette: PortalPalette, modifier: 
             val w = d + (b - d) * near
             val done = i < current
             val color = when {
-                near > 0f -> lerpColor(palette.textMuted.copy(alpha = 0.45f), palette.accent, near)
+                near > 0f -> lerpColor(palette.textMuted.copy(alpha = 0.45f), palette.accentFill, near)
                 done -> palette.textMuted.copy(alpha = 0.8f)
                 else -> palette.textMuted.copy(alpha = 0.32f)
             }

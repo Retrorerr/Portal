@@ -346,7 +346,7 @@ private fun TransferStatus(palette: PortalPalette) {
             drawRoundRect(palette.trackFill, cornerRadius = r)
             if (determinate) {
                 val w = size.width * progress.value
-                if (w > 0f) drawRoundRect(palette.accent, size = Size(w, size.height), cornerRadius = r)
+                if (w > 0f) drawRoundRect(palette.accentFill, size = Size(w, size.height), cornerRadius = r)
                 accentLight(Offset.Zero, Size(w, size.height), r)
             } else {
                 val head = -0.35f + 1.35f * (sweep?.value ?: 0f)
@@ -354,7 +354,7 @@ private fun TransferStatus(palette: PortalPalette) {
                 val barEnd = ((head + 0.35f) * size.width).coerceIn(barStart, size.width)
                 if (barEnd > barStart) {
                     drawRoundRect(
-                        palette.accent,
+                        palette.accentFill,
                         topLeft = Offset(barStart, 0f),
                         size = Size(barEnd - barStart, size.height),
                         cornerRadius = r,

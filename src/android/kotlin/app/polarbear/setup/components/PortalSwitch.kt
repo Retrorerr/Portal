@@ -31,7 +31,7 @@ private val SwitchTrackShape = RoundedCornerShape(50)
 internal fun PortalSwitch(checked: Boolean, palette: PortalPalette) {
     val travel = animateDpAsState(if (checked) 18.dp else 0.dp, spring(dampingRatio = 0.8f, stiffness = 700f), label = "switch thumb")
     val track = animateColorAsState(
-        if (checked) palette.accent else palette.textMuted.copy(alpha = if (palette.isDark) 0.28f else 0.34f),
+        if (checked) palette.accentFill else palette.textMuted.copy(alpha = if (palette.isDark) 0.28f else 0.34f),
         tween(160),
         label = "switch track",
     )

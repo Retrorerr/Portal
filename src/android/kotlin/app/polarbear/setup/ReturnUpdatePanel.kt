@@ -1008,15 +1008,15 @@ internal fun PanelButton(
     val opacity = animateFloatAsState(if (enabled) 1f else 0.4f, tween(220, easing = PortalEmphasized), label = "button enabled")
     val fill = animateColorAsState(
         when {
-            primary -> palette.accent
+            primary -> palette.accentFill
             enabled && pressed -> palette.pressedFill
-            else -> palette.accent.copy(alpha = 0f)
+            else -> palette.accentFill.copy(alpha = 0f)
         },
         tween(180, easing = PortalEmphasized),
         label = "button fill",
     )
     val ink by animateColorAsState(
-        if (primary) PortalColors.Charcoal else palette.textMuted,
+        if (primary) palette.onAccent else palette.textMuted,
         tween(220, easing = PortalEmphasized),
         label = "button ink",
     )
@@ -1034,7 +1034,7 @@ internal fun PanelButton(
             .drawBehind {
                 val c = fill.value
                 if (c.alpha > 0.001f) drawRect(c)
-                if (primary) accentLight(c.alpha)
+                if (primary) accentLight(c.alpha / palette.accentFill.alpha)
             }
             .clickable(
                 interactionSource = tap,

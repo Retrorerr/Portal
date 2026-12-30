@@ -29,7 +29,6 @@ import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import app.polarbear.setup.PortalColors
 import app.polarbear.setup.PortalPalette
 import app.polarbear.setup.components.accentLight
 import kotlinx.coroutines.flow.collectLatest
@@ -39,10 +38,10 @@ internal class KeyColors(palette: PortalPalette, borders: Boolean) {
     val dark = palette.isDark
     val key = if (!borders) Color.Transparent else if (dark) palette.textPrimary.copy(alpha = 0.115f) else Color(0xE6FFFFFF)
     val quiet = if (!borders) Color.Transparent else palette.textPrimary.copy(alpha = if (dark) 0.05f else 0.065f)
-    val enter = palette.accent.copy(alpha = if (dark) 0.85f else 0.92f)
-    val onEnter = PortalColors.Charcoal
+    val enter = palette.accentFill
+    val onEnter = palette.onAccent
     val latched = palette.accent.copy(alpha = 0.30f)
-    val locked = palette.accent.copy(alpha = 0.85f)
+    val locked = palette.accentFill
     val text = palette.textPrimary
     val secondary = palette.textSecondary
     val hint = palette.textMuted
@@ -51,7 +50,7 @@ internal class KeyColors(palette: PortalPalette, borders: Boolean) {
     val pressed = palette.textPrimary.copy(alpha = if (dark) 0.20f else 0.13f)
     val popup = palette.textPrimary.copy(alpha = if (dark) 0.14f else 0.02f).compositeOver(if (dark) palette.background else Color.White)
     val popupEdge = palette.textPrimary.copy(alpha = if (dark) 0.16f else 0.14f)
-    val chosen = palette.accent
+    val chosen = palette.accentFill
     /** A line of shade under each key on a light ground lifts it, as paper on a table. */
     val shade = if (borders && !dark) palette.textPrimary.copy(alpha = 0.13f) else Color.Transparent
 }
@@ -176,7 +175,7 @@ private fun DrawScope.drawKeys(model: KeyboardModel, plan: KeyboardPlan, colors:
         val size = Size(key.width, key.height)
         if (colors.shade != Color.Transparent && fill == colors.key) drawRoundRect(colors.shade, Offset(key.x, key.y + 1.dp.toPx()), size, corner)
         if (fill != Color.Transparent) drawRoundRect(fill, Offset(key.x, key.y), size, corner)
-        if (fill == colors.enter || fill == colors.locked) accentLight(Offset(key.x, key.y), size, corner, 0.8f)
+        if (fill == colors.enter || fill == colors.locked) accentLight(Offset(key.x, key.y), size, corner)
         val ink = if (key.role == KeyRole.Enter || level == 2) colors.onEnter else if (level == 1) colors.accentText else colors.text
         val mark = key.mark
         val markSize = minOf(key.height * 0.52f, key.width * 0.7f, 23.dp.toPx())

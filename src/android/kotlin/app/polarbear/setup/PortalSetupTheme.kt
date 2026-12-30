@@ -48,6 +48,10 @@ data class PortalPalette(
     val accent: Color,
     val accentSoft: Color,
     val accentText: Color,
+    /** A solid orange shape: the segmented control's pill, softened by the surface behind it. Lines and icons keep [accent]. */
+    val accentFill: Color,
+    /** Text and marks on [accentFill]. */
+    val onAccent: Color,
     val buttonInterior: Color,
     val buttonOutline: Color,
     val glow: Color,
@@ -99,6 +103,8 @@ object PortalColors {
         accent = Orange,
         accentSoft = Orange,
         accentText = Orange,
+        accentFill = Color(0xA8F07949),
+        onAccent = Ivory,
         buttonInterior = Color(0xFF191B1C),
         buttonOutline = Color(0x66F07949),
         glow = Orange,
@@ -136,6 +142,9 @@ object PortalColors {
         accentSoft = Orange,
         // Warm burnt ember for small text on cream/paper (>= 5.1:1 contrast).
         accentText = Color(0xFFB8471B),
+        // Opaque: orange that lets cream through reads as salmon.
+        accentFill = Color(0xFFE8855C),
+        onAccent = Charcoal,
         buttonInterior = Color(0xFF1E2021),
         buttonOutline = Color(0x5CF07949),
         glow = Color(0xFFF07949),
@@ -193,6 +202,8 @@ fun resolvePalette(mode: AppearanceMode, animate: Boolean = true): PortalPalette
         accent = animateColorAsState(target.accent, tween(360, easing = PortalEmphasized), label = "theme accent").value,
         accentSoft = animateColorAsState(target.accentSoft, tween(360, easing = PortalEmphasized), label = "theme accentSoft").value,
         accentText = animateColorAsState(target.accentText, tween(360, easing = PortalEmphasized), label = "theme accentText").value,
+        accentFill = animateColorAsState(target.accentFill, tween(360, easing = PortalEmphasized), label = "theme accentFill").value,
+        onAccent = animateColorAsState(target.onAccent, tween(360, easing = PortalEmphasized), label = "theme onAccent").value,
         buttonInterior = animateColorAsState(target.buttonInterior, tween(360, easing = PortalEmphasized), label = "theme buttonInterior").value,
         buttonOutline = animateColorAsState(target.buttonOutline, tween(360, easing = PortalEmphasized), label = "theme buttonOutline").value,
         glow = animateColorAsState(target.glow, tween(360, easing = PortalEmphasized), label = "theme glow").value,

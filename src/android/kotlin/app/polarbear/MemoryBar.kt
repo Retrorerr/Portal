@@ -76,11 +76,11 @@ internal fun MemoryBar(memory: DesktopMemory?, open: Boolean, palette: PortalPal
             val second = both.value * size.width
             part(palette.textPrimary.copy(alpha = 0.07f), 0f, size.width)
             part(others, first + gap, second)
-            part(palette.accent, 0f, first)
+            part(palette.accentFill, 0f, first)
             accentLight(Offset.Zero, Size(first, size.height), CornerRadius.Zero)
         }
         Row(Modifier.padding(top = 9.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Part("Portal", memory?.used, palette.accent, palette)
+            Part("Portal", memory?.used, palette.accentFill, palette)
             Part("Android and apps", memory?.others, others, palette)
         }
         val news = memory?.let {

@@ -50,7 +50,7 @@ internal fun InstallProgressTrack(
         if (width <= 0f) return@Canvas
         val fill = Size(width, size.height)
         val radius = CornerRadius(minOf(size.height, width) / 2f)
-        drawRoundRect(palette.accent.copy(alpha = strength.value), size = fill, cornerRadius = radius)
+        drawRoundRect(palette.accentFill, size = fill, cornerRadius = radius, alpha = strength.value)
         accentLight(Offset.Zero, fill, radius, strength.value)
         if (glint != null && progress < 1f) {
             val centre = -band + (size.width + band * 2f) * glint.value

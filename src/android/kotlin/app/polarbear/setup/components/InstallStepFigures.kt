@@ -82,13 +82,13 @@ internal fun InstallStepTrack(activeIndex: Int, failed: Boolean, moving: Boolean
                         style = Stroke(1.5.dp.toPx()),
                     )
                     if (f > 0f) {
-                        drawCircle(palette.accent, radius * (0.6f + 0.4f * f), alpha = f)
+                        drawCircle(palette.accentFill, radius * (0.6f + 0.4f * f), alpha = f)
                         accentLight(Offset.Zero, size, CornerRadius(radius), f)
                     }
                     // Read here, in the draw phase: the figure never recomposes the track.
                     val t = if (current) cycle.value else FIGURE_REST
                     if (f < 1f) drawFigure(index, t, if (current) palette.accent else palette.textPrimary, (1f - f) * if (current) 1f else 0.55f)
-                    if (f > 0f) drawTick(palette.buttonInterior, f)
+                    if (f > 0f) drawTick(palette.onAccent, f)
                 }
                 Text(
                     text = title,

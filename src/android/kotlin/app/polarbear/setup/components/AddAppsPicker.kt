@@ -47,7 +47,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.polarbear.setup.EssentialApp
-import app.polarbear.setup.PortalColors
 import app.polarbear.setup.PortalPalette
 
 /** Small-caps group heading inside an app list. */
@@ -173,13 +172,13 @@ internal fun SelectionCheck(checked: Boolean, palette: PortalPalette, enterMilli
             val c = check.value
             drawRoundRect(palette.textSecondary.copy(alpha = 0.45f), cornerRadius = corner, style = outline)
             val boxFill = (c * 1.8f).coerceIn(0f, 1f)
-            if (boxFill > 0.001f) drawRoundRect(palette.accent, cornerRadius = corner, alpha = boxFill)
+            if (boxFill > 0.001f) drawRoundRect(palette.accentFill, cornerRadius = corner, alpha = boxFill)
             accentLight(Offset.Zero, size, corner, boxFill)
             val tick = ((c - 0.2f) / 0.8f).coerceIn(0f, 1f)
             if (tick > 0f) {
                 drawn.rewind()
                 measure.getSegment(0f, measure.length * tick, drawn, true)
-                drawPath(drawn, PortalColors.Charcoal, style = ink)
+                drawPath(drawn, palette.onAccent, style = ink)
             }
         }
     })

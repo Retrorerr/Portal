@@ -59,7 +59,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import app.polarbear.setup.PanelButton
-import app.polarbear.setup.PortalColors
 import app.polarbear.setup.PortalPalette
 import app.polarbear.setup.SetupBackHandler
 
@@ -255,7 +254,7 @@ private fun PauseButton(paused: Boolean, enabled: Boolean, palette: PortalPalett
     val pressed by tap.collectIsPressedAsState()
     val scale = animateFloatAsState(if (pressed && enabled) 0.96f else 1f, tween(110), label = "pause press")
     val play = animateFloatAsState(if (paused) 1f else 0f, tween(340, easing = PortalEmphasized), label = "pause to play")
-    val ink = animateColorAsState(if (paused) PortalColors.Charcoal else palette.textPrimary, tween(260), label = "pause ink")
+    val ink = animateColorAsState(if (paused) palette.onAccent else palette.textPrimary, tween(260), label = "pause ink")
     val shape = remember { RoundedCornerShape(50) }
     Row(
         modifier = modifier
@@ -269,7 +268,7 @@ private fun PauseButton(paused: Boolean, enabled: Boolean, palette: PortalPalett
             .drawBehind {
                 val orange = play.value
                 drawRect(palette.trackFill, alpha = 1f - orange)
-                drawRect(palette.accent, alpha = orange)
+                drawRect(palette.accentFill, alpha = orange)
                 accentLight(orange)
                 val line = 1.dp.toPx()
                 drawRoundRect(

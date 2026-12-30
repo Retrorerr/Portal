@@ -800,7 +800,7 @@ internal fun WorkspaceProgressBar(
                 val radius = CornerRadius(size.height / 2f)
                 drawRoundRect(palette.surfaceBorder, cornerRadius = radius)
                 val fill = Size(size.width * animatedProgress.value, size.height)
-                drawRoundRect(palette.accent, size = fill, cornerRadius = radius)
+                drawRoundRect(palette.accentFill, size = fill, cornerRadius = radius)
                 accentLight(Offset.Zero, fill, radius)
             }
         }

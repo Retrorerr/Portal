@@ -125,7 +125,7 @@ internal fun StorageCapacityBar(
                 }
                 if (portalWidth > 0f) {
                     drawRoundRect(
-                        palette.accent,
+                        palette.accentFill,
                         topLeft = Offset(usedWidth + gap, 0f),
                         size = Size(portalWidth, size.height),
                         cornerRadius = radius,

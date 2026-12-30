@@ -1048,7 +1048,7 @@ private fun LaunchChoice(label: String, selected: Boolean, palette: PortalPalett
     val pressed by tap.collectIsPressedAsState()
     val scale = animateFloatAsState(if (pressed) 0.96f else 1f, tween(110), label = "launch choice press")
     val fill = animateColorAsState(
-        if (selected) palette.accent else if (pressed) palette.pressedFill else palette.accent.copy(alpha = 0f),
+        if (selected) palette.accentFill else if (pressed) palette.pressedFill else palette.accentFill.copy(alpha = 0f),
         tween(180),
         label = "launch choice fill",
     )
@@ -1065,7 +1065,7 @@ private fun LaunchChoice(label: String, selected: Boolean, palette: PortalPalett
             .drawBehind {
                 val c = fill.value
                 if (c.alpha > 0.001f) drawRect(c)
-                if (selected) accentLight(c.alpha)
+                if (selected) accentLight(c.alpha / palette.accentFill.alpha)
                 if (!selected) {
                     val strokePx = 1.dp.toPx()
                     val r = size.height / 2f
@@ -1087,7 +1087,7 @@ private fun LaunchChoice(label: String, selected: Boolean, palette: PortalPalett
             modifier = Modifier.widthIn(max = 180.dp),
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
-            color = if (selected) PortalColors.Charcoal else palette.textMuted,
+            color = if (selected) palette.onAccent else palette.textMuted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -1158,7 +1158,9 @@ private fun HeldBadge(progress: () -> Float, palette: PortalPalette, modifier: M
     ) {
         val p = progress()
         if (p <= 0.001f) return@Canvas
-        drawCircle(palette.accent)
+        // Over a picture, which must not show through.
+        drawCircle(palette.background)
+        drawCircle(palette.accentFill)
         accentLight(Offset.Zero, size, CornerRadius(size.minDimension / 2f))
         drawCircle(PortalColors.Charcoal.copy(alpha = 0.35f), style = Stroke(1.dp.toPx()))
         // The tick draws along its length as the badge arrives.
@@ -1171,7 +1173,7 @@ private fun HeldBadge(progress: () -> Float, palette: PortalPalette, modifier: M
         measure.getSegment(0f, measure.length * p.coerceIn(0f, 1f), drawnTick, true)
         drawPath(
             drawnTick,
-            PortalColors.Charcoal,
+            palette.onAccent,
             style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
     }
