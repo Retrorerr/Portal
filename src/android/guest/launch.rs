@@ -552,6 +552,10 @@ pub fn launch() {
         // An AppImage mounts itself through FUSE, which Android keeps from
         // apps. Its own runtime unpacks itself instead when asked to.
         extra_env.push(("APPIMAGE_EXTRACT_AND_RUN".into(), "1".into()));
+        // Qt hands every fill of more than 64 spans to four helper threads.
+        // Waking and awaiting them costs more than the painting: scrolling a
+        // maximised Dolphin took twice the CPU and dropped more frames.
+        extra_env.push(("QT_NO_GUI_THREADPOOL".into(), "1".into()));
         // Abstract AF_UNIX listener owned by ScreenInhibition in PortalActivity.
         extra_env.push((
             "PORTAL_SCREEN_INHIBIT_SOCKET".into(),
