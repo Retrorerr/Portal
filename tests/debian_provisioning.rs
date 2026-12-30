@@ -1112,7 +1112,7 @@ fn stalling_server(
         while !go.load(Ordering::Relaxed) {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        let _ = stream.write_all(&bytes[half..half + 1]);
+        let _ = stream.write_all(&bytes[half..=half]);
         let _ = stream.flush();
         std::thread::sleep(std::time::Duration::from_millis(300));
     })

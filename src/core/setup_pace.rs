@@ -238,14 +238,18 @@ mod tests {
             .collect()
     }
 
+    /// How many ticks `amount` takes at `speed` a second.
+    fn ticks(amount: f64, speed: f64) -> u32 {
+        (amount / (speed * TICK)).ceil() as u32
+    }
+
     /// Runs a download of `total` bytes at `speed`, checking every tick.
     fn download(pace: &mut SetupPace, from: f64, total: f64, speed: f64) -> Vec<f64> {
         let mut shown = Vec::new();
-        let mut done = from;
-        while done < total {
+        for tick in 0..ticks(total - from, speed) {
+            let done = from + f64::from(tick) * speed * TICK;
             pace.transfer(done as u64, done as u64, total as u64);
             shown.push(pace.advance(TICK));
-            done += speed * TICK;
         }
         pace.transfer(total as u64, total as u64, total as u64);
         shown
@@ -282,10 +286,8 @@ mod tests {
                 let mut shown = download(&mut pace, 0.0, 9e8, speed);
                 pace.begin("quick");
                 pace.begin("rest");
-                let mut time = 0.0;
-                while time < rest {
+                for _ in 0..ticks(rest, 1.0) {
                     shown.push(pace.advance(TICK));
-                    time += TICK;
                 }
                 assert!(shown.windows(2).all(|pair| pair[1] >= pair[0]));
                 assert!(*shown.last().unwrap() <= ALMOST);
@@ -352,16 +354,14 @@ mod tests {
     #[test]
     fn unpacking_that_falls_behind_counts() {
         // A fast connection: the download ends long before the unpacking.
-        let total = 9e8;
+        let total: f64 = 9e8;
         let mut pace = SetupPace::new(steps(&[("runtime", 3.0), ("rest", 5.0)]), 0.0);
-        let mut unpacked = 0.0;
-        let mut downloaded: f64 = 0.0;
         let mut shown = Vec::new();
-        while unpacked < total {
+        for tick in 0..ticks(total, 30e6) {
+            let time = f64::from(tick) * TICK;
+            let (downloaded, unpacked) = ((150e6 * time).min(total), 30e6 * time);
             pace.transfer(downloaded as u64, unpacked as u64, total as u64);
             shown.push(pace.advance(TICK));
-            downloaded = (downloaded + 150e6 * TICK).min(total);
-            unpacked += 30e6 * TICK;
         }
         let end = *shown.last().unwrap();
         assert!((0.55..0.95).contains(&end), "{end}");

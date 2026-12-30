@@ -185,6 +185,7 @@ class TimerTests(UnitTestCase):
                 self.ctl("stop", "told.timer")
                 self.assertEqual(self.active("told.timer"), "inactive")
 
+    @unittest.skipUnless(hasattr(os, "timerfd_settime"), "needs Python 3.13, which the systems have")
     def test_clock_alarm_survives_a_change_nobody_looked_at(self):
         alarm = services.Alarm(time.CLOCK_REALTIME)
         for code, expected in ((services.errno.ECANCELED, False), (services.errno.EINVAL, None)):
