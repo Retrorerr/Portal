@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Portal <116828772+Retrorerr@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 13:00:00 +0000
+Subject: [PATCH] scene: Render the software cursor only when it changes
+
+The cursor image was rendered to its texture again for every frame that
+painted something below the cursor, a render pass of its own. The cursor
+scene also reported its whole area as damaged for every frame, so there was
+always something to paint.
+
+Report damage only when a cursor item has changed, and keep the texture
+otherwise.
+---
+diff --git a/src/scene/cursordelegate_opengl.cpp b/src/scene/cursordelegate_opengl.cpp
+--- a/src/scene/cursordelegate_opengl.cpp
++++ b/src/scene/cursordelegate_opengl.cpp
+@@ -31,6 +31,15 @@
+ {
+ }
+ 
++QRegion CursorDelegateOpenGL::prePaint()
++{
++    const QRegion damage = SceneDelegate::prePaint();
++    if (!damage.isEmpty()) {
++        m_dirty = true;
++    }
++    return damage;
++}
++
+ void CursorDelegateOpenGL::paint(const RenderTarget &renderTarget, const QRegion &region)
+ {
+     const QRegion dirty = region.intersected(layer()->mapToGlobal(layer()->rect()).toAlignedRect());
+@@ -50,15 +59,25 @@
+             return;
+         }
+         m_framebuffer = std::make_unique<GLFramebuffer>(m_texture.get());
++        m_dirty = true;
+     }
+ 
+-    RenderTarget offscreenRenderTarget(m_framebuffer.get(), renderTarget.colorDescription());
+-
+-    RenderLayer renderLayer(layer()->loop());
+-    renderLayer.setDelegate(std::make_unique<SceneDelegate>(Compositor::self()->cursorScene(), m_output));
+-    renderLayer.delegate()->prePaint();
+-    renderLayer.delegate()->paint(offscreenRenderTarget, infiniteRegion());
+-    renderLayer.delegate()->postPaint();
++    // Most frames only move the cursor or repaint something below it. Its image
++    // is still in the texture, so save the extra render pass.
++    CursorScene *cursorScene = Compositor::self()->cursorScene();
++    if (m_dirty || m_colorDescription != renderTarget.colorDescription() || m_sceneGeometry != cursorScene->geometry()) {
++        RenderTarget offscreenRenderTarget(m_framebuffer.get(), renderTarget.colorDescription());
++
++        RenderLayer renderLayer(layer()->loop());
++        renderLayer.setDelegate(std::make_unique<SceneDelegate>(cursorScene, m_output));
++        renderLayer.delegate()->prePaint();
++        renderLayer.delegate()->paint(offscreenRenderTarget, infiniteRegion());
++        renderLayer.delegate()->postPaint();
++
++        m_colorDescription = renderTarget.colorDescription();
++        m_sceneGeometry = cursorScene->geometry();
++        m_dirty = false;
++    }
+ 
+     QMatrix4x4 mvp;
+     mvp.scale(1, -1); // flip the y axis back
+diff --git a/src/scene/cursordelegate_opengl.h b/src/scene/cursordelegate_opengl.h
+--- a/src/scene/cursordelegate_opengl.h
++++ b/src/scene/cursordelegate_opengl.h
+@@ -6,6 +6,7 @@
+ 
+ #pragma once
+ 
++#include "core/colorspace.h"
+ #include "scene/scene.h"
+ 
+ namespace KWin
+@@ -23,12 +24,16 @@
+     CursorDelegateOpenGL(Scene *scene, Output *output);
+     ~CursorDelegateOpenGL() override;
+ 
++    QRegion prePaint() override;
+     void paint(const RenderTarget &renderTarget, const QRegion &region) override;
+ 
+ private:
+     Output *const m_output;
+     std::unique_ptr<GLTexture> m_texture;
+     std::unique_ptr<GLFramebuffer> m_framebuffer;
++    ColorDescription m_colorDescription = ColorDescription::sRGB;
++    QRect m_sceneGeometry;
++    bool m_dirty = true;
+ };
+ 
+ } // namespace KWin
+diff --git a/src/scene/cursorscene.cpp b/src/scene/cursorscene.cpp
+--- a/src/scene/cursorscene.cpp
++++ b/src/scene/cursorscene.cpp
+@@ -34,20 +34,25 @@
+     m_rootItem.reset();
+ }
+ 
+-static void resetRepaintsHelper(Item *item, SceneDelegate *delegate)
++static bool takeRepaintsHelper(Item *item, SceneDelegate *delegate)
+ {
+-    item->resetRepaints(delegate);
++    bool dirty = !item->takeRepaints(delegate).isEmpty();
+ 
+     const auto childItems = item->childItems();
+     for (Item *childItem : childItems) {
+-        resetRepaintsHelper(childItem, delegate);
++        dirty |= takeRepaintsHelper(childItem, delegate);
+     }
++    return dirty;
+ }
+ 
+ QRegion CursorScene::prePaint(SceneDelegate *delegate)
+ {
+-    resetRepaintsHelper(m_rootItem.get(), delegate);
++    const bool dirty = takeRepaintsHelper(m_rootItem.get(), delegate);
+     m_paintedOutput = delegate->output();
++    if (!dirty) {
++        // An unchanged cursor damages nothing. Moving it damages its layer.
++        return QRegion();
++    }
+     return m_rootItem->boundingRect().translated(-delegate->viewport().topLeft()).toAlignedRect();
+ }
+ 

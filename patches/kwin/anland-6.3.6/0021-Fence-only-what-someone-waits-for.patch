@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Portal <116828772+Retrorerr@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 13:00:00 +0000
+Subject: [PATCH] Fence only what someone waits for
+
+Every fence ends the render pass, submits it on its own and costs a tiled
+GPU another store and load of the output. One frame made up to five of them:
+
+* a native fence after each scene for the release points of explicit sync
+  clients, also when there was none;
+* glFlush() directly before the output's native fence, which flushes anyway;
+* glFenceSync() for the streaming vertex buffer after each scene, although
+  the buffer is large enough for hundreds of frames.
+
+Create the first only for a release point, drop the second, and fence the
+vertex buffer once per eighth of its size. Scrolling a file manager takes
+2,950 GPU submissions instead of 5,000.
+---
+diff --git a/src/scene/itemrenderer_opengl.cpp b/src/scene/itemrenderer_opengl.cpp
+--- a/src/scene/itemrenderer_opengl.cpp
++++ b/src/scene/itemrenderer_opengl.cpp
+@@ -51,7 +51,9 @@
+     GLVertexBuffer::streamingBuffer()->endOfFrame();
+     GLFramebuffer::popFramebuffer();
+ 
+-    if (m_eglDisplay) {
++    // A fence is a GPU submission of its own, so ask for one only when a client
++    // waits for it.
++    if (m_eglDisplay && !m_releasePoints.empty()) {
+         EGLNativeFence fence(m_eglDisplay);
+         if (fence.isValid()) {
+             for (const auto &releasePoint : m_releasePoints) {
+diff --git a/src/backends/anland/anland_egl_backend.cpp b/src/backends/anland/anland_egl_backend.cpp
+--- a/src/backends/anland/anland_egl_backend.cpp
++++ b/src/backends/anland/anland_egl_backend.cpp
+@@ -255,11 +255,11 @@
+         return true;
+     }
+ 
+-    glFlush(); // flush pending rendering commands into the dmabuf.
+     GfxRecorder::noteCompositeEnd(m_currentIndex, damagedDeviceRegion, false);
+ 
+-    // Instead of CPU-blocking on glFinish, create a fence for the just-submitted
+-    // GPU work and hand it to the consumer (via the transport). The consumer passes
++    // Instead of CPU-blocking on glFinish, create a fence for the pending GPU work
++    // (which submits that work, so a glFlush() before it would only add a second
++    // submission) and hand it to the consumer (via the transport). The consumer passes
+     // it to ANativeWindow_queueBuffer, so SurfaceFlinger waits on it GPU-side before
+     // scanout -- letting us submit the buffer before its render completes.
+     EGLNativeFence fence{m_backend->openglContext()->displayObject()};
+diff --git a/src/opengl/glvertexbuffer.cpp b/src/opengl/glvertexbuffer.cpp
+--- a/src/opengl/glvertexbuffer.cpp
++++ b/src/opengl/glvertexbuffer.cpp
+@@ -209,6 +209,7 @@
+     intptr_t baseAddress;
+     uint8_t *map;
+     std::deque<BufferFence> fences;
++    size_t unfencedSize = 0;
+     FrameSizesArray<4> frameSizes;
+     std::array<VertexAttrib, VertexAttributeCount> attrib;
+     size_t attribStride = 0;
+@@ -319,6 +320,7 @@
+             fences.push_back(BufferFence{
+                 .sync = sync,
+                 .nextEnd = intptr_t(bufferSize)});
++            unfencedSize = 0;
+         }
+     }
+ 
+@@ -540,6 +542,7 @@
+     // Emit a fence if we have uploaded data
+     if (d->frameSize > 0) {
+         d->frameSizes.push(d->frameSize);
++        d->unfencedSize += d->frameSize;
+         d->frameSize = 0;
+ 
+         // Force the buffer to be reallocated at the beginning of the next frame
+@@ -552,11 +555,18 @@
+             d->bufferSize = 0;
+             d->nextOffset = 0;
+             d->map = nullptr;
+-        } else {
++            d->unfencedSize = 0;
++        } else if (d->unfencedSize >= d->bufferSize / 8) {
++            // A fence is a GPU submission of its own, and it splits a frame
++            // that is painted in several steps, such as the scene and then the
++            // cursor, into as many render passes. The fence emitted when the
++            // buffer wraps around already covers whatever has none here, so
++            // these only need to be frequent enough not to wait for long.
+             if (auto sync = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)) {
+                 d->fences.push_back(BufferFence{
+                     .sync = sync,
+                     .nextEnd = intptr_t(d->nextOffset + d->bufferSize)});
++                d->unfencedSize = 0;
+             }
+         }
+     }

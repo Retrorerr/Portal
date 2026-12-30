@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Portal <116828772+Retrorerr@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 13:00:00 +0000
+Subject: [PATCH] scene: Send frame callbacks before painting
+
+Clients were told to draw their next frame after KWin had painted and
+presented the current one, which took a part of every refresh cycle away
+from them. The contents of a frame are settled once the buffers it shows are
+uploaded or referenced, so do that first and send the callbacks then.
+
+The order matters: the upload releases shm buffers, and a client that finds
+its buffer busy allocates another one and copies the whole window.
+---
+diff --git a/src/scene/workspacescene.cpp b/src/scene/workspacescene.cpp
+--- a/src/scene/workspacescene.cpp
++++ b/src/scene/workspacescene.cpp
+@@ -69,6 +69,7 @@
+ #include "scene/surfaceitem.h"
+ #include "scene/windowitem.h"
+ #include "shadow.h"
++#include "wayland/display.h"
+ #include "wayland/seat.h"
+ #include "wayland/surface.h"
+ #include "wayland_server.h"
+@@ -256,6 +257,53 @@
+     return maxHeadroom;
+ }
+ 
++static void preprocessTree(Item *item)
++{
++    if (!item->isVisible()) {
++        return;
++    }
++    item->preprocess();
++    const auto childItems = item->childItems();
++    for (Item *childItem : childItems) {
++        preprocessTree(childItem);
++    }
++}
++
++void WorkspaceScene::sendEarlyFrameCallbacks()
++{
++    // The contents of this frame are settled once every client buffer it shows
++    // has been uploaded or referenced, so clients can start their next frame
++    // while this one is painted. Told only after the frame was presented, they
++    // lose that time from every refresh cycle and miss the next one sooner.
++    // The upload comes first: it releases shm buffers, and a client that finds
++    // its buffer busy allocates another one and copies the whole window.
++    if (!m_earlyFrameCallbacksPending || !painted_screen || !waylandServer()) {
++        return;
++    }
++    m_earlyFrameCallbacksPending = false;
++
++    for (const Phase2Data &paintData : std::as_const(m_paintContext.phase2Data)) {
++        if (!paintData.region.isEmpty()) {
++            preprocessTree(paintData.item);
++        }
++    }
++
++    const std::chrono::milliseconds frameTime =
++        std::chrono::duration_cast<std::chrono::milliseconds>(painted_screen->renderLoop()->lastPresentationTimestamp());
++    for (const Phase2Data &paintData : std::as_const(m_paintContext.phase2Data)) {
++        const Window *window = paintData.item->window();
++        if (window->moveResizeOutput() != painted_screen) {
++            continue;
++        }
++        if (SurfaceInterface *surface = window->surface()) {
++            surface->traverseTree([&frameTime](SurfaceInterface *surface) {
++                surface->frameRendered(frameTime.count());
++            });
++        }
++    }
++    waylandServer()->display()->flush();
++}
++
+ void WorkspaceScene::frame(SceneDelegate *delegate, OutputFrame *frame)
+ {
+     if (waylandServer()) {
+@@ -441,8 +489,10 @@
+ 
+     m_renderer->beginFrame(renderTarget, viewport);
+ 
++    m_earlyFrameCallbacksPending = true;
+     effects->paintScreen(renderTarget, viewport, m_paintContext.mask, region, painted_screen);
+     m_paintScreenCount = 0;
++    m_earlyFrameCallbacksPending = false;
+ 
+     if (m_overlayItem) {
+         const QRegion repaint = region & m_overlayItem->mapToScene(m_overlayItem->boundingRect()).toRect();
+@@ -470,6 +520,8 @@
+ // It simply paints bottom-to-top.
+ void WorkspaceScene::paintGenericScreen(const RenderTarget &renderTarget, const RenderViewport &viewport, int, Output *screen)
+ {
++    sendEarlyFrameCallbacks();
++
+     if (m_paintContext.mask & PAINT_SCREEN_BACKGROUND_FIRST) {
+         if (m_paintScreenCount == 1) {
+             m_renderer->renderBackground(renderTarget, viewport, infiniteRegion());
+@@ -503,6 +555,8 @@
+         }
+     }
+ 
++    sendEarlyFrameCallbacks();
++
+     m_renderer->renderBackground(renderTarget, viewport, visible);
+ 
+     for (const Phase2Data &paintData : std::as_const(m_paintContext.phase2Data)) {
+diff --git a/src/scene/workspacescene.h b/src/scene/workspacescene.h
+--- a/src/scene/workspacescene.h
++++ b/src/scene/workspacescene.h
+@@ -127,8 +127,10 @@
+ private:
+     void createDndIconItem();
+     void destroyDndIconItem();
++    void sendEarlyFrameCallbacks();
+ 
+     std::chrono::milliseconds m_expectedPresentTimestamp = std::chrono::milliseconds::zero();
++    bool m_earlyFrameCallbacksPending = false;
+     // how many times finalPaintScreen() has been called
+     int m_paintScreenCount = 0;
+     PaintContext m_paintContext;

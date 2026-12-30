@@ -1,0 +1,147 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Portal <116828772+Retrorerr@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 13:00:00 +0000
+Subject: [PATCH] plugins/backgroundcontrast: Read the background in place
+
+The effect recolors each pixel of the background, for which it copied the
+background to a texture first. On a tiled GPU the copy makes it store the
+scene and load it again, and each window with contrast kept a texture of its
+size.
+
+Read the pixel from the framebuffer where GL_EXT_shader_framebuffer_fetch is
+available.
+---
+diff --git a/src/plugins/backgroundcontrast/contrast.cpp b/src/plugins/backgroundcontrast/contrast.cpp
+--- a/src/plugins/backgroundcontrast/contrast.cpp
++++ b/src/plugins/backgroundcontrast/contrast.cpp
+@@ -448,19 +448,22 @@
+ 
+     Q_ASSERT(m_windowData.contains(w));
+     auto &windowData = m_windowData[w];
+-    if (!windowData.texture || (renderTarget.texture() && windowData.texture->internalFormat() != renderTarget.texture()->internalFormat()) || windowData.texture->size() != r.size()) {
+-        windowData.texture = GLTexture::allocate(renderTarget.texture() ? renderTarget.texture()->internalFormat() : GL_RGBA8, r.size().toSize());
+-        if (!windowData.texture) {
+-            return;
++    GLTexture *contrastTexture = nullptr;
++    if (!m_shader->usesFramebufferFetch()) {
++        if (!windowData.texture || (renderTarget.texture() && windowData.texture->internalFormat() != renderTarget.texture()->internalFormat()) || windowData.texture->size() != r.size()) {
++            windowData.texture = GLTexture::allocate(renderTarget.texture() ? renderTarget.texture()->internalFormat() : GL_RGBA8, r.size().toSize());
++            if (!windowData.texture) {
++                return;
++            }
++            windowData.fbo = std::make_unique<GLFramebuffer>(windowData.texture.get());
++            windowData.texture->setFilter(GL_LINEAR);
++            windowData.texture->setWrapMode(GL_CLAMP_TO_EDGE);
+         }
+-        windowData.fbo = std::make_unique<GLFramebuffer>(windowData.texture.get());
+-        windowData.texture->setFilter(GL_LINEAR);
+-        windowData.texture->setWrapMode(GL_CLAMP_TO_EDGE);
+-    }
+-    GLTexture *contrastTexture = windowData.texture.get();
+-    contrastTexture->bind();
++        contrastTexture = windowData.texture.get();
++        contrastTexture->bind();
+ 
+-    windowData.fbo->blitFromFramebuffer(r.toRect(), QRect(QPoint(), contrastTexture->size()));
++        windowData.fbo->blitFromFramebuffer(r.toRect(), QRect(QPoint(), contrastTexture->size()));
++    }
+ 
+     m_shader->setColorMatrix(m_windowData[w].colorMatrix);
+     m_shader->bind();
+@@ -486,7 +489,9 @@
+ 
+     vbo->draw(GL_TRIANGLES, 0, shape.rectCount() * 6);
+ 
+-    contrastTexture->unbind();
++    if (contrastTexture) {
++        contrastTexture->unbind();
++    }
+ 
+     vbo->unbindArrays();
+ 
+diff --git a/src/plugins/backgroundcontrast/contrastshader.cpp b/src/plugins/backgroundcontrast/contrastshader.cpp
+--- a/src/plugins/backgroundcontrast/contrastshader.cpp
++++ b/src/plugins/backgroundcontrast/contrastshader.cpp
+@@ -109,6 +109,11 @@
+     const QByteArray texture2D = core ? "texture" : "texture2D";
+     const QByteArray fragColor = core ? "fragColor" : "gl_FragColor";
+ 
++    // The effect only recolors each pixel in place. Reading it from the
++    // framebuffer saves copying the background first, for which a tiled GPU has
++    // to store and load the whole scene again.
++    m_framebufferFetch = core && context->hasOpenglExtension(QByteArrayLiteral("GL_EXT_shader_framebuffer_fetch"));
++
+     // Vertex shader
+     // ===================================================================
+     QTextStream stream(&vertexSource);
+@@ -142,23 +147,34 @@
+         if (core) {
+             stream2 << "#version 300 es\n\n";
+         }
+-        stream2 << "precision highp float;\n";
+     } else if (glsl_140) {
+         stream2 << "#version 140\n\n";
+     }
++    if (m_framebufferFetch) {
++        stream2 << "#extension GL_EXT_shader_framebuffer_fetch : require\n";
++    }
++    if (gles) {
++        stream2 << "precision highp float;\n";
++    }
+ 
+     stream2 << "uniform mat4 colorMatrix;\n";
+-    stream2 << "uniform sampler2D sampler;\n";
++    if (!m_framebufferFetch) {
++        stream2 << "uniform sampler2D sampler;\n";
++    }
+     stream2 << "uniform float opacity;\n";
+     stream2 << varying_in << " vec4 varyingTexCoords;\n";
+ 
+     if (core) {
+-        stream2 << "out vec4 fragColor;\n\n";
++        stream2 << (m_framebufferFetch ? "inout" : "out") << " vec4 fragColor;\n\n";
+     }
+ 
+     stream2 << "void main(void)\n";
+     stream2 << "{\n";
+-    stream2 << "    vec4 tex = " << texture2D << "(sampler, varyingTexCoords.st);\n";
++    if (m_framebufferFetch) {
++        stream2 << "    vec4 tex = fragColor;\n";
++    } else {
++        stream2 << "    vec4 tex = " << texture2D << "(sampler, varyingTexCoords.st);\n";
++    }
+ 
+     stream2 << "    if (opacity >= 1.0) {\n";
+     stream2 << "        " << fragColor << " = tex * colorMatrix;\n";
+@@ -196,6 +212,11 @@
+     m_valid = value;
+ }
+ 
++bool ContrastShader::usesFramebufferFetch() const
++{
++    return m_framebufferFetch;
++}
++
+ bool ContrastShader::isValid() const
+ {
+     return m_valid;
+diff --git a/src/plugins/backgroundcontrast/contrastshader.h b/src/plugins/backgroundcontrast/contrastshader.h
+--- a/src/plugins/backgroundcontrast/contrastshader.h
++++ b/src/plugins/backgroundcontrast/contrastshader.h
+@@ -26,6 +26,8 @@
+     void setOpacity(float opacity);
+ 
+     float opacity() const;
++    /// Whether the shader reads the background itself, instead of from a texture.
++    bool usesFramebufferFetch() const;
+     bool isValid() const;
+ 
+     void bind();
+@@ -37,6 +39,7 @@
+ 
+ private:
+     bool m_valid;
++    bool m_framebufferFetch = false;
+     std::unique_ptr<GLShader> m_shader;
+     int m_mvpMatrixLocation;
+     int m_textureMatrixLocation;

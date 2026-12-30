@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Portal <116828772+Retrorerr@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 13:00:00 +0000
+Subject: [PATCH] scene: Do not damage pixels next to a surface
+
+With a fractional scale the damage of a surface was rounded outwards twice:
+once padded by a logical pixel, past the edge of the surface, and once to
+whole logical pixels, although the renderer rounds them to device pixels
+again. A maximized window damaged the panel below it with every frame, and
+with it the blur and the contrast behind the panel.
+
+Keep damage inside the surface, and use the smallest logical rectangle that
+the renderer maps to the same device pixels.
+---
+diff --git a/src/scene/item.cpp b/src/scene/item.cpp
+--- a/src/scene/item.cpp
++++ b/src/scene/item.cpp
+@@ -10,6 +10,8 @@
+ #include "scene/scene.h"
+ #include "utils/common.h"
+ 
++#include <cmath>
++
+ namespace KWin
+ {
+ 
+@@ -295,6 +297,47 @@
+     return m_sceneToItemTransform.mapRect(rect);
+ }
+ 
++/**
++ * Returns the smallest logical rect that covers the given device pixels once it
++ * is snapped to the pixel grid, which is how the renderer maps regions back.
++ *
++ * QRectF::toAlignedRect() can go one logical pixel further on every side with a
++ * fractional scale: a maximized window then seems to damage the panel below it
++ * and the panel's blur and contrast are redone for every frame of the window.
++ */
++static QRect coveringRect(const QRectF &deviceRect, qreal scale)
++{
++    const auto snap = [scale](int logical) {
++        return std::round(logical * scale);
++    };
++
++    const QRect aligned = scaledRect(deviceRect, 1.0 / scale).toAlignedRect();
++    if (aligned.isEmpty() || scale < 1.0) {
++        return aligned;
++    }
++
++    int left = aligned.x();
++    int top = aligned.y();
++    int right = left + aligned.width();
++    int bottom = top + aligned.height();
++    if (snap(left + 1) <= deviceRect.left()) {
++        ++left;
++    }
++    if (snap(top + 1) <= deviceRect.top()) {
++        ++top;
++    }
++    if (snap(right - 1) >= deviceRect.right()) {
++        --right;
++    }
++    if (snap(bottom - 1) >= deviceRect.bottom()) {
++        --bottom;
++    }
++    if (right <= left || bottom <= top) {
++        return aligned;
++    }
++    return QRect(left, top, right - left, bottom - top);
++}
++
+ QRect Item::paintedArea(SceneDelegate *delegate, const QRectF &rect) const
+ {
+     const qreal scale = delegate->scale();
+@@ -306,7 +349,7 @@
+                       .translated(snapToPixelGridF(item->position() * scale));
+     }
+ 
+-    return scaledRect(snapped, 1.0 / scale).toAlignedRect();
++    return coveringRect(snapped, scale);
+ }
+ 
+ QRegion Item::paintedArea(SceneDelegate *delegate, const QRegion &region) const
+@@ -333,7 +376,7 @@
+ 
+     QRegion ret;
+     for (const QRectF &part : parts) {
+-        ret |= scaledRect(part, 1.0 / scale).toAlignedRect();
++        ret |= coveringRect(part, scale);
+     }
+     return ret;
+ }
+diff --git a/src/scene/surfaceitem.cpp b/src/scene/surfaceitem.cpp
+--- a/src/scene/surfaceitem.cpp
++++ b/src/scene/surfaceitem.cpp
+@@ -135,6 +135,11 @@
+             const int xPadding = std::ceil(0.5 / xScale);
+             const int yPadding = std::ceil(0.5 / yScale);
+             delegateDamage = expandRegion(delegateDamage, QMargins(xPadding, yPadding, xPadding, yPadding));
++            // Nothing of the surface is outside its own rectangle. Damage that
++            // reaches past it repaints the neighbours: the panel below a
++            // maximized window, and with it the blur and the wallpaper behind
++            // the panel, for every frame of the window.
++            delegateDamage &= rect().toAlignedRect();
+         }
+         scheduleRepaint(delegate, delegateDamage);
+     }
