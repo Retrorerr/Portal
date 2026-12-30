@@ -71,6 +71,10 @@ export WAYLAND_DEBUG=${WAYLAND_DEBUG:-0}
 # the nested QPainter KWin does today.
 if [ -n "${ANLAND_SOCKET:-}" ]; then
     export WAYLAND_DISPLAY=wayland-1
+    # KDE's platform theme opens and drops a whole GL context in every Qt
+    # program, only to learn whether there is a GPU. This last directory
+    # answers that; the user's own renderer choice still wins.
+    export XDG_CONFIG_DIRS="$XDG_CONFIG_DIRS:/usr/local/share/portal/gpu-config"
     # Qt 5.15/6 select Wayland from XDG_SESSION_TYPE/WAYLAND_DISPLAY and
     # retain their compiled XCB fallback. Older/bundled Qt selects its own
     # supported backend: Qt 5.9 treats "wayland;xcb" as one plugin name.

@@ -141,6 +141,8 @@ export HYPRLAND_NO_SD_VARS=1 HYPRLAND_NO_SD_NOTIFY=1 HYPRLAND_NO_SD_TARGET=1
 if [ -x /usr/bin/startplasma-wayland ]; then
     export QT_QPA_PLATFORMTHEME="${QT_QPA_PLATFORMTHEME:-kde}"
     export XDG_MENU_PREFIX="${XDG_MENU_PREFIX:-plasma-}"
+    # See localdesktop-startplasma.sh: no GL context just to look for a GPU.
+    export XDG_CONFIG_DIRS="${XDG_CONFIG_DIRS:-/etc/xdg}:/usr/local/share/portal/gpu-config"
 elif [ -r /usr/lib/qt6/plugins/platformthemes/libqgtk3.so ]; then
     # The KDE platform theme depends on the full Plasma session. Use Qt's
     # GTK palette bridge on standalone Hyprland, respecting user overrides.

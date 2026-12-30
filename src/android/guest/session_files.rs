@@ -550,6 +550,11 @@ pub(super) fn sync_portal_runtime_assets(assets: &GuestAssets<'_>) {
         "usr/local/lib/portal/input-method-env.sh",
         include_str!("../../../assets/portal-input-method-env.sh"),
     );
+    // Only GPU sessions have this directory in XDG_CONFIG_DIRS.
+    assets.text(
+        "usr/local/share/portal/gpu-config/kdeglobals",
+        "[QtQuickRendererSettings]\nSceneGraphBackend=opengl\n",
+    );
     assets.script(
         "usr/local/lib/portal/input-method-choice.sh",
         include_str!("../../../assets/portal-input-method-choice.sh"),
