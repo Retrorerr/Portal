@@ -25,6 +25,8 @@ changes:
   be one of the handle's fds. Buffers that don't check out, kernels whose
   dma-bufs share one inode, old clients and `TERMUX_VA_DMABUF=0` keep the
   SHM copy. The reader holds 6 images in these sessions.
+- `--activated`: Portal listens on the socket and starts the daemon with it on
+  stdin when a player connects; unused for a minute, the daemon exits.
 
 GPL-3.0-or-later (see `LICENSE`); the daemon derives from
 Re-s/droidspaces-media-decode (Apache-2.0), as its header notes.

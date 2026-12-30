@@ -611,6 +611,15 @@ def main():
     except GLib.Error as error:
         print(f"portal-desktop-bridge: notifications are not watched: {error.message}", flush=True)
 
+    # A process of its own would load the same 12 MB of libraries again.
+    try:
+        from portal_screen_inhibit import start
+        awake = Gio.DBusConnection.new_for_address_sync(session, flags, None, None)
+        awake.set_exit_on_close(True)
+        start(awake, Gio, GLib)
+    except (GLib.Error, KeyError) as error:
+        print(f"portal-desktop-bridge: the bus answers for the display itself: {error}", flush=True)
+
     runtime = os.environ["XDG_RUNTIME_DIR"]
     pictures = Pictures(link, runtime)
     from portal_app_catalog import Catalog

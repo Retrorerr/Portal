@@ -434,6 +434,58 @@ fn offered_sizes(available: &[(u32, u32)]) -> Vec<(u32, u32)> {
 enum Mode {
     Mic,
     Camera,
+    /// Print the device's cameras and exit, for `Camera`.
+    ListCameras,
+}
+
+/// What Android tells about a camera, as `--list-cameras` prints it: a line
+/// `FACING ORIENTATION MIN-MAX WxH,WxH... ID`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct CameraInfo {
+    /// `front`, `back` or `external`.
+    facing: &'static str,
+    sensor_orientation: u32,
+    fps_range: [i32; 2],
+    sizes: Vec<(u32, u32)>,
+    id: String,
+}
+
+impl std::fmt::Display for CameraInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [min, max] = self.fps_range;
+        write!(
+            f,
+            "{} {} {min}-{max} ",
+            self.facing, self.sensor_orientation
+        )?;
+        for (index, (width, height)) in self.sizes.iter().enumerate() {
+            write!(f, "{}{width}x{height}", if index > 0 { "," } else { "" })?;
+        }
+        write!(f, " {}", self.id)
+    }
+}
+
+impl CameraInfo {
+    fn parse(line: &str) -> Option<Self> {
+        let mut fields = line.splitn(5, ' ');
+        let facing = fields.next()?;
+        let facing = ["front", "back", "external"]
+            .into_iter()
+            .find(|&known| known == facing)?;
+        let sensor_orientation = fields.next()?.parse().ok()?;
+        let (min, max) = fields.next()?.split_once('-')?;
+        let sizes = fields.next()?.split(',').map(|size| {
+            let (width, height) = size.split_once('x')?;
+            Some((width.parse().ok()?, height.parse().ok()?))
+        });
+        Some(Self {
+            facing,
+            sensor_orientation,
+            fps_range: [min.parse().ok()?, max.parse().ok()?],
+            sizes: sizes.collect::<Option<_>>()?,
+            id: fields.next()?.to_owned(),
+        })
+    }
 }
 
 struct Args {
@@ -447,7 +499,7 @@ struct Args {
 
 fn usage() {
     eprintln!(
-        "Usage: localdesktop-pipewire-capture --mic|--camera [--package NAME] [--rate HZ] [--preset generic|voice-recognition|communication|unprocessed]"
+        "Usage: localdesktop-pipewire-capture --mic|--camera|--list-cameras [--package NAME] [--rate HZ] [--preset generic|voice-recognition|communication|unprocessed]"
     );
 }
 
@@ -465,6 +517,7 @@ fn parse_args(argv: &[String]) -> Result<Option<Args>, String> {
             "--help" | "-h" => return Ok(None),
             "--mic" => mode = Some(Mode::Mic),
             "--camera" => mode = Some(Mode::Camera),
+            "--list-cameras" => mode = Some(Mode::ListCameras),
             flag @ ("--package" | "--rate" | "--preset") => {
                 let value = argv
                     .get(i + 1)
@@ -498,8 +551,8 @@ fn parse_args(argv: &[String]) -> Result<Option<Args>, String> {
 mod android {
     use super::{
         convert, fill_black, offered_sizes, spawn_command_reader, upright_rotation, Args,
-        AtomicBool, AtomicU64, Mapping, Mode, Ordering, PixelFormat, Ring, UnsafeCell, Yuv420,
-        PAUSED, PERMISSION, PERMISSION_GRANTED, ROTATION,
+        AtomicBool, AtomicU64, CameraInfo, Mapping, Mode, Ordering, PixelFormat, Ring, UnsafeCell,
+        Yuv420, PAUSED, PERMISSION, PERMISSION_GRANTED, ROTATION,
     };
 
     use std::cell::{OnceCell, RefCell};
@@ -1305,6 +1358,19 @@ mod android {
         CAMERA_API.get().expect("camera API loaded")
     }
 
+    /// Android's camera and media libraries take 16 MB, so they are loaded
+    /// for the first app that uses a camera, or in `--list-cameras`.
+    fn camera_manager() -> Result<*mut ndk::Manager, String> {
+        if CAMERA_API.get().is_none() {
+            let _ = CAMERA_API.set(ndk::Api::load()?);
+        }
+        let manager = unsafe { (api().manager_create)() };
+        if manager.is_null() {
+            return Err("ACameraManager_create failed".into());
+        }
+        Ok(manager)
+    }
+
     /// Negotiated stream format.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     struct StreamFormat {
@@ -1720,7 +1786,7 @@ mod android {
 
     /// Every camera Android lists, described from its characteristics. Needs
     /// no permission.
-    fn enumerate(manager: *mut ndk::Manager) -> Vec<Camera> {
+    fn enumerate(manager: *mut ndk::Manager) -> Vec<CameraInfo> {
         let api = api();
         let mut cameras = Vec::new();
         unsafe {
@@ -1729,7 +1795,6 @@ mod android {
                 return cameras;
             }
             let ids = std::slice::from_raw_parts((*list).ids, (*list).num.max(0) as usize);
-            let (mut fronts, mut backs, mut externals) = (0, 0, 0);
             for &id in ids {
                 let mut metadata: *mut ndk::Metadata = std::ptr::null_mut();
                 if (api.get_characteristics)(manager, id, &raw mut metadata) != ndk::OK
@@ -1780,75 +1845,76 @@ mod android {
                 if sizes.is_empty() {
                     continue;
                 }
-                let (kind, count) = match facing {
-                    ndk::LENS_FACING_FRONT => ("front", &mut fronts),
-                    ndk::LENS_FACING_EXTERNAL => ("external", &mut externals),
-                    _ => ("back", &mut backs),
-                };
-                *count += 1;
-                let suffix = if *count > 1 {
-                    format!("-{count}")
-                } else {
-                    String::new()
-                };
-                let label = match kind {
-                    "front" => "Front",
-                    "external" => "External",
-                    _ => "Back",
-                };
-                let id = CStr::from_ptr(id).to_owned();
-                note!("camera id={id:?} {kind} sensor={orientation} sizes={sizes:?} fps={fps_range:?}");
-                cameras.push(Camera {
-                    id,
-                    node_name: format!("portal-camera-{kind}{suffix}"),
-                    description: format!(
-                        "Portal {label} Camera{}",
-                        if *count > 1 {
-                            format!(" {count}")
-                        } else {
-                            String::new()
-                        }
-                    ),
-                    front: facing == ndk::LENS_FACING_FRONT,
+                cameras.push(CameraInfo {
+                    facing: match facing {
+                        ndk::LENS_FACING_FRONT => "front",
+                        ndk::LENS_FACING_EXTERNAL => "external",
+                        _ => "back",
+                    },
                     sensor_orientation: orientation,
-                    sizes,
                     fps_range,
-                    stream: AtomicPtr::new(std::ptr::null_mut()),
-                    streaming: AtomicBool::new(false),
-                    format: Mutex::new(None),
-                    frame: Mutex::new(Frame {
-                        data: Vec::new(),
-                        format: None,
-                        map: None,
-                        fresh: false,
-                    }),
-                    opened: Mutex::new(None),
-                    failed: AtomicBool::new(false),
-                    live: AtomicBool::new(false),
-                    last_frame_ns: AtomicI64::new(0),
-                    sequence: AtomicU64::new(0),
-                    device_callbacks: UnsafeCell::new(ndk::DeviceCallbacks {
-                        context: std::ptr::null_mut(),
-                        on_disconnected,
-                        on_error,
-                    }),
-                    session_callbacks: UnsafeCell::new(ndk::SessionCallbacks {
-                        context: std::ptr::null_mut(),
-                        on_closed: on_session_state,
-                        on_ready: on_session_state,
-                        on_active: on_session_state,
-                    }),
-                    listener: UnsafeCell::new(ndk::ImageListener {
-                        context: std::ptr::null_mut(),
-                        on_image_available,
-                    }),
+                    sizes,
+                    id: CStr::from_ptr(id).to_string_lossy().into_owned(),
                 });
             }
             (api.delete_camera_id_list)(list);
         }
         // Front first: it becomes the default camera, like a laptop webcam.
-        cameras.sort_by_key(|c| !c.front);
+        cameras.sort_by_key(|c| c.facing != "front");
         cameras
+    }
+
+    /// The camera's node, the `count`th of its facing.
+    fn camera(info: CameraInfo, count: usize) -> Option<Camera> {
+        note!("camera {info}");
+        let label = match info.facing {
+            "front" => "Front",
+            "external" => "External",
+            _ => "Back",
+        };
+        let (suffix, number) = if count > 1 {
+            (format!("-{count}"), format!(" {count}"))
+        } else {
+            (String::new(), String::new())
+        };
+        Some(Camera {
+            id: CString::new(info.id).ok()?,
+            node_name: format!("portal-camera-{}{suffix}", info.facing),
+            description: format!("Portal {label} Camera{number}"),
+            front: info.facing == "front",
+            sensor_orientation: info.sensor_orientation,
+            sizes: info.sizes,
+            fps_range: info.fps_range,
+            stream: AtomicPtr::new(std::ptr::null_mut()),
+            streaming: AtomicBool::new(false),
+            format: Mutex::new(None),
+            frame: Mutex::new(Frame {
+                data: Vec::new(),
+                format: None,
+                map: None,
+                fresh: false,
+            }),
+            opened: Mutex::new(None),
+            failed: AtomicBool::new(false),
+            live: AtomicBool::new(false),
+            last_frame_ns: AtomicI64::new(0),
+            sequence: AtomicU64::new(0),
+            device_callbacks: UnsafeCell::new(ndk::DeviceCallbacks {
+                context: std::ptr::null_mut(),
+                on_disconnected,
+                on_error,
+            }),
+            session_callbacks: UnsafeCell::new(ndk::SessionCallbacks {
+                context: std::ptr::null_mut(),
+                on_closed: on_session_state,
+                on_ready: on_session_state,
+                on_active: on_session_state,
+            }),
+            listener: UnsafeCell::new(ndk::ImageListener {
+                context: std::ptr::null_mut(),
+                on_image_available,
+            }),
+        })
     }
 
     fn video_format_pods(camera: &Camera) -> Vec<Vec<u8>> {
@@ -1983,26 +2049,67 @@ mod android {
         }
     }
 
-    struct CameraManager(*mut ndk::Manager);
-    unsafe impl Send for CameraManager {}
-
-    fn run_camera() -> Result<(), String> {
-        let _ = CAMERA_API.set(ndk::Api::load()?);
-        let manager = unsafe { (api().manager_create)() };
-        if manager.is_null() {
-            return Err("ACameraManager_create failed".into());
-        }
-        // Right after Portal starts, the camera service can still report no
-        // cameras to this process; ask again for a few seconds.
-        let mut found = enumerate(manager);
-        for _ in 0..10 {
-            if !found.is_empty() {
+    /// `--list-cameras`. Right after Portal starts, the camera service can
+    /// still report no cameras to this process; ask again for a few seconds.
+    fn list_cameras() -> Result<(), String> {
+        let manager = camera_manager()?;
+        for attempt in 0..=10 {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            let cameras = enumerate(manager);
+            for camera in &cameras {
+                println!("{camera}");
+            }
+            if !cameras.is_empty() {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(500));
-            found = enumerate(manager);
         }
-        let cameras: Vec<&'static Camera> = found
+        Ok(())
+    }
+
+    /// Ask a process of its own, which ends and takes the libraries with it.
+    fn listed_cameras() -> Result<Vec<Camera>, String> {
+        let output = std::env::current_exe()
+            .and_then(|own| {
+                std::process::Command::new(own)
+                    .arg("--list-cameras")
+                    .stdin(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::inherit())
+                    .output()
+            })
+            .map_err(|e| format!("failed to list cameras: {e}"))?;
+        if !output.status.success() {
+            return Err(format!("listing cameras: {}", output.status));
+        }
+        let mut counts = std::collections::HashMap::new();
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(CameraInfo::parse)
+            .filter_map(|info| {
+                let count = counts.entry(info.facing).or_insert(0);
+                *count += 1;
+                camera(info, *count)
+            })
+            .collect())
+    }
+
+    /// Created for the first camera that opens.
+    #[derive(Default)]
+    struct CameraManager(Option<*mut ndk::Manager>);
+    unsafe impl Send for CameraManager {}
+
+    impl CameraManager {
+        fn get(&mut self) -> Result<*mut ndk::Manager, String> {
+            if self.0.is_none() {
+                self.0 = Some(camera_manager()?);
+            }
+            self.0.ok_or_else(|| "no camera manager".into())
+        }
+    }
+
+    fn run_camera() -> Result<(), String> {
+        let cameras: Vec<&'static Camera> = listed_cameras()?
             .into_iter()
             .map(|camera| &*Box::leak(Box::new(camera)))
             .collect();
@@ -2011,7 +2118,6 @@ mod android {
             // restart this in a loop.
             note!("no usable cameras");
         }
-        let manager = CameraManager(manager);
 
         run_loop_with(move |mainloop, core| {
             let mut keep: Vec<Box<dyn Keep>> = Vec::new();
@@ -2019,7 +2125,7 @@ mod android {
             // Without live images (no permission yet, paused, opening) the
             // node still delivers black frames at ~5 fps so apps never stall.
             let mut episodes: Vec<Episode> = cameras.iter().map(|_| Episode::default()).collect();
-            let manager = manager;
+            let mut manager = CameraManager::default();
             let watched = cameras.clone();
             let worker = Worker::new(mainloop, Duration::from_millis(100), move || {
                 let mut busy = false;
@@ -2039,7 +2145,7 @@ mod android {
                         camera.failed.load(Ordering::Acquire) || stale,
                     ) {
                         Action::Open => {
-                            if let Err(e) = camera.open(manager.0) {
+                            if let Err(e) = manager.get().and_then(|m| camera.open(m)) {
                                 note!("{}: {e}", camera.node_name);
                                 episode.retry_at = Some(Instant::now() + Duration::from_secs(2));
                             }
@@ -2144,10 +2250,13 @@ mod android {
     }
 
     pub fn run(args: Args) -> Result<(), String> {
-        spawn_command_reader();
+        if args.mode != Mode::ListCameras {
+            spawn_command_reader();
+        }
         match args.mode {
             Mode::Mic => run_mic(&args),
             Mode::Camera => run_camera(),
+            Mode::ListCameras => list_cameras(),
         }
     }
 }
@@ -2203,6 +2312,21 @@ mod tests {
         assert!(parse(&["--mic", "--rate", "0"]).is_err());
         assert!(parse(&["--mic", "--bogus"]).is_err());
         assert!(parse(&["--help"]).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_camera_survives_its_line() {
+        let camera = CameraInfo {
+            facing: "back",
+            sensor_orientation: 90,
+            fps_range: [15, 30],
+            sizes: vec![(1920, 1080), (640, 480)],
+            id: "0".into(),
+        };
+        assert_eq!(camera.to_string(), "back 90 15-30 1920x1080,640x480 0");
+        assert_eq!(CameraInfo::parse(&camera.to_string()), Some(camera));
+        assert_eq!(CameraInfo::parse("sideways 90 15-30 640x480 0"), None);
+        assert_eq!(CameraInfo::parse("back 90 15-30"), None);
     }
 
     #[test]

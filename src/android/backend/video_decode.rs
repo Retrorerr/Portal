@@ -18,10 +18,14 @@
 //! software decoding.
 
 use std::fs;
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -46,6 +50,9 @@ const LAYER_MARKER: &str = "va-layer.complete";
 const GUEST_LAYER_DIR: &str = "/usr/local/lib/portal/va";
 /// Guest path of the daemon socket; the host side is `<rootfs>/tmp/termux-va`.
 const GUEST_SOCKET: &str = "/tmp/termux-va/termux-va.sock";
+const SOCKET_NAME: &str = "termux-va.sock";
+/// A short link to the socket's directory, in Portal's files.
+const SOCKET_LINK: &str = "va-run";
 
 static SUPERVISOR_STARTED: AtomicBool = AtomicBool::new(false);
 
@@ -146,7 +153,7 @@ fn socket_dir() -> PathBuf {
 /// `dir` through a short link: a socket's path may be 107 bytes long, which
 /// the folder of a workspace with a long name leaves no room for.
 fn short_path(dir: &Path) -> PathBuf {
-    let link = files_root().join("va-run");
+    let link = files_root().join(SOCKET_LINK);
     let _ = fs::remove_file(&link);
     match std::os::unix::fs::symlink(dir, &link) {
         Ok(()) => link,
@@ -157,40 +164,53 @@ fn short_path(dir: &Path) -> PathBuf {
     }
 }
 
-/// Install the pinned driver when it is missing, then start the decode
-/// daemon. Runs in the background; a failed download retries on the next
-/// launch.
 /// The running daemon and the socket directory it serves.
 static DAEMON_PID: AtomicI32 = AtomicI32::new(0);
 static SERVED_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// Has the supervisor look at the workspace again.
+static WAKE: OnceLock<UnixStream> = OnceLock::new();
 
-/// After a workspace switch the daemon's socket is in the old workspace's
-/// `/tmp`; ending it lets the supervisor start it in the new one.
-fn follow_workspace() {
+/// Whether the socket is the active workspace's and still in place: a switch
+/// makes another workspace's `/tmp` the guest's.
+fn serves_workspace() -> bool {
+    let dir = socket_dir();
     let served = SERVED_DIR
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    served.as_ref() == Some(&dir) && dir.join(SOCKET_NAME).exists()
+}
+
+/// After a workspace switch, end the daemon that serves the old one and have
+/// the supervisor listen in the new one.
+fn follow_workspace() {
+    let Some(mut wake) = WAKE.get() else { return };
+    if serves_workspace() {
+        return;
+    }
     let pid = DAEMON_PID.load(Ordering::Acquire);
-    if pid > 0 && served.is_some_and(|dir| dir != socket_dir()) {
-        log::info!("[VideoDecode] restarting the daemon for another workspace");
+    if pid > 0 {
+        log::info!("[VideoDecode] ending the daemon of another workspace");
         unsafe {
             libc::kill(pid, libc::SIGTERM);
         }
     }
+    let _ = wake.write_all(b"x");
 }
 
+/// Install the pinned driver when it is missing, then take connections for
+/// the decode daemon. Runs in the background; a failed download retries on
+/// the next launch.
 pub fn spawn_after_ready() {
     if !wanted() {
         return;
     }
     follow_workspace();
     if !config::active_distro().uses_host_va_layer() || layer_installed() {
-        spawn_daemon();
+        spawn_supervisor();
         return;
     }
     thread::spawn(|| match install_layer() {
-        Ok(()) => spawn_daemon(),
+        Ok(()) => spawn_supervisor(),
         Err(error) => log::warn!("[VideoDecode] VA layer unavailable: {error:#}"),
     });
 }
@@ -238,7 +258,6 @@ fn install_layer() -> anyhow::Result<()> {
 /// marker goes first so an interrupted replacement never counts as current.
 fn install_attempt() -> anyhow::Result<()> {
     use sha2::{Digest, Sha256};
-    use std::io::{Read, Write};
 
     let client = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(30))
@@ -293,13 +312,10 @@ fn install_attempt() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Start the decode daemon and restart it whenever it exits. The daemon
-/// serves any number of sessions and holds no codec while idle, so it runs
-/// for the life of the process.
 /// Copy the daemon's log to the host log, the only record of a decoder stall
 /// after the fact. A page full of short clips opens sessions quickly, so lines
 /// beyond the budget are counted and dropped.
-fn forward_daemon_log(stderr: impl std::io::Read) {
+fn forward_daemon_log(stderr: impl Read) {
     const LINES_PER_MINUTE: u32 = 240;
     let mut window = Instant::now();
     let (mut lines, mut dropped) = (0u32, 0u32);
@@ -320,7 +336,63 @@ fn forward_daemon_log(stderr: impl std::io::Read) {
     }
 }
 
-fn spawn_daemon() {
+/// The daemon's socket in `dir`, open to every guest user, and the short path
+/// it was bound at.
+fn listen(dir: &Path) -> std::io::Result<(UnixListener, PathBuf)> {
+    fs::create_dir_all(dir)?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o1777))?;
+    let socket = short_path(dir).join(SOCKET_NAME);
+    let _ = fs::remove_file(&socket);
+    let listener = UnixListener::bind(&socket)?;
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o666))?;
+    listener.set_nonblocking(true)?;
+    Ok((listener, socket))
+}
+
+/// Wait until a client connects (`true`) or [`follow_workspace`] calls.
+fn client_waits(listener: &UnixListener, mut wake: &UnixStream) -> bool {
+    let mut waited = [listener.as_raw_fd(), wake.as_raw_fd()].map(|fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    // SAFETY: the array outlives the call.
+    unsafe { libc::poll(waited.as_mut_ptr(), 2, -1) };
+    if waited[1].revents != 0 {
+        let _ = wake.read(&mut [0; 16]);
+        return false;
+    }
+    waited[0].revents != 0
+}
+
+/// Run the daemon for the connections waiting on `listener`, until it has
+/// had none for a while.
+fn run_daemon(binary: &Path, listener: &UnixListener, socket: &Path) -> std::io::Result<()> {
+    let mut command = Command::new(binary);
+    command
+        .arg("--activated")
+        .arg("--sock")
+        .arg(socket)
+        .stdin(Stdio::from(OwnedFd::from(listener.try_clone()?)))
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    crate::android::utils::child_fds::close_inherited_fds(&mut command);
+    let mut child = command.spawn()?;
+    DAEMON_PID.store(child.id() as i32, Ordering::Release);
+    if let Some(stderr) = child.stderr.take() {
+        thread::spawn(move || forward_daemon_log(stderr));
+    }
+    let waited = child.wait();
+    DAEMON_PID.store(0, Ordering::Release);
+    match waited? {
+        status if status.success() => Ok(()),
+        status => Err(std::io::Error::other(format!("exited: {status}"))),
+    }
+}
+
+/// Listen for the guest's video players. The daemon loads Android's media
+/// libraries (17 MB), so it runs only while one is connected.
+fn spawn_supervisor() {
     if SUPERVISOR_STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -331,45 +403,43 @@ fn spawn_daemon() {
         log::warn!("[VideoDecode] {DAEMON_LIB} missing; hardware video decoding unavailable");
         return;
     }
+    let wake = match UnixStream::pair() {
+        Ok((sender, receiver)) => {
+            let _ = WAKE.set(sender);
+            receiver
+        }
+        Err(error) => {
+            log::error!("[VideoDecode] socket pair: {error}");
+            return;
+        }
+    };
     thread::spawn(move || {
         let mut backoff = Duration::from_secs(1);
         loop {
             let dir = socket_dir();
-            if let Err(error) = fs::create_dir_all(&dir) {
-                log::error!("[VideoDecode] create {}: {error}", dir.display());
-            }
-            let started = Instant::now();
-            let mut command = Command::new(&binary);
-            command
-                .arg("--sock")
-                .arg(short_path(&dir))
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped());
-            crate::android::utils::child_fds::close_inherited_fds(&mut command);
-            match command.spawn() {
-                Ok(mut child) => {
-                    *SERVED_DIR
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(dir);
-                    DAEMON_PID.store(child.id() as i32, Ordering::Release);
-                    if let Some(stderr) = child.stderr.take() {
-                        thread::spawn(move || forward_daemon_log(stderr));
-                    }
-                    let waited = child.wait();
-                    DAEMON_PID.store(0, Ordering::Release);
-                    match waited {
-                        Ok(status) => log::warn!("[VideoDecode] daemon exited: {status}"),
-                        Err(error) => log::error!("[VideoDecode] wait {DAEMON_LIB}: {error}"),
-                    }
+            let (listener, socket) = match listen(&dir) {
+                Ok(listening) => listening,
+                Err(error) => {
+                    log::error!("[VideoDecode] listen in {}: {error}", dir.display());
+                    thread::sleep(backoff);
+                    backoff = (backoff * 2).min(Duration::from_secs(60));
+                    continue;
                 }
-                Err(error) => log::error!("[VideoDecode] spawn {DAEMON_LIB}: {error}"),
+            };
+            backoff = Duration::from_secs(1);
+            *SERVED_DIR
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(dir);
+            while serves_workspace() {
+                if !client_waits(&listener, &wake) {
+                    continue;
+                }
+                if let Err(error) = run_daemon(&binary, &listener, &socket) {
+                    log::warn!("[VideoDecode] {DAEMON_LIB}: {error}");
+                    // Those still waiting decode in software.
+                    while listener.accept().is_ok() {}
+                }
             }
-            if started.elapsed() > Duration::from_secs(60) {
-                backoff = Duration::from_secs(1);
-            }
-            thread::sleep(backoff);
-            backoff = (backoff * 2).min(Duration::from_secs(60));
         }
     });
 }

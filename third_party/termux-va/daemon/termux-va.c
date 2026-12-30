@@ -3179,6 +3179,8 @@ static void usage(const char *prog)
         "                      (created if missing); a path ending in .sock is\n"
         "                      used as a single socket file (its inode changes on\n"
         "                      every restart - prefer a directory).\n"
+        "  --activated         Serve the listening socket on stdin (--sock still\n"
+        "                      names its path) and exit once unused for a minute\n"
         "  -v                  Per-frame debug logging\n"
         "  -q                  Errors only\n"
         "  -t                  Prefix each log line with a local timestamp\n"
@@ -3207,11 +3209,13 @@ static void usage(const char *prog)
 int main(int argc, char **argv)
 {
     const char *sock_arg = NULL;   /* non-NULL when --sock was given */
+    int activated = 0;             /* Portal listens; stdin is the socket */
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-v") == 0)      log_level = 2;
         else if (strcmp(argv[i], "-q") == 0) log_level = 0;
         else if (strcmp(argv[i], "-t") == 0) log_timestamps = 1;
+        else if (strcmp(argv[i], "--activated") == 0) activated = 1;
         else if (strcmp(argv[i], "--sock") == 0 && i + 1 < argc) {
             sock_arg = argv[++i];
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
@@ -3328,6 +3332,11 @@ int main(int argc, char **argv)
                      sock_path);
             }
         }
+    }
+
+    if (activated) {
+        srv = STDIN_FILENO;
+        goto serving;
     }
 
     /* Unix socket listener: path-based, not part of any net namespace,
@@ -3447,6 +3456,7 @@ int main(int argc, char **argv)
         dlog(0, "listen failed: %s", strerror(listen_errno));
         close(srv); unlink(sock_path); return 1;
     }
+serving:
     /* Startup-success marker for external scripts; keep the format stable. */
     dlog(1, "listening on %s", sock_path);
     /* Capture the endpoint identity for the handshake; TEST-ONLY hooks
@@ -3458,6 +3468,7 @@ int main(int argc, char **argv)
     fflush(stderr);
 
     int next_id = 1;
+    int unused = 0;   /* waits in a row without a session */
     while (running) {
         /* select() over the listener and the self-pipe so SIGTERM wakes the
          * loop promptly */
@@ -3467,13 +3478,24 @@ int main(int argc, char **argv)
         FD_SET(wakefd[0], &rs);
         int mx = srv > wakefd[0] ? srv : wakefd[0];
 
-        int sel = select(mx + 1, &rs, NULL, NULL, NULL);
+        struct timeval wait = { .tv_sec = 30 };
+        int sel = select(mx + 1, &rs, NULL, NULL, activated ? &wait : NULL);
         if (sel < 0) {
             if (errno == EINTR) continue;
             int select_errno = errno;
             dlog(0, "select: %s", strerror(select_errno));
             break;
         }
+        if (sel == 0) {
+            pthread_mutex_lock(&count_lock);
+            unused = client_count ? 0 : unused + 1;
+            pthread_mutex_unlock(&count_lock);
+            /* A client that connects from here on waits in the socket's
+             * queue, for the daemon that Portal starts next. */
+            if (unused == 2) break;
+            continue;
+        }
+        unused = 0;
         if (FD_ISSET(wakefd[0], &rs)) break;          /* exit signal */
         if (!FD_ISSET(srv, &rs)) continue;
 
@@ -3582,7 +3604,7 @@ accept_loop_done:
     /* Remove the socket file or the next start hits EADDRINUSE.  (Startup
      * also cleans a stale file - belt and braces for signal kills, which
      * never reach this point.) */
-    unlink(sock_path);
+    if (!activated) unlink(sock_path);
 
     /* Let running sessions wind down so decoder resources are not yanked */
     for (int i = 0; i < 50; i++) {

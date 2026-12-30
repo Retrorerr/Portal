@@ -32,7 +32,14 @@ def main(scripts):
     address = Gio.dbus_address_get_for_bus_sync(kind, None)
     flags = (Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
              | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION)
-    services = []
+    services, loop = [], GLib.MainLoop()
+
+    def closed(bus, _vanished, _error):
+        # A service that is done closes its connection; the last one ends this.
+        services[:] = [service for service in services if service[0] is not bus]
+        if not any(started for _, started in services):
+            loop.quit()
+
     for script in scripts:
         # One that can't start must not take the others with it.
         try:
@@ -41,11 +48,12 @@ def main(scripts):
             # would also refuse calls to the battery.
             bus = Gio.DBusConnection.new_for_address_sync(address, flags, None, None)
             bus.set_exit_on_close(True)
+            bus.connect("closed", closed)
             services.append((bus, load(script).start(bus, Gio, GLib)))
         except Exception as error:
             print(f"portal-bus: {script} did not start: {error!r}", file=sys.stderr)
     if any(started for _, started in services):
-        GLib.MainLoop().run()
+        loop.run()
 
 
 if __name__ == "__main__":

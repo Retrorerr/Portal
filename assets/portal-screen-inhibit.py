@@ -122,12 +122,12 @@ class RemainingTime:
         invocation.return_value(self.GLib.Variant("(t)", (self.msec,)))
 
 
-def main():
-    from gi.repository import Gio, GLib
+def start(bus, Gio, GLib):
+    """Answers on `bus`; False when another process already does.
 
-    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-    bus.set_exit_on_close(True)
-
+    The desktop bridge runs this in its own process. The bus starts it alone
+    for a call that comes earlier, or once the bridge is gone.
+    """
     def request_name(name):
         # DO_NOT_QUEUE. Leave a name that another desktop service already owns alone.
         reply = bus.call_sync(BUS_NAME, BUS_PATH, BUS_NAME, "RequestName", GLib.Variant("(su)", (name, 4)),
@@ -136,7 +136,7 @@ def main():
 
     # The bus can activate several public names at once. One process serves them all.
     if not request_name("org.portal.ScreenInhibition"):
-        return
+        return False
 
     state = Inhibitions("\0" + os.environ["PORTAL_SCREEN_INHIBIT_SOCKET"])
 
@@ -170,7 +170,16 @@ def main():
                         remaining.method_call, None, None)
     for name in (SCREENSAVER, POWER_MANAGEMENT, POLICY_AGENT):
         request_name(name)
-    GLib.MainLoop().run()
+    return True
+
+
+def main():
+    from gi.repository import Gio, GLib
+
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    bus.set_exit_on_close(True)
+    if start(bus, Gio, GLib):
+        GLib.MainLoop().run()
 
 
 if __name__ == "__main__":

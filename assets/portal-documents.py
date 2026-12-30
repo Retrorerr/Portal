@@ -580,7 +580,11 @@ class Service:
         # already here are answered first.
         self.bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ReleaseName",
                            self.GLib.Variant("(s)", (BUS_NAME,)), None, self.Gio.DBusCallFlags.NONE, -1, None)
-        self.idle = self.GLib.timeout_add(500, lambda: self.bus.close_sync(None))
+        self.idle = self.GLib.timeout_add(500, self.close)
+        return False
+
+    def close(self):
+        self.bus.close_sync(None)  # ends portal-bus
         return False
 
 
