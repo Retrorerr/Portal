@@ -24,6 +24,11 @@ pub fn presented() {
     PRESENTED.fetch_add(1, Ordering::Release);
 }
 
+/// How many buffers the desktop has shown so far.
+pub fn count() -> i64 {
+    PRESENTED.load(Ordering::Acquire)
+}
+
 /// The size of the window that frame was drawn for, as `width << 32 | height`.
 static RENDERED_SIZE: AtomicI64 = AtomicI64::new(0);
 
@@ -67,5 +72,5 @@ pub extern "system" fn Java_app_polarbear_SessionControls_nativeDesktopFrames(
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jlong {
-    PRESENTED.load(Ordering::Acquire)
+    count()
 }

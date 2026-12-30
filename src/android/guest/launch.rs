@@ -233,6 +233,7 @@ fn spawn_failure_monitor(cancel: Arc<Signal>) -> JoinHandle<()> {
         let mut last_walk = Instant::now();
         let mut last_cpu = Instant::now();
         let mut last_threads = Instant::now();
+        let mut last_frames = 0;
         let mut was_hidden = false;
         while !cancel.is_raised() {
             let changed = environment_changed().take();
@@ -259,15 +260,20 @@ fn spawn_failure_monitor(cancel: Arc<Signal>) -> JoinHandle<()> {
             let returned = was_hidden && !hidden;
             was_hidden = hidden;
             let read = readers.active();
+            // A still desktop (at most its clock moved) starts no programs.
+            let frames = crate::android::utils::desktop_frames::count();
+            let still = frames - last_frames <= 2;
             let walk_every = Duration::from_secs(match (hidden, read) {
                 (true, false) => 60,
                 (true, true) => 10,
                 (false, true) => 2,
+                (false, false) if still => 30,
                 (false, false) => 5,
             });
             let live = read && !hidden;
             if returned || last_walk.elapsed() >= walk_every {
                 last_walk = Instant::now();
+                last_frames = frames;
                 // A full snapshot already includes fresh CPU counters.
                 last_cpu = last_walk;
                 let _trace = crate::android::anland::trace::section(c"portal.procfs");
