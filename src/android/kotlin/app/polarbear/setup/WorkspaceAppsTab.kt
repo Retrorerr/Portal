@@ -57,6 +57,7 @@ import app.polarbear.ComposeOverlay
 import app.polarbear.LinuxApps
 import app.polarbear.OpenWithLinux
 import app.polarbear.SettingsDivider
+import app.polarbear.Workspaces
 import app.polarbear.Workspaces.findActivity
 import app.polarbear.setup.components.CategoryLabel
 import app.polarbear.setup.components.PortalEmphasizedAccelerate
@@ -75,7 +76,7 @@ internal fun WorkspaceAppsTab(
     palette: PortalPalette,
     modifier: Modifier = Modifier,
 ) {
-    var more by remember { mutableStateOf(states.values.any { it.busy }) }
+    var more by remember { mutableStateOf(activeDistro != Workspaces.DISTRO_OMARCHY && states.values.any { it.busy }) }
     AnimatedContent(
         targetState = more,
         modifier = modifier,
@@ -93,13 +94,23 @@ internal fun WorkspaceAppsTab(
                 AppsCatalogBody(catalog, states, icons, activeDistro, palette, Modifier.weight(1f, fill = false).fillMaxWidth())
             }
         } else {
-            InstalledApps(LinuxApps.catalog.apps, palette) { more = true }
+            // Omarchy's own menu installs everything else.
+            val steam = catalog.firstOrNull { it.id == "steam" }.takeIf { activeDistro == Workspaces.DISTRO_OMARCHY }
+            InstalledApps(LinuxApps.catalog.apps, palette) {
+                if (steam != null) {
+                    val state = states[steam.id]
+                    val title = if (state?.installed == true || state?.busy == true) steam.name else "Set up ${steam.name}"
+                    ManagedApp(steam, state, icons[steam.id], title, palette)
+                } else {
+                    CardAction("Get more apps", "Steam and other picks to install.", "Browse", primary = false, palette) { more = true }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun InstalledApps(apps: List<LinuxApps.App>, palette: PortalPalette, onMore: () -> Unit) {
+private fun InstalledApps(apps: List<LinuxApps.App>, palette: PortalPalette, more: @Composable () -> Unit) {
     val context = LocalContext.current
     val focused = LocalWindowInfo.current.isWindowFocused
     // Android's own questions, about an icon or the browser, end with this window in front again.
@@ -113,7 +124,7 @@ private fun InstalledApps(apps: List<LinuxApps.App>, palette: PortalPalette, onM
     val list = rememberLazyListState()
     LazyColumn(state = list, modifier = Modifier.fillMaxWidth().veilLazyScrollRegion(list)) {
         item(key = "general", contentType = "general") {
-            AppsCard(links, browser, palette, onMore) { context.findActivity()?.let(OpenWithLinux::askToBeBrowser) }
+            AppsCard(links, browser, palette, more) { context.findActivity()?.let(OpenWithLinux::askToBeBrowser) }
         }
         item(key = "heading", contentType = "category") {
             Column(Modifier.padding(bottom = 4.dp)) {
@@ -140,9 +151,9 @@ private fun InstalledApps(apps: List<LinuxApps.App>, palette: PortalPalette, onM
 
 /** What there is to do about apps in general: more of them, and Android's web links. */
 @Composable
-private fun AppsCard(links: LinuxApps.App?, browser: Boolean, palette: PortalPalette, onMore: () -> Unit, onLinks: () -> Unit) {
+private fun AppsCard(links: LinuxApps.App?, browser: Boolean, palette: PortalPalette, more: @Composable () -> Unit, onLinks: () -> Unit) {
     SettingsCard(palette) {
-        CardAction("Get more apps", "Steam and other picks to install.", "Browse", primary = false, palette, onMore)
+        more()
         if (links == null) return@SettingsCard
         Spacer(Modifier.height(10.dp))
         SettingsDivider(palette)

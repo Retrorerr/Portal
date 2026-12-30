@@ -89,6 +89,8 @@ import app.polarbear.setup.components.PortalPanelSizeSpring
 import app.polarbear.setup.components.PortalPanelStiffness
 import app.polarbear.setup.components.PortalProgressRest
 import app.polarbear.setup.components.QuietSemanticsWhile
+import app.polarbear.setup.components.accentLight
+import app.polarbear.setup.components.accentShadow
 import app.polarbear.setup.components.dissolveBlur
 import app.polarbear.setup.components.formatInstalledSize
 import app.polarbear.setup.components.rememberAppIcons
@@ -456,8 +458,6 @@ internal fun AppsCatalogBody(
                     text = when (activeDistro) {
                         app.polarbear.Workspaces.DISTRO_ARCH ->
                             "Just a few picks. Any app or game built for ARM64 Linux works too, from pacman or the AUR."
-                        app.polarbear.Workspaces.DISTRO_OMARCHY ->
-                            "Steam uses Portal's ARM64 Proton and Box64 layers. Install other apps from Omarchy's menu (Super + Alt + Space)."
                         else -> OTHER_APPS_DESKTOP_NOTE
                     },
                     modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 4.dp),
@@ -470,6 +470,46 @@ internal fun AppsCatalogBody(
     }
 }
 
+/**
+ * [app] on its own: installs, shows how that goes, and removes. Several at
+ * once are [AppsCatalogBody]'s.
+ */
+@Composable
+internal fun ManagedApp(app: EssentialApp, state: ComposeOverlay.OptionalAppUiState?, icon: ImageBitmap?, title: String, palette: PortalPalette) {
+    var confirming by remember { mutableStateOf(false) }
+    var refused by remember { mutableStateOf<String?>(null) }
+    // What Retry after a failure repeats.
+    var installing by remember { mutableStateOf(state?.installed != true) }
+    LaunchedEffect(confirming) {
+        if (confirming) {
+            delay(CONFIRM_WINDOW_MS)
+            confirming = false
+        }
+    }
+    val request = { install: Boolean ->
+        confirming = false
+        installing = install
+        val doing = if (install) "installing" else "removing"
+        refused = if (ComposeOverlay.requestOptionalApp(app.id, install)) null
+        else "Portal couldn’t start $doing ${app.name}. Try again in a moment."
+    }
+    Column {
+        ManagedAppRow(
+            app = app,
+            state = state,
+            icon = icon,
+            confirming = confirming,
+            retryInstall = installing,
+            palette = palette,
+            title = title,
+            inCard = true,
+            onInstall = { request(true) },
+            onRemove = { if (confirming || state?.failed == true) request(false) else confirming = true },
+        )
+        refused?.let { CardNote(it, palette, Modifier.padding(start = 42.dp, top = 4.dp), palette.accentText) }
+    }
+}
+
 @Composable
 private fun ManagedAppRow(
     app: EssentialApp,
@@ -478,6 +518,9 @@ private fun ManagedAppRow(
     confirming: Boolean,
     retryInstall: Boolean,
     palette: PortalPalette,
+    title: String = app.name,
+    /** A row of a settings card, whose edges and buttons it shares. */
+    inCard: Boolean = false,
     onInstall: () -> Unit,
     onRemove: () -> Unit,
 ) {
@@ -500,7 +543,7 @@ private fun ManagedAppRow(
             .fillMaxWidth()
             .graphicsLayer { if (!app.available && !installed) alpha = 0.55f }
             .semantics { stateDescription = subtitle }
-            .padding(horizontal = 6.dp, vertical = 6.dp),
+            .then(if (inCard) Modifier else Modifier.padding(6.dp)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
@@ -516,7 +559,7 @@ private fun ManagedAppRow(
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(app.name, Modifier.weight(1f), color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text(title, Modifier.weight(1f), color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 if (busy) {
                     Text(
                         text = "${state.progress.coerceIn(0, 100)}%",
@@ -549,10 +592,14 @@ private fun ManagedAppRow(
         }
         if (!busy) {
             Spacer(Modifier.width(8.dp))
+            val action: @Composable (String, Boolean, () -> Unit) -> Unit = { text, primary, onClick ->
+                if (inCard) PanelButton(text, primary = primary, palette = palette, onClick = onClick)
+                else AppActionPill(text, primary = primary, palette = palette, onClick = onClick)
+            }
             when {
-                failed -> AppActionPill("Retry", primary = true, palette = palette, onClick = if (retryInstall) onInstall else onRemove)
-                installed -> AppActionPill(if (confirming) "Remove?" else "Remove", primary = confirming, palette = palette, onClick = onRemove)
-                app.available -> AppActionPill("Get", primary = true, palette = palette, onClick = onInstall)
+                failed -> action("Retry", true, if (retryInstall) onInstall else onRemove)
+                installed -> action(if (confirming) "Remove?" else "Remove", confirming, onRemove)
+                app.available -> action(if (inCard) "Set up" else "Get", true, onInstall)
                 else -> Spacer(Modifier.width(1.dp))
             }
         }
@@ -577,10 +624,12 @@ internal fun AppActionPill(text: String, primary: Boolean, palette: PortalPalett
                 scaleX = s
                 scaleY = s
             }
+            .accentShadow(shape, palette, lifted = primary)
             .clip(shape)
             .drawBehind {
                 val c = fill.value
                 drawRect(c)
+                if (primary) accentLight(c.alpha)
                 if (!primary) {
                     val strokePx = 1.dp.toPx()
                     val r = size.height / 2f
