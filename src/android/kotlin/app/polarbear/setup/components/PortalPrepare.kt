@@ -756,7 +756,10 @@ private fun StepBadge(number: Int, phase: StepPhase, palette: PortalPalette) {
             modifier = Modifier
                 .size(26.dp)
                 .clip(CircleShape)
-                .drawBehind { drawRect(palette.accent.copy(alpha = fill.value)) }
+                .drawBehind {
+                    drawRect(palette.accent.copy(alpha = fill.value))
+                    accentLight(fill.value)
+                }
                 .border(
                     1.dp,
                     if (done || active) palette.accent else palette.surfaceBorder,

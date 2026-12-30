@@ -81,6 +81,8 @@ import app.polarbear.setup.components.PortalEmphasized
 import app.polarbear.setup.components.PortalEmphasizedAccelerate
 import app.polarbear.setup.components.PortalEmphasizedDecelerate
 import app.polarbear.setup.components.PortalPanelSizeSpring
+import app.polarbear.setup.components.accentLight
+import app.polarbear.setup.components.accentShadow
 import app.polarbear.setup.components.rememberStorageCapacity
 import app.polarbear.setup.components.sideScroll
 
@@ -407,10 +409,12 @@ private fun IdeaChip(
                 scaleX = s
                 scaleY = s
             }
+            .accentShadow(shape, palette, lifted = selected)
             .clip(shape)
             .drawBehind {
                 val c = fill.value
                 if (c.alpha > 0.001f) drawRect(c)
+                if (selected) accentLight(c.alpha)
                 if (!selected) {
                     val strokePx = 1.dp.toPx()
                     val r = size.height / 2f

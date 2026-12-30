@@ -54,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -350,6 +351,7 @@ internal fun ChecklistStep(
                 .size(26.dp)
                 .clip(CircleShape)
                 .background(if (state == StepState.Done) palette.accent else palette.trackFill)
+                .drawBehind { if (state == StepState.Done) accentLight() }
                 .border(
                     1.dp,
                     if (state == StepState.Done) palette.accent else palette.surfaceBorder,

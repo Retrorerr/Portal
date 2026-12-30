@@ -1,6 +1,7 @@
 package app.polarbear.setup
 
 import app.polarbear.setup.components.SPINNER_LOOP_FPS
+import app.polarbear.setup.components.accentLight
 import app.polarbear.setup.components.rememberAmbientLoop
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.slideInHorizontally
@@ -346,6 +347,7 @@ private fun TransferStatus(palette: PortalPalette) {
             if (determinate) {
                 val w = size.width * progress.value
                 if (w > 0f) drawRoundRect(palette.accent, size = Size(w, size.height), cornerRadius = r)
+                accentLight(Offset.Zero, Size(w, size.height), r)
             } else {
                 val head = -0.35f + 1.35f * (sweep?.value ?: 0f)
                 val barStart = (head * size.width).coerceIn(0f, size.width)

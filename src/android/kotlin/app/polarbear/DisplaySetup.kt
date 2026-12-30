@@ -107,6 +107,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.polarbear.setup.LocalPortalPalette
 import app.polarbear.setup.PortalColors
 import app.polarbear.setup.PortalPalette
+import app.polarbear.setup.components.accentLight
+import app.polarbear.setup.components.accentShadow
 import app.polarbear.setup.rememberSurfaceBrush
 import app.polarbear.setup.PortalTheme
 import app.polarbear.setup.components.PortalEmphasized
@@ -639,7 +641,8 @@ internal fun SetupButton(
     Box(
         modifier
             .graphicsLayer { val s = press.value; scaleX = s; scaleY = s }
-            .clip(shape).background(palette.accent)
+            .accentShadow(shape, palette)
+            .clip(shape).background(palette.accent).drawBehind { accentLight() }
             .clickable(interactionSource = interaction, indication = null, enabled = !granted, role = Role.Button, onClick = onClick)
             .semantics { if (granted) contentDescription = "Done" },
         contentAlignment = Alignment.Center,

@@ -40,7 +40,10 @@ internal fun PortalSwitch(checked: Boolean, palette: PortalPalette) {
         Modifier
             .size(width = 42.dp, height = 24.dp)
             .clip(SwitchTrackShape)
-            .drawBehind { drawRect(track.value) }
+            .drawBehind {
+                drawRect(track.value)
+                accentLight(travel.value / 18.dp)
+            }
             .padding(3.dp),
     ) {
         Box(

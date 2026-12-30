@@ -30,6 +30,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathMeasure
@@ -173,6 +174,7 @@ internal fun SelectionCheck(checked: Boolean, palette: PortalPalette, enterMilli
             drawRoundRect(palette.textSecondary.copy(alpha = 0.45f), cornerRadius = corner, style = outline)
             val boxFill = (c * 1.8f).coerceIn(0f, 1f)
             if (boxFill > 0.001f) drawRoundRect(palette.accent, cornerRadius = corner, alpha = boxFill)
+            accentLight(Offset.Zero, size, corner, boxFill)
             val tick = ((c - 0.2f) / 0.8f).coerceIn(0f, 1f)
             if (tick > 0f) {
                 drawn.rewind()

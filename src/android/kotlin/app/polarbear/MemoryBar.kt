@@ -24,6 +24,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -32,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.polarbear.setup.PortalPalette
+import app.polarbear.setup.components.accentLight
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
@@ -75,6 +77,7 @@ internal fun MemoryBar(memory: DesktopMemory?, open: Boolean, palette: PortalPal
             part(palette.textPrimary.copy(alpha = 0.07f), 0f, size.width)
             part(others, first + gap, second)
             part(palette.accent, 0f, first)
+            accentLight(Offset.Zero, Size(first, size.height), CornerRadius.Zero)
         }
         Row(Modifier.padding(top = 9.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             Part("Portal", memory?.used, palette.accent, palette)

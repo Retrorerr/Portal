@@ -19,6 +19,8 @@ package app.polarbear.setup
 // restarts into the first-run setup for it, as it does for a workspace whose
 // install never finished.
 
+import app.polarbear.setup.components.accentLight
+import app.polarbear.setup.components.accentShadow
 import app.polarbear.setup.components.sideScroll
 import app.polarbear.setup.components.rememberAmbientLoop
 import android.text.format.DateUtils
@@ -1058,10 +1060,12 @@ private fun LaunchChoice(label: String, selected: Boolean, palette: PortalPalett
                 scaleX = s
                 scaleY = s
             }
+            .accentShadow(shape, palette, lifted = selected)
             .clip(shape)
             .drawBehind {
                 val c = fill.value
                 if (c.alpha > 0.001f) drawRect(c)
+                if (selected) accentLight(c.alpha)
                 if (!selected) {
                     val strokePx = 1.dp.toPx()
                     val r = size.height / 2f
@@ -1155,6 +1159,7 @@ private fun HeldBadge(progress: () -> Float, palette: PortalPalette, modifier: M
         val p = progress()
         if (p <= 0.001f) return@Canvas
         drawCircle(palette.accent)
+        accentLight(Offset.Zero, size, CornerRadius(size.minDimension / 2f))
         drawCircle(PortalColors.Charcoal.copy(alpha = 0.35f), style = Stroke(1.dp.toPx()))
         // The tick draws along its length as the badge arrives.
         tick.rewind()

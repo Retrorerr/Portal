@@ -239,6 +239,7 @@ internal fun PortalSlider(
         val middle = (left + right) / 2f
         val fill = Size((middle - start).coerceAtLeast(0f), thickness)
         drawRoundRect(palette.accent, Offset(start, top), fill, radius)
+        accentLight(Offset(start, top), fill, radius)
         // Light gathers behind the drop while it is held.
         if (grip > 0.01f) translate(left = middle) {
             drawRoundRect(sheen, Offset(start - middle, top), fill, radius, alpha = grip.coerceIn(0f, 1f))

@@ -31,6 +31,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import app.polarbear.setup.PortalColors
 import app.polarbear.setup.PortalPalette
+import app.polarbear.setup.components.accentLight
 import kotlinx.coroutines.flow.collectLatest
 
 /** The colours of the keys, made once per palette. */
@@ -175,6 +176,7 @@ private fun DrawScope.drawKeys(model: KeyboardModel, plan: KeyboardPlan, colors:
         val size = Size(key.width, key.height)
         if (colors.shade != Color.Transparent && fill == colors.key) drawRoundRect(colors.shade, Offset(key.x, key.y + 1.dp.toPx()), size, corner)
         if (fill != Color.Transparent) drawRoundRect(fill, Offset(key.x, key.y), size, corner)
+        if (fill == colors.enter || fill == colors.locked) accentLight(Offset(key.x, key.y), size, corner, 0.8f)
         val ink = if (key.role == KeyRole.Enter || level == 2) colors.onEnter else if (level == 1) colors.accentText else colors.text
         val mark = key.mark
         val markSize = minOf(key.height * 0.52f, key.width * 0.7f, 23.dp.toPx())
@@ -237,7 +239,10 @@ private fun DrawScope.drawTouches(model: KeyboardModel, colors: KeyColors, paint
         val x = popup.left + index % popup.columns * popup.cell
         val y = popup.top + (rows - 1 - index / popup.columns) * popup.cellHeight
         val chosen = index == popup.chosen
-        if (chosen) drawRoundRect(colors.chosen, Offset(x, y), Size(popup.cell, popup.cellHeight), CornerRadius(11.dp.toPx()))
+        if (chosen) {
+            drawRoundRect(colors.chosen, Offset(x, y), Size(popup.cell, popup.cellHeight), CornerRadius(11.dp.toPx()))
+            accentLight(Offset(x, y), Size(popup.cell, popup.cellHeight), CornerRadius(11.dp.toPx()))
+        }
         text(option, x + popup.cell / 2, y + popup.cellHeight / 2, plan.spec.rowHeight * if (option.length > 2) 0.32f else 0.46f, if (chosen) colors.onEnter else colors.text, paints.letter, popup.cell * 0.88f)
     }
 }

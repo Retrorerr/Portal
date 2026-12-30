@@ -130,6 +130,7 @@ internal fun StorageCapacityBar(
                         size = Size(portalWidth, size.height),
                         cornerRadius = radius,
                     )
+                    accentLight(Offset(usedWidth + gap, 0f), Size(portalWidth, size.height), radius)
                 }
                 if (freeWidth > 0f) {
                     drawRoundRect(

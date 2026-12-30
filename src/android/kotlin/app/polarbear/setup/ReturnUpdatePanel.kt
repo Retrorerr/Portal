@@ -10,6 +10,8 @@ package app.polarbear.setup
 // state is only whether the card is open and the install-permission detour.
 
 import app.polarbear.setup.components.SPINNER_LOOP_FPS
+import app.polarbear.setup.components.accentLight
+import app.polarbear.setup.components.accentShadow
 import app.polarbear.setup.components.rememberAmbientLoop
 import android.content.Context
 import android.content.Intent
@@ -1027,10 +1029,12 @@ internal fun PanelButton(
                 scaleY = s
                 alpha = opacity.value
             }
+            .accentShadow(shape, palette, lifted = primary && enabled)
             .clip(shape)
             .drawBehind {
                 val c = fill.value
                 if (c.alpha > 0.001f) drawRect(c)
+                if (primary) accentLight(c.alpha)
             }
             .clickable(
                 interactionSource = tap,

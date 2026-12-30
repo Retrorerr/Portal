@@ -52,6 +52,8 @@ import app.polarbear.setup.components.PortalGlyph
 import app.polarbear.setup.components.PortalIcon
 import app.polarbear.setup.components.PortalSwitch
 import app.polarbear.setup.components.SlidingSegmentedControl
+import app.polarbear.setup.components.accentLight
+import app.polarbear.setup.components.accentShadow
 import app.polarbear.setup.veilScrollRegion
 
 internal val UtilitySettingsWidth = 440.dp
@@ -377,8 +379,12 @@ internal fun QuietButton(
                 scaleX = scale.value
                 scaleY = scale.value
             }
+            .accentShadow(QuietButtonShape, palette, lifted = accent)
             .clip(QuietButtonShape)
-            .drawBehind { drawRect(fill.value) }
+            .drawBehind {
+                drawRect(fill.value)
+                if (accent) accentLight(fill.value.alpha)
+            }
             .then(
                 if (accent) Modifier
                 else Modifier.border(1.dp, palette.surfaceBorder, QuietButtonShape)

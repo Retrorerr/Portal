@@ -11,6 +11,7 @@ package app.polarbear.setup
 //  - Apps: open an app on its own, add it to the home screen, or install more.
 
 import app.polarbear.setup.components.SPINNER_LOOP_FPS
+import app.polarbear.setup.components.accentLight
 import app.polarbear.setup.components.rememberAmbientLoop
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -798,7 +799,9 @@ internal fun WorkspaceProgressBar(
             Canvas(Modifier.fillMaxWidth().height(5.dp)) {
                 val radius = CornerRadius(size.height / 2f)
                 drawRoundRect(palette.surfaceBorder, cornerRadius = radius)
-                drawRoundRect(palette.accent, size = Size(size.width * animatedProgress.value, size.height), cornerRadius = radius)
+                val fill = Size(size.width * animatedProgress.value, size.height)
+                drawRoundRect(palette.accent, size = fill, cornerRadius = radius)
+                accentLight(Offset.Zero, fill, radius)
             }
         }
     }
