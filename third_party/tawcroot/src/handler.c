@@ -199,11 +199,13 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext)
 	 * rescue wrapper (rescue.h), which owns the lazy DAC-override
 	 * retry. Only virtual root needs a slot to record paths. */
 	if (tawcroot_lane_held) tawcroot_lane_wake();
+	if (tawcroot_lane_starting) tawcroot_lane_start(args.nr, (unsigned long)args.a);
 	if (args.nr == TAWC_SYS_clone && (args.a & CLONE_VM)) {
-		/* The child would run on this frame while its parent is
-		 * suspended, so the guest makes the call itself. */
-		tawcroot_lane_vfork();
-		tawcroot_arch_repeat(uc, args.a | TAWCROOT_VFORK_MARK);
+		/* A vfork child would run on this frame while its parent is
+		 * suspended, and a thread returns on a stack of its own, so
+		 * the guest makes the call itself. */
+		if (args.a & CLONE_VFORK) tawcroot_lane_vfork();
+		tawcroot_arch_repeat(uc, args.a | TAWCROOT_CLONE_MARK);
 		resume_context(uc);
 	}
 	long rv = tawcroot_fs_sync();

@@ -105,6 +105,26 @@ fn programs_keep_every_core() {
     assert_ok(&run);
 }
 
+/// A program that is starting has its main thread on the fastest cores for a
+/// moment. Its threads, its children and its own questions see every core.
+#[test]
+fn starting_programs_run_on_the_fastest_cores() {
+    if std::thread::available_parallelism().is_ok_and(|cores| cores.get() < 3) {
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let tawcroot = build_tawcroot_with(directory.path(), &["-DTAWCROOT_TEST_FAST=3"]);
+    for name in ["start_test", "lane_test"] {
+        let program = build_program(directory.path(), name);
+        let run = Command::new(&tawcroot)
+            .args(["-r", "/", "--"])
+            .arg(&program)
+            .output()
+            .unwrap();
+        assert_ok(&run);
+    }
+}
+
 /// `WebKit` and other sandboxes bind `/dev/dri` for the GPU. On Adreno the
 /// driver needs more device nodes, which come along with it.
 #[test]

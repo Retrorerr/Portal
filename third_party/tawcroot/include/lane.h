@@ -41,3 +41,8 @@ long tawcroot_lane_affinity(const tawcroot_syscall_args *args, ucontext_t *uc);
  * guest during the wait, or after such a handler jumped out of it. */
 extern int32_t tawcroot_lane_held;
 void tawcroot_lane_wake(void);
+
+/* Not 0 while the program is starting. Then every trap comes here first, for
+ * the main thread to go to a fast core and back. */
+extern int32_t tawcroot_lane_starting;
+void tawcroot_lane_start(long nr, unsigned long flags);

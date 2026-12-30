@@ -18,9 +18,9 @@
 
 #include <linux/filter.h>
 
-/* On the flags of a vfork the handler has seen. The kernel ignores the
- * upper half of clone's flags. */
-#define TAWCROOT_VFORK_MARK (1UL << 40)
+/* On the flags of a vfork or thread the handler has seen. The kernel ignores
+ * the upper half of clone's flags. */
+#define TAWCROOT_CLONE_MARK (1UL << 40)
 
 /* Build the trap-or-allow cBPF program into `prog` (capacity
  * `prog_cap` instructions). Returns program length on success;

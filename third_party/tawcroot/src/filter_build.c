@@ -66,16 +66,14 @@ static void emit(struct builder *b, struct sock_filter ins)
 static void emit_rule(struct builder *b, int nr)
 {
 	/* Never route shared-VM thread stack switches through a C handler.
-	 * The vfork kind traps once, and repeats the call marked (lane.h). */
+	 * Threads and vfork trap once, and repeat the call marked (lane.h). */
 	if (nr == TAWC_SYS_clone) {
 		EMIT(TAWC_BPF_S(BPF_LD | BPF_W | BPF_ABS, 16));
 		EMIT(TAWC_BPF_J(BPF_JMP | BPF_JSET | BPF_K,
-			CLONE_VM, 0, 3));
-		EMIT(TAWC_BPF_J(BPF_JMP | BPF_JSET | BPF_K,
-			CLONE_VFORK, 0, 3));
+			CLONE_VM, 0, 2));
 		EMIT(TAWC_BPF_S(BPF_LD | BPF_W | BPF_ABS, 20));
 		EMIT(TAWC_BPF_J(BPF_JMP | BPF_JSET | BPF_K,
-			(uint32_t)(TAWCROOT_VFORK_MARK >> 32), 1, 0));
+			(uint32_t)(TAWCROOT_CLONE_MARK >> 32), 1, 0));
 		EMIT_TRAP();
 		EMIT_ALLOW();
 		return;

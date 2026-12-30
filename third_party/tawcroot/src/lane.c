@@ -1,4 +1,5 @@
-/* Fast cores for programs that run one after another.
+/* Fast cores for programs that run one after another, and for programs that
+ * are starting (the last part of this file).
  *
  * A shell script is a chain: start a program, wait, start the next. The
  * kernel puts each new process on an idle core, a different one every
@@ -32,6 +33,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <linux/sched.h>
 #include <sys/wait.h>
 
 #include "fdtab.h"
@@ -73,6 +75,9 @@ struct lanes {
 	uint32_t started[LANE_BURST];   /* ring of start times, ms */
 	int32_t  asleep[LANE_SLEEPERS]; /* threads held in wait4 */
 	struct lane lane[LANES];        /* slowest first */
+	uint64_t fast;                  /* mask of the cores to start on, or 0 */
+	uint32_t starts;                /* programs that may do so at once */
+	struct { int32_t pid; uint32_t ms; } starter[LANES];
 };
 _Static_assert(sizeof(struct lanes) <= LANE_PAGE, "one page");
 
@@ -230,14 +235,28 @@ void tawcroot_lane_setup(void)
 	}
 	for (uint32_t i = lanes->count; i && speeds[i - 1] == speeds[lanes->count - 1]; i--)
 		lanes->fastest = i - 1;
+	/* To start on: the fastest kind of core, and the next if it has only
+	 * one. Nothing when that is all of them. */
+	uint32_t from = lanes->count;
+	while (from && (lanes->count - from < 2 || speeds[from] == speeds[from - 1])) from--;
+	for (uint32_t i = from; i < lanes->count; i++) lanes->fast |= (uint64_t)1 << lanes->lane[i].core;
+	lanes->starts = lanes->count - from;
+	if (!from) lanes->fast = 0;
+#ifdef TAWCROOT_TEST_FAST
+	/* A computer whose cores are all the same, as tests run on. */
+	lanes->fast = TAWCROOT_TEST_FAST;
+	lanes->starts = 1;
+#endif
 }
+
+static void watch_start(void);
 
 void tawcroot_lane_adopt(uint32_t fd_plus_one, uint32_t in_parallel)
 {
 	parallel = in_parallel;
 	if (!fd_plus_one) return;
 	(void)tawcroot_fd_record_reserved((int)(fd_plus_one - 1));
-	(void)map_lanes((int)(fd_plus_one - 1));
+	if (!map_lanes((int)(fd_plus_one - 1))) watch_start();
 }
 
 uint32_t tawcroot_lane_fd_plus_one(void)
@@ -391,6 +410,7 @@ void tawcroot_lane_forked(long result, uint64_t mask)
 	} else if (!result) {
 		int32_t parent = own_pid;
 		own_pid = (int32_t)tawc_getpid();
+		tawcroot_lane_starting = 0;
 		last_core = NO_CORE;
 		children = together = 0;
 		for (int i = 0; i < LANE_PIPELINE; i++) child[i].pid = 0;
@@ -529,4 +549,122 @@ void tawcroot_lane_wake(void)
 	if (place || held_for != FOR_WAIT) (void)set_mask(lanes->all);
 	if (place) *place = 0;
 	unclaim();
+}
+
+/* A program that is starting.
+ *
+ * It opens and links its libraries, reads its settings and makes its first
+ * window in a few hundred milliseconds of work on one thread. The kernel
+ * puts a new program on a slow core or a low clock and moves it up only
+ * after it has seen it work for a while, which for an app is most of its
+ * start: Dolphin showed its window after 344 ms, and after 241 ms on the
+ * fastest cores.
+ *
+ * So a program that has used START_CPU_US and is still making its first
+ * calls gets the fastest cores to itself for START_MS. Small programs end
+ * before that and wake no fast core. There are never more of them than there
+ * are such cores, so parallel work spreads as before.
+ *
+ * Only the main thread is held, and the program sees none of it: its threads,
+ * its children and the programs it starts have the full mask, and so has the
+ * answer to sched_getaffinity. It is given back before any of those calls
+ * and held again at the next one. The first call after START_MS ends it, or
+ * the next program that starts, for one that sleeps by then. */
+#define START_CPU_US   5000
+#define START_CHAIN_US 20000 /* where programs start in quick succession */
+#define START_FORKS    3     /* a script, which has its lane */
+#define START_WATCH_MS 1000
+#define START_MS       500
+
+int32_t tawcroot_lane_starting;
+enum { START_OVER, START_WATCHED, START_HELD, START_PAUSED };
+static uint32_t start_ms, start_us, start_calls, start_needs, start_forks;
+
+static uint32_t thread_us(void)
+{
+	long ts[2] = { 0, 0 };
+	(void)TAWC_RAW(TAWC_SYS_clock_gettime, 3 /* THREAD_CPUTIME_ID */, (long)ts, 0, 0, 0, 0);
+	return (uint32_t)((uint64_t)ts[0] * 1000000 + (uint64_t)ts[1] / 1000);
+}
+
+static void watch_start(void)
+{
+	uint32_t now = now_ms();
+	if (!lanes->fast || (parallel && now - parallel + 1 <= LANE_BURST_MS)) return;
+	start_ms = now;
+	start_us = thread_us();
+	start_calls = start_forks = 0;
+	/* The start it had before this one is the oldest of the last few. */
+	start_needs = now - lanes->started[__atomic_load_n(&lanes->next, __ATOMIC_RELAXED) % LANE_BURST] <
+		LANE_BURST_MS ? START_CHAIN_US : START_CPU_US;
+	tawcroot_lane_starting = START_WATCHED;
+}
+
+/* Give a program's main thread every core back. */
+static void start_free(int32_t pid)
+{
+	/* Fewer of the fast ones is somebody's choice. Others are Android's,
+	 * for an app in the background, and must not come back as a hold. */
+	const uint64_t mask = get_mask(pid);
+	if (mask == lanes->fast || (mask & ~lanes->fast))
+		(void)TAWC_RAW(TAWC_SYS_sched_setaffinity, pid, sizeof lanes->all,
+		               (long)&lanes->all, 0, 0, 0);
+}
+
+static int start_place(uint32_t now)
+{
+	int found = 0;
+	for (uint32_t i = 0; i < lanes->starts && i < LANES; i++) {
+		int32_t pid = __atomic_load_n(&lanes->starter[i].pid, __ATOMIC_RELAXED);
+		const int old = now - lanes->starter[i].ms >= START_MS;
+		if (pid && pid != own_pid && !old && alive(pid)) continue;
+		if (!__atomic_compare_exchange_n(&lanes->starter[i].pid, &pid, found ? 0 : own_pid, 0,
+		                                 __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+			continue;
+		/* One that went to sleep after its start and never called again. */
+		if (pid && pid != own_pid && get_mask(pid) == lanes->fast) start_free(pid);
+		if (found) continue;
+		lanes->starter[i].ms = now;
+		found = 1;
+	}
+	return found;
+}
+
+static void start_release(int next)
+{
+	__atomic_store_n(&tawcroot_lane_starting, next, __ATOMIC_RELAXED);
+	start_free(own_pid);
+	if (next != START_OVER) return;
+	for (uint32_t i = 0; i < LANES; i++)
+		if (lanes->starter[i].pid == own_pid) lanes->starter[i].pid = 0;
+}
+
+void tawcroot_lane_start(long nr, unsigned long flags)
+{
+	const int state = tawcroot_lane_starting;
+	if (nr == TAWC_SYS_clone && !(flags & CLONE_THREAD) && ++start_forks == START_FORKS) {
+		start_release(START_OVER);
+		return;
+	}
+	/* The clock is not worth reading for every one of these calls. */
+	if (state == START_WATCHED && ++start_calls % 8) return;
+	const uint32_t now = now_ms();
+	const int asks = nr == TAWC_SYS_sched_getaffinity || nr == TAWC_SYS_sched_setaffinity;
+	const int over = nr == TAWC_SYS_sched_setaffinity ||
+		now - start_ms >= (state == START_WATCHED ? START_WATCH_MS : START_MS);
+	const int own = (int32_t)TAWC_RAW(TAWC_SYS_gettid, 0, 0, 0, 0, 0, 0) == own_pid;
+	const int leaves = own && (nr == TAWC_SYS_clone || nr == TAWC_SYS_execve || nr == TAWC_SYS_execveat);
+	if (over || state == START_HELD) {
+		if (over || leaves || asks) start_release(over ? START_OVER : START_PAUSED);
+		return;
+	}
+	if (!own || leaves || asks) return;
+	if (state == START_WATCHED) {
+		if (thread_us() - start_us < start_needs) return;
+		if (!unrestricted() || !start_place(now)) { tawcroot_lane_starting = START_OVER; return; }
+		start_ms = now;
+	}
+	/* START_PAUSED, or the beginning. */
+	if (!unrestricted() || set_mask(lanes->fast) < 0) start_release(START_OVER);
+	else tawcroot_lane_starting = START_HELD;
 }
