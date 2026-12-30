@@ -20,6 +20,7 @@ struct tawc_namespace {
     uint32_t uts;          /* unshared the computer's name */
     /* That name here, once it is not the one Portal's file has. */
     char hostname[68];
+    uint32_t other_root;   /* chroot or pivot_root left the session's root */
 };
 extern struct tawc_namespace tawcroot_namespace;
 void tawcroot_namespace_register(void);

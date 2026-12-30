@@ -178,6 +178,19 @@ static int resolve_mine(long tid)
 	return tid < 0 ? 1 : is_my_tid(tid);
 }
 
+/* Is /proc/<tid>/root our own root? Android hides its process 1, so programs
+ * that compare /proc/1/root with "/" to notice a chroot (systemd, ischroot)
+ * found no such file. The guest's process 1 is the init of its PID namespace,
+ * or else stands for the session, whose root is ours until we leave it. */
+static int has_our_root(long tid)
+{
+	if (tid == 1) {
+		if (tawcroot_namespace.init_pid) tid = tawcroot_namespace.init_pid;
+		else if (!tawcroot_namespace.other_root) return 1;
+	}
+	return resolve_mine(tid);
+}
+
 /* Byte length of the dir/entry MAGIC LINK prefix in a /proc-relative
  * suffix (no leading "/proc/") — the shapes where a syscall acts on the
  * host inode the link names (or resolves through) rather than on a
@@ -215,7 +228,7 @@ static size_t magic_link_prefix(const char *suf, int *kind)
 	} else if (tail[0] == 'r' && tail[1] == 'o' && tail[2] == 'o' &&
 		   tail[3] == 't' && (tail[4] == 0 || tail[4] == '/')) {
 		if (kind)
-			*kind = resolve_mine(tid) ? TAWCROOT_PROC_MAGIC_ROOT_OWN
+			*kind = has_our_root(tid) ? TAWCROOT_PROC_MAGIC_ROOT_OWN
 						  : TAWCROOT_PROC_MAGIC_CONTAIN;
 		return (size_t)(tail + 4 - suf);
 	} else {
@@ -316,6 +329,8 @@ long tawcroot_proc_peer_root(const char *path, char *out, size_t cap)
 		if (c[0] == '/' && c[1] == '.' && c[2] == '.' &&
 		    (c[3] == '/' || !c[3]))
 			return 0;
+	if (tid == 1 && tawcroot_namespace.init_pid)
+		tid = tawcroot_namespace.init_pid;
 	if (is_my_tid(tid)) return 0;
 	size_t n = tawcroot_root_beacon_peer((int)tid, out, cap);
 	if (!n) return 0;

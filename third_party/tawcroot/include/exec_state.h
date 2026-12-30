@@ -116,7 +116,8 @@ extern "C" {
 /* v18: the fast-core page (lane.h), the mask to give back when the parent
  * image kept this program on a fast core for the exec, and whether the
  * program is part of work in parallel. */
-#define TAWCROOT_EXEC_STATE_VERSION 18
+/* v19: whether the program left the session's root (namespace.h). */
+#define TAWCROOT_EXEC_STATE_VERSION 19
 
 /* bind_ro[] byte layout (exec state and supervisor args). */
 #define TAWCROOT_BIND_FLAG_RO        0x1
@@ -178,8 +179,8 @@ typedef struct {
 	/* v17: bytes commit() reserves in the new process's arg region
 	 * (see version note). Must stay right before
 	 * executable_fd_plus_one and lane_mask: commit() reads them at
-	 * once. */
-	uint32_t title_bytes;
+	 * once, so no padding may come between them. */
+	_Alignas(8) uint32_t title_bytes;
 	/* v9: pinned executable fd + 1; zero means open by path. */
 	uint32_t executable_fd_plus_one;
 	/* v18: affinity mask to restore; zero means none was changed. */

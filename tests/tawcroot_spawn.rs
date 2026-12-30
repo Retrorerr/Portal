@@ -159,6 +159,30 @@ fn open_tree_stays_inside_the_guest() {
     assert_ok(&run.args(["--", "/test"]).output().unwrap());
 }
 
+/// systemd and others notice a chroot by comparing `/proc/1/root` with `/`.
+#[test]
+fn process_one_has_the_guests_root() {
+    let directory = tempfile::tempdir().unwrap();
+    let tawcroot = build_tawcroot(directory.path());
+    let program = build_program(directory.path(), "init_root_test");
+    let guest = directory.path().join("guest");
+    std::fs::create_dir_all(guest.join("only-in-guest/below")).unwrap();
+    let mut run = Command::new(&tawcroot);
+    run.arg("-r").arg(&guest);
+    // Bound inside the chroot too, where the test starts itself again.
+    for path in ["/usr", "/lib", "/lib64", "/proc"] {
+        for root in ["", "/only-in-guest"] {
+            let target = format!("{root}{path}");
+            std::fs::create_dir_all(guest.join(&target[1..])).unwrap();
+            run.arg("-b").arg(format!("{path}:{target}"));
+        }
+    }
+    for root in ["", "only-in-guest"] {
+        std::fs::copy(&program, guest.join(root).join("test")).unwrap();
+    }
+    assert_ok(&run.args(["--", "/test"]).output().unwrap());
+}
+
 /// Android refuses to describe `/dev/snd` and other devices. Sandboxes and
 /// file tools must get past them all the same.
 #[test]

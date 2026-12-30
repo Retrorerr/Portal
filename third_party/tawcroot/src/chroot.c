@@ -23,6 +23,7 @@
 #include "fdtab.h"
 #include "id_beacon.h"
 #include "io.h"
+#include "namespace.h"
 #include "path.h"
 #include "path_scratch.h"
 #include "raw_sys.h"
@@ -126,6 +127,8 @@ static long apply_root(long new_fd, int new_root_ro, const char *guest)
 		return hp;
 	}
 	size_t new_host_len = (size_t)hp;
+	if (!tawc_streq(new_host, tawcroot_rootfs_host_path))
+		tawcroot_namespace.other_root = 1;
 
 	/* Bind destinations are guest coordinates, not host paths. In particular,
 	 * /tmp may itself be a bind outside the rootfs. Re-anchor in guest space

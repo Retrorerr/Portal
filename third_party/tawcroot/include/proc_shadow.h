@@ -150,7 +150,8 @@ size_t tawcroot_proc_magic_link_prefix(const char *suf);
  *             the same line dirfd resolution draws for out-of-view
  *             dirfds. Also what keeps /dev/stdin and /dev/fd/<n> (pipes,
  *             sockets, process substitution) working.
- *   ROOT_OWN  our own root. The kernel resolves it to the HOST root
+ *   ROOT_OWN  our own root, and process 1's while it is the same one
+ *             (has_our_root). The kernel resolves it to the HOST root
  *             (tawcroot never chroots), where a real chroot would give
  *             the guest's root — so it is rewritten, not refused.
  *   CONTAIN   everything else (cwd, any other process's link): resolve
