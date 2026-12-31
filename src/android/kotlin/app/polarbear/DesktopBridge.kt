@@ -15,6 +15,7 @@ import android.os.Looper
 import android.os.Process
 import android.util.Log
 import app.polarbear.keyboard.TypingEngine
+import androidx.compose.ui.geometry.Offset
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
@@ -115,6 +116,7 @@ internal object DesktopBridge {
                 clearNotifications(context)
                 DesktopMedia.update(context, null, null)
                 TypingEngine.appInFront("")
+                ShellPanel.inFront(null)
             }
         }
     }
@@ -140,6 +142,10 @@ internal object DesktopBridge {
             "linux-app-icon" -> LinuxApps.iconReceived(context, message, picture)
             "app-window" -> main.post { AppWindows.received(message) }
             "active-window" -> TypingEngine.appInFront(message.optString("kind"))
+            "shell-panel" -> {
+                val at = message.optJSONArray("at")?.let { Offset(it.optDouble(0).toFloat(), it.optDouble(1).toFloat()) }
+                main.post { ShellPanel.inFront(at) }
+            }
             "file-lost" -> OpenWithLinux.couldNotOpen(context)
             "image" -> ClipboardPictures.copiedInLinux(context, picture)
             "android-app-icons" -> AndroidApps.sendIcons(message.getJSONArray("apps"))

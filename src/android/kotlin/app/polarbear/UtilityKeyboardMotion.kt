@@ -62,11 +62,36 @@ internal class UtilityKeyboardMotion(private val scope: CoroutineScope) {
         when { side < 0 -> area.left; side > 0 -> area.right; else -> (area.left + area.right) / 2 },
         lowest,
     ))
+    /** A press on a shell's panel, as fractions of the area, which the keyboard must not hide. */
+    private var panel: Offset? = null
+    /** Where the keyboard goes back to once the panel closes; null while it did not have to move. */
+    private var home: Offset? = null
+    /** The keyboard's place beside the panel opened by [panel]; null if the one it has is fine. */
+    private fun beside(): Offset? {
+        val at = panel ?: return null
+        val x = area.left + at.x * area.width
+        val y = area.top + at.y * area.height
+        if (y < lowest - size.height / 2f) return null
+        val middle = (area.left + area.right) / 2
+        // A panel grows from the press towards the middle of the screen, about half of it wide.
+        val room = size.width < area.width * 0.6f && kotlin.math.abs(x - middle) > area.width * 0.2f
+        return bound(if (room) Offset(if (x < middle) area.right else area.left, lowest) else Offset(middle, area.top))
+    }
+    fun keepClearOf(press: Offset?) {
+        panel = press
+        if (!initialized || compact || dragging) return
+        val clear = beside()
+        if (clear != null) {
+            if (home == null) home = center()
+            relocate(center(), clear)
+        } else home?.let { home = null; relocate(center(), bound(it)) }
+    }
     private var side = 0
     /** -1 for the left hand, 1 for the right, 0 for both. */
     fun leanTo(next: Int) {
         if (side == next) return
         side = next
+        home = null
         if (initialized) relocate(center(), initialCenter())
     }
     fun center(): Offset = if (dragging) dragPosition else if (initialized) position.value else initialCenter()
@@ -76,7 +101,8 @@ internal class UtilityKeyboardMotion(private val scope: CoroutineScope) {
         val atBottom = docked > 0f
         area = next; density = scale
         // A turned screen keeps the keyboard at its bottom.
-        if (initialized) relocate(current, if (atBottom && !compact) initialCenter() else bound(current))
+        if (initialized) relocate(current, if ((atBottom || home != null) && !compact) initialCenter() else bound(current))
+        home = null
     }
     fun resize(next: IntSize, compactNow: Boolean = false) {
         if (size == next && compact == compactNow) return
@@ -86,12 +112,18 @@ internal class UtilityKeyboardMotion(private val scope: CoroutineScope) {
         // grip was, and the keyboard grows back up from it.
         val shift = if (initialized && compact != compactNow) (size.height-next.height)/2f else 0f
         size = next; compact = compactNow
-        val target = when {
+        // The small button goes back to where the keyboard was before a panel moved it, also
+        // when the keyboard is still on its way there.
+        val from = home ?: if (position.isRunning && !dragging) position.targetValue else current
+        val usual = when {
             !initialized -> initialCenter()
             // A new row or shape grows from the bottom edge.
-            atBottom -> Offset(bound(current).x, initialCenter().y)
-            else -> drawn(bound(current + Offset(0f, shift)))
+            atBottom && home == null -> Offset(bound(from).x, initialCenter().y)
+            else -> drawn(bound(from + Offset(0f, shift)))
         }
+        val clear = if (compactNow) null else beside()
+        home = if (clear == null) null else home ?: usual
+        val target = clear ?: usual
         // As fast as the surface itself grows, or its bottom edge would dip and come back.
         relocate(if (initialized) current else target, target, SurfaceStiffness)
     }
@@ -130,6 +162,7 @@ internal class UtilityKeyboardMotion(private val scope: CoroutineScope) {
                 if (!live) return@start
                 val current = center()
                 settling?.cancel()
+                home = null
                 origin = current; finger = root(local)
                 dragPosition = current; dragging = true
                 // Only add timestamps from PointerInputChange.uptimeMillis in onDrag

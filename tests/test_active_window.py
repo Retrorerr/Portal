@@ -47,9 +47,13 @@ class ActiveWindowTests(unittest.TestCase):
         window.link = window.open_apps = self
         window.match = open_apps.match
         window.known, window.told, window.lock = {}, "", threading.Lock()
+        window.panel, self.panels = None, []
 
     def send(self, message):
-        self.sent.append(message["kind"])
+        if message["type"] == "shell-panel":
+            self.panels.append(message["at"])
+        else:
+            self.sent.append(message["kind"])
 
     def installed(self):
         self.lookups += 1
@@ -95,6 +99,16 @@ class ActiveWindowTests(unittest.TestCase):
             self.window.active(["foot"])
             self.window.active([])
         self.assertEqual(self.lookups, 1)
+
+    def test_android_hears_where_a_shell_opened_its_panel(self):
+        def tell(names, panel):
+            args = type("Args", (), {"unpack": lambda _: (json.dumps({"names": names, "panel": panel}),)})()
+            answer = type("Invocation", (), {"return_value": lambda *_: None})()
+            self.window.called(None, None, None, None, None, args, answer)
+        for names, panel in ((["foot"], None), (["shell"], [0.1, 0.9]), (["shell"], [0.1, 0.9]), (["foot"], None), ([], None)):
+            tell(names, panel)
+        self.assertEqual(self.panels, [[0.1, 0.9], None])
+        self.assertEqual(self.sent, ["terminal", "", "terminal", ""])
 
     def test_the_script_takes_its_values(self):
         values = {name: json.dumps(name) for name in ("bus", "object", "interface")}

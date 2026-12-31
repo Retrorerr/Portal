@@ -4,6 +4,10 @@ Commands, program text and file names are no prose: nothing in them wants a
 capital or a correction. Few text fields say so, and Konsole's looks like any
 other. But every app's .desktop file has categories, and the desktop knows
 which window is active.
+
+A shell may draw all its panels on one surface as large as the screen. That one
+does not end above the keyboard as a window does, so Android also hears when it
+is in front and where the pointer was, and keeps the keyboard clear of it.
 """
 
 import json
@@ -22,8 +26,11 @@ HYPRLAND_CHECK = 5
 KWIN_STARTS = 20
 
 KWIN = """
-const tell = w => callDBus(%(bus)s, %(object)s, %(interface)s, "Active",
-    JSON.stringify(w ? [w.desktopFileName, w.resourceClass].map(name => String(name || "")) : []));
+const pointer = screen => [(workspace.cursorPos.x - screen.x) / screen.width, (workspace.cursorPos.y - screen.y) / screen.height];
+const covers = (w, screen) => w.specialWindow && !w.fullScreen && w.height >= screen.height && w.width >= screen.width;
+const tell = w => callDBus(%(bus)s, %(object)s, %(interface)s, "Active", JSON.stringify({
+    names: w ? [w.desktopFileName, w.resourceClass].map(name => String(name || "")) : [],
+    panel: w && covers(w, w.output.geometry) ? pointer(w.output.geometry) : null}));
 workspace.windowActivated.connect(tell);
 tell(workspace.activeWindow);
 """
@@ -37,6 +44,7 @@ class ActiveWindow:
         self.open_apps, self.match = open_apps, match
         self.known = {}  # a window's names -> its kind
         self.told = ""
+        self.panel = None
         self.lock = threading.Lock()
         self.on_kwin = False
         self.kwin = kwin(self)
@@ -62,7 +70,9 @@ class ActiveWindow:
 
     def called(self, connection, sender, path, interface, method, args, invocation):
         invocation.return_value(None)
-        self.active(json.loads(args.unpack()[0]))
+        window = json.loads(args.unpack()[0])
+        self.active(window["names"])
+        self.in_front(window["panel"])
 
     def follow_hyprland(self):
         while True:
@@ -102,6 +112,12 @@ class ActiveWindow:
             if self.known[names] != self.told:
                 self.told = self.known[names]
                 self.link.send({"type": "active-window", "kind": self.told})
+
+    def in_front(self, panel):
+        """A shell's surface over the whole screen, by where the pointer was on it, or None."""
+        if panel != self.panel:
+            self.panel = panel
+            self.link.send({"type": "shell-panel", "at": panel})
 
     def kind(self, names):
         found = self.match([names], self.open_apps.installed()) if names else []

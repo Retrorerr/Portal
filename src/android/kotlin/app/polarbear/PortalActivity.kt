@@ -709,6 +709,7 @@ open class PortalActivity : GameActivity() {
             }
             if (!movesPointer) {
                 followMouse(event)
+                ShellPanel.touched(event, this)
                 return super.dispatchTouchEvent(event)
             }
             val touchpad = screenTouchpad ?: DesktopTouchpad(

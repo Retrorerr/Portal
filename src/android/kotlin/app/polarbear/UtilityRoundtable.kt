@@ -138,6 +138,7 @@ internal fun UtilityRoundtable(
         keyboardMotion.onFlickDown = if (page == UtilityPage.Keyboard && !keyboardMinimized) ({ onKeyboardMinimized(true) }) else null
     }
     LaunchedEffect(page) { keyboardMotion.stop() }
+    LaunchedEffect(keyboardMotion) { snapshotFlow { ShellPanel.openedAt }.collect(keyboardMotion::keepClearOf) }
     val keyboard = remember { app.polarbear.keyboard.KeyboardModel.of(host) }
     val typing = page == UtilityPage.Keyboard && !keyboardMinimized
     val typingNow = rememberUpdatedState(typing)
