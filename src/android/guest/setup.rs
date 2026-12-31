@@ -1636,6 +1636,7 @@ fn run_installation(registration: SetupRegistration) {
     if let Some(plan) = &plan {
         let steps: Vec<_> = stages().iter().map(|(name, _)| *name).collect();
         setup_control::start_bar(&steps, plan);
+        setup_control::end_leftover_commands();
     }
     let ticker = BarTicker::start(registration.clone());
     let mut automatic_retries = 0;
@@ -1697,6 +1698,9 @@ fn run_installation(registration: SetupRegistration) {
         gate().sleep(delay);
     };
     drop(ticker);
+    if matches!(result, Ok(Ok(()))) {
+        setup_control::forget_progress();
+    }
     finish_installation(&registration, result);
     if let Ok(mut coordinator) = setup_coordinator().lock() {
         coordinator.finishing = false;
@@ -1928,6 +1932,7 @@ pub fn begin_install(plan_json: &str) -> bool {
         }
     };
     setup_control::forget_pause();
+    setup_control::forget_progress();
     start_installation_worker(registration, accepted)
 }
 

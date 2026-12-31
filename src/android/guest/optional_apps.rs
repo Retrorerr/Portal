@@ -475,6 +475,12 @@ fn run_pacman_lines_once(
 ) -> anyhow::Result<()> {
     use std::io::Write;
 
+    // One that was killed, by Android or with Portal, leaves its lock behind.
+    if crate::core::config::active_distro().uses_pacman() {
+        if let Err(error) = super::system_updates::clear_stale_pacman_lock(&root()) {
+            log::warn!("optional-apps: left pacman's lock in place: {error:#}");
+        }
+    }
     let log_path = root().join(OPTIONAL_APPS_LOG.trim_start_matches('/'));
     if let Some(parent) = log_path.parent() {
         let _ = fs::create_dir_all(parent);

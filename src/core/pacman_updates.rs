@@ -20,7 +20,11 @@
 //! and owns the UI state; this module only parses and decides.
 
 use crate::core::system_updates::PendingUpdate;
-use std::{collections::HashMap, fs, path::Path};
+use std::{
+    collections::{BTreeSet, HashMap},
+    fs,
+    path::Path,
+};
 
 /// Guest directory of the private sync databases the check refreshes.
 pub const CHECK_DB_GUEST: &str = "/var/lib/localdesktop/pacman-check";
@@ -292,6 +296,68 @@ pub fn broken_local_entries(root: &Path) -> Vec<(String, std::path::PathBuf)> {
         .collect();
     broken.sort();
     broken
+}
+
+/// The local database entries there were before first setup's package install,
+/// one a line. It exists from before the first change until pacman is done.
+pub const SETUP_BEFORE_REL: &str = "var/lib/localdesktop/setup-packages-before";
+
+/// Notes what is installed before first setup changes any package. When an
+/// earlier run was cut short, returns the packages it had changed instead, to
+/// be reinstalled over whatever files landed: pacman records a package before
+/// its files are all unpacked, and runs its hooks only at the very end.
+pub fn begin_setup_install(root: &Path) -> anyhow::Result<Option<Vec<String>>> {
+    let journal = root.join(SETUP_BEFORE_REL);
+    let before = match fs::read_to_string(&journal) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let broken = broken_local_entries(root);
+    let mut now = BTreeSet::new();
+    for entry in fs::read_dir(root.join(LOCAL_DB_REL))? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            now.insert(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    let mut changed: BTreeSet<String> = broken.iter().map(|(name, _)| name.clone()).collect();
+    if let Some(before) = &before {
+        let before: BTreeSet<String> = before.lines().map(str::to_owned).collect();
+        changed.extend(
+            now.symmetric_difference(&before)
+                .filter_map(|entry| entry_package_name(entry))
+                .map(str::to_owned),
+        );
+    } else {
+        if let Some(parent) = journal.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut entries: Vec<&str> = now
+            .iter()
+            .filter(|entry| {
+                !broken
+                    .iter()
+                    .any(|(_, path)| path.file_name().is_some_and(|name| name == entry.as_str()))
+            })
+            .map(String::as_str)
+            .collect();
+        entries.push("");
+        crate::core::provisioning::write_atomic(&journal, entries.join("\n").as_bytes())?;
+    }
+    // pacman refuses every transaction while one of these exists.
+    for (_, path) in &broken {
+        fs::remove_dir_all(path)?;
+    }
+    Ok((before.is_some() || !broken.is_empty()).then(|| changed.into_iter().collect()))
+}
+
+/// pacman finished; the next install starts from what is there now.
+pub fn finish_setup_install(root: &Path) -> std::io::Result<()> {
+    match fs::remove_file(root.join(SETUP_BEFORE_REL)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// Turns pacman's line output during `-Syu --noconfirm --noprogressbar`

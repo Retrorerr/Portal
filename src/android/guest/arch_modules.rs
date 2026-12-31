@@ -6,9 +6,13 @@ use super::{
     assets::GuestAssets,
     optional_apps::{root, run_pacman_lines, SetupAppsProgress},
 };
-use crate::core::arch_shell::{
-    self, parse_pacman_package_count, parse_pacman_step_progress,
-    parse_pacman_total_download_bytes, shell_setup_step, ArchDesktopShell,
+use crate::core::{
+    arch_shell::{
+        self, parse_pacman_package_count, parse_pacman_step_progress,
+        parse_pacman_total_download_bytes, shell_setup_step, ArchDesktopShell,
+    },
+    pacman_updates,
+    provisioning::RuntimeArtifact,
 };
 use anyhow::Context;
 use std::{
@@ -41,9 +45,35 @@ pub fn install_arch_modules(
     report(0.01, format!("{label} (selecting fastest mirror)"));
     rank_arch_mirrors_if_default(&root());
 
+    // Until first setup is done, a run cut short is picked up by the next.
+    let first_setup = !RuntimeArtifact::is_installed(&root());
+    let resumed = if first_setup {
+        pacman_updates::begin_setup_install(&root())
+            .context("could not note which packages are installed")?
+    } else {
+        None
+    };
     let packages = arch_shell::packages(&root(), desktop, apps, need_plasma, install_aur);
-    if !packages.is_empty() {
-        install_arch_packages(&label, &packages, shell, &report)?;
+    let again = resumed.as_deref().unwrap_or_default();
+    if !again.is_empty() {
+        log::warn!(
+            "Arch setup was cut short; reinstalling {} packages",
+            again.len()
+        );
+    }
+    if !packages.is_empty() || !again.is_empty() {
+        let mut names = packages;
+        names.extend(again.iter().map(String::as_str));
+        let options = match &resumed {
+            // Files of a package cut short belong to none.
+            Some(again) if again.is_empty() => "--needed --overwrite '*'",
+            Some(_) => "--overwrite '*'",
+            None => "--needed",
+        };
+        install_arch_packages(&label, options, &names, shell, &report)?;
+    }
+    if first_setup {
+        pacman_updates::finish_setup_install(&root())?;
     }
     if need_plasma {
         if let Err(error) = GuestAssets::install(&root(), super::session_files::sync_kwin_wrapper) {
@@ -76,6 +106,7 @@ pub fn install_arch_modules(
 /// Installs `packages`, reporting pacman's download and install progress.
 fn install_arch_packages(
     label: &str,
+    options: &str,
     packages: &[&str],
     shell: ArchDesktopShell,
     report: &SetupAppsProgress,
@@ -91,7 +122,7 @@ fn install_arch_packages(
         // and its hooks at the end.
         _ => (0.03_f32, 0.35_f32, 0.48_f32, 0.39_f32),
     };
-    let cmd = format!("pacman -Syu --noconfirm --needed {}", packages.join(" "));
+    let cmd = format!("pacman -Syu --noconfirm {options} {}", packages.join(" "));
     report(0.02, format!("{label} (refreshing package lists)"));
 
     let cache_dir = root().join("var/cache/pacman/pkg");

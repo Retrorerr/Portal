@@ -2,9 +2,10 @@
 //! Fixtures are pacman 7.1's output captured in an Arch workspace.
 
 use localdesktop::core::pacman_updates::{
-    broken_local_entries, entry_package_name, held_summary, installed_versions,
-    is_download_failure, is_file_conflict, parse_desc, parse_plan, pending_from_plan, plan_failure,
-    plan_updates_keyring, plan_violations, PacmanProgress, PlannedPackage, PLATFORM_PACKAGES,
+    begin_setup_install, broken_local_entries, entry_package_name, finish_setup_install,
+    held_summary, installed_versions, is_download_failure, is_file_conflict, parse_desc,
+    parse_plan, pending_from_plan, plan_failure, plan_updates_keyring, plan_violations,
+    PacmanProgress, PlannedPackage, PLATFORM_PACKAGES,
 };
 use std::{collections::HashMap, fs};
 
@@ -194,6 +195,38 @@ fn progress_follows_a_real_transcript() {
     assert!(is_file_conflict(
         "qt6-svg: /usr/lib/libQt6Svg.so.6 exists in filesystem"
     ));
+}
+
+#[test]
+fn a_setup_cut_short_reinstalls_what_it_had_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let local = root.join("var/lib/pacman/local");
+    let install = |entry: &str, whole: bool| {
+        fs::create_dir_all(local.join(entry)).unwrap();
+        if whole {
+            fs::write(local.join(entry).join("desc"), "").unwrap();
+        }
+    };
+    install("bash-5.3-1", true);
+    install("glibc-2.42-1", true);
+    install("zlib-1.3-1", true);
+    assert_eq!(begin_setup_install(root).unwrap(), None);
+    // Closed while downloading: nothing had changed.
+    assert_eq!(begin_setup_install(root).unwrap(), Some(Vec::new()));
+    // Closed while installing: one upgraded, one added, one half recorded,
+    // and one gone between its old version and its new.
+    fs::remove_dir_all(local.join("glibc-2.42-1")).unwrap();
+    install("glibc-2.43-1", true);
+    install("qt6-base-6.11-2", true);
+    install("kwin-6.8.4-1.5", false);
+    fs::remove_dir_all(local.join("zlib-1.3-1")).unwrap();
+    let changed = ["glibc", "kwin", "qt6-base", "zlib"].map(str::to_owned);
+    assert_eq!(begin_setup_install(root).unwrap(), Some(changed.to_vec()));
+    assert!(broken_local_entries(root).is_empty());
+    finish_setup_install(root).unwrap();
+    finish_setup_install(root).unwrap();
+    assert_eq!(begin_setup_install(root).unwrap(), None);
 }
 
 #[test]

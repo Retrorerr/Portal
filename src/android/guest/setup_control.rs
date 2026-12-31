@@ -13,7 +13,7 @@ use crate::{
         },
         setup_gate::{SetupCancelled, SetupGate},
         setup_pace::SetupPace,
-        workspaces::{self, SETUP_PAUSED_FILE},
+        workspaces::{self, SETUP_PAUSED_FILE, SETUP_PROGRESS_FILE},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -91,9 +91,10 @@ fn seconds(step: &str, distro: GuestDistro, plan: &InstallPlan) -> f64 {
 /// A new run of setup over `steps`. The bar goes on from where it was.
 pub(super) fn start_bar(steps: &[&str], plan: &InstallPlan) {
     let distro = config::active_distro();
-    let from = with_bar(|bar| bar.pace.as_ref().map(SetupPace::shown))
-        .or_else(|| read_pause().map(|pause| pause.shown))
-        .unwrap_or(0.0);
+    let from = with_bar(|bar| bar.pace.as_ref().map(SetupPace::shown)).unwrap_or_else(|| {
+        let paused = read_pause().map_or(0.0, |pause| pause.shown);
+        read_progress().max(paused)
+    });
     let steps = steps
         .iter()
         .chain([&FIRST_DESKTOP])
@@ -156,6 +157,7 @@ impl BarTicker {
             .name("setup-bar".to_owned())
             .spawn(move || {
                 let mut last = Instant::now();
+                let mut saved = None;
                 loop {
                     let now = Instant::now();
                     let shown = with_bar(|bar| {
@@ -168,6 +170,11 @@ impl BarTicker {
                     last = now;
                     if let Some(shown) = shown {
                         publish_bar(&registration, shown);
+                        let percent = (shown * 100.0) as u32;
+                        if saved != Some(percent) {
+                            saved = Some(percent);
+                            save_progress(shown);
+                        }
                     }
                     if stopped.recv_timeout(TICK) != Err(RecvTimeoutError::Timeout) {
                         return;
@@ -250,6 +257,44 @@ fn pause_path() -> PathBuf {
 
 fn read_pause() -> Option<Pause> {
     serde_json::from_str(&fs::read_to_string(pause_path()).ok()?).ok()
+}
+
+fn progress_path() -> PathBuf {
+    config::workspace_dir().join(SETUP_PROGRESS_FILE)
+}
+
+fn save_progress(shown: f64) {
+    let saved =
+        crate::core::provisioning::write_atomic(&progress_path(), shown.to_string().as_bytes());
+    if let Err(error) = saved {
+        log::warn!("Setup's progress won't outlive this process: {error:#}");
+    }
+}
+
+/// Where the bar was when Portal was closed in the middle of setup.
+fn read_progress() -> f64 {
+    fs::read_to_string(progress_path())
+        .ok()
+        .and_then(|text| text.trim().parse::<f64>().ok())
+        .filter(|shown| shown.is_finite())
+        .unwrap_or(0.0)
+}
+
+/// Setup is done, or begins anew.
+pub(super) fn forget_progress() {
+    let _ = fs::remove_file(progress_path());
+}
+
+/// Ends the Linux commands an earlier Portal process left running when it was
+/// closed in the middle of setup, so that none works beside this run's.
+pub(super) fn end_leftover_commands() {
+    for _ in 0..40 {
+        if tawcroot::signal_guests(libc::SIGKILL) == 0 {
+            return;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    log::warn!("Linux commands of an earlier setup are still running");
 }
 
 /// A setup the user left paused stays paused when Portal opens again.
