@@ -1,6 +1,6 @@
 [Desktop Entry]
-Type=Application
 Name=Portal on GitHub
+Type=Application
 Comment=Portal's source, documentation and releases
 Exec=xdg-open https://github.com/Retrorerr/Portal
 Icon=internet-web-browser
