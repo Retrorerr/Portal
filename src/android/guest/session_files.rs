@@ -408,6 +408,10 @@ pub(super) fn sync_portal_runtime_assets(assets: &GuestAssets<'_>) {
         "usr/local/lib/portal/kde-bin/loginctl",
         include_str!("../../../assets/portal-loginctl.sh"),
     );
+    assets.text(
+        "usr/local/lib/portal/portal-session-path.sh",
+        include_str!("../../../assets/portal-session-path.sh"),
+    );
     assets.script(
         "etc/xdg/plasma-workspace/shutdown/portal-logout.sh",
         include_str!("../../../assets/portal-logout-approved.sh"),

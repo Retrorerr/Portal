@@ -128,6 +128,14 @@ export PLASMA_PRELOAD_POLICY="${PLASMA_PRELOAD_POLICY:-none}"
 if [ -d /usr/local/lib/portal/kde-bin ]; then
     export PATH="/usr/local/lib/portal/kde-bin:$PATH"
 fi
+# And after whatever the user's or a shell's own scripts do to PATH: Plasma
+# reads the user's directory last, by name.
+if [ -r /usr/local/lib/portal/portal-session-path.sh ]; then
+    plasma_env="${XDG_CONFIG_HOME:-${HOME:-/home/desktop}/.config}/plasma-workspace/env"
+    mkdir -p "$plasma_env" \
+        && ln -sfn /usr/local/lib/portal/portal-session-path.sh "$plasma_env/zzz-portal-path.sh" \
+        || echo "Portal's commands may come after the system's in PATH" >&2
+fi
 
 state_dir=/var/lib/localdesktop/session
 mkdir -p "$state_dir"

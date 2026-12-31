@@ -306,6 +306,23 @@ class GuestBoundaries(unittest.TestCase):
                         reason = (root / "plasma-failed").read_text()
                         self.assertTrue(reason.startswith(f"reason={name} detail={name}: a part is missing "), reason)
 
+    def test_portals_commands_stay_ahead_of_the_systems(self):
+        portal = "/usr/local/lib/portal/kde-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        cases = {
+            # As Caelestia's script leaves it, and a second reading of that.
+            f"/usr/bin:{portal}:/usr/games": f"{portal}:/usr/games",
+            f"{portal}:/usr/games": f"{portal}:/usr/games",
+            # The user's own folders keep their place.
+            f"/home/a b/bin:/usr/bin:{portal}:/opt/x/bin": f"/home/a b/bin:{portal}:/opt/x/bin",
+            "/home/me/bin": "/home/me/bin",
+        }
+        for before, after in cases.items():
+            with self.subTest(before=before):
+                script = f'PATH="$1"; set -eu; {(ASSETS / "portal-session-path.sh").read_text()}\necho "$PATH"'
+                result = subprocess.run(["/bin/sh", "-c", script, "sh", before],
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.stdout.strip(), after, result.stderr)
+
     def test_a_slow_start_gets_more_time_only_while_it_works(self):
         launcher = (ASSETS / "localdesktop-startplasma.sh").read_text()
         wait = launcher[launcher.index("\nready=0\nwaited=0\n"):launcher.index('\nif [ "$ready" -ne 1 ]; then')]
