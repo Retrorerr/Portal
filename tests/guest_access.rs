@@ -400,6 +400,7 @@ fn every_everyday_file_opens_on_a_light_desktop() {
     for (mime, app) in [
         ("inode/directory", "thunar.desktop"),
         ("text/plain", "org.xfce.mousepad.desktop"),
+        ("text/plain", "firefox.desktop"),
         ("application/zip", "xarchiver.desktop"),
         ("application/pdf", "firefox.desktop"),
         ("image/png", "firefox.desktop"),

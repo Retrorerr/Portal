@@ -9,8 +9,9 @@ use super::{
     overlays::{sync_kwin_overlay, KWIN_ANLAND_LIBRARY, KWIN_LIBRARY},
     setup::panic_text,
     user_config::{
-        chroot_home_dir, parse_kv_lines, render_kv_lines, repair_virtual_keyboard_toggle,
-        set_kv_value, skip_hidden_splash, sync_initial_desktop_defaults,
+        chroot_home_dir, parse_kv_lines, render_kv_lines, repair_desktop_link,
+        repair_virtual_keyboard_toggle, set_kv_value, skip_hidden_splash,
+        sync_initial_desktop_defaults,
     },
 };
 use crate::{
@@ -581,6 +582,12 @@ pub(super) fn sync_portal_runtime_assets(assets: &GuestAssets<'_>) {
         PORTAL_IME_DESKTOP,
     );
     repair_virtual_keyboard_toggle(assets);
+    repair_desktop_link(assets);
+    if let Err(error) = crate::core::arch_shell::frost_caelestia_panels(assets) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            log::warn!("Could not turn on Caelestia's blur: {error}");
+        }
+    }
     skip_hidden_splash(assets);
     // Debian's chromium launcher sources /etc/chromium.d. Under Wayland Chromium
     // reports text fields to the input method only with --enable-wayland-ime,

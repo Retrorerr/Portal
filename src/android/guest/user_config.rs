@@ -23,7 +23,9 @@ const KONSOLE_CONFIG: &str = include_str!("../../../assets/konsole/konsolerc");
 
 const KONSOLE_PROFILE: &str = include_str!("../../../assets/konsole/LocalDesktop.profile");
 
-/// New installs start with a link to Portal's GitHub page and a short note.
+/// New installs start with a link to Portal's GitHub page and a short note. The
+/// link is an application, as `gio launch`, which some shells open desktop icons
+/// with, takes no `Type=Link`.
 const DESKTOP_FILES: [(&str, &str, u32); 2] = [
     (
         "Portal on GitHub.desktop",
@@ -568,6 +570,27 @@ fn prepare_plasma() -> anyhow::Result<()> {
     }
 
     Ok(assets.finish()?)
+}
+
+/// The link as installs up to 3.5.0 got it, which only Plasma opens.
+const OLD_DESKTOP_LINK: &str = "[Desktop Entry]\nType=Link\nName=Portal on GitHub\nComment=Portal's source, documentation and releases\nURL=https://github.com/Retrorerr/Portal\nIcon=internet-web-browser\n";
+
+/// Replace the old link where it is still there as Portal wrote it.
+pub(super) fn repair_desktop_link(fs_root: &Path) {
+    let username = get_application_context().local_config.user.username;
+    let (name, contents, _) = DESKTOP_FILES[0];
+    let path = chroot_home_dir(fs_root, &username)
+        .join("Desktop")
+        .join(name);
+    if !fs::symlink_metadata(&path).is_ok_and(|entry| entry.is_file())
+        || !fs::read_to_string(&path).is_ok_and(|text| text == OLD_DESKTOP_LINK)
+    {
+        return;
+    }
+    // In place: the file keeps its owner and mode.
+    if let Err(error) = fs::write(&path, normalize_guest_text(contents)) {
+        log::warn!("Could not renew the desktop link: {error}");
+    }
 }
 
 fn seed_desktop_files(desktop_dir: &Path) -> anyhow::Result<()> {

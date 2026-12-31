@@ -200,11 +200,15 @@ fi
 # Seed Portal defaults only when the user has not created a shell.json yet:
 # hide hardware toggles unavailable inside Android guest sessions (Wi-Fi,
 # Bluetooth, Ethernet, screen brightness) and point default apps at Portal's
-# shipped Arch tools.
+# shipped Arch tools. Its panels are see-through; without the blur, which is
+# off by default, the text of the windows behind runs through theirs.
 shell_json="$DESKTOP_HOME/.config/caelestia/shell.json"
 if [ ! -f "$shell_json" ]; then
     cat > "$shell_json" <<'EOF'
 {
+    "appearance": {
+        "blur": true
+    },
     "background": {
         "wallpaperEnabled": true,
         "wallpaperFillMode": 2

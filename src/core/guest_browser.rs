@@ -693,9 +693,11 @@ application/vnd.openxmlformats-officedocument.presentationml.presentation=libreo
         }
     }
     text.push_str(
-        "inode/directory=org.kde.dolphin.desktop;org.gnome.Nautilus.desktop;thunar.desktop;pcmanfm-qt.desktop;pcmanfm.desktop;nemo.desktop;\n\
-text/plain=org.kde.kate.desktop;org.kde.kwrite.desktop;org.gnome.TextEditor.desktop;org.xfce.mousepad.desktop;\n",
+        "inode/directory=org.kde.dolphin.desktop;org.gnome.Nautilus.desktop;thunar.desktop;pcmanfm-qt.desktop;pcmanfm.desktop;nemo.desktop;\n",
     );
+    text.push_str(&format!(
+        "text/plain=org.kde.kate.desktop;org.kde.kwrite.desktop;org.gnome.TextEditor.desktop;org.xfce.mousepad.desktop;{browsers}\n"
+    ));
     for kind in [
         "zip",
         "x-tar",

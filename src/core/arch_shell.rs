@@ -377,6 +377,37 @@ pub fn active_arch_shell(fs_root: &Path) -> ArchDesktopShell {
     }
 }
 
+/// Blur what shows through Caelestia's panels, once, in a workspace from before
+/// new ones start that way (`portal-setup-caelestia.sh`). Later the choice is
+/// the user's: Caelestia leaves a setting out of the file when it is at its
+/// default, so "never set" and "switched off" look the same there.
+pub fn frost_caelestia_panels(fs_root: &Path) -> std::io::Result<()> {
+    if configured_arch_shell(fs_root) != Some(ArchDesktopShell::Caelestia) {
+        return Ok(());
+    }
+    let home = user_home(fs_root);
+    let settings = home.join(".config/caelestia/shell.json");
+    let done = home.join(".local/state/portal/caelestia-blur-v1");
+    if done.exists() {
+        return Ok(());
+    }
+    let mut json: serde_json::Value = serde_json::from_str(&fs::read_to_string(&settings)?)?;
+    let appearance = json
+        .as_object_mut()
+        .map(|all| all.entry("appearance").or_insert(serde_json::json!({})));
+    if let Some(appearance) = appearance.and_then(|value| value.as_object_mut()) {
+        if !appearance.contains_key("blur") {
+            appearance.insert("blur".to_owned(), true.into());
+            // In place: the file keeps its owner and mode.
+            fs::write(&settings, serde_json::to_string_pretty(&json)? + "\n")?;
+        }
+    }
+    if let Some(folder) = done.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    fs::write(&done, "")
+}
+
 /// What setup installs when the chosen desktop can't be: the plain desktop of
 /// the same kind, from Arch's own packages.
 pub fn fallback_arch_shell(shell: ArchDesktopShell) -> Option<ArchDesktopShell> {
@@ -661,6 +692,36 @@ mod tests {
         for ((flag, title), (bit, package)) in titles.iter().zip(ARCH_APPS) {
             assert!(flag == bit && package.contains(title.as_str()), "{package}");
         }
+    }
+
+    #[test]
+    fn caelestia_panels_are_frosted_once() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let settings = user_home(root).join(".config/caelestia/shell.json");
+        fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        fs::create_dir_all(root.join("var/lib/localdesktop")).unwrap();
+        let shell = root.join("var/lib/localdesktop/desktop-shell");
+        let blur = || {
+            let json: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+            assert_eq!(json["bar"]["a"], 1);
+            json["appearance"]["blur"].clone()
+        };
+        fs::write(&settings, r#"{"bar": {"a": 1}}"#).unwrap();
+
+        fs::write(&shell, "plasma\n").unwrap();
+        frost_caelestia_panels(root).unwrap();
+        assert!(blur().is_null());
+
+        fs::write(&shell, "caelestia\n").unwrap();
+        frost_caelestia_panels(root).unwrap();
+        assert_eq!(blur(), true);
+
+        // Switched off since.
+        fs::write(&settings, r#"{"bar": {"a": 1}}"#).unwrap();
+        frost_caelestia_panels(root).unwrap();
+        assert!(blur().is_null());
     }
 
     #[test]
