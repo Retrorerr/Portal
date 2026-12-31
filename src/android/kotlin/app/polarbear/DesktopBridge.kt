@@ -93,6 +93,7 @@ internal object DesktopBridge {
             connection = socket
             ClipboardPictures.desktopStarted(context)
             AndroidApps.send()
+            HomeWallpaper.ask()
             if (!sendWaiting().contains(APP_WINDOW)) main.post { AppWindows.desktopStarted() }
             val input = DataInputStream(socket.inputStream.buffered())
             while (true) {
@@ -143,6 +144,7 @@ internal object DesktopBridge {
             "image" -> ClipboardPictures.copiedInLinux(context, picture)
             "android-app-icons" -> AndroidApps.sendIcons(message.getJSONArray("apps"))
             "open-android-app" -> main.post { AndroidApps.open(message.optString("id")) }
+            "wallpaper" -> HomeWallpaper.received(message, picture)
             "print-data" -> LinuxPrinting.receive(context, message.getLong("job"), picture)
             "print" -> LinuxPrinting.finish(
                 context, message.getLong("job"), message.optString("title"), message.optBoolean("whole"),

@@ -173,6 +173,7 @@ open class PortalActivity : GameActivity() {
         screenInhibition.start(applicationContext)
         LinuxPrinting.start(this)
         AndroidApps.attach(this)
+        HomeWallpaper.attach(this)
         DesktopBridge.start(this) { onScreen || presentedDisplay != null }
         retireMenuShortcut()
         AndroidBattery.start(this)
@@ -462,6 +463,7 @@ open class PortalActivity : GameActivity() {
         } else {
             DesktopSleep.over()
             DesktopBridge.left()
+            HomeWallpaper.ask()
         }
         SetupService.setPortalVisible(this, now)
         DesktopMedia.visibilityChanged(this)

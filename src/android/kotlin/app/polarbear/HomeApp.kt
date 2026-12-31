@@ -66,6 +66,7 @@ internal object HomeApp {
         on = isHome(context)
         if (on && !was) AndroidApps.send()
         if (was && !on) AndroidApps.send()
+        HomeWallpaper.refresh(on)
         if (offered && !on && !holdsDesktop()) stop(context)
     }
 
@@ -105,6 +106,7 @@ internal object HomeApp {
 
     /** The user turned this off. With the desktop in the Home task, they choose what comes in its place. */
     fun leave(activity: Activity) {
+        HomeWallpaper.leave()
         if (!holdsDesktop() || !choose(activity)) stop(activity)
     }
 

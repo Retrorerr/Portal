@@ -17,6 +17,7 @@ To Android:   notify (id, app, title, body, critical, progress) and its icon
               file-lost, one Android sent to be opened could not be kept
               android-app-icons (apps), asks for the pictures of these
               open-android-app (id)
+              wallpaper (key) and the picture
               print-data (job) and a piece of a PDF, then print (job, title, whole)
 From Android: media (command, and position_ms for a seek)
               image, a picture copied in Android, always PNG
@@ -31,6 +32,8 @@ From Android: media (command, and position_ms for a seek)
               app-state, asks how things stand with that app
               android-apps (apps), for the menu: see portal-android-apps
               android-app-icon (id, icon) and its picture
+              wallpaper (have, width, height), asks for the desktop's, if it is
+              not the one with that key: see portal-wallpaper
               close-app (app), closes its windows as their own buttons would
 
 Copied text travels separately: see localdesktop-clipboard-sync.
@@ -640,6 +643,13 @@ def main():
     catalog = Catalog(open_apps)
     android_apps = AndroidApps(link, GLib.get_user_data_dir(), lambda: [name for _, name, _ in open_apps.installed()])
 
+    def send_wallpaper(message):
+        from portal_wallpaper import Wallpaper
+
+        answer = Wallpaper(os.path.expanduser("~"), os.environ.get("PORTAL_OUTPUT_NAME", "")).answer(message)
+        if answer:
+            link.send(*answer)
+
     def in_background(work, *arguments):
         threading.Thread(target=work, args=arguments, daemon=True).start()
 
@@ -694,6 +704,8 @@ def main():
                         android_apps.icon_received(message, picture)
                 except OSError as error:
                     print(f"portal-desktop-bridge: an Android app is not in the menu: {error}", flush=True)
+            elif message.get("type") == "wallpaper":
+                in_background(send_wallpaper, message)
             elif message.get("type") == "app-state":
                 in_background(app_windows.now)
             elif message.get("type") == "close-app":

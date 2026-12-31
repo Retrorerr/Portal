@@ -21,6 +21,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -118,12 +119,41 @@ internal fun PortalSettingsContent(
             SettingsDivider(palette)
             SettingsToggle(
                 title = "Use as Home app",
-                subtitle = if (HomeApp.on) "The Home button opens your desktop" else "The Home button opens Android's launcher",
-                info = "Your desktop also opens after a restart, and your Android apps are in its app menu.",
+                subtitle = if (HomeApp.on) {
+                    "The Home button opens your desktop. If something goes wrong, report it on GitHub."
+                } else {
+                    "The Home button opens Android's launcher"
+                },
+                info = "Your desktop also opens after a restart, and your Android apps are in its app menu. " +
+                    "This is new and may not work well on every device. If you have a problem, turn it off and " +
+                    "report it on GitHub with Report in Portal's menu.",
                 checked = HomeApp.on,
                 palette = palette,
+                accessory = { SettingsBadge("Experimental", palette) },
                 onChange = { if (it) HomeApp.ask(host) else HomeApp.leave(host) },
             )
+            Folding(HomeApp.on) {
+                val canPutBack = remember(HomeWallpaper.on) { HomeWallpaper.canPutBack(host) }
+                Column {
+                    SettingsDivider(palette)
+                    SettingsToggle(
+                        title = "Match wallpaper",
+                        subtitle = when {
+                            HomeWallpaper.on -> "Android's home screen has your desktop's wallpaper"
+                            canPutBack -> "Use your desktop's wallpaper in Android too"
+                            else -> "Portal can't put your current Android wallpaper back afterwards"
+                        },
+                        info = "It shows behind an Android app as it closes. " + if (canPutBack) {
+                            "Your Android wallpaper comes back when you turn this off."
+                        } else {
+                            "To have your Android wallpaper back, choose it again in Android's settings."
+                        },
+                        checked = HomeWallpaper.on,
+                        palette = palette,
+                        onChange = { HomeWallpaper.set(host, it) },
+                    )
+                }
+            }
             SettingsDivider(palette)
             SettingsToggle(
                 title = "Low-latency audio",
@@ -291,6 +321,20 @@ internal fun SettingsRowText(
             if (text != null) Text(text, Modifier.padding(top = 1.dp), fontSize = 12.sp, fontWeight = FontWeight.Normal, color = palette.textSecondary, lineHeight = 16.sp)
         }
     }
+}
+
+/** A short word about a setting, beside its switch. */
+@Composable
+private fun SettingsBadge(text: String, palette: PortalPalette) {
+    Text(
+        text,
+        Modifier.padding(end = 10.dp).border(1.dp, palette.accentText.copy(alpha = 0.5f), CircleShape)
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Medium,
+        color = palette.accentText,
+        maxLines = 1,
+    )
 }
 
 /** A row whose [info], if any, folds out below it. [row] places the button for that after its title. */
