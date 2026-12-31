@@ -397,6 +397,19 @@ class RoomForTheKeyboard(unittest.TestCase):
         self.room.ask("0")
         self.assertEqual(self.reserved(desktop), 0)
 
+    def test_space_kept_for_a_bar_that_stays_is_not_added(self):
+        kept = Path(os.environ["XDG_RUNTIME_DIR"]) / "portal-bare-bottom"
+        kept.write_text("60")
+        self.room.ask("400")
+        desktop = self.accept()
+        self.set_up(desktop)
+        self.assertEqual(self.reserved(desktop), 340)
+        self.room.ask("0")
+        self.assertEqual(self.reserved(desktop), 0)
+        kept.write_text("0")
+        self.room.ask("400")
+        self.assertEqual(self.reserved(desktop), 400)
+
     def test_it_comes_back_with_a_screen(self):
         self.room.ask("400")
         desktop = self.accept()

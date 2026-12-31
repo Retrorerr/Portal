@@ -47,7 +47,7 @@ class ActiveWindowTests(unittest.TestCase):
         window.link = window.open_apps = self
         window.match = open_apps.match
         window.known, window.told, window.lock = {}, "", threading.Lock()
-        window.panel, self.panels = None, []
+        window.panel, window.bare, self.panels = None, None, []
 
     def send(self, message):
         if message["type"] == "shell-panel":
@@ -102,13 +102,21 @@ class ActiveWindowTests(unittest.TestCase):
 
     def test_android_hears_where_a_shell_opened_its_panel(self):
         def tell(names, panel):
-            args = type("Args", (), {"unpack": lambda _: (json.dumps({"names": names, "panel": panel}),)})()
+            args = type("Args", (), {"unpack": lambda _: (json.dumps({"names": names, "panel": panel, "bare": None}),)})()
             answer = type("Invocation", (), {"return_value": lambda *_: None})()
             self.window.called(None, None, None, None, None, args, answer)
         for names, panel in ((["foot"], None), (["shell"], [0.1, 0.9]), (["shell"], [0.1, 0.9]), (["foot"], None), ([], None)):
             tell(names, panel)
         self.assertEqual(self.panels, [[0.1, 0.9], None])
         self.assertEqual(self.sent, ["terminal", "", "terminal", ""])
+
+    def test_the_keyboard_learns_the_space_kept_for_nothing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.window.runtime = folder
+            kept = Path(folder) / "portal-bare-bottom"
+            for height, left in ((None, None), (60, "60"), (None, "60"), (0, "0")):
+                self.window.keep_bare(height)
+                self.assertEqual(kept.read_text() if kept.exists() else None, left)
 
     def test_the_script_takes_its_values(self):
         values = {name: json.dumps(name) for name in ("bus", "object", "interface")}

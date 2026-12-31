@@ -8,9 +8,14 @@ which window is active.
 A shell may draw all its panels on one surface as large as the screen. That one
 does not end above the keyboard as a window does, so Android also hears when it
 is in front and where the pointer was, and keeps the keyboard clear of it.
+
+Such a shell reserves the space for its bar with an unseen strip, and the bar
+stays where it is when the keyboard comes. The keyboard's bridge hears how high
+that empty space is, to not keep windows above both.
 """
 
 import json
+import os
 import socket
 import threading
 import time
@@ -28,9 +33,26 @@ KWIN_STARTS = 20
 KWIN = """
 const pointer = screen => [(workspace.cursorPos.x - screen.x) / screen.width, (workspace.cursorPos.y - screen.y) / screen.height];
 const covers = (w, screen) => w.specialWindow && !w.fullScreen && w.height >= screen.height && w.width >= screen.width;
+// The height kept free at the bottom of the screen with nothing to see in it, or null while the
+// keyboard's own strip keeps some: that one is at the very bottom only then.
+const bare = screen => {
+    const area = workspace.clientArea(KWin.MaximizeArea, workspace.activeScreen, workspace.currentDesktop);
+    const top = area.y + area.height, bottom = screen.y + screen.height;
+    if (top >= bottom)
+        return 0;
+    const inside = workspace.windowList().filter(w => {
+        const at = w.frameGeometry, end = at.y + at.height;
+        return at.x < screen.x + screen.width && at.x + at.width > screen.x && end > top + 1 && end <= bottom + 1;
+    });
+    if (inside.some(w => w.frameGeometry.height <= 1 && String(w.resourceClass).startsWith("python")))
+        return null;
+    const panel = w => (w.dock || w.specialWindow) && w.frameGeometry.height > 2 && w.frameGeometry.height < screen.height / 2;
+    return inside.some(panel) ? 0 : Math.round(bottom - top);
+};
 const tell = w => callDBus(%(bus)s, %(object)s, %(interface)s, "Active", JSON.stringify({
     names: w ? [w.desktopFileName, w.resourceClass].map(name => String(name || "")) : [],
-    panel: w && covers(w, w.output.geometry) ? pointer(w.output.geometry) : null}));
+    panel: w && covers(w, w.output.geometry) ? pointer(w.output.geometry) : null,
+    bare: bare(workspace.activeScreen.geometry)}));
 workspace.windowActivated.connect(tell);
 tell(workspace.activeWindow);
 """
@@ -45,9 +67,11 @@ class ActiveWindow:
         self.known = {}  # a window's names -> its kind
         self.told = ""
         self.panel = None
+        self.bare = None
         self.lock = threading.Lock()
         self.on_kwin = False
         self.kwin = kwin(self)
+        self.keep_bare(0)  # Not what the desktop before this one kept.
         node = self.Gio.DBusNodeInfo.new_for_xml(
             f'<node><interface name="{INTERFACE}"><method name="Active">'
             '<arg type="s" direction="in"/></method></interface></node>')
@@ -73,6 +97,7 @@ class ActiveWindow:
         window = json.loads(args.unpack()[0])
         self.active(window["names"])
         self.in_front(window["panel"])
+        self.keep_bare(window["bare"])
 
     def follow_hyprland(self):
         while True:
@@ -118,6 +143,16 @@ class ActiveWindow:
         if panel != self.panel:
             self.panel = panel
             self.link.send({"type": "shell-panel", "at": panel})
+
+    def keep_bare(self, height):
+        """For portal-ime-bridge, which may start later than this."""
+        if height is None or height == self.bare:
+            return
+        self.bare = height
+        path = f"{self.runtime}/portal-bare-bottom"
+        with open(f"{path}.new", "w", encoding="utf-8") as file:
+            file.write(str(height))
+        os.replace(f"{path}.new", path)
 
     def kind(self, names):
         found = self.match([names], self.open_apps.installed()) if names else []

@@ -333,6 +333,10 @@ class Room(threading.Thread):
     An invisible strip at the bottom edge reserves the height, the way a panel
     does. It has a connection of its own: KWin offers the bridge's socket the
     input method only.
+
+    Panels move up with it, except where a shell keeps the space for its bar
+    with a strip of its own and the bar stays below the keyboard. That space
+    counts as the keyboard's (portal-active-window measures it).
     """
 
     GLOBALS = {"wl_compositor": 4, "wl_shm": 1, "wl_output": 1,
@@ -342,6 +346,14 @@ class Room(threading.Thread):
         super().__init__(daemon=True)
         self.asked, self.wake = os.pipe()
         self.thousandths = 0
+
+    @staticmethod
+    def bare():
+        try:
+            with open(os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""), "portal-bare-bottom"), encoding="utf-8") as file:
+                return max(int(file.read()), 0)
+        except (OSError, ValueError):
+            return 0
 
     def ask(self, value):
         try:
@@ -395,6 +407,8 @@ class Room(threading.Thread):
             def reserve():
                 nonlocal reserved
                 zone = height * self.thousandths // 1000
+                if zone:
+                    zone = max(zone - self.bare(), 0)
                 if ids and height and zone != reserved:
                     reserved = zone
                     send(LAYER, 2, struct.pack("<i", zone))  # set_exclusive_zone
