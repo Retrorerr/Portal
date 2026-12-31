@@ -1,0 +1,35 @@
+--- a/src/custommem.c
++++ b/src/custommem.c
+@@ -2905,16 +2905,23 @@
+     dynarec_log(LOG_DEBUG, "allocProtection %p:%p 0x%x", (void*)addr, (void*)(addr+size-1), prot);
+     size = ALIGN(size);
+     addr = ALIGN_DOWN(addr);
++    uintptr_t end = addr+size;
++    int added = 0;
+     LOCK_PROT();
+-    uint32_t val;
+-    uintptr_t endb;
+-    int there = rb_get_end(mapallmem, addr, &val, &endb);
+-    // block is here or absent, no half-block handled..
+-    if(!there) {
+-        dynarec_log_prefix(0, LOG_DEBUG, " added\n");
+-        rb_set(mapallmem, addr, addr+size, MEM_EXTERNAL);
+-    } else
+-        dynarec_log_prefix(0, LOG_DEBUG, " ignored\n");
++    // the kernel merges neighbours in the map, so a part of the block can be memory
++    // of the program. That has to stay its own, or it is freed with the wrong allocator
++    while(addr<end) {
++        uint32_t val;
++        uintptr_t endb;
++        int there = rb_get_end(mapallmem, addr, &val, &endb);
++        if(endb>end) endb = end;
++        if(!there) {
++            rb_set(mapallmem, addr, endb, MEM_EXTERNAL);
++            added = 1;
++        }
++        addr = endb;
++    }
++    dynarec_log_prefix(0, LOG_DEBUG, added?" added\n":" ignored\n");
+     UNLOCK_PROT();
+     // don't need to add precise tracking probably
+ }
