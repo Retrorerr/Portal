@@ -3,15 +3,19 @@ package app.polarbear
 import android.Manifest
 import android.app.WallpaperManager
 import android.content.Context
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
+import android.graphics.Point
 import android.graphics.Rect
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import android.view.Display
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -36,8 +40,10 @@ internal object HomeWallpaper {
     /** The desktop's picture that Android has, and Android's number for it. */
     private const val KEY = "key"
     private const val ID = "id"
-    /** Whether Android showed its own default before. */
-    private const val WAS_DEFAULT = "was_default"
+    /** What was there before has been kept, or could not be. Outlives a process that ends midway. */
+    private const val KEPT = "kept"
+    /** Android showed no picture before: its default, or a live wallpaper it does not tell about. */
+    private const val NO_PICTURE = "no_picture"
 
     var on by mutableStateOf(false)
         private set
@@ -48,6 +54,7 @@ internal object HomeWallpaper {
     @Volatile private var leaving = false
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private fun kept(prefs: SharedPreferences) = prefs.getBoolean(KEPT, false) || prefs.contains(ID)
     private fun before(context: Context) = File(context.filesDir, "android-wallpaper")
 
     /** Portal started. */
@@ -90,10 +97,10 @@ internal object HomeWallpaper {
         if (!on || leaving || !DesktopBridge.connected) return
         io.execute {
             if (!HomeApp.isHome(context)) return@execute
-            val screen = context.resources.displayMetrics
+            val screen = screen(context)
             DesktopBridge.send(
                 JSONObject().put("type", "wallpaper").put("have", prefs(context).getString(KEY, ""))
-                    .put("width", screen.widthPixels).put("height", screen.heightPixels),
+                    .put("width", screen.x).put("height", screen.y),
             )
         }
     }
@@ -112,16 +119,18 @@ internal object HomeWallpaper {
         }
         try {
             if (!manager.isWallpaperSupported || !manager.isSetWallpaperAllowed) return@execute
-            val screen = context.resources.displayMetrics
-            val bitmap = decode(picture, maxOf(screen.widthPixels, screen.heightPixels)) ?: return@execute
-            if (!prefs.contains(ID)) keep(context, manager)
+            val screen = screen(context)
+            val bitmap = decode(picture, maxOf(screen.x, screen.y)) ?: return@execute
+            if (!kept(prefs)) keep(context, manager)
             val id = manager.setBitmap(
-                bitmap, middle(bitmap, screen.widthPixels, screen.heightPixels), true, WallpaperManager.FLAG_SYSTEM,
+                bitmap, middle(bitmap, screen.x, screen.y), true, WallpaperManager.FLAG_SYSTEM,
             )
-            prefs.edit { putString(KEY, message.optString("key")).putInt(ID, id) }
+            prefs.edit(commit = true) { putString(KEY, message.optString("key")).putInt(ID, id) }
             Log.i(TAG, "Android's home wallpaper is the desktop's")
         } catch (error: IOException) {
             Log.w(TAG, "wallpaper not set", error)
+        } catch (error: OutOfMemoryError) {
+            Log.w(TAG, "wallpaper too large", error)
         } catch (error: RuntimeException) {
             // Some makers' Android refuses this in ways of its own.
             Log.w(TAG, "wallpaper not set", error)
@@ -131,11 +140,11 @@ internal object HomeWallpaper {
     /** Whether the wallpaper of before can come back, once this is off again. */
     fun canPutBack(context: Context): Boolean {
         val prefs = prefs(context)
-        if (prefs.contains(ID) && shown(context)) return prefs.getBoolean(WAS_DEFAULT, false) || before(context).exists()
+        if (prefs.contains(ID) && shown(context)) return before(context).exists()
         return try {
             val manager = WallpaperManager.getInstance(context)
             manager.wallpaperInfo == null && readable(context) &&
-                manager.getWallpaperFile(WallpaperManager.FLAG_SYSTEM).let { it?.close(); true }
+                manager.getWallpaperFile(WallpaperManager.FLAG_SYSTEM)?.close() != null
         } catch (error: RuntimeException) {
             false
         }
@@ -148,12 +157,17 @@ internal object HomeWallpaper {
 
     private fun keep(context: Context, manager: WallpaperManager) {
         forget(context)
+        keepPicture(context, manager)
+        prefs(context).edit(commit = true) { putBoolean(KEPT, true) }
+    }
+
+    private fun keepPicture(context: Context, manager: WallpaperManager) {
         // A live one is not a picture, and only its own app can set it.
         if (manager.wallpaperInfo != null || !readable(context)) return
         try {
             val file = manager.getWallpaperFile(WallpaperManager.FLAG_SYSTEM)
             if (file == null) {
-                prefs(context).edit { putBoolean(WAS_DEFAULT, true) }
+                prefs(context).edit { putBoolean(NO_PICTURE, true) }
                 return
             }
             val part = File(context.filesDir, "android-wallpaper.part")
@@ -170,15 +184,16 @@ internal object HomeWallpaper {
         val context = context ?: return
         io.execute {
             val prefs = prefs(context)
-            if (!prefs.contains(ID)) return@execute
+            if (!kept(prefs)) return@execute
             val manager = WallpaperManager.getInstance(context)
             try {
-                // Not over one the user has chosen since.
-                if (shown(context)) {
+                // Not over one the user has chosen since. Without a number, the
+                // process ended before Android gave one.
+                if (!prefs.contains(ID) || shown(context)) {
                     val before = before(context)
                     if (before.exists()) {
                         before.inputStream().use { manager.setStream(it, null, true, WallpaperManager.FLAG_SYSTEM) }
-                    } else if (prefs.getBoolean(WAS_DEFAULT, false)) {
+                    } else if (prefs.getBoolean(NO_PICTURE, false)) {
                         manager.clear(WallpaperManager.FLAG_SYSTEM)
                     } else {
                         return@execute
@@ -194,8 +209,21 @@ internal object HomeWallpaper {
     }
 
     private fun forget(context: Context) {
-        prefs(context).edit { remove(KEY).remove(ID).remove(WAS_DEFAULT) }
+        prefs(context).edit { remove(KEY).remove(ID).remove(KEPT).remove(NO_PICTURE) }
         before(context).delete()
+    }
+
+    /**
+     * The whole screen, as Android's home screen usually stands on it: upright on
+     * a phone, wide on anything larger. The same whichever way it is held now.
+     */
+    private fun screen(context: Context): Point {
+        val size = Point()
+        @Suppress("DEPRECATION")
+        context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY).getRealSize(size)
+        val short = minOf(size.x, size.y)
+        val long = maxOf(size.x, size.y)
+        return if (context.resources.configuration.smallestScreenWidthDp < 600) Point(short, long) else Point(long, short)
     }
 
     /** The part a desktop shows: the middle, as much as fits the screen's shape. */

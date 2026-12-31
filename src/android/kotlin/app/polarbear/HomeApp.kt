@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
+import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -55,6 +56,20 @@ internal object HomeApp {
 
     fun isHome(context: Context): Boolean = offered(context) && chosen(context)
 
+    /**
+     * Another app is the Home app. Not the same as Portal not being it: before
+     * Android 10 it can open Portal once, and then answers with its own question.
+     */
+    fun replaced(context: Context): Boolean {
+        if (!offered(context)) return true
+        if (chosen(context)) return false
+        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val packages = context.packageManager
+        val now = packages.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+        return now != context.packageName &&
+            packages.queryIntentActivities(home, 0).any { it.activityInfo.packageName == now }
+    }
+
     /** Portal is in front again, maybe from Android's page for this. */
     fun refresh(context: Context) {
         if (choosing) {
@@ -80,11 +95,11 @@ internal object HomeApp {
         try {
             // Android ends its question at once unless it was asked for a result.
             @Suppress("DEPRECATION")
-            if (role != null) activity.startActivityForResult(role, REQUEST) else choose(activity)
+            if (role != null) return activity.startActivityForResult(role, REQUEST)
         } catch (error: ActivityNotFoundException) {
             Log.w(TAG, "Android has no question for the Home app", error)
-            choose(activity)
         }
+        if (!choose(activity)) stop(activity)
     }
 
     /** Android's question was answered. */
@@ -116,12 +131,22 @@ internal object HomeApp {
         AndroidApps.send()
     }
 
-    /** Android's page of Home apps. False if there is none. */
-    fun choose(activity: Activity): Boolean = try {
-        activity.startActivity(Intent(Settings.ACTION_HOME_SETTINGS))
-        true
-    } catch (error: ActivityNotFoundException) {
-        Log.w(TAG, "Android has no page for the Home app", error)
-        false
+    /** Android's page of Home apps, or the closest there is to it. False if there is none. */
+    fun choose(activity: Activity): Boolean {
+        val pages = listOf(
+            Settings.ACTION_HOME_SETTINGS, Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS, Settings.ACTION_SETTINGS,
+        )
+        for (page in pages) {
+            try {
+                activity.startActivity(Intent(page))
+                return true
+            } catch (error: ActivityNotFoundException) {
+                Log.w(TAG, "Android has no $page", error)
+            } catch (error: SecurityException) {
+                Log.w(TAG, "Android keeps $page to itself", error)
+            }
+        }
+        Toast.makeText(activity, "Android's Home app settings could not be opened.", Toast.LENGTH_LONG).show()
+        return false
     }
 }

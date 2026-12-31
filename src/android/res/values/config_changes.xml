@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- android:configChanges for Portal's windows: every change is theirs to handle.
+         Android ends the desktop with its window when it recreates that for one, and
+         makers have unnamed changes of their own: on OxygenOS a wallpaper's new colours
+         come with 0x04000000. Left out is 0x08000000, resourcesUnused, which is a
+         promise about resources and no change. -->
+    <integer name="portal_config_changes">0xf7ffffff</integer>
+</resources>

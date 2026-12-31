@@ -9,6 +9,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.MediaCodecList
 import android.net.Uri
 import android.os.Build
@@ -107,7 +108,8 @@ object PortalReport {
         val browser = Intent(view).apply {
             selector = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).addCategory(Intent.CATEGORY_BROWSABLE)
         }
-        for (intent in listOf(browser, view)) {
+        val android = androidBrowser(context)?.let { Intent(view).setPackage(it) }
+        for (intent in listOfNotNull(android, browser, view)) {
             try {
                 context.startActivity(intent)
                 return true
@@ -116,6 +118,20 @@ object PortalReport {
             }
         }
         return false
+    }
+
+    /**
+     * Another browser when Portal is the default one: the form is for a desktop
+     * that may not work, so it does not open in there.
+     */
+    private fun androidBrowser(context: Context): String? {
+        val page = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).addCategory(Intent.CATEGORY_BROWSABLE)
+        val packages = context.packageManager
+        fun own(name: String) = name == "app.polarbear" || name.startsWith("app.polarbear.")
+        val default = packages.resolveActivity(page, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+        if (default == null || !own(default)) return null
+        return packages.queryIntentActivities(page, PackageManager.MATCH_ALL)
+            .firstOrNull { it.activityInfo.exported && !own(it.activityInfo.packageName) }?.activityInfo?.packageName
     }
 
     /** For the screens shown when things went wrong: straight to a filled bug form. Main thread. */

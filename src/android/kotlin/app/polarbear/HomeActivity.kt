@@ -111,7 +111,7 @@ class HomeActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         // Turned off while the desktop was above this.
-        if (!HomeApp.isHome(this)) {
+        if (HomeApp.replaced(this)) {
             finish()
             return
         }

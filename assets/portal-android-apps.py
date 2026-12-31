@@ -27,8 +27,8 @@ def text(value):
 
 
 def entry(app, name, category, icon):
-    return ("[Desktop Entry]\nType=Application\n"
-            f"Name={text(name)}\nGenericName=Android app\nComment=Android app\n"
+    return ("[Desktop Entry]\n"
+            f"Name={text(name)}\nType=Application\nGenericName=Android app\nComment=Android app\n"
             f"Exec=/usr/local/bin/portal-open-android-app {app}\nIcon={icon}\n"
             f"Categories={category if category in CATEGORIES else 'Utility'};\nKeywords=Android;\n"
             "Terminal=false\nStartupNotify=false\n")

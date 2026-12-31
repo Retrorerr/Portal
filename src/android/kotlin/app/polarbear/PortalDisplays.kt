@@ -339,7 +339,8 @@ internal class PortalDisplays(private val host: PortalActivity) {
     }
 
     private fun showMoveError() {
-        Toast.makeText(host, "Couldn’t move Portal to that display", Toast.LENGTH_SHORT).show()
+        val why = if (host.isTaskRoot) "Couldn’t move Portal to that display" else "Portal can’t move there while it is the Home app"
+        Toast.makeText(host, why, Toast.LENGTH_LONG).show()
     }
 
     companion object {

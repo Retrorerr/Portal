@@ -306,6 +306,9 @@ internal object AppWindows {
         // Its card may still be there from a process Android ended, and Portal
         // can only be there once.
         endOtherPortals(window, null)
+        // There Portal belongs above the Home screen, and one that Android ended
+        // is still listed there: a second one would end the process.
+        HomeApp.restart(window)?.let { return window.startActivity(it) }
         val portal = Intent(window, PortalActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
         window.startActivity(portal, ActivityOptions.makeTaskLaunchBehind().toBundle())

@@ -120,6 +120,18 @@ Portal can also open what other Android apps hand over, with the app your worksp
 
 Which Linux app is used is set in Linux, in System Settings → Default Applications on Plasma.
 
+## Portal as the Home app (experimental)
+
+Portal can take the place of Android's launcher, so the Home button opens your Linux desktop.
+
+- Open the floating pill, tap **Portal settings**, turn on **Use as Home app** and confirm it in Android.
+- Your Android apps appear in the desktop's app menu. Press Home or swipe up to come back from one. Apps in a work profile are not listed.
+- **Match wallpaper** gives Android's home screen the desktop's wallpaper, also after you switch workspaces. Turning it off brings your own picture back where Android lets Portal keep a copy. It can't bring back a live wallpaper, and says so before you turn it on.
+- To go back, turn **Use as Home app** off. If Android opens its list of Home apps, choose your old launcher there. You can always find that list in Android's settings, under default apps.
+- If the desktop closes, Portal shows your Android apps and a button to open it again.
+
+This is new and has not been tried on many devices. If something goes wrong, turn it off and report it on GitHub with **Report** in the floating pill.
+
 ## Transferring files
 
 Tap the tab at the screen edge to open Portal's labelled controls. Its icon
