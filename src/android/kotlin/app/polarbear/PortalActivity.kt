@@ -239,6 +239,7 @@ open class PortalActivity : GameActivity() {
     // The desktop's views, and where they are while they are in this window.
     private lateinit var desktopTree: FrameLayout
     private lateinit var frame: FrameLayout
+    private val homeReturn by lazy { HomeReturn(desktopTree) }
 
     /** The Linux app's card the desktop is in, or null while it is in this window. */
     internal var appWindow: AppWindowActivity? = null
@@ -264,6 +265,7 @@ open class PortalActivity : GameActivity() {
         val from = appWindow
         if (from === card || card?.isDestroyed == true) return
         val left = desktopWindow
+        homeReturn.rest()
         // What is held in one window is not held in the other. The old one's
         // own loss of the focus comes later, or never in split screen.
         screenTouchpad?.reset()
@@ -438,12 +440,14 @@ open class PortalActivity : GameActivity() {
         super.onStart()
         started = true
         screenChanged()
+        if (appWindow == null && presentation == null) homeReturn.returning()
     }
 
     override fun onStop() {
         super.onStop()
         started = false
         screenChanged()
+        homeReturn.leaving()
     }
 
     /** This window or a card came to the screen or left it. */

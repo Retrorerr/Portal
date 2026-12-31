@@ -129,6 +129,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 private const val TAG = "PortalReturn"
 // The page opens up with the desktop, or after this for one that takes longer.
 private const val RETURN_READY_LIMIT_MS = 3_000L
+// The desktop's shell draws its panels a moment after it is ready.
+private const val HOME_LIFT_DELAY_MS = 1_200L
 private const val UNBOUNDED_CARD_HEIGHT = 1_000_000
 
 // The swipe instruction and its handle, with their margins.
@@ -582,6 +584,18 @@ internal fun PortalReturnScreen(
         returnReady = true
         Log.i(TAG, "return READY; starting ambient scatter and translucent veil prelude")
         currentReturnReady()
+    }
+    // A home screen has nothing to swipe away. The page stays for what it has to
+    // say, and for whoever opened a panel on it.
+    val hasSomethingToSay = checklistPending || tipsPending || sessionEnd != null || wentBack
+    val busy = repairPhase != ReturnRepairPhase.Hidden || updateBlocked || updateCardOpen || ComposeOverlay.activePanel != null
+    LaunchedEffect(returnReady, hasSomethingToSay, busy) {
+        if (sessionControls || !returnReady || hasSomethingToSay || busy) return@LaunchedEffect
+        if (workspaceSwitching || !app.polarbear.HomeApp.isHome(context)) return@LaunchedEffect
+        snapshotFlow { ComposeOverlay.isDesktopReady }.first { it }
+        kotlinx.coroutines.delay(HOME_LIFT_DELAY_MS)
+        Log.i(TAG, "Portal is the Home app; lifting onto the desktop")
+        ComposeOverlay.requestReturnToDesktop(gentle = true)
     }
     Box(modifier = Modifier.fillMaxSize().dismissPortalPanelOutside(veil)) {
         PortalAmbientBackground(

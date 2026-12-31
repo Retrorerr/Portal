@@ -122,7 +122,7 @@ internal fun PortalSettingsContent(
                 info = "Your desktop also opens after a restart, and your Android apps are in its app menu.",
                 checked = HomeApp.on,
                 palette = palette,
-                onChange = { if (it) HomeApp.ask(host) else HomeApp.stop(host) },
+                onChange = { if (it) HomeApp.ask(host) else HomeApp.leave(host) },
             )
             SettingsDivider(palette)
             SettingsToggle(

@@ -492,11 +492,20 @@ impl Look {
     }
 }
 
+/// Whether Android started a process for Portal, as it did this one. Linux
+/// programs come from this one, and go to Android's init when it is gone.
+fn from_android(pid: i32) -> bool {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    // SAFETY: no pointers are passed.
+    memory::parent_and_ran(&stat).is_some_and(|(parent, _)| parent == unsafe { libc::getppid() })
+}
+
 /// Whether a process belongs to the desktop itself rather than to an app.
 fn draws(pid: i32, spared: &[i32]) -> bool {
     // The compositor waits for the X server it started.
     pid as u32 == std::process::id()
         || spared.contains(&pid)
+        || from_android(pid)
         || fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|name| name == "Xwayland\n")
 }
 

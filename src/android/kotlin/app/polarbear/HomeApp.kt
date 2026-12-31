@@ -65,7 +65,8 @@ internal object HomeApp {
         val was = on
         on = isHome(context)
         if (on && !was) AndroidApps.send()
-        if (offered && !on) stop(context)
+        if (was && !on) AndroidApps.send()
+        if (offered && !on && !holdsDesktop()) stop(context)
     }
 
     fun ask(activity: Activity) {
@@ -99,7 +100,15 @@ internal object HomeApp {
         )
     }
 
-    fun stop(context: Context) {
+    /** The desktop is in [HomeActivity]'s task. Android ends all of that when the activity is taken from it. */
+    private fun holdsDesktop() = PortalActivity.current?.isTaskRoot == false
+
+    /** The user turned this off. With the desktop in the Home task, they choose what comes in its place. */
+    fun leave(activity: Activity) {
+        if (!holdsDesktop() || !choose(activity)) stop(activity)
+    }
+
+    private fun stop(context: Context) {
         offer(context, false)
         on = false
         AndroidApps.send()
