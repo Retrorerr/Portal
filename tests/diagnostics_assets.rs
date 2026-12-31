@@ -511,7 +511,7 @@ fn alternate_arch_shells_are_supervised_and_configured_cleanly() {
     // The setup and shell switcher share a bounded set of offline tablet captures.
     let stages = include_str!("../src/android/kotlin/app/polarbear/setup/SetupStages.kt");
     assert!(stages.contains("OmarchyRequirements(palette)"));
-    assert!(stages.contains("External keyboard required"));
+    assert!(stages.contains("External keyboard recommended"));
     assert!(stages.contains("openAccessibilitySettings(context)"));
     let preview =
         include_str!("../src/android/kotlin/app/polarbear/setup/components/DesktopPreview.kt");

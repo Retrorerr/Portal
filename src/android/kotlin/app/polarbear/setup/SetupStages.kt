@@ -1395,7 +1395,7 @@ private fun OmarchyRequirements(palette: PortalPalette) {
     ) {
         PortalIcon(PortalGlyph.Keyboard, palette.accentText, size = 24.dp)
         Column(Modifier.weight(1f)) {
-            Text("External keyboard required", fontWeight = FontWeight.SemiBold,
+            Text("External keyboard recommended", fontWeight = FontWeight.SemiBold,
                 color = palette.textPrimary, fontSize = 15.sp)
             Spacer(Modifier.height(4.dp))
             Text(
