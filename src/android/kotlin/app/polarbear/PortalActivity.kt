@@ -241,6 +241,7 @@ open class PortalActivity : GameActivity() {
     private lateinit var desktopTree: FrameLayout
     private lateinit var frame: FrameLayout
     private val homeReturn by lazy { HomeReturn(desktopTree) }
+    private val homeArrival = HomeArrival(this)
 
     /** The Linux app's card the desktop is in, or null while it is in this window. */
     internal var appWindow: AppWindowActivity? = null
@@ -441,7 +442,10 @@ open class PortalActivity : GameActivity() {
         super.onStart()
         started = true
         screenChanged()
-        if (appWindow == null && presentation == null) homeReturn.returning()
+        if (appWindow == null && presentation == null) {
+            homeReturn.returning()
+            homeArrival.started()
+        }
     }
 
     override fun onStop() {
@@ -449,6 +453,7 @@ open class PortalActivity : GameActivity() {
         started = false
         screenChanged()
         homeReturn.leaving()
+        homeArrival.stopped()
     }
 
     /** This window or a card came to the screen or left it. */
@@ -588,6 +593,7 @@ open class PortalActivity : GameActivity() {
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
+        if (hasFocus) homeArrival.focused()
         if (appWindow == null) desktopFocusChanged(hasFocus)
     }
 

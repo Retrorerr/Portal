@@ -116,8 +116,20 @@ internal object HomeApp {
         )
     }
 
+    /** Puts the Home task in front again, with the desktop as it is. */
+    fun bringBack(context: Context) {
+        try {
+            context.startActivity(
+                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setComponent(component(context))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "The desktop could not be brought back", error)
+        }
+    }
+
     /** The desktop is in [HomeActivity]'s task. Android ends all of that when the activity is taken from it. */
-    private fun holdsDesktop() = PortalActivity.current?.isTaskRoot == false
+    fun holdsDesktop() = PortalActivity.current?.isTaskRoot == false
 
     /** The user turned this off. With the desktop in the Home task, they choose what comes in its place. */
     fun leave(activity: Activity) {
