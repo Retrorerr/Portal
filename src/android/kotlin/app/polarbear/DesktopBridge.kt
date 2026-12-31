@@ -92,6 +92,7 @@ internal object DesktopBridge {
             if (socket.peerCredentials.uid != Process.myUid()) return
             connection = socket
             ClipboardPictures.desktopStarted(context)
+            AndroidApps.send()
             if (!sendWaiting().contains(APP_WINDOW)) main.post { AppWindows.desktopStarted() }
             val input = DataInputStream(socket.inputStream.buffered())
             while (true) {
@@ -140,6 +141,8 @@ internal object DesktopBridge {
             "active-window" -> TypingEngine.appInFront(message.optString("kind"))
             "file-lost" -> OpenWithLinux.couldNotOpen(context)
             "image" -> ClipboardPictures.copiedInLinux(context, picture)
+            "android-app-icons" -> AndroidApps.sendIcons(message.getJSONArray("apps"))
+            "open-android-app" -> main.post { AndroidApps.open(message.optString("id")) }
             "print-data" -> LinuxPrinting.receive(context, message.getLong("job"), picture)
             "print" -> LinuxPrinting.finish(
                 context, message.getLong("job"), message.optString("title"), message.optBoolean("whole"),

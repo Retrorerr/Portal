@@ -119,8 +119,7 @@ internal fun PortalSettingsContent(
             SettingsToggle(
                 title = "Use as Home app",
                 subtitle = if (HomeApp.on) "The Home button opens your desktop" else "The Home button opens Android's launcher",
-                info = "Your desktop also opens after a restart. On the desktop, press Home to see your Android apps, " +
-                    "and again to go back.",
+                info = "Your desktop also opens after a restart, and your Android apps are in its app menu.",
                 checked = HomeApp.on,
                 palette = palette,
                 onChange = { if (it) HomeApp.ask(host) else HomeApp.stop(host) },

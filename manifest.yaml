@@ -128,8 +128,9 @@ android:
           enabled: false
           # Its own, so that it is still there when the desktop's has ended.
           process: ":home"
-          launch_mode: singleTask
-          task_affinity: app.polarbear.portal.home
+          # Not singleTask, which would end the desktop above it at each press of
+          # Home. It has Portal's affinity, so that every way to Portal finds that desktop.
+          launch_mode: singleTop
           exclude_from_recents: true
           config_changes: "orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|uiMode"
           exported: true

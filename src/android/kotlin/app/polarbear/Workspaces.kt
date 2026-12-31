@@ -400,7 +400,7 @@ object Workspaces {
      */
     internal fun relaunch(context: Context) {
         Log.i(TAG, "restarting Portal into another workspace")
-        val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+        val intent = HomeApp.restart(context) ?: context.packageManager.getLaunchIntentForPackage(context.packageName)
             ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
         SessionService.endProcess(context)
         if (intent != null) {

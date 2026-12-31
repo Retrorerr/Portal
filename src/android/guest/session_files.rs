@@ -1344,6 +1344,14 @@ fn sync_screen_inhibition(assets: &GuestAssets<'_>) {
         include_str!("../../../assets/portal-printer.py"),
     );
     assets.python_module(
+        "portal_android_apps",
+        include_str!("../../../assets/portal-android-apps.py"),
+    );
+    assets.script(
+        "usr/local/bin/portal-open-android-app",
+        include_str!("../../../assets/portal-open-android-app.sh"),
+    );
+    assets.python_module(
         "portal_open_apps",
         include_str!("../../../assets/portal-open-apps.py"),
     );

@@ -8,15 +8,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
-import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import java.io.File
-import java.io.IOException
 
 /**
  * Portal as Android's Home app. [HomeActivity] is only offered to Android while
@@ -27,8 +24,6 @@ internal object HomeApp {
     const val REQUEST = 0x484f
     /** Android answers for the user, without a question, once they declined it twice. */
     private const val UNASKED_MS = 700L
-    /** From the desktop leaving the front to the Home button's intent, at most. */
-    private const val JUST_LEFT_MS = 1_500L
 
     var on by mutableStateOf(false)
         private set
@@ -58,6 +53,8 @@ internal object HomeApp {
             ?.activityInfo?.packageName == context.packageName
     }
 
+    fun isHome(context: Context): Boolean = offered(context) && chosen(context)
+
     /** Portal is in front again, maybe from Android's page for this. */
     fun refresh(context: Context) {
         if (choosing) {
@@ -65,7 +62,9 @@ internal object HomeApp {
             return
         }
         val offered = offered(context)
-        on = offered && chosen(context)
+        val was = on
+        on = isHome(context)
+        if (on && !was) AndroidApps.send()
         if (offered && !on) stop(context)
     }
 
@@ -92,10 +91,18 @@ internal object HomeApp {
         choosing = choose(activity)
     }
 
+    /** Has the Home screen open a new desktop in place of this one, or null when Portal is not the Home app. */
+    fun restart(context: Context): Intent? {
+        if (!isHome(context)) return null
+        return Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setComponent(component(context)).addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP,
+        )
+    }
+
     fun stop(context: Context) {
         offer(context, false)
         on = false
-        frontFile(context).delete()
+        AndroidApps.send()
     }
 
     /** Android's page of Home apps. False if there is none. */
@@ -105,32 +112,5 @@ internal object HomeApp {
     } catch (error: ActivityNotFoundException) {
         Log.w(TAG, "Android has no page for the Home app", error)
         false
-    }
-
-    private fun frontFile(context: Context) = File(context.filesDir, "desktop-in-front")
-
-    /**
-     * The desktop came to the front or left it. [HomeActivity], in another
-     * process, asks [desktopWasInFront]: a swipe sends the Home button's intent
-     * while the desktop is still in front, and a button when it has just left.
-     */
-    fun desktopInFront(context: Context, front: Boolean) {
-        if (!on) return
-        try {
-            frontFile(context).writeText(if (front) "front ${Process.myPid()}" else "left ${SystemClock.elapsedRealtime()}")
-        } catch (error: IOException) {
-            Log.w(TAG, "could not note where the desktop is", error)
-        }
-    }
-
-    fun desktopWasInFront(context: Context): Boolean = try {
-        val (state, value) = frontFile(context).readText().split(' ')
-        // A desktop that crashed in front is not there any more.
-        if (state == "front") File("/proc/$value").exists()
-        else SystemClock.elapsedRealtime() - value.toLong() in 0..JUST_LEFT_MS
-    } catch (_: IOException) {
-        false
-    } catch (_: RuntimeException) {
-        false // half written
     }
 }

@@ -172,6 +172,7 @@ open class PortalActivity : GameActivity() {
         lowLatencyAudio = runCatching { audioOutputFile().readText().trim() == "low-latency" }.getOrDefault(false)
         screenInhibition.start(applicationContext)
         LinuxPrinting.start(this)
+        AndroidApps.attach(this)
         DesktopBridge.start(this) { onScreen || presentedDisplay != null }
         retireMenuShortcut()
         AndroidBattery.start(this)
@@ -479,18 +480,13 @@ open class PortalActivity : GameActivity() {
         super.onResume()
         AppUpdateInstaller.onActivityResumed(this)
         HomeApp.refresh(this)
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) inFront(true)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) AppWindows.portalInFront(this)
         if (appWindow == null) desktopResumed()
     }
 
     // In split screen both windows are resumed, and this tells which is in use.
     override fun onTopResumedActivityChanged(top: Boolean) {
         super.onTopResumedActivityChanged(top)
-        inFront(top)
-    }
-
-    private fun inFront(top: Boolean) {
-        HomeApp.desktopInFront(this, top)
         if (top) AppWindows.portalInFront(this)
     }
 
@@ -525,6 +521,14 @@ open class PortalActivity : GameActivity() {
         CapturePermissions.onResult(this, requestCode, grantResults)
     }
 
+    /** In the Home task, another app's page would stay over the desktop when Home is pressed. */
+    @Suppress("DEPRECATION")
+    @Deprecated("Deprecated in Java")
+    override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+        if (requestCode < 0 && !isTaskRoot) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        super.startActivityForResult(intent, requestCode, options)
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
@@ -534,7 +538,6 @@ open class PortalActivity : GameActivity() {
 
     override fun onPause() {
         AppUpdateInstaller.onActivityPaused(this)
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) inFront(false)
         if (appWindow == null) {
             if (presentation == null) cover.remember(mSurfaceView)
             desktopPaused()

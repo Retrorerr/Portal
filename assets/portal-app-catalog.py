@@ -16,6 +16,8 @@ import time
 # Android draws a home screen icon at up to 192 pixels, and crops a margin.
 ICON = 256
 SIZES = ("scalable", "512x512", "256x256", "192x192", "128x128", "96x96", "72x72", "64x64", "48", "48x48", "64")
+# Android's own apps, from portal-android-apps.
+ANDROID = "portal-android."
 SCHEMES = ("http", "https", "mailto")
 # A package manager changes many files at once.
 SETTLE = 2
@@ -131,6 +133,8 @@ class Catalog:
             if not isinstance(app, self.kind) or not app.should_show():
                 continue
             name = app.get_id().removesuffix(".desktop")
+            if name.startswith(ANDROID):
+                continue
             path = find_icon(self.kind.get_string(app, "Icon"), roots)
             self.icons[name] = path
             found.append({

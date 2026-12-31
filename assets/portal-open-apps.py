@@ -18,6 +18,8 @@ OBJECT = "/app/polarbear/OpenApps"
 INTERFACE = "app.polarbear.OpenApps"
 SCRIPT = "portal-open-apps"
 MAX_APPS = 20
+# Android's own apps, from portal-android-apps.
+ANDROID = "portal-android."
 
 # KWin 5 has clientList, KWin 6 windowList.
 KWIN = """
@@ -80,7 +82,8 @@ class OpenApps:
         kind = self.desktop_app_info()
         # Called on the class, because some GLib versions bind it as a plain function.
         return [(app.get_id().removesuffix(".desktop"), app.get_name(), kind.get_startup_wm_class(app))
-                for app in self.Gio.AppInfo.get_all() if app.should_show() and isinstance(app, kind)]
+                for app in self.Gio.AppInfo.get_all() if app.should_show() and isinstance(app, kind)
+                and not app.get_id().startswith(ANDROID)]
 
     def desktop_app_info(self):
         # GLib 2.80 moved it.

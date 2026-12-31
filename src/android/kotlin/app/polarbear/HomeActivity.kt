@@ -1,17 +1,11 @@
 package app.polarbear
 
-import android.content.ActivityNotFoundException
-import android.content.ComponentName
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.provider.Settings
-import android.util.Log
-import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -52,7 +46,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -62,7 +55,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.graphics.drawable.toBitmap
 import app.polarbear.setup.BeginInstallButton
 import app.polarbear.setup.LocalPortalPalette
 import app.polarbear.setup.PortalDimens
@@ -71,25 +63,22 @@ import app.polarbear.setup.PortalPalette
 import app.polarbear.setup.PortalTheme
 import app.polarbear.setup.SetupLinkButton
 import app.polarbear.setup.components.PortalUiDensity
-import java.text.Collator
 import kotlin.concurrent.thread
 
 /**
  * What Android's Home button opens while Portal is the Home app: the desktop,
- * or the Android apps when the desktop was in front already.
+ * which this starts above itself.
  *
  * It stays below everything else, in a process of its own. So when the desktop
- * closes, for whatever reason, this is what is left on the screen. It only opens
- * the desktop for the Home button or a button here, never because it came to
- * the screen, or a desktop that can't start would come back without end.
+ * closes, for whatever reason, this is what is left on the screen, with the
+ * Android apps. It only opens the desktop for the Home button or a button here,
+ * never because it came to the screen, or a desktop that can't start would come
+ * back without end.
  */
 class HomeActivity : AppCompatActivity() {
     /** The desktop is on its way, so there is nothing to show here. */
     private var opening by mutableStateOf(false)
     private var apps by mutableStateOf<List<AndroidApp>>(emptyList())
-    /** The Android apps are in front, after a press of Home. */
-    private var showsApps = false
-    private var pressedAt = -SAME_PRESS_MS
     private val main = Handler(Looper.getMainLooper())
     private val stopWaiting = Runnable { opening = false }
 
@@ -111,22 +100,12 @@ class HomeActivity : AppCompatActivity() {
             }
         })
         // With a state, Android only brings back what was here before.
-        if (state == null) homePressed()
+        if (state == null) openDesktop()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        homePressed()
-    }
-
-    private fun homePressed() {
-        val now = SystemClock.elapsedRealtime()
-        // A swipe sends its intent twice at times.
-        if (now - pressedAt < SAME_PRESS_MS) return
-        pressedAt = now
-        if (showsApps || !HomeApp.desktopWasInFront(this)) return openDesktop()
-        showsApps = true
-        opening = false
+        openDesktop()
     }
 
     override fun onStart() {
@@ -136,51 +115,32 @@ class HomeActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
-        showsApps = false
         main.removeCallbacks(stopWaiting)
         opening = false
     }
 
-    /** As Portal's icon does. */
+    /**
+     * Brings the desktop forward if it runs, or starts it above this. In the
+     * Home task it is Android's home screen: pressing Home there has nothing
+     * to leave.
+     */
     private fun openDesktop() {
-        showsApps = false
         opening = true
         main.removeCallbacks(stopWaiting)
         main.postDelayed(stopWaiting, OPENING_MS)
         startActivity(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
                 .setClass(this, PortalActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED),
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
     }
 
-    private fun openApp(app: AndroidApp) = start(
-        Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(app.component)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED),
-        app,
-    )
+    private fun openApp(app: AndroidApp) = app.open(this)
 
-    private fun openAppInfo(app: AndroidApp) = start(
+    private fun openAppInfo(app: AndroidApp) = startActivity(
         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", app.component.packageName, null))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        app,
     )
-
-    private fun start(intent: Intent, app: AndroidApp) {
-        try {
-            startActivity(intent)
-        } catch (error: ActivityNotFoundException) {
-            couldNotOpen(app, error)
-        } catch (error: SecurityException) {
-            couldNotOpen(app, error)
-        }
-    }
-
-    private fun couldNotOpen(app: AndroidApp, error: RuntimeException) {
-        Log.w(TAG, "could not open ${app.component}", error)
-        Toast.makeText(this, "${app.name} could not be opened.", Toast.LENGTH_SHORT).show()
-        readApps()
-    }
 
     private fun readApps() {
         val before = apps
@@ -191,37 +151,7 @@ class HomeActivity : AppCompatActivity() {
     }
 
     private companion object {
-        const val TAG = "HomeActivity"
         const val OPENING_MS = 3_000L
-        const val SAME_PRESS_MS = 400L
-    }
-}
-
-/** An app of Android's, as its launcher lists it. */
-internal class AndroidApp(val component: ComponentName, val name: String, private val updated: Long, val icon: ImageBitmap) {
-    companion object {
-        private const val ICON_PX = 168
-
-        /** Every app but Portal. The icons of [known] ones are kept. */
-        fun all(context: Context, known: List<AndroidApp>): List<AndroidApp> {
-            val packages = context.packageManager
-            val icons = known.associateBy { it.component }
-            val names = Collator.getInstance()
-            return packages.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
-                .filter { it.activityInfo.packageName != context.packageName }
-                .mapNotNull { found ->
-                    val component = ComponentName(found.activityInfo.packageName, found.activityInfo.name)
-                    runCatching {
-                        val updated = packages.getPackageInfo(component.packageName, 0).lastUpdateTime
-                        val name = found.loadLabel(packages).toString()
-                        val icon = icons[component]?.takeIf { it.updated == updated }?.icon
-                            ?: found.loadIcon(packages).toBitmap(ICON_PX, ICON_PX).asImageBitmap()
-                        AndroidApp(component, name, updated, icon)
-                    }.onFailure { Log.w("HomeActivity", "left out $component", it) }.getOrNull()
-                }
-                .distinctBy { it.component }
-                .sortedWith { a, b -> names.compare(a.name, b.name) }
-        }
     }
 }
 
@@ -288,7 +218,7 @@ private fun AndroidAppTile(app: AndroidApp, palette: PortalPalette, onOpen: () -
             .padding(horizontal = 6.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Image(app.icon, contentDescription = null, Modifier.size(52.dp))
+        Image(remember(app.icon) { app.icon.asImageBitmap() }, contentDescription = null, Modifier.size(52.dp))
         Text(
             app.name,
             Modifier.padding(top = 8.dp),

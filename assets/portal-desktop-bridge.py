@@ -15,6 +15,8 @@ To Android:   notify (id, app, title, body, critical, progress) and its icon
               linux-app-icon (id, icon) and its picture
               app-window (app, state): see portal-app-windows
               file-lost, one Android sent to be opened could not be kept
+              android-app-icons (apps), asks for the pictures of these
+              open-android-app (id)
               print-data (job) and a piece of a PDF, then print (job, title, whole)
 From Android: media (command, and position_ms for a seek)
               image, a picture copied in Android, always PNG
@@ -27,6 +29,8 @@ From Android: media (command, and position_ms for a seek)
               app-window (app, open), the app to show alone with what it is to
               open, or null for the desktop
               app-state, asks how things stand with that app
+              android-apps (apps), for the menu: see portal-android-apps
+              android-app-icon (id, icon) and its picture
               close-app (app), closes its windows as their own buttons would
 
 Copied text travels separately: see localdesktop-clipboard-sync.
@@ -622,6 +626,7 @@ def main():
 
     runtime = os.environ["XDG_RUNTIME_DIR"]
     pictures = Pictures(link, runtime)
+    from portal_android_apps import AndroidApps
     from portal_app_catalog import Catalog
     from portal_active_window import ActiveWindow
     from portal_app_windows import AppWindows, KWin
@@ -633,6 +638,7 @@ def main():
                              or os.path.expanduser("~/Downloads"),
                              os.path.join(GLib.get_user_cache_dir(), "portal-incoming-files"))
     catalog = Catalog(open_apps)
+    android_apps = AndroidApps(link, GLib.get_user_data_dir(), lambda: [name for _, name, _ in open_apps.installed()])
 
     def in_background(work, *arguments):
         threading.Thread(target=work, args=arguments, daemon=True).start()
@@ -680,6 +686,14 @@ def main():
                     in_background(when_desktop_is_up, runtime, lambda desktop, run=run: app_windows.show(run, desktop))
                 else:
                     in_background(app_windows.show_desktop, app_windows.want(None))
+            elif message.get("type") in ("android-apps", "android-app-icon"):
+                try:
+                    if message["type"] == "android-apps":
+                        android_apps.received(message["apps"])
+                    else:
+                        android_apps.icon_received(message, picture)
+                except OSError as error:
+                    print(f"portal-desktop-bridge: an Android app is not in the menu: {error}", flush=True)
             elif message.get("type") == "app-state":
                 in_background(app_windows.now)
             elif message.get("type") == "close-app":
@@ -694,6 +708,7 @@ def main():
             print(f"portal-desktop-bridge: no printer: {error}", flush=True)
 
     in_background(print_with_android)
+    in_background(android_apps.listen, runtime)
     in_background(when_desktop_is_up, runtime, lambda _: catalog.send())
     for work in (listen, pictures.watch):
         in_background(until_closed, work)
