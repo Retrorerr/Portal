@@ -123,6 +123,23 @@ android:
               data:
                 - scheme: content
                   mime_type: "*/*"
+        # Android's Home button, off until Portal settings turn it on: see HomeActivity.kt.
+        - name: app.polarbear.HomeActivity
+          enabled: false
+          # Its own, so that it is still there when the desktop's has ended.
+          process: ":home"
+          launch_mode: singleTask
+          task_affinity: app.polarbear.portal.home
+          exclude_from_recents: true
+          config_changes: "orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|uiMode"
+          exported: true
+          theme: "@style/PortalAppWindowTheme"
+          intent_filters:
+            - actions:
+                - android.intent.action.MAIN
+              categories:
+                - android.intent.category.HOME
+                - android.intent.category.DEFAULT
       services:
         - name: app.polarbear.SessionService
           # The user-started Linux session remains active when its Android surface is suspended.
@@ -164,6 +181,13 @@ android:
           value: 0
         - name: com.samsung.android.sdk.multiwindow.dex.launchheight
           value: 0
+    queries:
+      # The Android apps HomeActivity lists.
+      - intents:
+          - actions:
+              - android.intent.action.MAIN
+            categories:
+              - android.intent.category.LAUNCHER
     uses_permission:
       - name: android.permission.INTERNET
       - name: android.permission.ACCESS_NETWORK_STATE

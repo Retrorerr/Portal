@@ -30,6 +30,9 @@ pub struct AndroidManifest {
     #[serde(rename(serialize = "uses-permission"))]
     #[serde(default)]
     pub uses_permission: Vec<Permission>,
+    /// Which other apps this one can see, from Android 11 on.
+    #[serde(default)]
+    pub queries: Vec<Queries>,
     #[serde(default)]
     pub application: Application,
 }
@@ -44,6 +47,7 @@ impl Default for AndroidManifest {
             sdk: Default::default(),
             uses_feature: Default::default(),
             uses_permission: Default::default(),
+            queries: Default::default(),
             application: Default::default(),
             compile_sdk_version: Default::default(),
             compile_sdk_version_codename: Default::default(),
@@ -51,6 +55,15 @@ impl Default for AndroidManifest {
             platform_build_version_name: Default::default(),
         }
     }
+}
+
+/// Android [queries element](https://developer.android.com/guide/topics/manifest/queries-element).
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Queries {
+    #[serde(rename(serialize = "intent"))]
+    #[serde(default)]
+    pub intents: Vec<IntentFilter>,
 }
 
 /// Android [application element](https://developer.android.com/guide/topics/manifest/application-element), containing an [`Activity`] element.
@@ -103,6 +116,8 @@ pub struct Activity {
     pub launch_mode: Option<String>,
     #[serde(rename(serialize = "android:taskAffinity"))]
     pub task_affinity: Option<String>,
+    #[serde(rename(serialize = "android:process"))]
+    pub process: Option<String>,
     #[serde(rename(serialize = "android:excludeFromRecents"))]
     pub exclude_from_recents: Option<bool>,
     #[serde(rename(serialize = "android:theme"))]

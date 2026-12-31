@@ -477,14 +477,20 @@ open class PortalActivity : GameActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) AppWindows.portalInFront(this)
         AppUpdateInstaller.onActivityResumed(this)
+        HomeApp.refresh(this)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) inFront(true)
         if (appWindow == null) desktopResumed()
     }
 
     // In split screen both windows are resumed, and this tells which is in use.
     override fun onTopResumedActivityChanged(top: Boolean) {
         super.onTopResumedActivityChanged(top)
+        inFront(top)
+    }
+
+    private fun inFront(top: Boolean) {
+        HomeApp.desktopInFront(this, top)
         if (top) AppWindows.portalInFront(this)
     }
 
@@ -519,8 +525,16 @@ open class PortalActivity : GameActivity() {
         CapturePermissions.onResult(this, requestCode, grantResults)
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == HomeApp.REQUEST) HomeApp.answered(this)
+    }
+
     override fun onPause() {
         AppUpdateInstaller.onActivityPaused(this)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) inFront(false)
         if (appWindow == null) {
             if (presentation == null) cover.remember(mSurfaceView)
             desktopPaused()
