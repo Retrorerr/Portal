@@ -16,7 +16,7 @@ To Android:   notify (id, app, title, body, critical, progress) and its icon
               app-window (app, state): see portal-app-windows
               file-lost, one Android sent to be opened could not be kept
               android-app-icons (apps), asks for the pictures of these
-              open-android-app (id)
+              open-android-app (id), uninstall-android-app (id)
               wallpaper (key) and the picture
               print-data (job) and a piece of a PDF, then print (job, title, whole)
 From Android: media (command, and position_ms for a seek)
@@ -721,6 +721,10 @@ def main():
 
     in_background(print_with_android)
     in_background(android_apps.listen, runtime)
+    try:
+        android_entries = android_apps.watch(Gio, GLib)  # noqa: F841, ends when it is let go
+    except (GLib.Error, OSError) as error:
+        print(f"portal-desktop-bridge: Android apps are only uninstalled from their menu: {error}", flush=True)
     in_background(when_desktop_is_up, runtime, lambda _: catalog.send())
     for work in (listen, pictures.watch):
         in_background(until_closed, work)

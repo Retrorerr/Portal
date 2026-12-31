@@ -213,6 +213,7 @@ android:
       - name: android.permission.WRITE_EXTERNAL_STORAGE
         max_sdk_version: 28
       - name: android.permission.REQUEST_INSTALL_PACKAGES
+      - name: android.permission.REQUEST_DELETE_PACKAGES
       - name: android.permission.SET_WALLPAPER
       # Optional floating controls for the external desktop.
       - name: android.permission.SYSTEM_ALERT_WINDOW

@@ -7,9 +7,11 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.LauncherApps
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.UserHandle
+import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
 import androidx.core.graphics.drawable.toBitmap
@@ -32,6 +34,22 @@ internal class AndroidApp(val component: ComponentName, val name: String, val up
             couldNotOpen(context, error)
         } catch (error: SecurityException) {
             couldNotOpen(context, error)
+        }
+    }
+
+    /** Android asks the user first. An app that came with the device is only turned off, on its own page. */
+    fun uninstall(context: Context) {
+        val own = runCatching {
+            context.packageManager.getApplicationInfo(component.packageName, 0).flags and ApplicationInfo.FLAG_SYSTEM == 0
+        }.getOrDefault(true)
+        val page = if (own) Intent.ACTION_DELETE else Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+        try {
+            context.startActivity(
+                Intent(page, Uri.fromParts("package", component.packageName, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        } catch (error: ActivityNotFoundException) {
+            Log.w(TAG, "could not uninstall $component", error)
+            Toast.makeText(context, "$name could not be uninstalled.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -128,5 +146,11 @@ internal object AndroidApps {
     fun open(id: String) {
         val app = apps.firstOrNull { it.id == id } ?: return
         app.open(PortalActivity.current ?: context ?: return)
+    }
+
+    /** Main thread. */
+    fun uninstall(id: String) {
+        val app = apps.firstOrNull { it.id == id } ?: return
+        app.uninstall(PortalActivity.current ?: context ?: return)
     }
 }

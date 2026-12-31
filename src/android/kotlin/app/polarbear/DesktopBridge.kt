@@ -144,6 +144,7 @@ internal object DesktopBridge {
             "image" -> ClipboardPictures.copiedInLinux(context, picture)
             "android-app-icons" -> AndroidApps.sendIcons(message.getJSONArray("apps"))
             "open-android-app" -> main.post { AndroidApps.open(message.optString("id")) }
+            "uninstall-android-app" -> main.post { AndroidApps.uninstall(message.optString("id")) }
             "wallpaper" -> HomeWallpaper.received(message, picture)
             "print-data" -> LinuxPrinting.receive(context, message.getLong("job"), picture)
             "print" -> LinuxPrinting.finish(

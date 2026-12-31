@@ -2,7 +2,9 @@
 
 Each one gets a .desktop file and a picture of the user's own, which every
 desktop's menu, search and dock read. An entry runs portal-open-android-app,
-which writes the app's name into a pipe that this listens to.
+which writes the app's name into a pipe that this listens to. Its menu can
+uninstall the app, and so can a launcher that deletes the entry: Android asks
+the user first.
 """
 
 import hashlib
@@ -14,6 +16,9 @@ import threading
 
 PREFIX = "portal-android."
 PIPE = "portal-android-apps"
+UNINSTALL = "uninstall "
+# Long enough for a tidy-up of many entries to be told from one app's removal.
+SETTLE_MS = 300
 CATEGORIES = {"AudioVideo", "Game", "Graphics", "Network", "Office", "Utility"}
 
 
@@ -31,7 +36,8 @@ def entry(app, name, category, icon):
             f"Name={text(name)}\nType=Application\nGenericName=Android app\nComment=Android app\n"
             f"Exec=/usr/local/bin/portal-open-android-app {app}\nIcon={icon}\n"
             f"Categories={category if category in CATEGORIES else 'Utility'};\nKeywords=Android;\n"
-            "Terminal=false\nStartupNotify=false\n")
+            "Terminal=false\nStartupNotify=false\nActions=uninstall;\n\n"
+            f"[Desktop Action uninstall]\nName=Uninstall\nExec=/usr/local/bin/portal-open-android-app uninstall {app}\n")
 
 
 def write(path, data):
@@ -54,6 +60,7 @@ class AndroidApps:
         self.entries = os.path.join(data_home, "applications")
         self.icons = os.path.join(data_home, "portal", "android-apps")
         self.apps = {}
+        self.listed = set()
         self.lock = threading.Lock()
 
     def icon(self, app):
@@ -66,6 +73,7 @@ class AndroidApps:
             # Only what an activity's name can be reaches a command line.
             self.apps = {app["id"]: app for app in apps if re.fullmatch(r"[\w.]+/[\w.$]+", app["id"], re.ASCII)}
             wanted = {file_name(app) + ".desktop" for app in self.apps}
+            self.listed &= set(self.apps)
             pictures = {os.path.basename(self.icon(app)) for app in self.apps.values()}
             self.remove_others(self.entries, wanted, PREFIX)
             self.remove_others(self.icons, pictures, "")
@@ -110,6 +118,38 @@ class AndroidApps:
         name = app["id"] if "$" not in app["id"] else '"' + app["id"].replace("$", "\\\\$") + '"'
         write(os.path.join(self.entries, file_name(app["id"]) + ".desktop"),
               entry(name, app["name"], app.get("category"), self.icon(app)).encode())
+        self.listed.add(app["id"])
+
+    def watch(self, Gio, GLib):
+        """Learns of entries that someone else deletes. The caller keeps the answer."""
+        os.makedirs(self.entries, exist_ok=True)
+        monitor = Gio.File.new_for_path(self.entries).monitor_directory(Gio.FileMonitorFlags.NONE, None)
+        waiting = []
+
+        def settled():
+            waiting.clear()
+            self.restore()
+            return False
+
+        def changed(_monitor, file, _other, event):
+            if event == Gio.FileMonitorEvent.DELETED and file.get_basename().startswith(PREFIX) and not waiting:
+                waiting.append(GLib.timeout_add(SETTLE_MS, settled))
+
+        monitor.connect("changed", changed)
+        return monitor
+
+    def restore(self):
+        """Deleting one entry is how a launcher uninstalls. It is back until Android has removed the app."""
+        with self.lock:
+            gone = [app for app in self.listed
+                    if not os.path.exists(os.path.join(self.entries, file_name(app) + ".desktop"))]
+            try:
+                for app in gone:
+                    self.show(self.apps[app])
+            except OSError as error:
+                print(f"portal-desktop-bridge: an Android app is not in the menu: {error}", flush=True)
+        if len(gone) == 1:
+            self.link.send({"type": "uninstall-android-app", "id": gone[0]})
 
     def listen(self, runtime):
         """Runs for good."""
@@ -124,5 +164,8 @@ class AndroidApps:
                 *lines, rest = (rest + requests.read(4096)).split(b"\n")
                 for line in lines:
                     app = line.decode(errors="replace")
+                    message = "open-android-app"
+                    if app.startswith(UNINSTALL):
+                        app, message = app[len(UNINSTALL):], "uninstall-android-app"
                     if app in self.apps:
-                        self.link.send({"type": "open-android-app", "id": app})
+                        self.link.send({"type": message, "id": app})

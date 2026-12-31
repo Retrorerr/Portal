@@ -62,8 +62,29 @@ class AndroidAppsTests(unittest.TestCase):
         self.give(app())
         self.give(app(id="a/b.C$D"))
         texts = [entry.read_text() for entry in self.entries()]
-        self.assertTrue(all(text.count("\nExec=") == 1 for text in texts))
+        self.assertTrue(all(text.count("\nExec=/usr/local/bin/portal-open-android-app ") == text.count("\nExec=") == 2 for text in texts))
         self.assertIn('portal-open-android-app "a/b.C\\\\$D"\n', texts[0])
+
+    def test_a_deleted_entry_is_an_uninstall(self):
+        mail, chat = app(), app("Chat", id="com.chat/com.chat.Main")
+        self.apps.received([mail, chat])
+        self.give(mail)
+        self.give(chat)
+        self.sent.clear()
+        entry = self.home / "applications/portal-android.com.example-com.example.Main.desktop"
+        entry.unlink()
+        self.apps.restore()
+        self.assertTrue(entry.exists())
+        self.assertEqual(self.sent, [{"type": "uninstall-android-app", "id": mail["id"]}])
+        self.apps.restore()
+        self.assertEqual(len(self.sent), 1)
+        for path in self.entries():
+            path.unlink()
+        self.apps.restore()
+        self.assertEqual((len(self.entries()), len(self.sent)), (2, 1))
+        self.apps.received([chat])
+        self.apps.restore()
+        self.assertEqual((len(self.entries()), len(self.sent)), (1, 1))
 
 
 if __name__ == "__main__":
