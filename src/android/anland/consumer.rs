@@ -636,6 +636,10 @@ fn wanted_buffer_transform(hint: Option<u32>) -> u32 {
     match tuning_value("prerotate") {
         Some(0) => BUFFER_TRANSFORM_NONE,
         Some(2) => pre_rotation(pre_rotation(hint)),
+        // Mutter draws only upright, window-sized pictures.
+        _ if crate::core::distro::gnome_selected(&crate::core::config::rootfs()) => {
+            BUFFER_TRANSFORM_NONE
+        }
         _ => pre_rotation(hint),
     }
 }

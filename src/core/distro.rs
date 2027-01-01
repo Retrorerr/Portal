@@ -251,6 +251,14 @@ pub fn arch_console_selected(root: &Path) -> bool {
         .is_ok_and(|s| s.trim() == "console")
 }
 
+/// Whether the workspace starts GNOME instead of Plasma. Without its shell
+/// (removed since) the launcher starts Plasma, so this says no as well.
+pub fn gnome_selected(root: &Path) -> bool {
+    root.join("usr/bin/gnome-shell").is_file()
+        && fs::read_to_string(root.join("var/lib/localdesktop/desktop-shell"))
+            .is_ok_and(|s| s.trim() == "gnome")
+}
+
 fn validate_arch_layout(root: &Path) -> anyhow::Result<()> {
     let os = read_os_release(root)?;
     anyhow::ensure!(is_arch_os_release(&os), "Expected Arch Linux ARM");
@@ -304,6 +312,21 @@ mod tests {
         let found = passing.next();
         assert_eq!(passing.next(), None);
         found
+    }
+
+    #[test]
+    fn gnome_is_selected_only_while_it_is_installed() {
+        let root = tempdir().unwrap();
+        let root = root.path();
+        fs::create_dir_all(root.join("usr/bin")).unwrap();
+        fs::create_dir_all(root.join("var/lib/localdesktop")).unwrap();
+        let choice = root.join("var/lib/localdesktop/desktop-shell");
+        fs::write(&choice, "gnome\n").unwrap();
+        assert!(!gnome_selected(root));
+        fs::write(root.join("usr/bin/gnome-shell"), "").unwrap();
+        assert!(gnome_selected(root));
+        fs::write(&choice, "plasma\n").unwrap();
+        assert!(!gnome_selected(root));
     }
 
     #[test]
