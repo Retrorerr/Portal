@@ -1,0 +1,70 @@
+# Portal's Anland Mutter libraries (GNOME 48), built from source on ARM64.
+#
+# Runs patches/mutter/anland-48.7/build.sh inside a digest-pinned Debian 13
+# (trixie) container on a native ARM64 runner, and uploads the four libraries,
+# the exact patched source tree (the GPL corresponding source) and their
+# SHA-256 sums. "baseline" builds the pinned lfdevs source without Portal's
+# patches.
+#
+# permissions: contents:read. No secrets, releases or pushes.
+
+name: Mutter Anland ARM64
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: Which tree to build
+        required: true
+        default: portal
+        type: choice
+        options:
+          - portal
+          - baseline
+  pull_request:
+    paths:
+      - patches/mutter/anland-48.7/**
+      - .github/workflows/mutter-anland-arm64.yml
+  push:
+    branches:
+      - main
+    paths:
+      - patches/mutter/anland-48.7/**
+      - .github/workflows/mutter-anland-arm64.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ${{ github.event.inputs.variant || 'portal' }} Mutter (ARM64 trixie)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    container:
+      # Same digest-pinned trixie image as the KWin workflow.
+      image: debian:trixie@sha256:f324c7ff54321e8d9c588493a20244965938ce0aa50bbd1022d38010e9ffc4b1
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install git (trixie base has none)
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates
+
+      - uses: actions/checkout@v5
+        with:
+          path: portal
+
+      - name: Build
+        run: portal/patches/mutter/anland-48.7/build.sh portal out "${{ github.event.inputs.variant || 'portal' }}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mutter-anland-48.7-${{ github.event.inputs.variant || 'portal' }}
+          path: out/
+          if-no-files-found: error

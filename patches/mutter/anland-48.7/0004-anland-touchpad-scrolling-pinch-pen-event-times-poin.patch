@@ -1,0 +1,462 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Retrorerr <noreply@localhost>
+Date: Fri, 1 Jan 2027 17:49:19 +0000
+Subject: [PATCH] anland: touchpad scrolling, pinch, pen, event times, pointer
+ lock and the output's scale
+
+---
+ src/backends/anland/meta-anland-input.c   | 234 +++++++++++++++++++---
+ src/backends/anland/meta-backend-anland.c |  57 +++++-
+ 2 files changed, 261 insertions(+), 30 deletions(-)
+
+diff --git a/src/backends/anland/meta-anland-input.c b/src/backends/anland/meta-anland-input.c
+index 00fd4df..6e74e6a 100644
+--- a/src/backends/anland/meta-anland-input.c
++++ b/src/backends/anland/meta-anland-input.c
+@@ -17,6 +17,8 @@
+ 
+ #define ANLAND_MAX_TOUCH_BATCH_EVENTS 128
+ #define ANLAND_TOUCH_BATCH_TIMEOUT_MS 100
++/* What a wheel click scrolls, in Clutter's terms. */
++#define WHEEL_CLICK_DISTANCE 10.0
+ 
+ struct _MetaAnlandInput
+ {
+@@ -24,6 +26,11 @@ struct _MetaAnlandInput
+   ClutterVirtualInputDevice *pointer;
+   ClutterVirtualInputDevice *keyboard;
+   ClutterVirtualInputDevice *touchscreen;
++  ClutterVirtualInputDevice *tablet;
++  MetaVirtualTabletToolState tablet_tool;
++  gboolean is_pinching;
++  /* When the event being handled happened, 0 if the consumer did not say. */
++  int64_t event_time_us;
+   gboolean pressed_keys[KEY_CNT];
+   gboolean pressed_buttons[KEY_CNT];
+   GHashTable *touch_slots;
+@@ -35,6 +42,17 @@ struct _MetaAnlandInput
+   gpointer refresh_user_data;
+ };
+ 
++static uint64_t
++get_event_time (MetaAnlandInput *input)
++{
++  int64_t now_us = g_get_monotonic_time ();
++
++  if (input->event_time_us <= 0 || input->event_time_us > now_us)
++    return now_us;
++
++  return input->event_time_us;
++}
++
+ static void
+ map_input_coordinates (MetaAnlandInput *input,
+                        uint32_t         input_width,
+@@ -187,7 +205,7 @@ flush_touch_batch (MetaAnlandInput *input)
+ 
+   meta_virtual_input_device_native_notify_touch_events (
+     META_VIRTUAL_INPUT_DEVICE_NATIVE (input->touchscreen),
+-    g_get_monotonic_time (), (const MetaVirtualTouchEvent *) input->touch_batch->data,
++    get_event_time (input), (const MetaVirtualTouchEvent *) input->touch_batch->data,
+     input->touch_batch->len);
+ 
+   for (i = 0; i < input->touch_batch->len; i++)
+@@ -221,7 +239,7 @@ handle_pointer_motion (MetaAnlandInput         *input,
+                          TRUE, &dx, &dy);
+ 
+   meta_virtual_input_device_native_notify_absolute_relative_motion (
+-    META_VIRTUAL_INPUT_DEVICE_NATIVE (input->pointer), g_get_monotonic_time (),
++    META_VIRTUAL_INPUT_DEVICE_NATIVE (input->pointer), get_event_time (input),
+     x, y, dx, dy);
+ }
+ 
+@@ -238,49 +256,163 @@ handle_pointer_button (MetaAnlandInput         *input,
+ 
+   input->pressed_buttons[button] = pressed;
+   clutter_virtual_input_device_notify_button (
+-    input->pointer, g_get_monotonic_time (), meta_evdev_button_to_clutter (button),
++    input->pointer, get_event_time (input), meta_evdev_button_to_clutter (button),
+     pressed ? CLUTTER_BUTTON_STATE_PRESSED : CLUTTER_BUTTON_STATE_RELEASED);
+ }
+ 
++/* Wheel clicks. */
+ static void
+ handle_pointer_axis (MetaAnlandInput         *input,
+                      const struct InputEvent *event)
+ {
+-  ClutterScrollDirection direction;
+-  double dx = 0.0;
+-  double dy = 0.0;
+-  int64_t discrete = event->pointer_axis.discrete;
+-  int steps;
++  double clicks = event->pointer_axis.discrete;
++  gboolean is_vertical = event->pointer_axis.axis == 0;
+ 
+-  if (!isfinite (event->pointer_axis.value))
++  if (event->pointer_axis.axis > 1 || clicks == 0.0)
+     return;
+ 
+-  switch (event->pointer_axis.axis)
++  clicks = CLAMP (clicks, -120.0, 120.0);
++  clutter_virtual_input_device_notify_scroll_continuous (
++    input->pointer, get_event_time (input),
++    is_vertical ? 0.0 : clicks * WHEEL_CLICK_DISTANCE,
++    is_vertical ? clicks * WHEEL_CLICK_DISTANCE : 0.0,
++    CLUTTER_SCROLL_SOURCE_WHEEL, CLUTTER_SCROLL_FINISHED_NONE);
++}
++
++/* Fingers on a touchpad, in buffer pixels. */
++static void
++handle_pointer_axis_finger (MetaAnlandInput         *input,
++                            const struct InputEvent *event,
++                            uint32_t                 input_width,
++                            uint32_t                 input_height)
++{
++  gboolean is_vertical = event->pointer_axis.axis == 0;
++  float dx, dy;
++
++  if (event->pointer_axis.axis > 1 || !isfinite (event->pointer_axis.value))
++    return;
++
++  map_input_coordinates (input, input_width, input_height,
++                         is_vertical ? 0.0f : event->pointer_axis.value,
++                         is_vertical ? event->pointer_axis.value : 0.0f,
++                         TRUE, &dx, &dy);
++  clutter_virtual_input_device_notify_scroll_continuous (
++    input->pointer, get_event_time (input), dx, dy,
++    CLUTTER_SCROLL_SOURCE_FINGER, CLUTTER_SCROLL_FINISHED_NONE);
++}
++
++static void
++handle_pointer_axis_stop (MetaAnlandInput         *input,
++                          const struct InputEvent *event)
++{
++  if (event->pointer_axis.axis > 1)
++    return;
++
++  clutter_virtual_input_device_notify_scroll_continuous (
++    input->pointer, get_event_time (input), 0.0, 0.0,
++    CLUTTER_SCROLL_SOURCE_FINGER,
++    event->pointer_axis.axis == 0 ? CLUTTER_SCROLL_FINISHED_VERTICAL
++                                  : CLUTTER_SCROLL_FINISHED_HORIZONTAL);
++}
++
++static void
++notify_pinch (MetaAnlandInput             *input,
++              ClutterTouchpadGesturePhase  phase,
++              double                       scale)
++{
++  input->is_pinching = phase == CLUTTER_TOUCHPAD_GESTURE_PHASE_BEGIN ||
++                       phase == CLUTTER_TOUCHPAD_GESTURE_PHASE_UPDATE;
++  meta_virtual_input_device_native_notify_pinch (
++    META_VIRTUAL_INPUT_DEVICE_NATIVE (input->pointer), get_event_time (input),
++    phase, scale);
++}
++
++static void
++handle_pinch (MetaAnlandInput         *input,
++              const struct InputEvent *event)
++{
++  double scale = event->pinch.scale;
++
++  if (!isfinite (scale) || scale <= 0.0)
++    scale = 1.0;
++
++  switch (event->pinch.phase)
+     {
+-    case 0:
+-      dy = event->pointer_axis.value;
+-      direction = discrete >= 0 ? CLUTTER_SCROLL_DOWN : CLUTTER_SCROLL_UP;
++    case PINCH_BEGIN:
++      if (input->is_pinching)
++        notify_pinch (input, CLUTTER_TOUCHPAD_GESTURE_PHASE_CANCEL, 1.0);
++      notify_pinch (input, CLUTTER_TOUCHPAD_GESTURE_PHASE_BEGIN, 1.0);
++      break;
++    case PINCH_UPDATE:
++      if (input->is_pinching)
++        notify_pinch (input, CLUTTER_TOUCHPAD_GESTURE_PHASE_UPDATE, scale);
+       break;
+-    case 1:
+-      dx = event->pointer_axis.value;
+-      direction = discrete >= 0 ? CLUTTER_SCROLL_RIGHT : CLUTTER_SCROLL_LEFT;
++    case PINCH_END:
++      if (input->is_pinching)
++        notify_pinch (input, CLUTTER_TOUCHPAD_GESTURE_PHASE_END, scale);
++      break;
++    case PINCH_CANCEL:
++      if (input->is_pinching)
++        notify_pinch (input, CLUTTER_TOUCHPAD_GESTURE_PHASE_CANCEL, 1.0);
+       break;
+     default:
+-      g_warning ("Anland input ignored invalid scroll axis %u",
+-                 event->pointer_axis.axis);
+-      return;
++      break;
+     }
++}
+ 
+-  if (dx != 0.0 || dy != 0.0)
+-    clutter_virtual_input_device_notify_scroll_continuous (
+-      input->pointer, g_get_monotonic_time (), dx, dy,
+-      CLUTTER_SCROLL_SOURCE_WHEEL, CLUTTER_SCROLL_FINISHED_NONE);
++static void
++handle_tablet_axes (MetaAnlandInput         *input,
++                    const struct InputEvent *event)
++{
++  if (is_finite_pair (event->tablet_axes.tilt_x, event->tablet_axes.tilt_y))
++    {
++      input->tablet_tool.tilt_x = CLAMP (event->tablet_axes.tilt_x, -90.0f, 90.0f);
++      input->tablet_tool.tilt_y = CLAMP (event->tablet_axes.tilt_y, -90.0f, 90.0f);
++    }
++  if (isfinite (event->tablet_axes.distance))
++    input->tablet_tool.distance = CLAMP (event->tablet_axes.distance, 0.0f, 1.0f);
++}
+ 
+-  steps = MIN (llabs (discrete), 120);
+-  while (steps-- > 0)
+-    clutter_virtual_input_device_notify_discrete_scroll (
+-      input->pointer, g_get_monotonic_time (), direction,
+-      CLUTTER_SCROLL_SOURCE_WHEEL);
++static void
++handle_tablet_tool (MetaAnlandInput         *input,
++                    const struct InputEvent *event,
++                    uint32_t                 input_width,
++                    uint32_t                 input_height)
++{
++  MetaVirtualTabletToolState *tool = &input->tablet_tool;
++  uint32_t flags = event->tablet_tool.flags;
++  float x, y;
++
++  if (!is_finite_pair (event->tablet_tool.x, event->tablet_tool.y))
++    return;
++
++  /* Most people have no pen, and a pen changes what apps offer. */
++  if (!input->tablet)
++    {
++      ClutterSeat *seat = meta_backend_get_default_seat (input->backend);
++
++      if (!(flags & TABLET_TOOL_IN_PROXIMITY))
++        return;
++      input->tablet = clutter_seat_create_virtual_device (seat,
++                                                          CLUTTER_TABLET_DEVICE);
++    }
++
++  map_input_coordinates (input, input_width, input_height,
++                         event->tablet_tool.x, event->tablet_tool.y,
++                         FALSE, &x, &y);
++  tool->x = x;
++  tool->y = y;
++  tool->pressure = isfinite (event->tablet_tool.pressure) ?
++    CLAMP (event->tablet_tool.pressure, 0.0f, 1.0f) : 0.0;
++  tool->in_proximity = !!(flags & TABLET_TOOL_IN_PROXIMITY);
++  tool->tip_down = !!(flags & TABLET_TOOL_TIP_DOWN);
++  tool->eraser = !!(flags & TABLET_TOOL_ERASER);
++  tool->button1 = !!(flags & TABLET_TOOL_BUTTON1);
++  tool->button2 = !!(flags & TABLET_TOOL_BUTTON2);
++
++  meta_virtual_input_device_native_notify_tablet_tool (
++    META_VIRTUAL_INPUT_DEVICE_NATIVE (input->tablet), get_event_time (input),
++    tool);
+ }
+ 
+ static void
+@@ -301,7 +433,7 @@ handle_key (MetaAnlandInput         *input,
+ 
+   input->pressed_keys[keycode] = pressed;
+   clutter_virtual_input_device_notify_key (
+-    input->keyboard, g_get_monotonic_time (), keycode,
++    input->keyboard, get_event_time (input), keycode,
+     pressed ? CLUTTER_KEY_STATE_PRESSED : CLUTTER_KEY_STATE_RELEASED);
+ }
+ 
+@@ -441,6 +573,7 @@ meta_anland_input_free (MetaAnlandInput *input)
+   g_clear_object (&input->pointer);
+   g_clear_object (&input->keyboard);
+   g_clear_object (&input->touchscreen);
++  g_clear_object (&input->tablet);
+   g_clear_pointer (&input->touch_slots, g_hash_table_unref);
+   g_clear_pointer (&input->touch_batch, g_array_unref);
+   g_free (input);
+@@ -453,8 +586,35 @@ meta_anland_input_handle_event (MetaAnlandInput         *input,
+                                 uint32_t                 input_width,
+                                 uint32_t                 input_height)
+ {
++  if (event->type == INPUT_TYPE_EVENT_TIME)
++    {
++      input->event_time_us =
++        (int64_t) ((((uint64_t) event->time.hi << 32) | event->time.lo) / 1000);
++      return META_ANLAND_INPUT_EVENT_HANDLED;
++    }
++
+   switch (event->type)
+     {
++    case INPUT_TYPE_POINTER_AXIS_FINGER:
++      handle_pointer_axis_finger (input, event, input_width, input_height);
++      break;
++    case INPUT_TYPE_POINTER_AXIS_STOP:
++      handle_pointer_axis_stop (input, event);
++      break;
++    case INPUT_TYPE_POINTER_PINCH:
++      handle_pinch (input, event);
++      break;
++    case INPUT_TYPE_TABLET_TOOL_AXES:
++      handle_tablet_axes (input, event);
++      /* Belongs to the tool event that follows, and so does its time. */
++      return META_ANLAND_INPUT_EVENT_HANDLED;
++    case INPUT_TYPE_TABLET_TOOL:
++      handle_tablet_tool (input, event, input_width, input_height);
++      break;
++    case INPUT_TYPE_DISPLAY_TRANSFORM:
++      if (event->display_transform.transform != 0)
++        g_warning_once ("Anland buffers come rotated, which is not supported");
++      break;
+     case INPUT_TYPE_POINTER_MOTION:
+       handle_pointer_motion (input, event, input_width, input_height);
+       break;
+@@ -481,6 +641,7 @@ meta_anland_input_handle_event (MetaAnlandInput         *input,
+       break;
+     case INPUT_TYPE_CLIPBOARD:
+     case INPUT_TYPE_TEXT_INPUT:
++      input->event_time_us = 0;
+       return META_ANLAND_INPUT_EVENT_NEEDS_PAYLOAD;
+     case INPUT_TYPE_RESOURCE:
+       return META_ANLAND_INPUT_EVENT_NEEDS_RESOURCE_FDS;
+@@ -491,6 +652,10 @@ meta_anland_input_handle_event (MetaAnlandInput         *input,
+       break;
+     }
+ 
++  /* A touch frame ends the events its time was for. */
++  if (event->type != INPUT_TYPE_TOUCH)
++    input->event_time_us = 0;
++
+   return META_ANLAND_INPUT_EVENT_HANDLED;
+ }
+ 
+@@ -577,6 +742,17 @@ meta_anland_input_reset (MetaAnlandInput *input)
+       input->pressed_buttons[code] = FALSE;
+     }
+ 
++  if (input->is_pinching)
++    notify_pinch (input, CLUTTER_TOUCHPAD_GESTURE_PHASE_CANCEL, 1.0);
++
++  if (input->tablet && input->tablet_tool.in_proximity)
++    {
++      input->tablet_tool.in_proximity = FALSE;
++      meta_virtual_input_device_native_notify_tablet_tool (
++        META_VIRTUAL_INPUT_DEVICE_NATIVE (input->tablet),
++        g_get_monotonic_time (), &input->tablet_tool);
++    }
++
+   cancel_touches (input);
+   g_array_set_size (input->touch_batch, 0);
+ }
+diff --git a/src/backends/anland/meta-backend-anland.c b/src/backends/anland/meta-backend-anland.c
+index 6db88a1..001ca64 100644
+--- a/src/backends/anland/meta-backend-anland.c
++++ b/src/backends/anland/meta-backend-anland.c
+@@ -12,6 +12,7 @@
+ #include "backends/meta-backend-private.h"
+ #include "backends/meta-fd-source.h"
+ #include "backends/meta-monitor-manager-private.h"
++#include "backends/meta-pointer-constraint.h"
+ #include "backends/meta-renderer.h"
+ #include "backends/meta-renderer-view.h"
+ #include "backends/meta-stage-view-private.h"
+@@ -74,6 +75,7 @@ struct _MetaBackendAnland
+   int current_buffer;
+   gboolean consumer_active;
+   gboolean frame_presented;
++  gboolean pointer_locked;
+   gboolean warned_sync_fallback;
+   int64_t pending_global_frame_counter;
+   int64_t pending_view_frame_counter;
+@@ -91,6 +93,7 @@ G_DEFINE_TYPE (MetaBackendAnland, meta_backend_anland, META_TYPE_BACKEND_NATIVE)
+ static void deactivate_consumer (MetaBackendAnland *backend);
+ static void release_stage_view (MetaBackendAnland *backend);
+ static gboolean bind_stage_view (MetaBackendAnland *backend);
++static void sync_pointer_capture (MetaBackendAnland *backend);
+ static void schedule_reconnect (MetaBackendAnland *backend);
+ 
+ static void
+@@ -366,7 +369,13 @@ update_virtual_monitor (MetaBackendAnland  *backend,
+     }
+   else
+     {
+-      g_autoptr (MetaVirtualMonitorInfo) info =
++      const char *scale = g_getenv ("ANLAND_SCALE");
++      g_autoptr (MetaVirtualMonitorInfo) info = NULL;
++
++      monitor_manager->output_scale =
++        scale ? (float) CLAMP (g_ascii_strtod (scale, NULL), 1.0, 5.0) : 1.0f;
++
++      info =
+         meta_virtual_monitor_info_new (backend->screen_info.width,
+                                        backend->screen_info.height,
+                                        refresh_rate,
+@@ -906,6 +915,8 @@ activate_consumer (MetaBackendAnland *backend)
+     }
+   /* A request from before there was a consumer went nowhere. */
+   request_tick (backend);
++  if (backend->pointer_locked)
++    sync_pointer_capture (backend);
+   return TRUE;
+ 
+ failed:
+@@ -1111,6 +1122,49 @@ meta_backend_anland_update_stage (MetaBackend *backend)
+     }
+ }
+ 
++static void
++sync_pointer_capture (MetaBackendAnland *backend)
++{
++  struct OutputEvent event = {
++    .type = OUTPUT_TYPE_SET_CONSUMER_VAR,
++    .consumer_var.var = CONSUMER_VAR_CAPTURE_MOUSE,
++    .consumer_var.value = backend->pointer_locked,
++  };
++
++  if (backend->consumer_active)
++    meta_anland_transport_send_output_event (backend->transport, &event,
++                                             NULL, 0);
++}
++
++static void
++meta_backend_anland_set_pointer_constraint (MetaBackend           *backend,
++                                            MetaPointerConstraint *constraint)
++{
++  MetaBackendAnland *backend_anland = META_BACKEND_ANLAND (backend);
++  MetaBackendClass *parent_class =
++    META_BACKEND_CLASS (meta_backend_anland_parent_class);
++  gboolean pointer_locked = FALSE;
++
++  parent_class->set_pointer_constraint (backend, constraint);
++
++  /* A locked pointer is held in an empty region. */
++  if (constraint)
++    {
++      graphene_point_t origin;
++      MtkRegion *region = meta_pointer_constraint_get_region (constraint,
++                                                              &origin);
++
++      pointer_locked = mtk_region_is_empty (region);
++    }
++
++  if (backend_anland->pointer_locked == pointer_locked)
++    return;
++
++  /* Android then hands over the mouse's own motion, without an edge. */
++  backend_anland->pointer_locked = pointer_locked;
++  sync_pointer_capture (backend_anland);
++}
++
+ static void
+ meta_backend_anland_set_property (GObject      *object,
+                                   guint         prop_id,
+@@ -1172,6 +1226,7 @@ meta_backend_anland_class_init (MetaBackendAnlandClass *klass)
+   object_class->dispose = meta_backend_anland_dispose;
+   backend_class->init_post = meta_backend_anland_init_post;
+   backend_class->update_stage = meta_backend_anland_update_stage;
++  backend_class->set_pointer_constraint = meta_backend_anland_set_pointer_constraint;
+ 
+   g_object_class_install_property (
+     object_class, PROP_ANLAND_SOCKET,

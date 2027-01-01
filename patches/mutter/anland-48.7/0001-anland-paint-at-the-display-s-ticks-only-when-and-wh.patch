@@ -1,0 +1,1266 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Retrorerr <noreply@localhost>
+Date: Fri, 1 Jan 2027 17:34:50 +0000
+Subject: [PATCH] anland: paint at the display's ticks, only when and where
+ something changed
+
+---
+ clutter/clutter/clutter-frame-clock.c         | 136 ++++++
+ clutter/clutter/clutter-frame-clock.h         |  12 +
+ clutter/clutter/clutter-stage-view-private.h  |  10 +
+ clutter/clutter/clutter-stage-view.c          |  21 +
+ src/backends/anland/meta-backend-anland.c     | 441 ++++++++++++------
+ .../anland/vendor/meta-anland-protocol.h      |  58 +++
+ .../anland/vendor/meta-anland-transport.c     |  32 +-
+ .../anland/vendor/meta-anland-transport.h     |   4 +-
+ src/backends/meta-stage-impl.c                |  15 +-
+ 9 files changed, 565 insertions(+), 164 deletions(-)
+
+diff --git a/clutter/clutter/clutter-frame-clock.c b/clutter/clutter/clutter-frame-clock.c
+index 335d08a..a7b9071 100644
+--- a/clutter/clutter/clutter-frame-clock.c
++++ b/clutter/clutter/clutter-frame-clock.c
+@@ -146,6 +146,12 @@ struct _ClutterFrameClock
+ 
+   int inhibit_count;
+ 
++  /* Driven by somebody else's display clock: see
++   * clutter_frame_clock_set_external(). */
++  ClutterFrameClockRequestFunc external_request_func;
++  gpointer external_user_data;
++  gboolean external_requested;
++
+   GList *timelines;
+ 
+   int n_missed_frames;
+@@ -351,6 +357,23 @@ clean_deferred_times (ClutterFrameClock *frame_clock)
+   return cleaned_times;
+ }
+ 
++static gboolean
++request_external_tick (ClutterFrameClock *frame_clock)
++{
++  if (!frame_clock->external_request_func)
++    return FALSE;
++
++  frame_clock->pending_reschedule = TRUE;
++  if (!frame_clock->external_requested)
++    {
++      frame_clock->external_requested = TRUE;
++      frame_clock->external_request_func (frame_clock,
++                                          frame_clock->external_user_data);
++    }
++
++  return TRUE;
++}
++
+ static void
+ maybe_reschedule_update (ClutterFrameClock *frame_clock)
+ {
+@@ -1110,6 +1133,9 @@ clutter_frame_clock_schedule_update_now (ClutterFrameClock *frame_clock)
+ {
+   int64_t next_update_time_us = -1;
+ 
++  if (request_external_tick (frame_clock))
++    return;
++
+   if (frame_clock->inhibit_count > 0)
+     {
+       frame_clock->pending_reschedule = TRUE;
+@@ -1178,6 +1204,9 @@ clutter_frame_clock_schedule_update (ClutterFrameClock *frame_clock)
+ {
+   int64_t next_update_time_us = -1;
+ 
++  if (request_external_tick (frame_clock))
++    return;
++
+   if (frame_clock->inhibit_count > 0)
+     {
+       frame_clock->pending_reschedule = TRUE;
+@@ -1254,6 +1283,18 @@ clutter_frame_clock_schedule_update_later (ClutterFrameClock *frame_clock,
+   int64_t cycles;
+   ClutterFrameClockState next_state = frame_clock->state;
+ 
++  if (frame_clock->external_request_func)
++    {
++      /* Ask for the tick before the one that should show it. */
++      int64_t ready_us = target_us - 2 * frame_clock->refresh_interval_us;
++
++      if (ready_us <= g_get_monotonic_time ())
++        request_external_tick (frame_clock);
++      else
++        g_source_set_ready_time (frame_clock->source, ready_us);
++      return;
++    }
++
+   if (frame_clock->inhibit_count > 0)
+     {
+       frame_clock->pending_reschedule = TRUE;
+@@ -1571,6 +1612,94 @@ clutter_frame_clock_dispatch (ClutterFrameClock *frame_clock,
+ #endif
+ }
+ 
++/*
++ * clutter_frame_clock_set_external:
++ *
++ * Hands the pace of @frame_clock to somebody who knows when the display
++ * refreshes. The clock then never starts an update by itself. When there is
++ * something to update it calls @request_func, once until the next
++ * clutter_frame_clock_external_tick(), and updates in that call.
++ */
++void
++clutter_frame_clock_set_external (ClutterFrameClock            *frame_clock,
++                                  ClutterFrameClockRequestFunc  request_func,
++                                  gpointer                      user_data)
++{
++  frame_clock->external_request_func = request_func;
++  frame_clock->external_user_data = user_data;
++  frame_clock->external_requested = FALSE;
++
++  if (request_func)
++    {
++      switch (frame_clock->state)
++        {
++        case CLUTTER_FRAME_CLOCK_STATE_SCHEDULED:
++        case CLUTTER_FRAME_CLOCK_STATE_SCHEDULED_NOW:
++        case CLUTTER_FRAME_CLOCK_STATE_SCHEDULED_LATER:
++          clutter_frame_clock_set_state (frame_clock,
++                                         CLUTTER_FRAME_CLOCK_STATE_IDLE);
++          break;
++        case CLUTTER_FRAME_CLOCK_STATE_DISPATCHED_ONE_AND_SCHEDULED:
++        case CLUTTER_FRAME_CLOCK_STATE_DISPATCHED_ONE_AND_SCHEDULED_NOW:
++        case CLUTTER_FRAME_CLOCK_STATE_DISPATCHED_ONE_AND_SCHEDULED_LATER:
++          clutter_frame_clock_set_state (frame_clock,
++                                         CLUTTER_FRAME_CLOCK_STATE_DISPATCHED_ONE);
++          break;
++        case CLUTTER_FRAME_CLOCK_STATE_INIT:
++        case CLUTTER_FRAME_CLOCK_STATE_IDLE:
++        case CLUTTER_FRAME_CLOCK_STATE_DISPATCHED_ONE:
++        case CLUTTER_FRAME_CLOCK_STATE_DISPATCHED_TWO:
++          break;
++        }
++
++      g_source_set_ready_time (frame_clock->source, -1);
++      request_external_tick (frame_clock);
++    }
++  else
++    {
++      maybe_reschedule_update (frame_clock);
++    }
++}
++
++/*
++ * clutter_frame_clock_external_tick:
++ * @presentation_time_us: when what is painted now will be on the screen
++ *
++ * Returns: whether there was anything to update
++ */
++gboolean
++clutter_frame_clock_external_tick (ClutterFrameClock *frame_clock,
++                                   int64_t            presentation_time_us)
++{
++  int64_t now_us;
++
++  g_return_val_if_fail (frame_clock->external_request_func, FALSE);
++
++  /* What is asked for from here on needs another tick. */
++  frame_clock->external_requested = FALSE;
++
++  if (frame_clock->inhibit_count > 0 || !frame_clock->pending_reschedule)
++    return FALSE;
++
++  if (frame_clock->state != CLUTTER_FRAME_CLOCK_STATE_INIT &&
++      frame_clock->state != CLUTTER_FRAME_CLOCK_STATE_IDLE)
++    return FALSE;
++
++  frame_clock->pending_reschedule = FALSE;
++  frame_clock->pending_reschedule_now = FALSE;
++
++  now_us = g_get_monotonic_time ();
++  clutter_frame_clock_set_state (frame_clock,
++                                 CLUTTER_FRAME_CLOCK_STATE_SCHEDULED_NOW);
++  frame_clock->next_update_time_us = now_us;
++  frame_clock->next_presentation_time_us = presentation_time_us;
++  frame_clock->is_next_presentation_time_valid = TRUE;
++  frame_clock->has_next_frame_deadline = FALSE;
++  clutter_frame_clock_dispatch (frame_clock, now_us);
++
++  return TRUE;
++}
++
+ static gboolean
+ frame_clock_source_dispatch (GSource     *source,
+                              GSourceFunc  callback,
+@@ -1580,6 +1709,13 @@ frame_clock_source_dispatch (GSource     *source,
+   ClutterFrameClock *frame_clock = clock_source->frame_clock;
+   int64_t dispatch_time_us;
+ 
++  if (frame_clock->external_request_func)
++    {
++      g_source_set_ready_time (source, -1);
++      request_external_tick (frame_clock);
++      return G_SOURCE_CONTINUE;
++    }
++
+   dispatch_time_us = g_source_get_time (source);
+   clutter_frame_clock_dispatch (frame_clock, dispatch_time_us);
+ 
+diff --git a/clutter/clutter/clutter-frame-clock.h b/clutter/clutter/clutter-frame-clock.h
+index 829a65d..d2228b0 100644
+--- a/clutter/clutter/clutter-frame-clock.h
++++ b/clutter/clutter/clutter-frame-clock.h
+@@ -91,6 +91,18 @@ CLUTTER_EXPORT
+ void clutter_frame_clock_add_future_time (ClutterFrameClock *frame_clock,
+                                           int64_t            when_us);
+ 
++typedef void (* ClutterFrameClockRequestFunc) (ClutterFrameClock *frame_clock,
++                                                gpointer           user_data);
++
++CLUTTER_EXPORT
++void clutter_frame_clock_set_external (ClutterFrameClock            *frame_clock,
++                                       ClutterFrameClockRequestFunc  request_func,
++                                       gpointer                      user_data);
++
++CLUTTER_EXPORT
++gboolean clutter_frame_clock_external_tick (ClutterFrameClock *frame_clock,
++                                            int64_t            presentation_time_us);
++
+ CLUTTER_EXPORT
+ void clutter_frame_clock_inhibit (ClutterFrameClock *frame_clock);
+ 
+diff --git a/clutter/clutter/clutter-stage-view-private.h b/clutter/clutter/clutter-stage-view-private.h
+index 246bb5a..a9cdb87 100644
+--- a/clutter/clutter/clutter-stage-view-private.h
++++ b/clutter/clutter/clutter-stage-view-private.h
+@@ -55,6 +55,16 @@ CLUTTER_EXPORT
+ void clutter_stage_view_replace_framebuffer (ClutterStageView *view,
+                                               CoglFramebuffer  *framebuffer);
+ 
++/* How many paints ago the current framebuffer was painted, 0 if its contents
++ * are unknown. Only for framebuffers swapped with
++ * clutter_stage_view_replace_framebuffer(); -1 means they are not swapped. */
++CLUTTER_EXPORT
++void clutter_stage_view_set_buffer_age (ClutterStageView *view,
++                                        int               age);
++
++CLUTTER_EXPORT
++int clutter_stage_view_get_buffer_age (ClutterStageView *view);
++
+ CLUTTER_EXPORT
+ void clutter_stage_view_set_present_func (ClutterStageView        *view,
+                                            MetaStageViewPresentFunc present_func,
+diff --git a/clutter/clutter/clutter-stage-view.c b/clutter/clutter/clutter-stage-view.c
+index 7ed72f9..d10ecae 100644
+--- a/clutter/clutter/clutter-stage-view.c
++++ b/clutter/clutter/clutter-stage-view.c
+@@ -92,6 +92,7 @@ typedef struct _ClutterStageViewPrivate
+ 
+   MetaStageViewPresentFunc present_func;
+   gpointer present_user_data;
++  int buffer_age;
+ 
+   float refresh_rate;
+   int64_t vblank_duration_us;
+@@ -1212,6 +1213,25 @@ clutter_stage_view_replace_framebuffer (ClutterStageView *view,
+   clutter_stage_view_invalidate_projection (view);
+ }
+ 
++void
++clutter_stage_view_set_buffer_age (ClutterStageView *view,
++                                   int               age)
++{
++  ClutterStageViewPrivate *priv =
++    clutter_stage_view_get_instance_private (view);
++
++  priv->buffer_age = age;
++}
++
++int
++clutter_stage_view_get_buffer_age (ClutterStageView *view)
++{
++  ClutterStageViewPrivate *priv =
++    clutter_stage_view_get_instance_private (view);
++
++  return priv->buffer_age;
++}
++
+ void
+ clutter_stage_view_set_present_func (ClutterStageView        *view,
+                                      MetaStageViewPresentFunc present_func,
+@@ -1441,6 +1461,7 @@ clutter_stage_view_init (ClutterStageView *view)
+   priv->dirty_projection = TRUE;
+   priv->scale = 1.0;
+   priv->refresh_rate = 60.0;
++  priv->buffer_age = -1;
+ }
+ 
+ static void
+diff --git a/src/backends/anland/meta-backend-anland.c b/src/backends/anland/meta-backend-anland.c
+index e726255..6db88a1 100644
+--- a/src/backends/anland/meta-backend-anland.c
++++ b/src/backends/anland/meta-backend-anland.c
+@@ -24,13 +24,20 @@
+ 
+ #include <drm_fourcc.h>
+ #include <fcntl.h>
++#include <glib/gstdio.h>
+ #include <math.h>
+ #include <string.h>
+ #include <sys/eventfd.h>
++#include <sys/socket.h>
+ #include <sys/stat.h>
++#include <sys/un.h>
+ #include <unistd.h>
+ 
+ #define ANLAND_RECONNECT_INTERVAL_MS 200
++#define ANLAND_DAMAGE_SOCKET "damage.sock"
++/* A buffer is queued at the tick that selected it, latched by the compositor
++ * at the next one and scanned out at the one after. */
++#define ANLAND_PRESENT_LATENCY_FRAMES 2
+ #define ANLAND_PROTOCOL_FORMAT_RGBA_8888 1
+ #define ANLAND_MAX_RESOURCE_FDS 64
+ 
+@@ -50,6 +57,7 @@ struct _MetaBackendAnland
+   MetaVirtualMonitor *virtual_monitor;
+   struct screen_info screen_info;
+   guint reconnect_source_id;
++  GSource *control_source;
+   MetaAnlandAudio *audio;
+   MetaAnlandCamera *camera;
+   MetaAnlandInput *input;
+@@ -60,20 +68,29 @@ struct _MetaBackendAnland
+   MetaStageView *stage_view;
+   CoglFramebuffer *placeholder_framebuffer;
+   CoglFramebuffer *buffer_framebuffers[MAX_BUFS];
++  /* The value of frame_number when a buffer was last painted, 0 if never. */
++  int64_t buffer_frames[MAX_BUFS];
++  int64_t frame_number;
+   int current_buffer;
+   gboolean consumer_active;
+-  gboolean frame_clock_inhibited;
+-  gboolean frame_pending;
++  gboolean frame_presented;
+   gboolean warned_sync_fallback;
+   int64_t pending_global_frame_counter;
+   int64_t pending_view_frame_counter;
+   unsigned int presentation_sequence;
++
++  int64_t tick_time_us;
++  int64_t presentation_time_us;
++
++  int damage_fd;
++  struct sockaddr_un damage_address;
+ };
+ 
+ G_DEFINE_TYPE (MetaBackendAnland, meta_backend_anland, META_TYPE_BACKEND_NATIVE)
+ 
+ static void deactivate_consumer (MetaBackendAnland *backend);
+ static void release_stage_view (MetaBackendAnland *backend);
++static gboolean bind_stage_view (MetaBackendAnland *backend);
+ static void schedule_reconnect (MetaBackendAnland *backend);
+ 
+ static void
+@@ -342,49 +359,65 @@ update_virtual_monitor (MetaBackendAnland  *backend,
+ 
+   if (backend->virtual_monitor)
+     {
+-      release_stage_view (backend);
+       meta_virtual_monitor_set_mode (backend->virtual_monitor,
+                                      backend->screen_info.width,
+                                      backend->screen_info.height,
+                                      refresh_rate);
+-      meta_monitor_manager_reload (monitor_manager);
+-      return TRUE;
++    }
++  else
++    {
++      g_autoptr (MetaVirtualMonitorInfo) info =
++        meta_virtual_monitor_info_new (backend->screen_info.width,
++                                       backend->screen_info.height,
++                                       refresh_rate,
++                                       "Anland", "Anland-1", "Anland-1");
++
++      backend->virtual_monitor =
++        meta_monitor_manager_create_virtual_monitor (monitor_manager, info,
++                                                     error);
++      if (!backend->virtual_monitor)
++        return FALSE;
+     }
+ 
+-  g_autoptr (MetaVirtualMonitorInfo) info =
+-    meta_virtual_monitor_info_new (backend->screen_info.width,
+-                                   backend->screen_info.height,
+-                                   refresh_rate,
+-                                   "Anland", "Anland-1", "Anland-1");
+-  backend->virtual_monitor =
+-    meta_monitor_manager_create_virtual_monitor (monitor_manager, info, error);
+-  if (!backend->virtual_monitor)
+-    return FALSE;
+-
++  /* Rebuilds the stage view, and update_stage() binds the new one. */
+   meta_monitor_manager_reload (monitor_manager);
+   return TRUE;
+ }
+ 
++/* The consumer sleeps until somebody has something to show. */
+ static void
+-inhibit_frame_clock (MetaBackendAnland *backend)
++request_tick (MetaBackendAnland *backend)
+ {
+-  if (!backend->stage_view || backend->frame_clock_inhibited)
++  if (!backend->consumer_active || backend->damage_fd < 0)
+     return;
+ 
+-  clutter_frame_clock_inhibit (
+-    clutter_stage_view_get_frame_clock (CLUTTER_STAGE_VIEW (backend->stage_view)));
+-  backend->frame_clock_inhibited = TRUE;
++  /* Without a listener the consumer ticks by itself. */
++  sendto (backend->damage_fd, "D", 1, MSG_NOSIGNAL | MSG_DONTWAIT,
++          (struct sockaddr *) &backend->damage_address,
++          sizeof (backend->damage_address));
++}
++
++static void
++on_frame_clock_request (ClutterFrameClock *frame_clock,
++                        gpointer           user_data)
++{
++  request_tick (META_BACKEND_ANLAND (user_data));
+ }
+ 
+ static void
+-uninhibit_frame_clock (MetaBackendAnland *backend)
++restore_placeholder (MetaBackendAnland *backend)
+ {
+-  if (!backend->stage_view || !backend->frame_clock_inhibited)
++  ClutterStageView *view = CLUTTER_STAGE_VIEW (backend->stage_view);
++
++  if (!view)
+     return;
+ 
+-  clutter_frame_clock_uninhibit (
+-    clutter_stage_view_get_frame_clock (CLUTTER_STAGE_VIEW (backend->stage_view)));
+-  backend->frame_clock_inhibited = FALSE;
++  clutter_stage_view_set_present_func (view, NULL, NULL);
++  clutter_stage_view_set_buffer_age (view, -1);
++  if (clutter_stage_view_get_onscreen (view) != backend->placeholder_framebuffer)
++    clutter_stage_view_replace_framebuffer (view,
++                                            backend->placeholder_framebuffer);
++  backend->current_buffer = -1;
+ }
+ 
+ static void
+@@ -393,10 +426,7 @@ release_stage_view (MetaBackendAnland *backend)
+   if (!backend->stage_view)
+     return;
+ 
+-  g_return_if_fail (!backend->consumer_active);
+-  g_return_if_fail (!backend->frame_pending);
+-
+-  uninhibit_frame_clock (backend);
++  restore_placeholder (backend);
+   g_clear_object (&backend->placeholder_framebuffer);
+   g_clear_object (&backend->stage_view);
+ }
+@@ -418,35 +448,38 @@ find_stage_view (MetaBackendAnland *backend)
+   return renderer_view ? META_STAGE_VIEW (renderer_view) : NULL;
+ }
+ 
++/* Takes the current view of the monitor, paced by the consumer from then on. */
+ static gboolean
+-ensure_stage_view (MetaBackendAnland  *backend,
+-                   GError            **error)
++bind_stage_view (MetaBackendAnland *backend)
+ {
+   MetaStageView *stage_view = find_stage_view (backend);
++  ClutterStageView *view = CLUTTER_STAGE_VIEW (stage_view);
++  struct buf_info buffer_info;
+ 
+-  if (!stage_view)
++  if (stage_view != backend->stage_view)
+     {
+-      g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
+-                   "Anland virtual monitor does not have a renderer view yet");
+-      return FALSE;
+-    }
+-
+-  if (backend->stage_view == stage_view)
+-    return TRUE;
++      release_stage_view (backend);
++      if (!stage_view)
++        return FALSE;
+ 
+-  if (backend->consumer_active || backend->frame_pending)
+-    {
+-      g_set_error (error, G_IO_ERROR, G_IO_ERROR_BUSY,
+-                   "Anland renderer view changed while a consumer was active");
+-      return FALSE;
++      g_set_object (&backend->stage_view, stage_view);
++      g_set_object (&backend->placeholder_framebuffer,
++                    clutter_stage_view_get_onscreen (view));
++      clutter_frame_clock_set_external (clutter_stage_view_get_frame_clock (view),
++                                        on_frame_clock_request, backend);
+     }
+ 
+-  if (backend->frame_clock_inhibited)
+-    uninhibit_frame_clock (backend);
++  if (!stage_view || !backend->consumer_active ||
++      !meta_anland_transport_get_buffer_info (backend->transport, 0,
++                                              &buffer_info))
++    return FALSE;
++
++  if (cogl_framebuffer_get_width (backend->placeholder_framebuffer) !=
++        (int) buffer_info.width ||
++      cogl_framebuffer_get_height (backend->placeholder_framebuffer) !=
++        (int) buffer_info.height)
++    return FALSE;
+ 
+-  g_set_object (&backend->stage_view, stage_view);
+-  g_set_object (&backend->placeholder_framebuffer,
+-                clutter_stage_view_get_onscreen (CLUTTER_STAGE_VIEW (stage_view)));
+   return TRUE;
+ }
+ 
+@@ -459,7 +492,8 @@ validate_buffer_info (const struct buf_info  *buffer_info,
+   uint64_t required_size;
+ 
+   if (buffer_info->format != ANLAND_PROTOCOL_FORMAT_RGBA_8888 ||
+-      buffer_info->modifier != DRM_FORMAT_MOD_LINEAR ||
++      (buffer_info->modifier != DRM_FORMAT_MOD_LINEAR &&
++       buffer_info->modifier != DRM_FORMAT_MOD_QCOM_COMPRESSED) ||
+       buffer_info->width > G_MAXUINT32 / 4u ||
+       buffer_info->stride < buffer_info->width * 4u ||
+       buffer_info->height > G_MAXUINT64 / buffer_info->stride ||
+@@ -485,25 +519,21 @@ validate_buffer_info (const struct buf_info  *buffer_info,
+ }
+ 
+ static void
+-complete_pending_frame (MetaBackendAnland *backend)
++complete_frame (MetaBackendAnland *backend)
+ {
+   ClutterFrameInfo frame_info;
+ 
+-  if (!backend->stage_view || !backend->frame_pending)
+-    return;
+-
+   frame_info = (ClutterFrameInfo) {
+     .global_frame_counter = backend->pending_global_frame_counter,
+     .view_frame_counter = backend->pending_view_frame_counter,
+-    .refresh_rate = clutter_stage_view_get_refresh_rate (
+-      CLUTTER_STAGE_VIEW (backend->stage_view)),
+-    .presentation_time = g_get_monotonic_time (),
++    .refresh_rate = backend->screen_info.refresh / 1000.0f,
++    .presentation_time = backend->presentation_time_us,
++    .target_presentation_time = backend->presentation_time_us,
+     .flags = CLUTTER_FRAME_INFO_FLAG_NONE,
+     .sequence = ++backend->presentation_sequence,
+   };
+   clutter_stage_view_notify_presented (CLUTTER_STAGE_VIEW (backend->stage_view),
+                                        &frame_info);
+-  backend->frame_pending = FALSE;
+ }
+ 
+ static void
+@@ -528,30 +558,12 @@ deactivate_consumer (MetaBackendAnland *backend)
+       g_clear_pointer (&backend->buffer_ready_source, g_source_unref);
+     }
+ 
+-  if (backend->stage_view)
+-    {
+-      clutter_stage_view_set_present_func (
+-        CLUTTER_STAGE_VIEW (backend->stage_view), NULL, NULL);
+-
+-      if (backend->current_buffer >= 0 &&
+-          backend->placeholder_framebuffer &&
+-          clutter_stage_view_get_onscreen (CLUTTER_STAGE_VIEW (backend->stage_view)) ==
+-            backend->buffer_framebuffers[backend->current_buffer])
+-        clutter_stage_view_replace_framebuffer (
+-          CLUTTER_STAGE_VIEW (backend->stage_view),
+-          backend->placeholder_framebuffer);
+-
+-      if (backend->frame_pending)
+-        clutter_stage_view_notify_ready (CLUTTER_STAGE_VIEW (backend->stage_view));
+-    }
++  restore_placeholder (backend);
+ 
+   for (int i = 0; i < MAX_BUFS; i++)
+     g_clear_object (&backend->buffer_framebuffers[i]);
+ 
+   backend->consumer_active = FALSE;
+-  backend->current_buffer = -1;
+-  backend->frame_pending = FALSE;
+-  inhibit_frame_clock (backend);
+ }
+ 
+ static gboolean
+@@ -586,7 +598,8 @@ on_stage_view_present (ClutterStageView *stage_view,
+     }
+ 
+   meta_anland_transport_set_render_fence (backend->transport, fence_fd);
+-  if (!meta_anland_transport_notify_frame_done (backend->transport))
++  backend->buffer_frames[backend->current_buffer] = ++backend->frame_number;
++  if (!meta_anland_transport_notify_frame_done (backend->transport, TRUE))
+     {
+       clutter_frame_set_result (frame, CLUTTER_FRAME_RESULT_IDLE);
+       return TRUE;
+@@ -594,8 +607,7 @@ on_stage_view_present (ClutterStageView *stage_view,
+ 
+   backend->pending_global_frame_counter = global_frame_counter;
+   backend->pending_view_frame_counter = clutter_frame_get_count (frame);
+-  backend->frame_pending = TRUE;
+-  inhibit_frame_clock (backend);
++  backend->frame_presented = TRUE;
+   clutter_frame_set_result (frame, CLUTTER_FRAME_RESULT_PENDING_PRESENTED);
+   return TRUE;
+ }
+@@ -662,6 +674,88 @@ buffer_ready_source_prepare (gpointer user_data)
+   return FALSE;
+ }
+ 
++/* When what is painted at this tick gets on the screen. Ticks arrive with the
++ * jitter of two threads waking up, which animations must not see. */
++static int64_t
++predict_presentation_time (MetaBackendAnland *backend)
++{
++  int64_t interval_us;
++  int64_t now_us = g_get_monotonic_time ();
++  int64_t since_us = now_us - backend->tick_time_us;
++  int64_t presentation_time_us;
++
++  interval_us = (int64_t) (0.5 + 1e9 / (backend->screen_info.refresh > 0 ?
++                                        backend->screen_info.refresh : 60000));
++
++  if (backend->tick_time_us == 0 || since_us > 8 * interval_us)
++    {
++      backend->tick_time_us = now_us;
++    }
++  else
++    {
++      int64_t cycles = (since_us + interval_us / 2) / interval_us;
++      int64_t expected_us = backend->tick_time_us + cycles * interval_us;
++
++      backend->tick_time_us = expected_us + (now_us - expected_us) / 8;
++    }
++
++  presentation_time_us = backend->tick_time_us +
++    ANLAND_PRESENT_LATENCY_FRAMES * interval_us;
++  if (presentation_time_us <= backend->presentation_time_us)
++    presentation_time_us = backend->presentation_time_us + interval_us / 2;
++  backend->presentation_time_us = presentation_time_us;
++
++  return presentation_time_us;
++}
++
++static int
++get_buffer_age (MetaBackendAnland *backend,
++                int                buffer)
++{
++  if (backend->buffer_frames[buffer] == 0)
++    return 0;
++
++  return (int) MIN (backend->frame_number - backend->buffer_frames[buffer] + 1,
++                    G_MAXINT);
++}
++
++/* Paints into the selected buffer. Returns whether it did. */
++static gboolean
++paint_buffer (MetaBackendAnland *backend,
++              int                buffer)
++{
++  g_autoptr (ClutterStageView) view = NULL;
++  g_autoptr (ClutterFrameClock) frame_clock = NULL;
++
++  if (!bind_stage_view (backend))
++    return FALSE;
++
++  view = g_object_ref (CLUTTER_STAGE_VIEW (backend->stage_view));
++  frame_clock = g_object_ref (clutter_stage_view_get_frame_clock (view));
++
++  if (backend->current_buffer < 0)
++    clutter_stage_view_set_present_func (view, on_stage_view_present, backend);
++  if (backend->current_buffer != buffer)
++    {
++      clutter_stage_view_replace_framebuffer (
++        view, backend->buffer_framebuffers[buffer]);
++      backend->current_buffer = buffer;
++    }
++  clutter_stage_view_set_buffer_age (view, get_buffer_age (backend, buffer));
++
++  backend->frame_presented = FALSE;
++  clutter_frame_clock_external_tick (frame_clock,
++                                     predict_presentation_time (backend));
++  if (!backend->frame_presented)
++    return FALSE;
++
++  /* Handling the events of a frame may have replaced the view. */
++  if (CLUTTER_STAGE_VIEW (backend->stage_view) == view)
++    complete_frame (backend);
++
++  return TRUE;
++}
++
+ static gboolean
+ buffer_ready_source_dispatch (gpointer user_data)
+ {
+@@ -690,21 +784,11 @@ buffer_ready_source_dispatch (gpointer user_data)
+       return G_SOURCE_REMOVE;
+     }
+ 
+-  complete_pending_frame (backend);
+-
+-  if (backend->current_buffer != selected_buffer)
+-    {
+-      clutter_stage_view_replace_framebuffer (
+-        CLUTTER_STAGE_VIEW (backend->stage_view),
+-        backend->buffer_framebuffers[selected_buffer]);
+-      backend->current_buffer = selected_buffer;
+-    }
++  /* The consumer waits for an answer to every buffer it selects. */
++  if (!paint_buffer (backend, selected_buffer) && backend->consumer_active)
++    meta_anland_transport_notify_frame_done (backend->transport, FALSE);
+ 
+-  clutter_stage_view_add_redraw_clip (CLUTTER_STAGE_VIEW (backend->stage_view),
+-                                      NULL);
+-  uninhibit_frame_clock (backend);
+-  clutter_stage_view_schedule_update_now (CLUTTER_STAGE_VIEW (backend->stage_view));
+-  return G_SOURCE_CONTINUE;
++  return backend->consumer_active ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+ }
+ 
+ static gboolean
+@@ -728,39 +812,19 @@ activate_consumer (MetaBackendAnland *backend)
+                                               &buffer_info))
+     goto failed;
+ 
++  /* The clipboard bridge needs a started compositor. */
++  if (!backend->clipboard)
++    return FALSE;
++
+   if (buffer_info.width != backend->screen_info.width ||
+       buffer_info.height != backend->screen_info.height)
+     {
+       backend->screen_info.width = buffer_info.width;
+       backend->screen_info.height = buffer_info.height;
+       if (!update_virtual_monitor (backend, &error))
+-        g_warning ("Failed to update the Anland virtual monitor: %s",
+-                   error->message);
+-      return FALSE;
+-    }
+-
+-  if (!ensure_stage_view (backend, &error))
+-    return FALSE;
+-
+-  if (!backend->clipboard)
+-    {
+-      g_set_error (&error, G_IO_ERROR, G_IO_ERROR_FAILED,
+-                   "Anland clipboard bridge is unavailable");
+-      goto failed;
++        goto failed;
+     }
+ 
+-  if (cogl_framebuffer_get_width (backend->placeholder_framebuffer) !=
+-        (int) buffer_info.width ||
+-      cogl_framebuffer_get_height (backend->placeholder_framebuffer) !=
+-        (int) buffer_info.height)
+-    return FALSE;
+-
+-  if (backend->screen_info.refresh > 0 &&
+-      fabsf (clutter_stage_view_get_refresh_rate (
+-               CLUTTER_STAGE_VIEW (backend->stage_view)) -
+-             backend->screen_info.refresh / 1000.0f) > 0.01f)
+-    return FALSE;
+-
+   for (i = 0; i < n_buffers; i++)
+     {
+       int fd;
+@@ -815,12 +879,11 @@ activate_consumer (MetaBackendAnland *backend)
+ 
+   for (i = 0; i < n_buffers; i++)
+     backend->buffer_framebuffers[i] = framebuffers[i];
++  memset (backend->buffer_frames, 0, sizeof (backend->buffer_frames));
++  backend->frame_number = 0;
+   backend->consumer_active = TRUE;
+   meta_anland_clipboard_set_transport (backend->clipboard, backend->transport);
+   backend->current_buffer = -1;
+-  inhibit_frame_clock (backend);
+-  clutter_stage_view_set_present_func (CLUTTER_STAGE_VIEW (backend->stage_view),
+-                                       on_stage_view_present, backend);
+   backend->buffer_ready_source = meta_create_fd_source (
+     buffer_ready_source_fd, "[mutter] Anland buffer ready",
+     buffer_ready_source_prepare, buffer_ready_source_dispatch, backend, NULL);
+@@ -833,6 +896,16 @@ activate_consumer (MetaBackendAnland *backend)
+                             meta_anland_transport_get_audio_fd (
+                               backend->transport));
+   request_camera_resources (backend);
++
++  if (bind_stage_view (backend))
++    {
++      ClutterStageView *view = CLUTTER_STAGE_VIEW (backend->stage_view);
++
++      clutter_stage_view_add_redraw_clip (view, NULL);
++      clutter_stage_view_schedule_update (view);
++    }
++  /* A request from before there was a consumer went nowhere. */
++  request_tick (backend);
+   return TRUE;
+ 
+ failed:
+@@ -860,6 +933,16 @@ schedule_reconnect (MetaBackendAnland *backend)
+     g_timeout_add (ANLAND_RECONNECT_INTERVAL_MS, reconnect_cb, backend);
+ }
+ 
++static void
++clear_control_source (MetaBackendAnland *backend)
++{
++  if (!backend->control_source)
++    return;
++
++  g_source_destroy (backend->control_source);
++  g_clear_pointer (&backend->control_source, g_source_unref);
++}
++
+ static void
+ on_transport_fallback (void *user_data)
+ {
+@@ -874,19 +957,32 @@ on_input_display_refresh (uint32_t refresh_mhz,
+                           gpointer user_data)
+ {
+   MetaBackendAnland *backend = META_BACKEND_ANLAND (user_data);
++  g_autoptr (GError) error = NULL;
+ 
+   if (backend->screen_info.refresh == refresh_mhz)
+     return;
+ 
+   backend->screen_info.refresh = refresh_mhz;
+-  deactivate_consumer (backend);
+-  if (!update_virtual_monitor (backend, NULL))
+-    {
+-      clear_transport (backend);
+-      return;
+-    }
++  if (!update_virtual_monitor (backend, &error))
++    g_warning ("Failed to change the Anland refresh rate: %s",
++               error ? error->message : "no transport");
++}
+ 
+-  schedule_reconnect (backend);
++static gboolean
++control_source_prepare (gpointer user_data)
++{
++  return FALSE;
++}
++
++static gboolean
++control_source_dispatch (gpointer user_data)
++{
++  MetaBackendAnland *backend = META_BACKEND_ANLAND (user_data);
++
++  clear_control_source (backend);
++  if (!backend->reconnect_source_id)
++    backend->reconnect_source_id = g_idle_add (reconnect_cb, backend);
++  return G_SOURCE_REMOVE;
+ }
+ 
+ static gboolean
+@@ -894,15 +990,23 @@ reconnect_cb (gpointer user_data)
+ {
+   MetaBackendAnland *backend = META_BACKEND_ANLAND (user_data);
+   MetaAnlandTransportPickupResult pickup_result;
++  int fd;
++
++  backend->reconnect_source_id = 0;
++  clear_control_source (backend);
+ 
+   if (!backend->transport)
+     {
+       if (!connect_transport (backend, NULL))
+-        return G_SOURCE_CONTINUE;
++        {
++          schedule_reconnect (backend);
++          return G_SOURCE_REMOVE;
++        }
+       if (!update_virtual_monitor (backend, NULL))
+         {
+           clear_transport (backend);
+-          return G_SOURCE_CONTINUE;
++          schedule_reconnect (backend);
++          return G_SOURCE_REMOVE;
+         }
+       meta_anland_transport_set_fallback_callback (backend->transport,
+                                                     on_transport_fallback,
+@@ -913,16 +1017,28 @@ reconnect_cb (gpointer user_data)
+   switch (pickup_result)
+     {
+     case META_ANLAND_TRANSPORT_PICKUP_READY:
+-      if (!activate_consumer (backend))
+-        return G_SOURCE_CONTINUE;
+-      backend->reconnect_source_id = 0;
++      if (!backend->consumer_active && !activate_consumer (backend))
++        schedule_reconnect (backend);
+       return G_SOURCE_REMOVE;
+     case META_ANLAND_TRANSPORT_PICKUP_NO_CONSUMER:
+-      return G_SOURCE_CONTINUE;
++      /* The answer comes once there is a consumer. */
++      fd = fcntl (meta_anland_transport_get_control_fd (backend->transport),
++                  F_DUPFD_CLOEXEC, 3);
++      if (fd < 0)
++        {
++          schedule_reconnect (backend);
++          return G_SOURCE_REMOVE;
++        }
++      backend->control_source = meta_create_fd_source (
++        fd, "[mutter] Anland control",
++        control_source_prepare, control_source_dispatch, backend, NULL);
++      g_source_attach (backend->control_source, NULL);
++      return G_SOURCE_REMOVE;
+     case META_ANLAND_TRANSPORT_PICKUP_DAEMON_LOST:
+     case META_ANLAND_TRANSPORT_PICKUP_PROTOCOL_ERROR:
+       clear_transport (backend);
+-      return G_SOURCE_CONTINUE;
++      schedule_reconnect (backend);
++      return G_SOURCE_REMOVE;
+     }
+ 
+   g_assert_not_reached ();
+@@ -944,13 +1060,19 @@ meta_backend_anland_init_post (MetaBackend  *backend,
+   if (!backend_anland->input)
+     return FALSE;
+ 
+-  backend_anland->audio = meta_anland_audio_new ();
+-  if (!backend_anland->audio)
+-    g_warning ("Failed to initialize Anland audio bridge");
++  if (!g_getenv ("ANLAND_DISABLE_AUDIO"))
++    {
++      backend_anland->audio = meta_anland_audio_new ();
++      if (!backend_anland->audio)
++        g_warning ("Failed to initialize Anland audio bridge");
++    }
+ 
+-  backend_anland->camera = meta_anland_camera_new ();
+-  if (!backend_anland->camera)
+-    g_warning ("Failed to initialize Anland camera bridge");
++  if (!g_getenv ("ANLAND_DISABLE_CAMERA"))
++    {
++      backend_anland->camera = meta_anland_camera_new ();
++      if (!backend_anland->camera)
++        g_warning ("Failed to initialize Anland camera bridge");
++    }
+ 
+   g_signal_connect_object (meta_backend_get_context (backend), "started",
+                            G_CALLBACK (on_context_started), backend, 0);
+@@ -970,16 +1092,23 @@ meta_backend_anland_update_stage (MetaBackend *backend)
+   MetaBackendAnland *backend_anland = META_BACKEND_ANLAND (backend);
+   MetaBackendClass *parent_class =
+     META_BACKEND_CLASS (meta_backend_anland_parent_class);
+-  gboolean had_stage_view = backend_anland->stage_view != NULL;
+ 
+-  if (backend_anland->consumer_active)
+-    deactivate_consumer (backend_anland);
++  /* The consumer stays: its buffers fit the new view too, and the ticks in
++   * between are answered with nothing. */
+   release_stage_view (backend_anland);
+ 
+   parent_class->update_stage (backend);
+ 
+-  if (had_stage_view && backend_anland->transport)
+-    schedule_reconnect (backend_anland);
++  if (bind_stage_view (backend_anland))
++    {
++      ClutterStageView *view = CLUTTER_STAGE_VIEW (backend_anland->stage_view);
++
++      /* A new view knows nothing about what the buffers hold. */
++      memset (backend_anland->buffer_frames, 0,
++              sizeof (backend_anland->buffer_frames));
++      clutter_stage_view_add_redraw_clip (view, NULL);
++      clutter_stage_view_schedule_update (view);
++    }
+ }
+ 
+ static void
+@@ -1014,8 +1143,13 @@ meta_backend_anland_dispose (GObject *object)
+   MetaBackendAnland *backend = META_BACKEND_ANLAND (object);
+ 
+   g_clear_handle_id (&backend->reconnect_source_id, g_source_remove);
++  clear_control_source (backend);
+   clear_transport (backend);
+-  uninhibit_frame_clock (backend);
++  if (backend->stage_view)
++    clutter_frame_clock_set_external (
++      clutter_stage_view_get_frame_clock (CLUTTER_STAGE_VIEW (backend->stage_view)),
++      NULL, NULL);
++  g_clear_fd (&backend->damage_fd, NULL);
+   g_clear_pointer (&backend->audio, meta_anland_audio_free);
+   g_clear_pointer (&backend->camera, meta_anland_camera_free);
+   g_clear_pointer (&backend->clipboard, meta_anland_clipboard_free);
+@@ -1052,12 +1186,23 @@ meta_backend_anland_init (MetaBackendAnland *backend_anland)
+ {
+   backend_anland->socket_path = get_default_socket_path ();
+   backend_anland->current_buffer = -1;
++  backend_anland->damage_fd = socket (AF_UNIX,
++                                      SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK,
++                                      0);
+ }
+ 
+ gboolean
+ meta_backend_anland_setup (MetaBackendAnland  *backend,
+                            GError            **error)
+ {
++  g_autofree char *directory = g_path_get_dirname (backend->socket_path);
++  g_autofree char *damage_path =
++    g_build_filename (directory, ANLAND_DAMAGE_SOCKET, NULL);
++
++  backend->damage_address.sun_family = AF_UNIX;
++  g_strlcpy (backend->damage_address.sun_path, damage_path,
++             sizeof (backend->damage_address.sun_path));
++
+   if (!update_virtual_monitor (backend, error))
+     return FALSE;
+ 
+diff --git a/src/backends/anland/vendor/meta-anland-protocol.h b/src/backends/anland/vendor/meta-anland-protocol.h
+index 804385f..83dbd2c 100644
+--- a/src/backends/anland/vendor/meta-anland-protocol.h
++++ b/src/backends/anland/vendor/meta-anland-protocol.h
+@@ -62,6 +62,29 @@ struct buf_info
+ #define INPUT_TYPE_TEXT_INPUT 9
+ #define INPUT_TYPE_ACTION 10
+ #define INPUT_TYPE_RESOURCE 11
++/* Portal's additions: see src/android/anland/protocol.rs there. */
++#define INPUT_TYPE_POINTER_AXIS_FINGER 13
++#define INPUT_TYPE_POINTER_AXIS_STOP 14
++#define INPUT_TYPE_TABLET_TOOL_AXES 15
++#define INPUT_TYPE_TABLET_TOOL 16
++#define INPUT_TYPE_POINTER_PINCH 17
++#define INPUT_TYPE_EVENT_TIME 18
++#define INPUT_TYPE_DISPLAY_TRANSFORM 19
++
++#define PINCH_BEGIN 0
++#define PINCH_UPDATE 1
++#define PINCH_END 2
++#define PINCH_CANCEL 3
++
++#define TABLET_TOOL_IN_PROXIMITY (1 << 0)
++#define TABLET_TOOL_TIP_DOWN (1 << 1)
++#define TABLET_TOOL_ERASER (1 << 2)
++#define TABLET_TOOL_BUTTON1 (1 << 3)
++#define TABLET_TOOL_BUTTON2 (1 << 4)
++
++/* Answers to a selected buffer. A skipped one is never shown. */
++#define REFRESH_DONE_RENDERED 0
++#define REFRESH_DONE_SKIPPED 1
+ 
+ #define SERVICE_TYPE_CAMERA 1
+ 
+@@ -71,6 +94,9 @@ struct buf_info
+ 
+ #define OUTPUT_TYPE_CLIPBOARD 1
+ #define OUTPUT_TYPE_RESOURCES_REQUEST 2
++#define OUTPUT_TYPE_SET_CONSUMER_VAR 3
++
++#define CONSUMER_VAR_CAPTURE_MOUSE 1
+ 
+ struct InputEvent
+ {
+@@ -112,6 +138,33 @@ struct InputEvent
+       uint32_t refresh_mhz;
+     } display;
+     struct
++    {
++      uint32_t lo;
++      uint32_t hi;
++    } time;
++    struct
++    {
++      uint32_t transform;
++    } display_transform;
++    struct
++    {
++      uint32_t phase;
++      float scale;
++    } pinch;
++    struct
++    {
++      float tilt_x;
++      float tilt_y;
++      float distance;
++    } tablet_axes;
++    struct
++    {
++      float x;
++      float y;
++      float pressure;
++      uint32_t flags;
++    } tablet_tool;
++    struct
+     {
+       uint32_t size;
+     } clipboard;
+@@ -151,6 +204,11 @@ struct OutputEvent
+       uint32_t args[3];
+     } resources_request;
+     struct
++    {
++      uint32_t var;
++      uint32_t value;
++    } consumer_var;
++    struct
+     {
+       uint32_t padding[4];
+     };
+diff --git a/src/backends/anland/vendor/meta-anland-transport.c b/src/backends/anland/vendor/meta-anland-transport.c
+index b987eb2..218d44d 100644
+--- a/src/backends/anland/vendor/meta-anland-transport.c
++++ b/src/backends/anland/vendor/meta-anland-transport.c
+@@ -11,7 +11,7 @@
+ #include <sys/socket.h>
+ #include <unistd.h>
+ 
+-#define HANDSHAKE_TIMEOUT_MS 100
++#define BUFFERS_TIMEOUT_MS 2000
+ #define INITIAL_HANDSHAKE_TIMEOUT_MS 5000
+ #define INPUT_TIMEOUT_MS 100
+ 
+@@ -31,6 +31,7 @@ struct _MetaAnlandTransport
+   struct buf_info buffer_infos[MAX_BUFS];
+   int n_buffers;
+   bool fallback;
++  bool pickup_requested;
+ 
+   void (*fallback_callback) (void *user_data);
+   void *fallback_user_data;
+@@ -232,12 +233,17 @@ pickup_fds (MetaAnlandTransport *transport)
+   int n_fds = 0;
+   int wait_result;
+ 
+-  if (meta_anland_send_all (transport->control_fd, &request,
+-                            sizeof (request)) < 0)
+-    return META_ANLAND_TRANSPORT_PICKUP_DAEMON_LOST;
++  /* The daemon holds the request until there is a consumer, and answers it
++   * once: the control fd becoming readable is the time to come back. */
++  if (!transport->pickup_requested)
++    {
++      if (meta_anland_send_all (transport->control_fd, &request,
++                                sizeof (request)) < 0)
++        return META_ANLAND_TRANSPORT_PICKUP_DAEMON_LOST;
++      transport->pickup_requested = true;
++    }
+ 
+-  wait_result = wait_for_fd (transport->control_fd, POLLIN,
+-                             HANDSHAKE_TIMEOUT_MS);
++  wait_result = wait_for_fd (transport->control_fd, POLLIN, 0);
+   if (wait_result == 0)
+     return META_ANLAND_TRANSPORT_PICKUP_NO_CONSUMER;
+   if (wait_result < 0 ||
+@@ -254,6 +260,7 @@ pickup_fds (MetaAnlandTransport *transport)
+       return META_ANLAND_TRANSPORT_PICKUP_PROTOCOL_ERROR;
+     }
+ 
++  transport->pickup_requested = false;
+   transport->buffer_ready_fd = fds[0];
+   transport->fence_fd = fds[1];
+   transport->data_fd = fds[2];
+@@ -279,7 +286,7 @@ receive_buffers (MetaAnlandTransport *transport)
+   int n_fds = 0;
+   int n_buffers;
+ 
+-  if (wait_for_fd (transport->data_fd, POLLIN, HANDSHAKE_TIMEOUT_MS) != 1 ||
++  if (wait_for_fd (transport->data_fd, POLLIN, BUFFERS_TIMEOUT_MS) != 1 ||
+       recv_fds_exact (transport->data_fd, &header, sizeof (header),
+                       fds, MAX_BUFS, &n_fds) < 0)
+     {
+@@ -450,6 +457,12 @@ meta_anland_transport_set_fallback_callback (MetaAnlandTransport *transport,
+   transport->fallback_user_data = user_data;
+ }
+ 
++int
++meta_anland_transport_get_control_fd (MetaAnlandTransport *transport)
++{
++  return transport ? transport->control_fd : -1;
++}
++
+ int
+ meta_anland_transport_get_buffer_ready_fd (MetaAnlandTransport *transport)
+ {
+@@ -527,11 +540,12 @@ meta_anland_transport_set_render_fence (MetaAnlandTransport *transport,
+ }
+ 
+ bool
+-meta_anland_transport_notify_frame_done (MetaAnlandTransport *transport)
++meta_anland_transport_notify_frame_done (MetaAnlandTransport *transport,
++                                         bool                 rendered)
+ {
+   struct iovec iov;
+   struct msghdr message = { 0 };
+-  char byte = 0;
++  char byte = rendered ? REFRESH_DONE_RENDERED : REFRESH_DONE_SKIPPED;
+   union
+   {
+     char bytes[CMSG_SPACE (sizeof (int))];
+diff --git a/src/backends/anland/vendor/meta-anland-transport.h b/src/backends/anland/vendor/meta-anland-transport.h
+index 248da61..60b13e9 100644
+--- a/src/backends/anland/vendor/meta-anland-transport.h
++++ b/src/backends/anland/vendor/meta-anland-transport.h
+@@ -35,6 +35,7 @@ void meta_anland_transport_set_fallback_callback (MetaAnlandTransport *transport
+                                                   void                 (*callback) (void *user_data),
+                                                   void                  *user_data);
+ 
++int meta_anland_transport_get_control_fd (MetaAnlandTransport *transport);
+ int meta_anland_transport_get_buffer_ready_fd (MetaAnlandTransport *transport);
+ int meta_anland_transport_get_data_fd (MetaAnlandTransport *transport);
+ int meta_anland_transport_get_audio_fd (MetaAnlandTransport *transport);
+@@ -48,7 +49,8 @@ bool meta_anland_transport_get_buffer_info (MetaAnlandTransport *transport,
+ 
+ void meta_anland_transport_set_render_fence (MetaAnlandTransport *transport,
+                                              int                   fence_fd);
+-bool meta_anland_transport_notify_frame_done (MetaAnlandTransport *transport);
++bool meta_anland_transport_notify_frame_done (MetaAnlandTransport *transport,
++                                              bool                 rendered);
+ 
+ int meta_anland_transport_poll_input_event (MetaAnlandTransport *transport,
+                                             struct InputEvent    *event,
+diff --git a/src/backends/meta-stage-impl.c b/src/backends/meta-stage-impl.c
+index 1bd9611..8085729 100644
+--- a/src/backends/meta-stage-impl.c
++++ b/src/backends/meta-stage-impl.c
+@@ -470,9 +470,6 @@ should_use_clipped_redraw (gboolean              is_full_redraw,
+   if (paint_debug_flags & CLUTTER_DEBUG_DISABLE_CLIPPED_REDRAWS)
+     return FALSE;
+ 
+-  if (COGL_IS_OFFSCREEN (framebuffer))
+-    return TRUE;
+-
+   if (has_buffer_age && !buffer_has_valid_damage_history)
+     {
+       meta_topic (META_DEBUG_BACKEND,
+@@ -480,6 +477,9 @@ should_use_clipped_redraw (gboolean              is_full_redraw,
+       return FALSE;
+     }
+ 
++  if (COGL_IS_OFFSCREEN (framebuffer))
++    return TRUE;
++
+   can_blit_sub_buffer =
+     cogl_context_has_winsys_feature (context, COGL_WINSYS_FEATURE_SWAP_REGION);
+   can_use_clipped_redraw =
+@@ -529,9 +529,11 @@ meta_stage_impl_redraw_view_primary (MetaStageImpl    *stage_impl,
+   fb_width = cogl_framebuffer_get_width (fb);
+   fb_height = cogl_framebuffer_get_height (fb);
+ 
++  buffer_age = clutter_stage_view_get_buffer_age (stage_view);
+   has_buffer_age =
+-    COGL_IS_ONSCREEN (onscreen) &&
+-    cogl_context_has_winsys_feature (context, COGL_WINSYS_FEATURE_BUFFER_AGE);
++    buffer_age >= 0 ||
++    (COGL_IS_ONSCREEN (onscreen) &&
++     cogl_context_has_winsys_feature (context, COGL_WINSYS_FEATURE_BUFFER_AGE));
+ 
+   redraw_clip = clutter_stage_view_take_accumulated_redraw_clip (stage_view);
+ 
+@@ -545,7 +547,8 @@ meta_stage_impl_redraw_view_primary (MetaStageImpl    *stage_impl,
+ 
+   if (has_buffer_age)
+     {
+-      buffer_age = cogl_onscreen_get_buffer_age (COGL_ONSCREEN (onscreen));
++      if (buffer_age < 0)
++        buffer_age = cogl_onscreen_get_buffer_age (COGL_ONSCREEN (onscreen));
+       buffer_has_valid_damage_history =
+         clutter_damage_history_is_age_valid (damage_history,
+                                              buffer_age);

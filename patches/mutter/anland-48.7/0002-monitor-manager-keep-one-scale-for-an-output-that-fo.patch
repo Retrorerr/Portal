@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Retrorerr <noreply@localhost>
+Date: Fri, 1 Jan 2027 17:49:18 +0000
+Subject: [PATCH] monitor-manager: keep one scale for an output that follows a
+ window
+
+---
+ src/backends/meta-monitor-config-manager.c  | 34 +++++++++++++++++++++
+ src/backends/meta-monitor-manager-private.h |  5 +++
+ src/backends/meta-monitor-manager.c         | 14 ++++++++-
+ 3 files changed, 52 insertions(+), 1 deletion(-)
+
+diff --git a/src/backends/meta-monitor-config-manager.c b/src/backends/meta-monitor-config-manager.c
+index c8a2ca4..867d8fe 100644
+--- a/src/backends/meta-monitor-config-manager.c
++++ b/src/backends/meta-monitor-config-manager.c
+@@ -20,6 +20,9 @@
+ 
+ #include "config.h"
+ 
++#include <math.h>
++
++
+ #include "backends/meta-monitor-config-manager.h"
+ 
+ #include "backends/meta-backend-private.h"
+@@ -875,6 +878,32 @@ get_last_scale_for_monitor (MetaMonitorConfigManager *config_manager,
+   return FALSE;
+ }
+ 
++static float
++get_nearest_supported_scale (MetaMonitorManager           *monitor_manager,
++                             MetaLogicalMonitorLayoutMode  layout_mode,
++                             MetaMonitor                  *monitor,
++                             MetaMonitorMode              *monitor_mode,
++                             float                         wanted_scale)
++{
++  g_autofree float *scales = NULL;
++  float nearest_scale = 1.0f;
++  int n_scales, i;
++
++  scales =
++    meta_monitor_manager_calculate_supported_scales (monitor_manager,
++                                                     layout_mode,
++                                                     monitor, monitor_mode,
++                                                     &n_scales);
++  for (i = 0; i < n_scales; i++)
++    {
++      if (i == 0 ||
++          fabsf (scales[i] - wanted_scale) < fabsf (nearest_scale - wanted_scale))
++        nearest_scale = scales[i];
++    }
++
++  return nearest_scale;
++}
++
+ static float
+ compute_scale_for_monitor (MetaMonitorConfigManager *config_manager,
+                            MetaMonitor              *monitor,
+@@ -894,6 +923,11 @@ compute_scale_for_monitor (MetaMonitorConfigManager *config_manager,
+   layout_mode = meta_monitor_manager_get_default_layout_mode (monitor_manager);
+   monitor_mode = meta_monitor_get_preferred_mode (target_monitor);
+ 
++  if (monitor_manager->output_scale > 0.0f)
++    return get_nearest_supported_scale (monitor_manager, layout_mode,
++                                        target_monitor, monitor_mode,
++                                        monitor_manager->output_scale);
++
+   if (get_last_scale_for_monitor (config_manager,
+                                   target_monitor, monitor_mode,
+                                   &scale))
+diff --git a/src/backends/meta-monitor-manager-private.h b/src/backends/meta-monitor-manager-private.h
+index 1f129f6..61708c8 100644
+--- a/src/backends/meta-monitor-manager-private.h
++++ b/src/backends/meta-monitor-manager-private.h
+@@ -162,6 +162,11 @@ struct _MetaMonitorManager
+   guint restore_config_id;
+   guint persistent_timeout_id;
+ 
++  /* The scale of an output whose size follows a window elsewhere, such as an
++   * Android surface. It holds whatever size the output takes, and nothing is
++   * stored per mode. 0 for real monitors. */
++  float output_scale;
++
+   guint panel_orientation_managed : 1;
+ 
+   MetaMonitorConfigManager *config_manager;
+diff --git a/src/backends/meta-monitor-manager.c b/src/backends/meta-monitor-manager.c
+index cd4456c..bc817e4 100644
+--- a/src/backends/meta-monitor-manager.c
++++ b/src/backends/meta-monitor-manager.c
+@@ -691,6 +691,9 @@ meta_monitor_manager_has_hotplug_mode_update (MetaMonitorManager *manager)
+ static gboolean
+ should_use_stored_config (MetaMonitorManager *manager)
+ {
++  if (manager->output_scale > 0.0f)
++    return FALSE;
++
+   return (manager->in_init ||
+           !meta_monitor_manager_has_hotplug_mode_update (manager));
+ }
+@@ -781,6 +784,14 @@ meta_monitor_manager_ensure_configured (MetaMonitorManager *manager)
+   MetaMonitorsConfigMethod fallback_method =
+     META_MONITORS_CONFIG_METHOD_TEMPORARY;
+ 
++  /* Whatever was chosen since is the scale to keep. */
++  if (manager->output_scale > 0.0f && manager->logical_monitors)
++    {
++      MetaLogicalMonitor *logical_monitor = manager->logical_monitors->data;
++
++      manager->output_scale = meta_logical_monitor_get_scale (logical_monitor);
++    }
++
+   use_stored_config = should_use_stored_config (manager);
+   if (use_stored_config)
+     method = META_MONITORS_CONFIG_METHOD_PERSISTENT;
+@@ -881,7 +892,8 @@ meta_monitor_manager_ensure_configured (MetaMonitorManager *manager)
+         }
+     }
+ 
+-  config = meta_monitor_config_manager_get_previous (manager->config_manager);
++  config = manager->output_scale > 0.0f ?
++    NULL : meta_monitor_config_manager_get_previous (manager->config_manager);
+   if (config)
+     {
+       g_autoptr (MetaMonitorsConfig) oriented_config = NULL;

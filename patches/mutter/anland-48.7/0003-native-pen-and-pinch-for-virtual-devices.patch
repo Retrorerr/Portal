@@ -1,0 +1,461 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Retrorerr <noreply@localhost>
+Date: Fri, 1 Jan 2027 17:49:18 +0000
+Subject: [PATCH] native: pen and pinch for virtual devices
+
+---
+ .../native/meta-input-device-tool-native.c    |  24 +-
+ .../native/meta-input-device-tool-native.h    |   4 +
+ src/backends/native/meta-seat-impl.c          |  28 +++
+ src/backends/native/meta-seat-impl.h          |  12 +
+ .../native/meta-virtual-input-device-native.c | 226 +++++++++++++++++-
+ .../native/meta-virtual-input-device-native.h |  27 +++
+ 6 files changed, 317 insertions(+), 4 deletions(-)
+
+diff --git a/src/backends/native/meta-input-device-tool-native.c b/src/backends/native/meta-input-device-tool-native.c
+index fe007a3..1d8f055 100644
+--- a/src/backends/native/meta-input-device-tool-native.c
++++ b/src/backends/native/meta-input-device-tool-native.c
+@@ -39,7 +39,7 @@ meta_input_device_tool_native_finalize (GObject *object)
+   MetaInputDeviceToolNative *tool = META_INPUT_DEVICE_TOOL_NATIVE (object);
+ 
+   g_hash_table_unref (tool->button_map);
+-  libinput_tablet_tool_unref (tool->tool);
++  g_clear_pointer (&tool->tool, libinput_tablet_tool_unref);
+   meta_bezier_free (tool->bezier);
+ 
+   G_OBJECT_CLASS (meta_input_device_tool_native_parent_class)->finalize (object);
+@@ -115,6 +115,25 @@ meta_input_device_tool_native_new (struct libinput_tablet_tool *tool,
+   return CLUTTER_INPUT_DEVICE_TOOL (evdev_tool);
+ }
+ 
++ClutterInputDeviceTool *
++meta_input_device_tool_native_new_virtual (uint64_t                    serial,
++                                           ClutterInputDeviceToolType  type,
++                                           ClutterInputAxisFlags       axes)
++{
++  MetaInputDeviceToolNative *evdev_tool;
++
++  evdev_tool = g_object_new (META_TYPE_INPUT_DEVICE_TOOL_NATIVE,
++                             "type", type,
++                             "serial", serial,
++                             "id", serial,
++                             "axes", axes,
++                             NULL);
++
++  init_pressurecurve (evdev_tool);
++
++  return CLUTTER_INPUT_DEVICE_TOOL (evdev_tool);
++}
++
+ void
+ meta_input_device_tool_native_set_pressure_curve_in_impl (ClutterInputDeviceTool *tool,
+                                                           double                  curve[4],
+@@ -143,7 +162,8 @@ meta_input_device_tool_native_set_pressure_curve_in_impl (ClutterInputDeviceTool
+       init_pressurecurve (evdev_tool);
+     }
+ 
+-  libinput_tablet_tool_config_pressure_range_set (evdev_tool->tool, range[0], range[1]);
++  if (evdev_tool->tool)
++    libinput_tablet_tool_config_pressure_range_set (evdev_tool->tool, range[0], range[1]);
+ }
+ 
+ void
+diff --git a/src/backends/native/meta-input-device-tool-native.h b/src/backends/native/meta-input-device-tool-native.h
+index 8b26b57..da22e8b 100644
+--- a/src/backends/native/meta-input-device-tool-native.h
++++ b/src/backends/native/meta-input-device-tool-native.h
+@@ -52,6 +52,10 @@ gdouble                  meta_input_device_tool_native_translate_pressure_in_imp
+ GDesktopStylusButtonAction meta_input_device_tool_native_get_button_code_in_impl (ClutterInputDeviceTool *tool,
+                                                                                   uint32_t                button);
+ 
++ClutterInputDeviceTool * meta_input_device_tool_native_new_virtual (uint64_t                    serial,
++                                                                    ClutterInputDeviceToolType  type,
++                                                                    ClutterInputAxisFlags       axes);
++
+ void                     meta_input_device_tool_native_set_pressure_curve_in_impl (ClutterInputDeviceTool *tool,
+                                                                                    double                  curve[4],
+                                                                                    double                  range[2]);
+diff --git a/src/backends/native/meta-seat-impl.c b/src/backends/native/meta-seat-impl.c
+index 7583bc9..3de922e 100644
+--- a/src/backends/native/meta-seat-impl.c
++++ b/src/backends/native/meta-seat-impl.c
+@@ -1594,6 +1594,17 @@ notify_pinch_gesture_event (ClutterInputDevice          *input_device,
+   queue_event (seat_impl, event);
+ }
+ 
++void
++meta_seat_impl_notify_pinch_in_impl (MetaSeatImpl                *seat_impl,
++                                     ClutterInputDevice          *input_device,
++                                     uint64_t                     time_us,
++                                     ClutterTouchpadGesturePhase  phase,
++                                     double                       scale)
++{
++  notify_pinch_gesture_event (input_device, phase, time_us,
++                              0, 0, 0, 0, 0, scale, 2);
++}
++
+ static void
+ notify_swipe_gesture_event (ClutterInputDevice          *input_device,
+                             ClutterTouchpadGesturePhase  phase,
+@@ -1676,6 +1687,23 @@ notify_proximity (ClutterInputDevice *input_device,
+   queue_event (seat_impl, event);
+ }
+ 
++void
++meta_seat_impl_notify_proximity_in_impl (MetaSeatImpl           *seat_impl,
++                                         ClutterInputDevice     *input_device,
++                                         ClutterInputDeviceTool *tool,
++                                         uint64_t                time_us,
++                                         gboolean                in)
++{
++  MetaInputDeviceNative *device_native =
++    META_INPUT_DEVICE_NATIVE (input_device);
++
++  if (in)
++    device_native->last_tool = tool;
++  notify_proximity (input_device, time_us, in);
++  if (!in)
++    device_native->last_tool = NULL;
++}
++
+ static void
+ notify_pad_button (ClutterInputDevice *input_device,
+                    uint64_t            time_us,
+diff --git a/src/backends/native/meta-seat-impl.h b/src/backends/native/meta-seat-impl.h
+index 971fe4d..052c0b1 100644
+--- a/src/backends/native/meta-seat-impl.h
++++ b/src/backends/native/meta-seat-impl.h
+@@ -230,6 +230,18 @@ void meta_seat_impl_set_keyboard_repeat_in_impl (MetaSeatImpl *seat_impl,
+ 
+ MetaBarrierManagerNative * meta_seat_impl_get_barrier_manager (MetaSeatImpl *seat_impl);
+ 
++void meta_seat_impl_notify_pinch_in_impl (MetaSeatImpl                *seat_impl,
++                                          ClutterInputDevice          *input_device,
++                                          uint64_t                     time_us,
++                                          ClutterTouchpadGesturePhase  phase,
++                                          double                       scale);
++
++void meta_seat_impl_notify_proximity_in_impl (MetaSeatImpl           *seat_impl,
++                                              ClutterInputDevice     *input_device,
++                                              ClutterInputDeviceTool *tool,
++                                              uint64_t                time_us,
++                                              gboolean                in);
++
+ void meta_seat_impl_set_pointer_constraint (MetaSeatImpl              *seat_impl,
+                                             MetaPointerConstraintImpl *constraint_impl);
+ void meta_seat_impl_set_viewports (MetaSeatImpl     *seat_impl,
+diff --git a/src/backends/native/meta-virtual-input-device-native.c b/src/backends/native/meta-virtual-input-device-native.c
+index 564c24e..657aec1 100644
+--- a/src/backends/native/meta-virtual-input-device-native.c
++++ b/src/backends/native/meta-virtual-input-device-native.c
+@@ -24,6 +24,7 @@
+ 
+ #include "backends/meta-backend-private.h"
+ #include "backends/native/meta-input-thread.h"
++#include "backends/native/meta-input-device-tool-native.h"
+ #include "backends/native/meta-seat-native.h"
+ #include "backends/native/meta-virtual-input-device-native.h"
+ #include "clutter/clutter-mutter.h"
+@@ -47,6 +48,10 @@ struct _ImplState
+   MetaSeatImpl *seat_impl;
+   ClutterInputDevice *device;
+   int button_count[KEY_CNT];
++
++  ClutterInputDeviceTool *pen;
++  ClutterInputDeviceTool *eraser;
++  MetaVirtualTabletToolState tablet_tool;
+ };
+ 
+ struct _MetaVirtualInputDeviceNative
+@@ -111,6 +116,19 @@ typedef struct
+   GArray *events;
+ } MetaVirtualEventTouchBatch;
+ 
++typedef struct
++{
++  uint64_t time_us;
++  MetaVirtualTabletToolState state;
++} MetaVirtualEventTabletTool;
++
++typedef struct
++{
++  uint64_t time_us;
++  ClutterTouchpadGesturePhase phase;
++  double scale;
++} MetaVirtualEventPinch;
++
+ G_DEFINE_TYPE (MetaVirtualInputDeviceNative,
+                meta_virtual_input_device_native,
+                CLUTTER_TYPE_VIRTUAL_INPUT_DEVICE)
+@@ -213,6 +231,8 @@ release_device_in_impl (GTask *task)
+   meta_seat_impl_remove_virtual_input_device (seat_impl, impl_state->device);
+ 
+   g_clear_object (&impl_state->device);
++  g_clear_object (&impl_state->pen);
++  g_clear_object (&impl_state->eraser);
+   g_task_return_boolean (task, TRUE);
+   return G_SOURCE_REMOVE;
+ }
+@@ -378,6 +398,206 @@ meta_virtual_input_device_native_notify_absolute_relative_motion (
+   g_object_unref (task);
+ }
+ 
++static void
++notify_tablet_motion_in_impl (MetaSeatImpl                     *seat_impl,
++                              ImplState                        *impl_state,
++                              uint64_t                          time_us,
++                              const MetaVirtualTabletToolState *state)
++{
++  double *axes = g_new0 (double, CLUTTER_INPUT_AXIS_LAST);
++
++  axes[CLUTTER_INPUT_AXIS_X] = state->x;
++  axes[CLUTTER_INPUT_AXIS_Y] = state->y;
++  axes[CLUTTER_INPUT_AXIS_PRESSURE] = state->tip_down ? state->pressure : 0.0;
++  axes[CLUTTER_INPUT_AXIS_XTILT] = state->tilt_x;
++  axes[CLUTTER_INPUT_AXIS_YTILT] = state->tilt_y;
++  axes[CLUTTER_INPUT_AXIS_DISTANCE] = state->distance;
++
++  meta_seat_impl_notify_absolute_motion_in_impl (seat_impl, impl_state->device,
++                                                 time_us,
++                                                 (float) state->x,
++                                                 (float) state->y,
++                                                 axes);
++}
++
++static ClutterInputDeviceTool *
++ensure_tablet_tool_in_impl (ImplState *impl_state,
++                            gboolean   eraser)
++{
++  ClutterInputDeviceTool **tool = eraser ? &impl_state->eraser
++                                         : &impl_state->pen;
++
++  if (!*tool)
++    {
++      *tool = meta_input_device_tool_native_new_virtual (
++        eraser ? 2 : 1,
++        eraser ? CLUTTER_INPUT_DEVICE_TOOL_ERASER : CLUTTER_INPUT_DEVICE_TOOL_PEN,
++        CLUTTER_INPUT_AXIS_FLAG_PRESSURE | CLUTTER_INPUT_AXIS_FLAG_DISTANCE |
++        CLUTTER_INPUT_AXIS_FLAG_XTILT | CLUTTER_INPUT_AXIS_FLAG_YTILT);
++
++      /* An Android pen mostly has one button, and it opens menus. */
++      meta_input_device_tool_native_set_button_code_in_impl (
++        *tool, meta_evdev_tool_button_to_clutter (BTN_STYLUS),
++        G_DESKTOP_STYLUS_BUTTON_ACTION_RIGHT);
++      meta_input_device_tool_native_set_button_code_in_impl (
++        *tool, meta_evdev_tool_button_to_clutter (BTN_STYLUS2),
++        G_DESKTOP_STYLUS_BUTTON_ACTION_MIDDLE);
++    }
++
++  return *tool;
++}
++
++static gboolean
++notify_tablet_tool_in_impl (GTask *task)
++{
++  MetaVirtualInputDeviceNative *virtual_native =
++    g_task_get_source_object (task);
++  MetaSeatNative *seat_native =
++    meta_virtual_input_device_native_get_seat_native (virtual_native);
++  MetaSeatImpl *seat = seat_native->impl;
++  ImplState *impl_state = virtual_native->impl_state;
++  MetaVirtualEventTabletTool *event = g_task_get_task_data (task);
++  MetaVirtualTabletToolState *old = &impl_state->tablet_tool;
++  MetaVirtualTabletToolState state = event->state;
++  gboolean leaves;
++
++  if (event->time_us == CLUTTER_CURRENT_TIME)
++    event->time_us = g_get_monotonic_time ();
++
++  if (!state.in_proximity)
++    {
++      state = *old;
++      state.in_proximity = FALSE;
++      state.tip_down = state.button1 = state.button2 = FALSE;
++    }
++
++  /* The other end of the pen is another tool, which comes in itself. */
++  leaves = old->in_proximity &&
++    (!state.in_proximity || state.eraser != old->eraser);
++
++  if (old->tip_down && (leaves || !state.tip_down))
++    meta_seat_impl_notify_button_in_impl (seat, impl_state->device,
++                                          event->time_us, BTN_TOUCH,
++                                          CLUTTER_BUTTON_STATE_RELEASED);
++  if (old->button1 && (leaves || !state.button1))
++    meta_seat_impl_notify_button_in_impl (seat, impl_state->device,
++                                          event->time_us, BTN_STYLUS,
++                                          CLUTTER_BUTTON_STATE_RELEASED);
++  if (old->button2 && (leaves || !state.button2))
++    meta_seat_impl_notify_button_in_impl (seat, impl_state->device,
++                                          event->time_us, BTN_STYLUS2,
++                                          CLUTTER_BUTTON_STATE_RELEASED);
++  if (leaves)
++    {
++      meta_seat_impl_notify_proximity_in_impl (seat, impl_state->device, NULL,
++                                               event->time_us, FALSE);
++      old->in_proximity = old->tip_down = FALSE;
++      old->button1 = old->button2 = FALSE;
++    }
++
++  if (state.in_proximity)
++    {
++      if (!old->in_proximity)
++        meta_seat_impl_notify_proximity_in_impl (
++          seat, impl_state->device,
++          ensure_tablet_tool_in_impl (impl_state, state.eraser),
++          event->time_us, TRUE);
++
++      notify_tablet_motion_in_impl (seat, impl_state, event->time_us, &state);
++
++      if (state.tip_down && !old->tip_down)
++        meta_seat_impl_notify_button_in_impl (seat, impl_state->device,
++                                              event->time_us, BTN_TOUCH,
++                                              CLUTTER_BUTTON_STATE_PRESSED);
++      if (state.button1 && !old->button1)
++        meta_seat_impl_notify_button_in_impl (seat, impl_state->device,
++                                              event->time_us, BTN_STYLUS,
++                                              CLUTTER_BUTTON_STATE_PRESSED);
++      if (state.button2 && !old->button2)
++        meta_seat_impl_notify_button_in_impl (seat, impl_state->device,
++                                              event->time_us, BTN_STYLUS2,
++                                              CLUTTER_BUTTON_STATE_PRESSED);
++    }
++
++  impl_state->tablet_tool = state;
++
++  g_task_return_boolean (task, TRUE);
++  return G_SOURCE_REMOVE;
++}
++
++void
++meta_virtual_input_device_native_notify_tablet_tool (
++  MetaVirtualInputDeviceNative     *virtual_native,
++  uint64_t                          time_us,
++  const MetaVirtualTabletToolState *state)
++{
++  MetaSeatNative *seat_native;
++  MetaVirtualEventTabletTool *event;
++  GTask *task;
++
++  g_return_if_fail (META_IS_VIRTUAL_INPUT_DEVICE_NATIVE (virtual_native));
++  g_return_if_fail (virtual_native->impl_state != NULL);
++
++  seat_native = meta_virtual_input_device_native_get_seat_native (virtual_native);
++  event = g_new0 (MetaVirtualEventTabletTool, 1);
++  event->time_us = time_us;
++  event->state = *state;
++
++  task = g_task_new (virtual_native, NULL, NULL, NULL);
++  g_task_set_task_data (task, event, g_free);
++  meta_seat_impl_run_input_task (seat_native->impl, task,
++                                 (GSourceFunc) notify_tablet_tool_in_impl);
++  g_object_unref (task);
++}
++
++static gboolean
++notify_pinch_in_impl (GTask *task)
++{
++  MetaVirtualInputDeviceNative *virtual_native =
++    g_task_get_source_object (task);
++  MetaSeatNative *seat_native =
++    meta_virtual_input_device_native_get_seat_native (virtual_native);
++  MetaVirtualEventPinch *event = g_task_get_task_data (task);
++
++  if (event->time_us == CLUTTER_CURRENT_TIME)
++    event->time_us = g_get_monotonic_time ();
++
++  meta_seat_impl_notify_pinch_in_impl (seat_native->impl,
++                                       virtual_native->impl_state->device,
++                                       event->time_us,
++                                       event->phase,
++                                       event->scale);
++  g_task_return_boolean (task, TRUE);
++  return G_SOURCE_REMOVE;
++}
++
++void
++meta_virtual_input_device_native_notify_pinch (
++  MetaVirtualInputDeviceNative *virtual_native,
++  uint64_t                      time_us,
++  ClutterTouchpadGesturePhase   phase,
++  double                        scale)
++{
++  MetaSeatNative *seat_native;
++  MetaVirtualEventPinch *event;
++  GTask *task;
++
++  g_return_if_fail (META_IS_VIRTUAL_INPUT_DEVICE_NATIVE (virtual_native));
++  g_return_if_fail (virtual_native->impl_state != NULL);
++
++  seat_native = meta_virtual_input_device_native_get_seat_native (virtual_native);
++  event = g_new0 (MetaVirtualEventPinch, 1);
++  event->time_us = time_us;
++  event->phase = phase;
++  event->scale = scale;
++
++  task = g_task_new (virtual_native, NULL, NULL, NULL);
++  g_task_set_task_data (task, event, g_free);
++  meta_seat_impl_run_input_task (seat_native->impl, task,
++                                 (GSourceFunc) notify_pinch_in_impl);
++  g_object_unref (task);
++}
++
+ static gboolean
+ notify_button_in_impl (GTask *task)
+ {
+@@ -1236,12 +1456,14 @@ create_device_in_impl (GTask *task)
+     CLUTTER_VIRTUAL_INPUT_DEVICE (virtual_native);
+   ClutterInputDeviceType device_type =
+     clutter_virtual_input_device_get_device_type (virtual_device);
++  /* A tablet has a cursor of its own, apart from the pointer's. */
++  ClutterInputMode mode = device_type == CLUTTER_TABLET_DEVICE ?
++    CLUTTER_INPUT_MODE_FLOATING : CLUTTER_INPUT_MODE_PHYSICAL;
+ 
+   impl_state->seat_impl = seat_impl;
+   impl_state->device =
+     meta_input_device_native_new_virtual_in_impl (seat_impl,
+-                                                  device_type,
+-                                                  CLUTTER_INPUT_MODE_PHYSICAL);
++                                                  device_type, mode);
+   meta_seat_impl_add_virtual_input_device (seat_impl, impl_state->device);
+ 
+   g_task_return_boolean (task, TRUE);
+diff --git a/src/backends/native/meta-virtual-input-device-native.h b/src/backends/native/meta-virtual-input-device-native.h
+index 149c989..e1765b9 100644
+--- a/src/backends/native/meta-virtual-input-device-native.h
++++ b/src/backends/native/meta-virtual-input-device-native.h
+@@ -53,6 +53,33 @@ void meta_virtual_input_device_native_notify_absolute_relative_motion (
+   double                        dx,
+   double                        dy);
+ 
++typedef struct
++{
++  gboolean in_proximity;
++  gboolean tip_down;
++  gboolean eraser;
++  gboolean button1;
++  gboolean button2;
++  double x;
++  double y;
++  double pressure;
++  double tilt_x;
++  double tilt_y;
++  double distance;
++} MetaVirtualTabletToolState;
++
++/* Takes the whole state of the pen, and finds out what changed itself. */
++void meta_virtual_input_device_native_notify_tablet_tool (
++  MetaVirtualInputDeviceNative     *virtual_device,
++  uint64_t                          time_us,
++  const MetaVirtualTabletToolState *state);
++
++void meta_virtual_input_device_native_notify_pinch (
++  MetaVirtualInputDeviceNative *virtual_device,
++  uint64_t                      time_us,
++  ClutterTouchpadGesturePhase   phase,
++  double                        scale);
++
+ void meta_virtual_input_device_native_notify_touch_events (
+   MetaVirtualInputDeviceNative *virtual_device,
+   uint64_t                      time_us,
