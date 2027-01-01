@@ -549,6 +549,25 @@ fn set_up(id: &str) -> Option<String> {
     }
 }
 
+/// The open workspace opens again after a restart. Null when Portal should now
+/// stop the session and restart.
+fn reopen() -> Option<String> {
+    let active = workspaces::Registry::load(app_files()).active;
+    if let Err(reason) = reserve_for_restart(&active) {
+        return Some(refuse(reason));
+    }
+    let asked = workspaces::edit(app_files(), |registry| {
+        registry.request_open(app_files(), &active, &workspaces::system_ready)
+    });
+    match asked {
+        Ok(_) => {
+            publish();
+            None
+        }
+        Err(error) => Some(release_restart(refusal(&error, "Portal couldn't restart."))),
+    }
+}
+
 /// From the installer: give up the running workspace's unfinished setup,
 /// delete its files and go back to a workspace that is set up. Blocking:
 /// the delete can take a while.
@@ -784,6 +803,16 @@ pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeSetUpWorkspace(
         None => Some("Portal couldn't open that workspace.".into()),
     };
     string_result(&env, refusal)
+}
+
+/// JNI: have the open workspace open again after a restart. Null when Portal
+/// should now restart, else why it can't.
+#[no_mangle]
+pub extern "system" fn Java_app_polarbear_ComposeOverlay_nativeReopenWorkspace(
+    env: JNIEnv<'_>,
+    _class: JObject<'_>,
+) -> jstring {
+    string_result(&env, reopen())
 }
 
 /// JNI, off the main thread: give up the running workspace's setup. Null

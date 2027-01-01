@@ -33,19 +33,31 @@ internal object HomeApp {
     var on by mutableStateOf(false)
         private set
 
-    /**
-     * Portal is not the Home app any more, but the running desktop is still in
-     * the Home task. Android opens and closes that one as a launcher, and can't
-     * move a running desktop out of it, so this lasts until a restart.
-     */
-    var leftBehind by mutableStateOf(false)
+    /** Why the desktop has to restart: Android can't move a running one into or out of the Home task. */
+    enum class Restart {
+        /** The user turned this off, which ends the task the desktop is in. */
+        TURN_OFF,
+
+        /** Another app became the Home app. Android still opens and closes the desktop as a launcher. */
+        LEFT_BEHIND,
+
+        /**
+         * The desktop ran before this was turned on, and Android lists it among
+         * the recent apps. It must: Android ends a task that is hidden there
+         * once another launcher and a few apps were used.
+         */
+        APART,
+    }
+
+    var needsRestart by mutableStateOf<Restart?>(null)
         private set
 
-    /** The user turned this off and has to agree to a restart, for the same reason. */
-    var asksRestart by mutableStateOf(false)
-        private set
+    /** The switch in Portal's settings. */
+    val switchedOn get() = on && needsRestart != Restart.TURN_OFF
 
-    /** They did, and the desktop is closing. */
+    /** The user agreed to that, and the desktop is closing. */
+    var restarting by mutableStateOf(false)
+        private set
     private var leaving = false
 
     /** [HomeActivity] started the desktop itself. */
@@ -102,9 +114,11 @@ internal object HomeApp {
         val offered = offered(context)
         val was = on
         on = isHome(context)
-        asksRestart = false
-        leftBehind = !on && offered && holdsDesktop() && replaced(context)
-        unlist(on)
+        needsRestart = when {
+            on && standsApart() -> Restart.APART
+            !on && offered && holdsDesktop() && replaced(context) -> Restart.LEFT_BEHIND
+            else -> null
+        }
         if (on && !was) AndroidApps.send()
         if (was && !on) AndroidApps.send()
         HomeWallpaper.refresh(on)
@@ -137,9 +151,28 @@ internal object HomeApp {
     /** Has the Home screen open a new desktop in place of this one, or null when Portal is not the Home app. */
     fun restart(context: Context): Intent? {
         if (leaving || !isHome(context)) return null
-        return Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setComponent(component(context)).addFlags(
+        // Named by package only: Android makes no Home task for an app that names the activity.
+        return Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setPackage(context.packageName).addFlags(
             Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP,
         )
+    }
+
+    /**
+     * How to open Portal with [intent] so that what it carries arrives. A desktop
+     * that starts in the wrong task ends its process, see [place], and with it
+     * what only this process knows of.
+     */
+    fun wayIn(context: Context, intent: Intent): Intent {
+        if (PortalActivity.current != null) return intent
+        AppWindows.endEarlierPortals(context)
+        return restart(context)?.passing(intent) ?: intent
+    }
+
+    private fun Intent.passing(intent: Intent): Intent {
+        putExtra(EXTRA_PASSED, intent)
+        // The right to read shared files goes along.
+        clipData = intent.clipData
+        return addFlags(intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 
     /**
@@ -163,15 +196,7 @@ internal object HomeApp {
         @Suppress("DEPRECATION")
         val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) portal.display else portal.windowManager.defaultDisplay
         if (display?.displayId != Display.DEFAULT_DISPLAY) return
-        val home = restart(portal) ?: return
-        // Only Android can make a Home task. Without one, HomeActivity would
-        // land in the very task that ends here; refresh() hides it instead.
-        if (!homeRuns(portal)) return
-        val passed = Intent(portal.intent)
-        home.putExtra(EXTRA_PASSED, passed)
-        // The right to read shared files goes along.
-        home.clipData = passed.clipData
-        home.addFlags(passed.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val home = restart(portal)?.passing(Intent(portal.intent)) ?: return
         try {
             portal.startActivity(home)
         } catch (error: RuntimeException) {
@@ -239,31 +264,17 @@ internal object HomeApp {
             runCatching { task to task.taskInfo }.getOrNull()
         }
 
-    private fun homeRuns(context: Context) = tasks(context).any { (_, info) ->
-        @Suppress("DEPRECATION")
-        info.id != -1 && isHomeTask(info)
-    }
-
-    /**
-     * A desktop that ran before Portal became the Home app, or that opened
-     * without a Home task to go to, keeps its own until it restarts.
-     */
-    private fun unlist(yes: Boolean) {
-        val portal = PortalActivity.current?.takeIf { it.isTaskRoot } ?: return
-        @Suppress("DEPRECATION")
-        runCatching {
-            val (task, info) = tasks(portal).firstOrNull { (_, info) -> info.id == portal.taskId } ?: return
-            // Android keeps this with the task, also past this process.
-            val hidden = info.baseIntent.flags and Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS != 0
-            if (hidden != yes) task.setExcludeFromRecents(yes)
-        }.onFailure { Log.w(TAG, "Recents could not be told about the desktop", it) }
+    /** The desktop has a task of its own on this screen, as any app's. */
+    private fun standsApart(): Boolean {
+        val portal = PortalActivity.current ?: return false
+        return portal.isTaskRoot && portal.currentDisplay()?.displayId == Display.DEFAULT_DISPLAY
     }
 
     /** Puts the Home task in front again, with the desktop as it is. */
     fun bringBack(context: Context) {
         try {
             context.startActivity(
-                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setComponent(component(context))
+                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setPackage(context.packageName)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
         } catch (error: RuntimeException) {
@@ -285,20 +296,27 @@ internal object HomeApp {
 
     /** The switch in Portal's settings. */
     fun set(activity: Activity, yes: Boolean) = when {
-        yes && asksRestart -> asksRestart = false
+        restarting -> Unit
+        yes && needsRestart == Restart.TURN_OFF -> needsRestart = null
         yes -> ask(activity)
-        holdsDesktop() -> asksRestart = true
+        holdsDesktop() -> needsRestart = Restart.TURN_OFF
         else -> {
             HomeWallpaper.leave()
             stop(activity)
         }
     }
 
-    /** The desktop opens again outside the Home task. Without [HomeActivity], Android goes back to its own launcher. */
-    fun restartOutside(activity: Activity) {
-        leaving = true
-        HomeWallpaper.leave()
+    /**
+     * The desktop opens again in the task it belongs in. If that is not the Home
+     * task, [HomeActivity] goes, and Android returns to its own launcher.
+     */
+    fun restartDesktop(activity: Activity) {
+        if (restarting) return
+        restarting = true
+        leaving = needsRestart != Restart.APART
+        if (leaving) HomeWallpaper.leave()
         Workspaces.restart(activity) {
+            restarting = false
             leaving = false
             HomeWallpaper.refresh(on)
         }
@@ -307,8 +325,7 @@ internal object HomeApp {
     private fun stop(context: Context) {
         offer(context, false)
         on = false
-        leftBehind = false
-        unlist(false)
+        needsRestart = null
         AndroidApps.send()
     }
 

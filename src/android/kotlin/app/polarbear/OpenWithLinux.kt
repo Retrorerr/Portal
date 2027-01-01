@@ -176,13 +176,13 @@ abstract class OpenWithLinuxActivity : Activity() {
             return
         }
         val inCard = LinuxApps.opensInCard(this, app, catalog)
-        val card = if (inCard) AppWindowActivity.intent(this, app, listOf(address.toString())) else AppWindows.portalIntent(this)
+        val card = if (inCard) AppWindowActivity.intent(this, app, listOf(address.toString())) else PortalActivity.openIntent(this)
         if (scheme == "content") {
             card.clipData = ClipData.newRawUri(null, address)
             card.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         try {
-            startActivity(card)
+            startActivity(if (inCard) card else HomeApp.wayIn(this, card))
             if (!inCard) AppWindows.openInDesktop(this, app, address.toString())
         } catch (_: SecurityException) {
             Toast.makeText(applicationContext, "The other app did not let Portal read this.", Toast.LENGTH_SHORT).show()

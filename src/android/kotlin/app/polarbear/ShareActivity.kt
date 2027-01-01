@@ -56,7 +56,7 @@ class ShareActivity : Activity() {
 
     private fun start(portal: Intent) {
         try {
-            startActivity(portal)
+            startActivity(HomeApp.wayIn(this, portal))
         } catch (_: SecurityException) {
             Toast.makeText(applicationContext, "The other app did not let Portal read this.", Toast.LENGTH_SHORT).show()
         }

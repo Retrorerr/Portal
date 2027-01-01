@@ -291,7 +291,10 @@ internal class PortalDisplays(private val host: PortalActivity) {
     fun bringPortalForward() {
         if (host.onScreen || host.isFinishing || host.isDestroyed) return
         try {
-            host.startActivity(launchIntent(), displayOptions(host.currentDisplay()?.displayId ?: Display.DEFAULT_DISPLAY))
+            // Whatever Portal opened over itself closes: with the Home screen below,
+            // Android would put a second desktop on top of it instead.
+            val portal = launchIntent().addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            host.startActivity(portal, displayOptions(host.currentDisplay()?.displayId ?: Display.DEFAULT_DISPLAY))
         } catch (error: RuntimeException) {
             Log.w(TAG, "Could not bring Portal forward", error)
         }

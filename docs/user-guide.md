@@ -124,11 +124,11 @@ Which Linux app is used is set in Linux, in System Settings → Default Applicat
 
 Portal can take the place of Android's launcher, so the Home button opens your Linux desktop.
 
-- Open the floating pill, tap **Portal settings**, turn on **Use as Home app** and confirm it in Android.
+- Open the floating pill, tap **Portal settings**, turn on **Use as Home app** and confirm it in Android. Tap **Restart** there to finish: until then the running desktop stays in the recent apps.
 - Your Android apps appear in the desktop's app menu. Press Home or swipe up to come back from one. Apps in a work profile are not listed.
 - Uninstalling one from the Linux menu opens Android's own question, and removes the app for real. An app that came with your device opens its Android page instead.
 - **Match wallpaper** gives Android's home screen the desktop's wallpaper, also after you switch workspaces. Turning it off brings your own picture back where Android lets Portal keep a copy. It can't bring back a live wallpaper, and says so before you turn it on.
-- To go back, turn **Use as Home app** off and tap **Restart**. The desktop opens again as an ordinary app, without your open Linux apps, and Home opens Android's launcher. If you choose another Home app in Android's settings instead, Portal keeps opening and closing like a Home screen until it restarts.
+- To go back, turn **Use as Home app** off and, if Portal asks, tap **Restart**. The desktop opens again as an ordinary app, without your open Linux apps, and Home opens Android's launcher. If you choose another Home app in Android's settings instead, Portal keeps opening and closing like a Home screen until it restarts.
 - If the desktop closes, Portal shows your Android apps and a button to open it again.
 
 This is new and has not been tried on many devices. If something goes wrong, turn it off and report it on GitHub with **Report** in the floating pill.

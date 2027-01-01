@@ -296,6 +296,16 @@ internal object AppWindows {
         }.onFailure { Log.w(TAG, "could not end an earlier card", it) }
     }
 
+    /**
+     * Before Portal starts: its card may still be there from a process Android
+     * ended, and it can only be there once. Android would also open that one as
+     * it was, and only then hand over what Portal is opened with now.
+     */
+    fun endEarlierPortals(context: Context) {
+        endOtherPortals(context, null)
+        if (HomeApp.replaced(context)) HomeApp.endHomeTask(context)
+    }
+
     private fun startPortalBehind(window: AppWindowActivity) {
         if (window.startingPortal) return
         Workspaces.openNext(window.app.workspace)?.let { reason ->
@@ -303,14 +313,13 @@ internal object AppWindows {
             return
         }
         window.startingPortal = true
-        // Its card may still be there from a process Android ended, and Portal
-        // can only be there once.
-        endOtherPortals(window, null)
-        if (HomeApp.replaced(window)) HomeApp.endHomeTask(window)
+        endEarlierPortals(window)
         // There Portal belongs above the Home screen, and one that Android ended
         // is still listed there: a second one would end the process.
         HomeApp.restart(window)?.let { return window.startActivity(it) }
-        val portal = Intent(window, PortalActivity::class.java)
+        // The icon's own intent, so that the icon finds this task.
+        val portal = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            .setClass(window, PortalActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
         window.startActivity(portal, ActivityOptions.makeTaskLaunchBehind().toBundle())
     }
@@ -338,7 +347,7 @@ internal object AppWindows {
 
     fun openPortal(context: Context) = context.startActivity(portalIntent(context))
 
-    fun portalIntent(context: Context): Intent = PortalActivity.openIntent(context)
+    fun portalIntent(context: Context): Intent = HomeApp.wayIn(context, PortalActivity.openIntent(context))
 
     /**
      * What the desktop shows before it is ready. The way in after a start is

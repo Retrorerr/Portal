@@ -373,10 +373,11 @@ object Workspaces {
 
     /** Closes the desktop and opens the same workspace again, or calls [stayed] if it can't be closed. Main thread. */
     fun restart(context: Context, stayed: () -> Unit) {
-        val now = state.value
-        val refusal = transferRefusal()
-            ?: "Wait for the switch to finish first.".takeIf { now.switching != null }
-            ?: openNext(now.active)
+        val refusal = transferRefusal() ?: try {
+            ComposeOverlay.nativeReopenWorkspace()
+        } catch (_: UnsatisfiedLinkError) {
+            "Portal couldn't restart."
+        }
         val app = context.applicationContext
         fun stays(reason: String?) {
             if (reason != null) Toast.makeText(app, reason, Toast.LENGTH_LONG).show()
@@ -427,12 +428,14 @@ object Workspaces {
             Process.killProcess(Process.myPid())
             return
         }
-        val intent = home ?: context.packageManager.getLaunchIntentForPackage(context.packageName)
-            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-        if (intent != null) {
-            runCatching { context.startActivity(intent) }
-                .onFailure { Log.e(TAG, "could not relaunch Portal", it) }
-        }
+        val intent = home ?: PortalActivity.openIntent(context)
+            .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        runCatching { context.startActivity(intent) }
+            .onSuccess {
+                // The Home screen would open the desktop in the task it still has.
+                if (home != null) PortalActivity.current?.takeIf { it.isTaskRoot }?.finishAndRemoveTask()
+            }
+            .onFailure { Log.e(TAG, "could not relaunch Portal", it) }
         Process.killProcess(Process.myPid())
     }
 

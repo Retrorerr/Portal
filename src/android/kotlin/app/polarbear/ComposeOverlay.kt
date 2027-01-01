@@ -100,6 +100,8 @@ object ComposeOverlay {
     @JvmStatic external fun nativeOpenWorkspaceNext(id: String): String?
     /** Whether an update, install, backup or switch is running, which must not be cut off. Not on the main thread. */
     @JvmStatic external fun nativeWorkGoingOn(): Boolean
+    /** Have the open workspace open again after a restart; null on success, else why not. */
+    @JvmStatic external fun nativeReopenWorkspace(): String?
     /** Make a workspace the next launch opens; null on success, else why not. */
     @JvmStatic external fun nativeCreateWorkspace(name: String, distro: String): String?
     /** Have the next launch resume a workspace's install; null on success. */

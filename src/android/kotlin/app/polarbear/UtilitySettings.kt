@@ -120,7 +120,7 @@ internal fun PortalSettingsContent(
             SettingsDivider(palette)
             SettingsToggle(
                 title = "Use as Home app",
-                subtitle = if (HomeApp.on && !HomeApp.asksRestart) {
+                subtitle = if (HomeApp.switchedOn) {
                     "The Home button opens your desktop. If something goes wrong, report it on GitHub."
                 } else {
                     "The Home button opens Android's launcher"
@@ -128,24 +128,36 @@ internal fun PortalSettingsContent(
                 info = "Your desktop also opens after a restart, and your Android apps are in its app menu. " +
                     "This is new and may not work well on every device. If you have a problem, turn it off and " +
                     "report it on GitHub with Report in Portal's menu.",
-                checked = HomeApp.on && !HomeApp.asksRestart,
+                checked = HomeApp.switchedOn,
                 palette = palette,
                 accessory = { SettingsBadge("Experimental", palette) },
                 onChange = { HomeApp.set(host, it) },
             )
-            Folding(HomeApp.leftBehind || HomeApp.asksRestart) {
-                val left = remember { HomeApp.leftBehind }
+            val restart = HomeApp.needsRestart
+            // It still shows its words while it folds away.
+            var shown by remember { mutableStateOf(restart) }
+            if (restart != null) shown = restart
+            Folding(restart != null) {
                 Column {
                     SettingsDivider(palette)
                     Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         SettingsRowText(
-                            if (left) "Restart the desktop" else "Restart to turn it off",
-                            if (left) "Until then Portal opens and closes like a Home screen. Your Linux apps will close."
-                            else "Your Linux apps will close.",
+                            when (shown) {
+                                HomeApp.Restart.APART -> "Restart to finish"
+                                HomeApp.Restart.LEFT_BEHIND -> "Restart the desktop"
+                                else -> "Restart to turn it off"
+                            },
+                            when (shown) {
+                                HomeApp.Restart.APART -> "Until then Portal stays in the recent apps. "
+                                HomeApp.Restart.LEFT_BEHIND -> "Until then Portal opens and closes like a Home screen. "
+                                else -> ""
+                            } + "Your Linux apps will close.",
                             palette,
                             Modifier.weight(1f).padding(end = 12.dp),
                         )
-                        AppActionPill("Restart", primary = true, palette = palette) { HomeApp.restartOutside(host) }
+                        AppActionPill(if (HomeApp.restarting) "Restarting" else "Restart", primary = !HomeApp.restarting, palette = palette) {
+                            HomeApp.restartDesktop(host)
+                        }
                     }
                 }
             }
