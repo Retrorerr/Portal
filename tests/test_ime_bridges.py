@@ -298,6 +298,7 @@ class Bridge(unittest.TestCase):
         self.nothing_more()
 
         self.command(token, f"COMMIT:{b64('a')}", "SYNC:5", "DELETE:1")
+        self.assertEqual(hypr.expect(8, 2), bytes(16))  # the user is there
         self.assertEqual(hypr.expect(6, 0), string("a"))
         hypr.expect(6, 3)
         self.assertEqual(hypr.expect(1, 0), one(10))
@@ -305,6 +306,9 @@ class Bridge(unittest.TestCase):
         self.assertEqual(struct.unpack("<III", hypr.expect(8, 1))[1:], (14, 0))
         hypr.send(event(10, 0, one(0)), event(1, 1, one(10)))
         self.assertEqual(self.line(), f"SYNCED:wayland:{token}:5")
+        self.command(token, f"COMMIT:{b64('b')}")
+        self.assertEqual(hypr.expect(6, 0), string("b"))  # not said with every letter
+        hypr.expect(6, 3)
 
         # Sensitive data (0x80) and a pin (9) are, from the first event on.
         for hint, purpose, kind in ((0x80, 0, "text"), (0, 9, "password")):
@@ -339,10 +343,26 @@ class Bridge(unittest.TestCase):
         hypr.send(event(6, 0), event(6, 5))
         token = self.activated()
         self.assertEqual(self.line(), f"FIELD:wayland:{token}:text:")
-        windows.close()
-        self.nothing_more()
         hypr.send(event(6, 1), event(6, 5))
         self.assertEqual(self.line(), f"DEACTIVATE:wayland:{token}:0")
+
+        # A window that hides and returns with no other focus in between gets it anew. It may
+        # have another address then.
+        listener.settimeout(0.3)
+        for told in (b"closewindow>>66bb\nactivewindowv2>>77cc\nactivewindowv2>>66bb\n",
+                     b"closewindow>>88dd\nactivewindowv2>>66bb\nactivewindowv2>>\nactivewindowv2>>88dd\n",
+                     b"activewindowv2>>\nactivewindowv2>>66bb\n"):
+            windows.sendall(told)
+            with self.assertRaises(TimeoutError, msg=told):
+                listener.accept()
+        windows.sendall(b"closewindow>>66bb\nactivewindowv2>>\nactivewindowv2>>\n")
+        windows.sendall(b"openwindow>>99ee,1,a,b\nactivewindowv2>>99ee\n")
+        listener.settimeout(5)
+        listener.accept()[0].close()
+        windows.close()
+        self.nothing_more()
+        hypr.send(event(6, 0), event(6, 5))
+        self.activated()
 
 
 @unittest.skipUnless(hasattr(socket, "AF_UNIX"), "needs Unix sockets")
@@ -396,6 +416,28 @@ class RoomForTheKeyboard(unittest.TestCase):
         self.assertEqual(self.reserved(desktop), 240)
         self.room.ask("0")
         self.assertEqual(self.reserved(desktop), 0)
+
+    def renewed(self, desktop):
+        for wanted in (1, 0):
+            self.assertEqual(desktop.expect(self.LAYER, 4), one(wanted))
+            desktop.expect(self.SURFACE, 6)
+
+    def test_it_takes_the_focus_and_gives_it_back(self):
+        self.room.renew_focus()
+        desktop = self.accept()
+        self.set_up(desktop)
+        desktop.send(event(self.LAYER, 0, struct.pack("<III", 7, 1000, 1)))
+        self.assertEqual(desktop.expect(self.LAYER, 6), one(7))
+        desktop.expect(self.SURFACE, 1)
+        desktop.expect(self.SURFACE, 6)
+        self.renewed(desktop)  # once the surface is there, and only once
+        desktop.send(event(self.LAYER, 0, struct.pack("<III", 8, 1000, 1)))
+        desktop.expect(self.LAYER, 6)
+        desktop.expect(self.SURFACE, 6)
+        self.room.ask("400")
+        self.assertEqual(self.reserved(desktop), 400)
+        self.room.renew_focus()
+        self.renewed(desktop)
 
     def test_space_kept_for_a_bar_that_stays_is_not_added(self):
         kept = Path(os.environ["XDG_RUNTIME_DIR"]) / "portal-bare-bottom"

@@ -53,6 +53,10 @@ NEW_FIELD_S = 0.15
 # A window that takes the focus without a text field says so within this time.
 FIELD_LOST_S = 0.1
 
+# Text from an input method is no user activity to Hyprland, whose screensaver would come up
+# over what is being typed. While there is text, it is told this often.
+ACTIVITY_S = 20.0
+
 # Only static event categories may reach diagnostics. Never log commands,
 # key values, client data or exceptions (which may contain decoded input).
 def log(event):
@@ -337,6 +341,8 @@ class Room(threading.Thread):
     Panels move up with it, except where a shell keeps the space for its bar
     with a strip of its own and the bar stays below the keyboard. That space
     counts as the keyboard's (portal-active-window measures it).
+
+    On Hyprland the strip also repairs the focus of a window (renew_focus).
     """
 
     GLOBALS = {"wl_compositor": 4, "wl_shm": 1, "wl_output": 1,
@@ -346,6 +352,7 @@ class Room(threading.Thread):
         super().__init__(daemon=True)
         self.asked, self.wake = os.pipe()
         self.thousandths = 0
+        self.renewing = False
 
     @staticmethod
     def bare():
@@ -363,6 +370,14 @@ class Room(threading.Thread):
         if thousandths == self.thousandths:
             return
         self.thousandths = thousandths
+        self.awake()
+
+    def renew_focus(self):
+        """Takes the keyboard focus and gives it back to the window that had it."""
+        self.renewing = True
+        self.awake()
+
+    def awake(self):
         os.write(self.wake, b"x")
         if not self.is_alive() and self.ident is None:
             self.start()
@@ -372,10 +387,11 @@ class Room(threading.Thread):
             os.read(self.asked, 64)
             try:
                 # The desktop takes the strip away with its screen.
-                while self.thousandths:
+                while self.thousandths or self.renewing:
                     self.serve()
                     time.sleep(1)
             except (OSError, struct.error):
+                self.renewing = False
                 log("This desktop makes no room for the keyboard")
 
     def connect(self):
@@ -415,11 +431,20 @@ class Room(threading.Thread):
                     send(SURFACE, 6)  # commit
                     log("Room for the keyboard changed")
 
+            def renew():
+                if configured and self.renewing:
+                    self.renewing = False
+                    for wanted in (1, 0):  # exclusive, none
+                        send(LAYER, 4, struct.pack("<I", wanted))  # set_keyboard_interactivity
+                        send(SURFACE, 6)
+                    log("Renewed the focus")
+
             while True:
                 ready, _, _ = select.select([sock, self.asked], [], [])
                 if self.asked in ready:
                     os.read(self.asked, 64)
                     reserve()
+                    renew()
                 if sock not in ready:
                     continue
                 chunk = sock.recv(4096)
@@ -468,6 +493,7 @@ class Room(threading.Thread):
                             configured = True
                             send(SURFACE, 1, struct.pack("<Iii", BUFFER, 0, 0))
                         send(SURFACE, 6)
+                        renew()
                     elif target == LAYER and opcode == 1:  # closed
                         return
                     elif target == OUTPUT and opcode == 1:  # logical_size
@@ -523,6 +549,7 @@ def run_v2(room):
     serial = 0
     current_preedit = ""
     last_key_time = 0.0
+    last_activity = -ACTIVITY_S
     wayland_buf = b""
     token = 0
     cmd_buf = b""
@@ -553,12 +580,16 @@ def run_v2(room):
             log("Failed to send v2 preedit_string")
 
     def send_commit_string(text: str):
-        nonlocal current_preedit
+        nonlocal current_preedit, last_activity
         if not active:
             log("Warning: commit_string requested with no active v2 context")
             return
         settle()
         try:
+            if vk_ready and time.monotonic() - last_activity >= ACTIVITY_S:
+                last_activity = time.monotonic()
+                # Opcode 2 on zwp_virtual_keyboard_v1: modifiers, none of them held
+                s.sendall(struct.pack("<IIIIII", vk_id, (24 << 16) | 2, 0, 0, 0, 0))
             # Opcode 0: commit_string(text) + Opcode 3: commit(serial)
             # Omitting set_preedit_string clears any active preedit atomically.
             body = wl_string(text)
@@ -662,6 +693,13 @@ def run_v2(room):
     activated_at = 0.0
     away = False  # the active field's window has lost the focus to nothing
     back_at = None  # when to believe that the field has it again
+    # A window that hides and returns keeps its surface. With no other focus in between,
+    # Hyprland takes it for focused all along: it tells neither the window nor its text field,
+    # and drops what is typed there. Its events name the returned window anew, so the next one
+    # to get the focus may be it.
+    front = b""  # the last window that had the focus
+    closed = False  # it is gone
+    nothing = False  # and nothing has had the focus since
     private = False
     content = (0, 0)
     around = None
@@ -813,6 +851,16 @@ def run_v2(room):
                 if chunk:
                     *lines, windows_buf = (windows_buf + chunk).split(b"\n")
                     focused = [line for line in lines if line.startswith(b"activewindowv2>>")]
+                    for line in lines:
+                        event, _, window = line.partition(b">>")
+                        if event == b"closewindow":
+                            closed = closed or not front or window == front
+                        elif event == b"activewindowv2" and not window:
+                            nothing = closed
+                        elif event == b"activewindowv2":
+                            if nothing:
+                                room.renew_focus()
+                            front, closed, nothing = window, False, False
                     if focused and focused[-1] != b"activewindowv2>>":
                         if away:
                             back_at = time.monotonic() + FIELD_LOST_S
