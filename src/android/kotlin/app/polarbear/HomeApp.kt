@@ -1,6 +1,7 @@
 package app.polarbear
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.role.RoleManager
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
@@ -8,13 +9,16 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
+import android.view.Display
 import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.IntentCompat
 
 /**
  * Portal as Android's Home app. [HomeActivity] is only offered to Android while
@@ -28,6 +32,10 @@ internal object HomeApp {
 
     var on by mutableStateOf(false)
         private set
+
+    /** [HomeActivity] started the desktop itself. */
+    const val EXTRA_FROM_HOME = "app.polarbear.extra.FROM_HOME"
+    private const val EXTRA_PASSED = "app.polarbear.extra.PASSED"
 
     private var askedAt = 0L
 
@@ -79,6 +87,7 @@ internal object HomeApp {
         val offered = offered(context)
         val was = on
         on = isHome(context)
+        unlist(on)
         if (on && !was) AndroidApps.send()
         if (was && !on) AndroidApps.send()
         HomeWallpaper.refresh(on)
@@ -116,6 +125,73 @@ internal object HomeApp {
         )
     }
 
+    /**
+     * A notification, a share or the app's icon can start the desktop in a task
+     * of its own, which Android lists in Recents as any app's. Before anything
+     * of it has started, [HomeActivity] opens it instead, in a new process: this
+     * one can't go on without the activity. Returns when there is nothing to do.
+     */
+    fun takeIn(portal: Activity) {
+        if (portal.intent.getBooleanExtra(EXTRA_FROM_HOME, false) || !portal.isTaskRoot) return
+        @Suppress("DEPRECATION")
+        val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) portal.display else portal.windowManager.defaultDisplay
+        if (display?.displayId != Display.DEFAULT_DISPLAY) return
+        val home = restart(portal) ?: return
+        // Only Android can make a Home task. Without one, HomeActivity would
+        // land in the very task that ends here; refresh() hides it instead.
+        if (!homeRuns(portal)) return
+        val passed = Intent(portal.intent)
+        home.putExtra(EXTRA_PASSED, passed)
+        // The right to read shared files goes along.
+        home.clipData = passed.clipData
+        home.addFlags(passed.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try {
+            portal.startActivity(home)
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "The Home screen could not open the desktop", error)
+            return
+        }
+        Log.i(TAG, "the desktop opens in the Home screen's task")
+        portal.finishAndRemoveTask()
+        Process.killProcess(Process.myPid())
+    }
+
+    /** What [takeIn] was given. Other apps can send this too, so it only ever goes to Portal's own activity. */
+    fun passedOn(intent: Intent): Intent? = try {
+        IntentCompat.getParcelableExtra(intent, EXTRA_PASSED, Intent::class.java)?.let { passed ->
+            passed.selector = null
+            passed.setFlags(passed.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    } catch (error: RuntimeException) {
+        Log.w(TAG, "Unreadable launch", error)
+        null
+    }
+
+    private fun tasks(context: Context) =
+        context.getSystemService(ActivityManager::class.java)?.appTasks.orEmpty().mapNotNull { task ->
+            runCatching { task to task.taskInfo }.getOrNull()
+        }
+
+    private fun homeRuns(context: Context) = tasks(context).any { (_, info) ->
+        @Suppress("DEPRECATION")
+        info.id != -1 && info.baseIntent.component?.className == HomeActivity::class.java.name
+    }
+
+    /**
+     * A desktop that ran before Portal became the Home app, or that opened
+     * without a Home task to go to, keeps its own until it restarts.
+     */
+    private fun unlist(yes: Boolean) {
+        val portal = PortalActivity.current?.takeIf { it.isTaskRoot } ?: return
+        @Suppress("DEPRECATION")
+        runCatching {
+            val (task, info) = tasks(portal).firstOrNull { (_, info) -> info.id == portal.taskId } ?: return
+            // Android keeps this with the task, also past this process.
+            val hidden = info.baseIntent.flags and Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS != 0
+            if (hidden != yes) task.setExcludeFromRecents(yes)
+        }.onFailure { Log.w(TAG, "Recents could not be told about the desktop", it) }
+    }
+
     /** Puts the Home task in front again, with the desktop as it is. */
     fun bringBack(context: Context) {
         try {
@@ -140,6 +216,7 @@ internal object HomeApp {
     private fun stop(context: Context) {
         offer(context, false)
         on = false
+        unlist(false)
         AndroidApps.send()
     }
 

@@ -93,19 +93,19 @@ class HomeActivity : AppCompatActivity() {
                     PortalUiDensity {
                         val palette = LocalPortalPalette.current
                         Box(Modifier.fillMaxSize().background(palette.background)) {
-                            if (!opening) HomeScreen(apps, palette, ::openDesktop, ::openApp, ::openAppInfo) { HomeApp.choose(this@HomeActivity) }
+                            if (!opening) HomeScreen(apps, palette, { openDesktop() }, ::openApp, ::openAppInfo) { HomeApp.choose(this@HomeActivity) }
                         }
                     }
                 }
             }
         })
         // With a state, Android only brings back what was here before.
-        if (state == null) openDesktop()
+        if (state == null) openDesktop(HomeApp.passedOn(intent))
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        openDesktop()
+        openDesktop(HomeApp.passedOn(intent))
     }
 
     override fun onStart() {
@@ -127,15 +127,16 @@ class HomeActivity : AppCompatActivity() {
     /**
      * Brings the desktop forward if it runs, or starts it above this. In the
      * Home task it is Android's home screen: pressing Home there has nothing
-     * to leave.
+     * to leave. [with]: what Portal was opened with outside of that task.
      */
-    private fun openDesktop() {
+    private fun openDesktop(with: Intent? = null) {
         opening = true
         main.removeCallbacks(stopWaiting)
         main.postDelayed(stopWaiting, OPENING_MS)
         startActivity(
-            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            (with ?: Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER))
                 .setClass(this, PortalActivity::class.java)
+                .putExtra(HomeApp.EXTRA_FROM_HOME, true)
                 // One desktop only: a second one ends the process, and the session with it.
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
         )
