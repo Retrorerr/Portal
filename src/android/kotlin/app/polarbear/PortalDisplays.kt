@@ -361,7 +361,8 @@ internal class PortalDisplays(private val host: PortalActivity) {
             .putExtra(EXTRA_DISPLAY_MOVE, true)
 
         /** Brings the desktop back to the device's own screen, moved or presented; start it there. */
-        fun returnIntent(context: Context): Intent = moveIntent(context).putExtra(EXTRA_RETURN, true)
+        fun returnIntent(context: Context): Intent = moveIntent(context)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP).putExtra(EXTRA_RETURN, true)
 
         fun displayOptions(displayId: Int): android.os.Bundle =
             ActivityOptions.makeBasic().setLaunchDisplayId(displayId).toBundle()

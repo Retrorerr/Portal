@@ -250,8 +250,7 @@ class SessionService : Service() {
             val open = PendingIntent.getActivity(
                 context,
                 0,
-                Intent(context, PortalActivity::class.java)
-                    .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PortalActivity.openIntent(context),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
             val builder = Notification.Builder(context, CHANNEL_ID)

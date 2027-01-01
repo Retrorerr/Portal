@@ -338,8 +338,7 @@ internal object AppWindows {
 
     fun openPortal(context: Context) = context.startActivity(portalIntent(context))
 
-    fun portalIntent(context: Context): Intent = Intent(context, PortalActivity::class.java)
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    fun portalIntent(context: Context): Intent = PortalActivity.openIntent(context)
 
     /**
      * What the desktop shows before it is ready. The way in after a start is

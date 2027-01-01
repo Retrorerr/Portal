@@ -383,7 +383,7 @@ open class PortalActivity : GameActivity() {
             rawFinger = intent.getBooleanExtra("portal_raw_finger", rawFinger)
         }
         if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER) &&
-            !intent.getBooleanExtra(PortalDisplays.EXTRA_DISPLAY_MOVE, false)
+            !intent.getBooleanExtra(PortalDisplays.EXTRA_DISPLAY_MOVE, false) && !intent.getBooleanExtra(EXTRA_OWN, false)
         ) {
             DesktopControlActivity.showOnTablet(this)
         }
@@ -1449,6 +1449,21 @@ open class PortalActivity : GameActivity() {
         const val REFRESH_PEAK = 2
         private const val IDLE_REFRESH_HZ = 60f
         private val processHostsActivity = AtomicBoolean(false)
+
+        /** Portal's own code opens the desktop, rather than its icon. */
+        private const val EXTRA_OWN = "app.polarbear.extra.OWN"
+
+        /**
+         * Brings the desktop forward, or starts it. A page opened from it, such
+         * as Android's file picker, may be over it in the same task: that one is
+         * closed, because Android would otherwise put a second desktop on top,
+         * which ends the process and the session with it. The action is that of
+         * the icon, so the icon finds a task this started.
+         */
+        fun openIntent(context: android.content.Context): Intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            .setClass(context, PortalActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(EXTRA_OWN, true)
 
         @JvmStatic private external fun nativeEnvironmentChanged()
         @JvmStatic private external fun nativeAudioOutputChanged()

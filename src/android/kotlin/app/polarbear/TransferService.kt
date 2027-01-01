@@ -85,8 +85,7 @@ class TransferService : Service() {
                     },
                 )
             }
-            val open = Intent(context, PortalActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            val open = PortalActivity.openIntent(context)
             val backup = when (Snapshots.transfer) {
                 Snapshots.Job.BackUp -> "Backing up a workspace"
                 Snapshots.Job.OpenBackup -> "Restoring a workspace"

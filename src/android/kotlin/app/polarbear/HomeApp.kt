@@ -189,7 +189,7 @@ internal object HomeApp {
      * animates it as a launcher.
      */
     private fun moveOut(portal: Activity) {
-        if (portal.isTaskRoot || !replaced(portal)) return
+        if (!inHomeTask(portal) || !replaced(portal)) return
         val opened = Intent(portal.intent).apply {
             selector = null
             removeExtra(EXTRA_FROM_HOME)
@@ -219,7 +219,7 @@ internal object HomeApp {
 
     /** Another app is the Home app, so nothing of Portal belongs in that task. */
     fun endHomeTask(context: Context) = tasks(context).forEach { (task, info) ->
-        if (info.baseIntent.component?.className != HomeActivity::class.java.name) return@forEach
+        if (!isHomeTask(info)) return@forEach
         runCatching { task.finishAndRemoveTask() }.onFailure { Log.w(TAG, "The Home task could not be ended", it) }
     }
 
@@ -241,7 +241,7 @@ internal object HomeApp {
 
     private fun homeRuns(context: Context) = tasks(context).any { (_, info) ->
         @Suppress("DEPRECATION")
-        info.id != -1 && info.baseIntent.component?.className == HomeActivity::class.java.name
+        info.id != -1 && isHomeTask(info)
     }
 
     /**
@@ -272,7 +272,16 @@ internal object HomeApp {
     }
 
     /** The desktop is in [HomeActivity]'s task. Android ends all of that when the activity is taken from it. */
-    fun holdsDesktop() = PortalActivity.current?.isTaskRoot == false
+    fun holdsDesktop() = PortalActivity.current?.let(::inHomeTask) == true
+
+    private fun inHomeTask(portal: Activity): Boolean {
+        if (portal.isTaskRoot) return false
+        @Suppress("DEPRECATION")
+        return tasks(portal).any { (_, info) -> info.id == portal.taskId && isHomeTask(info) }
+    }
+
+    private fun isHomeTask(info: ActivityManager.RecentTaskInfo) =
+        info.baseIntent.component?.className == HomeActivity::class.java.name
 
     /** The switch in Portal's settings. */
     fun set(activity: Activity, yes: Boolean) = when {

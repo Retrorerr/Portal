@@ -25,8 +25,7 @@ class ShareActivity : Activity() {
             emptyList<Uri>() to ""
         }
         val link = LINK.find(text)?.value
-        val portal = Intent(this, PortalActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val portal = PortalActivity.openIntent(this)
             .putExtra(EXTRA_ID, UUID.randomUUID().toString())
         when {
             files.isNotEmpty() && Workspaces.state.value.switching != null ->
@@ -39,12 +38,12 @@ class ShareActivity : Activity() {
                     // The desktop is running, so there is no need to leave the other app.
                     TransferService.keepReadable(this, clip)
                     Toast.makeText(applicationContext, "Copying to your desktop's Downloads", Toast.LENGTH_SHORT).show()
-                } else portal.setAction(ACTION_FILES).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).let {
+                } else portal.putExtra(EXTRA_KIND, FILES).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).let {
                     it.clipData = clip
                     start(it)
                 }
             }
-            link != null -> start(portal.setAction(ACTION_LINK).putExtra(Intent.EXTRA_TEXT, link))
+            link != null -> start(portal.putExtra(EXTRA_KIND, LINK_KIND).putExtra(Intent.EXTRA_TEXT, link))
             text.isNotEmpty() -> {
                 getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Portal", text))
                 start(portal)
@@ -71,27 +70,28 @@ class ShareActivity : Activity() {
     }.filterIsInstance<Uri>().filter { it.scheme == "content" }.distinct()
 
     companion object {
-        private const val ACTION_FILES = "app.polarbear.SHARED_FILES"
-        private const val ACTION_LINK = "app.polarbear.SHARED_LINK"
+        private const val EXTRA_KIND = "app.polarbear.extra.SHARED"
+        private const val FILES = "files"
+        private const val LINK_KIND = "link"
         private const val EXTRA_ID = "app.polarbear.SHARE_ID"
         private const val LAST_ID = "last_share"
         private val LINK = Regex("""https?://\S+""")
 
         /** Portal's activity got an intent. True when it was a share from here. */
         fun receive(host: PortalActivity, intent: Intent): Boolean {
-            if (intent.action != ACTION_FILES && intent.action != ACTION_LINK) return false
+            val kind = intent.getStringExtra(EXTRA_KIND) ?: return false
             // Android starts the activity from this intent again after Portal
             // was closed, even in a new process.
             val id = intent.getStringExtra(EXTRA_ID) ?: return false
             val handled = host.getSharedPreferences("portal_sharing", MODE_PRIVATE)
             if (handled.getString(LAST_ID, null) == id) return true
             handled.edit().putString(LAST_ID, id).apply()
-            when (intent.action) {
-                ACTION_FILES -> {
+            when (kind) {
+                FILES -> {
                     val clip = intent.clipData ?: return false
                     FileTransfers.importShared(host, (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri })
                 }
-                ACTION_LINK -> DesktopBridge.openLink(intent.getStringExtra(Intent.EXTRA_TEXT) ?: return false)
+                LINK_KIND -> DesktopBridge.openLink(intent.getStringExtra(Intent.EXTRA_TEXT) ?: return false)
             }
             return true
         }
