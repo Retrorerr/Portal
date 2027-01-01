@@ -24,6 +24,7 @@ import android.os.Process
 import android.util.Log
 import android.view.PixelCopy
 import android.view.SurfaceView
+import android.widget.Toast
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -370,6 +371,24 @@ object Workspaces {
         }
     }
 
+    /** Closes the desktop and opens the same workspace again, or calls [stayed] if it can't be closed. Main thread. */
+    fun restart(context: Context, stayed: () -> Unit) {
+        val now = state.value
+        val refusal = transferRefusal()
+            ?: "Wait for the switch to finish first.".takeIf { now.switching != null }
+            ?: openNext(now.active)
+        val app = context.applicationContext
+        fun stays(reason: String?) {
+            if (reason != null) Toast.makeText(app, reason, Toast.LENGTH_LONG).show()
+            stayed()
+        }
+        if (refusal != null) return stays(refusal)
+        restartInto(context, null) {
+            refresh()
+            stays(state.value.error)
+        }
+    }
+
     /** Save this desktop's frame, stop Plasma cleanly, then restart Portal. */
     private fun restartInto(context: Context, surface: SurfaceView?, stayed: () -> Unit) {
         val app = context.applicationContext
@@ -400,9 +419,16 @@ object Workspaces {
      */
     internal fun relaunch(context: Context) {
         Log.i(TAG, "restarting Portal into another workspace")
-        val intent = HomeApp.restart(context) ?: context.packageManager.getLaunchIntentForPackage(context.packageName)
-            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        val home = HomeApp.restart(context)
         SessionService.endProcess(context)
+        val inHomeTask = PortalActivity.current?.takeIf { home == null && HomeApp.holdsDesktop() }
+        if (inHomeTask != null) {
+            HomeApp.openOutside(inHomeTask)
+            Process.killProcess(Process.myPid())
+            return
+        }
+        val intent = home ?: context.packageManager.getLaunchIntentForPackage(context.packageName)
+            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
         if (intent != null) {
             runCatching { context.startActivity(intent) }
                 .onFailure { Log.e(TAG, "could not relaunch Portal", it) }

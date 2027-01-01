@@ -116,7 +116,7 @@ open class PortalActivity : GameActivity() {
         // destroyed (OxygenOS relaunches Portal this way during an update).
         // End the process; Android restarts this not-yet-resumed Activity in a
         // fresh one, the same as when onDestroy wins that race.
-        if (!processHostsActivity.get()) HomeApp.takeIn(this)
+        if (!processHostsActivity.get()) HomeApp.place(this)
         if (!processHostsActivity.compareAndSet(false, true)) {
             Log.w(TAG, "second Activity in one process; restarting in a fresh process")
             SessionService.endProcess(this)

@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.polarbear.gaming.NavRow
+import app.polarbear.setup.AppActionPill
 import app.polarbear.setup.PortalPalette
 import app.polarbear.setup.components.PortalGlyph
 import app.polarbear.setup.components.PortalIcon
@@ -119,7 +120,7 @@ internal fun PortalSettingsContent(
             SettingsDivider(palette)
             SettingsToggle(
                 title = "Use as Home app",
-                subtitle = if (HomeApp.on) {
+                subtitle = if (HomeApp.on && !HomeApp.asksRestart) {
                     "The Home button opens your desktop. If something goes wrong, report it on GitHub."
                 } else {
                     "The Home button opens Android's launcher"
@@ -127,11 +128,27 @@ internal fun PortalSettingsContent(
                 info = "Your desktop also opens after a restart, and your Android apps are in its app menu. " +
                     "This is new and may not work well on every device. If you have a problem, turn it off and " +
                     "report it on GitHub with Report in Portal's menu.",
-                checked = HomeApp.on,
+                checked = HomeApp.on && !HomeApp.asksRestart,
                 palette = palette,
                 accessory = { SettingsBadge("Experimental", palette) },
-                onChange = { if (it) HomeApp.ask(host) else HomeApp.leave(host) },
+                onChange = { HomeApp.set(host, it) },
             )
+            Folding(HomeApp.leftBehind || HomeApp.asksRestart) {
+                val left = remember { HomeApp.leftBehind }
+                Column {
+                    SettingsDivider(palette)
+                    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        SettingsRowText(
+                            if (left) "Restart the desktop" else "Restart to turn it off",
+                            if (left) "Until then Portal opens and closes like a Home screen. Your Linux apps will close."
+                            else "Your Linux apps will close.",
+                            palette,
+                            Modifier.weight(1f).padding(end = 12.dp),
+                        )
+                        AppActionPill("Restart", primary = true, palette = palette) { HomeApp.restartOutside(host) }
+                    }
+                }
+            }
             Folding(HomeApp.on) {
                 val canPutBack = remember(HomeWallpaper.on) { HomeWallpaper.canPutBack(host) }
                 Column {

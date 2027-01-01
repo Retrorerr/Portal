@@ -306,6 +306,7 @@ internal object AppWindows {
         // Its card may still be there from a process Android ended, and Portal
         // can only be there once.
         endOtherPortals(window, null)
+        if (HomeApp.replaced(window)) HomeApp.endHomeTask(window)
         // There Portal belongs above the Home screen, and one that Android ended
         // is still listed there: a second one would end the process.
         HomeApp.restart(window)?.let { return window.startActivity(it) }
