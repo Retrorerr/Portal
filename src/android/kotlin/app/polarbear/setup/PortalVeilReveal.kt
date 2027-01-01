@@ -612,7 +612,7 @@ private fun rememberPortalVeilMotionLayer(
     val density = LocalDensity.current
     val maxSmearPx = with(density) { MAX_SMEAR.toPx() }
     val shader = if (Build.VERSION.SDK_INT >= 33) {
-        remember { runCatching { RuntimeShader(VEIL_MOTION_SHADER) }.getOrNull() }
+        remember { VeilShader.create(VEIL_MOTION_SHADER) }
     } else null
     val featherCache = remember { FeatherBrushCache() }
 
@@ -627,11 +627,7 @@ private fun rememberPortalVeilMotionLayer(
             }
             val amount = strength().coerceIn(0f, 1f)
             if (Build.VERSION.SDK_INT >= 33 && shader != null && amount > 0.005f && size.width > 1f && size.height > 1f) {
-                shader.setFloatUniform("size", size.width, size.height)
-                shader.setFloatUniform("strength", amount)
-                shader.setFloatUniform("maxSmear", maxSmearPx)
-                // Android 13+ snapshots RuntimeShader uniforms at RenderEffect creation time.
-                renderEffect = createVeilMotionEffect(shader)
+                renderEffect = shader.effect(size, "strength", amount, "maxSmear", maxSmearPx)
             } else {
                 renderEffect = null
             }
@@ -671,25 +667,46 @@ private fun rememberPortalVeilMotionLayer(
         }
 }
 
+/**
+ * Keeps RuntimeShader out of the layer lambdas, which also run before Android
+ * 13. R8 merges lambdas and then casts what they captured before their first
+ * line, ahead of any SDK_INT check, and a cast to a class the device lacks
+ * throws NoClassDefFoundError even for null.
+ */
 @RequiresApi(33)
-private fun createVeilMotionEffect(shader: RuntimeShader) =
-    RenderEffect.createRuntimeShaderEffect(shader, "inputShader").asComposeRenderEffect()
+private class VeilShader(private val shader: RuntimeShader) {
+    fun effect(
+        size: Size,
+        amountName: String,
+        amount: Float,
+        reachName: String,
+        reach: Float,
+    ): androidx.compose.ui.graphics.RenderEffect {
+        shader.setFloatUniform("size", size.width, size.height)
+        shader.setFloatUniform(amountName, amount)
+        shader.setFloatUniform(reachName, reach)
+        // Android 13+ snapshots RuntimeShader uniforms at RenderEffect creation time.
+        return RenderEffect.createRuntimeShaderEffect(shader, "inputShader").asComposeRenderEffect()
+    }
+
+    companion object {
+        fun create(source: String): VeilShader? =
+            runCatching { VeilShader(RuntimeShader(source)) }.getOrNull()
+    }
+}
 
 @Composable
 private fun rememberPortalAffordanceSweepLayer(progress: () -> Float): Modifier {
     val density = LocalDensity.current
     val maxShiftPx = with(density) { 1.6.dp.toPx() }
     val shader = if (Build.VERSION.SDK_INT >= 33) {
-        remember { runCatching { RuntimeShader(AFFORDANCE_SWEEP_SHADER) }.getOrNull() }
+        remember { VeilShader.create(AFFORDANCE_SWEEP_SHADER) }
     } else null
 
     return Modifier.graphicsLayer {
         val phase = progress().coerceIn(0f, 1f)
         if (Build.VERSION.SDK_INT >= 33 && shader != null && phase > 0.002f && phase < 0.998f && size.width > 1f && size.height > 1f) {
-            shader.setFloatUniform("size", size.width, size.height)
-            shader.setFloatUniform("progress", phase)
-            shader.setFloatUniform("maxShift", maxShiftPx)
-            renderEffect = createVeilMotionEffect(shader)
+            renderEffect = shader.effect(size, "progress", phase, "maxShift", maxShiftPx)
         } else {
             renderEffect = null
         }
