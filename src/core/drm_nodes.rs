@@ -43,6 +43,12 @@
 //! sysfs `subsystem` link already exists on the host (`platform`) and is left
 //! alone. Opening the node still needs the `drmshim.so` preload, which
 //! answers the DRM version query Mesa uses to pick its kgsl winsys.
+//!
+//! Some devices seem to keep apps out of the GPU's sysfs directory, that link
+//! included (Galaxy tablets on 4.14 and 4.19 kernels). libdrm then knows no
+//! device for the node and Hyprland turns off GPU buffers for every window, so
+//! shells drawn on the GPU stay black. There all of `/sys/dev/char/M:m` is
+//! Portal's, bound from `<base>/sysfs/char`.
 
 use std::path::{Path, PathBuf};
 
@@ -98,6 +104,8 @@ pub struct FakeDrmBinds {
     pub uevent_file: PathBuf,
     pub drm_dir: PathBuf,
     pub class_dir: PathBuf,
+    /// Stands in for all of `/sys/dev/char/M:m` where Android hides it.
+    pub char_dir: Option<PathBuf>,
     /// Guest path `/sys/dev/char/M:m/device` resolves to, when readable.
     pub canonical_device_dir: Option<PathBuf>,
     pub major: u32,
@@ -110,16 +118,23 @@ impl FakeDrmBinds {
         let device_dir = guest_sysfs_device_dir(self.major, self.minor);
         let mut pairs = vec![
             (self.dri_dir.clone(), PathBuf::from("/dev/dri")),
-            (
-                self.uevent_file.clone(),
-                PathBuf::from(format!("{device_dir}/uevent")),
-            ),
-            (
-                self.drm_dir.clone(),
-                PathBuf::from(format!("{device_dir}/drm")),
-            ),
             (self.class_dir.clone(), PathBuf::from("/sys/class/drm")),
         ];
+        if let Some(char_dir) = &self.char_dir {
+            pairs.push((
+                char_dir.clone(),
+                PathBuf::from(format!("/sys/dev/char/{}:{}", self.major, self.minor)),
+            ));
+        } else {
+            pairs.push((
+                self.uevent_file.clone(),
+                PathBuf::from(format!("{device_dir}/uevent")),
+            ));
+            pairs.push((
+                self.drm_dir.clone(),
+                PathBuf::from(format!("{device_dir}/drm")),
+            ));
+        }
         if let Some(canonical) = &self.canonical_device_dir {
             pairs.push((self.uevent_file.clone(), canonical.join("uevent")));
             pairs.push((self.drm_dir.clone(), canonical.join("drm")));
@@ -140,10 +155,23 @@ pub fn canonical_device_dir(sys: &Path, major: u32, minor: u32) -> Option<PathBu
     (canonical != Path::new(&guest_sysfs_device_dir(major, minor))).then_some(canonical)
 }
 
-/// Build (or refresh) the fake tree under `base` for a kgsl node with the
-/// given `dev_t`. Idempotent; only writes what differs.
+/// Whether the sysfs mounted at `sys` tells apps the bus of the device, which
+/// libdrm reads from its `subsystem` link.
 #[cfg(unix)]
-pub fn build_fake_drm_tree(base: &Path, kgsl_rdev: u64) -> std::io::Result<FakeDrmBinds> {
+pub fn bus_is_readable(sys: &Path, major: u32, minor: u32) -> bool {
+    std::fs::read_link(sys.join(format!("dev/char/{major}:{minor}/device/subsystem")))
+        .is_ok_and(|bus| bus.ends_with("platform"))
+}
+
+/// Build (or refresh) the fake tree under `base` for a kgsl node with the
+/// given `dev_t`, beside the sysfs mounted at `sys`. Idempotent; only writes
+/// what differs.
+#[cfg(unix)]
+pub fn build_fake_drm_tree(
+    base: &Path,
+    sys: &Path,
+    kgsl_rdev: u64,
+) -> std::io::Result<FakeDrmBinds> {
     use std::fs;
     use std::os::unix::fs::symlink;
 
@@ -191,13 +219,28 @@ pub fn build_fake_drm_tree(base: &Path, kgsl_rdev: u64) -> std::io::Result<FakeD
     if !busy_file.is_file() {
         fs::write(&busy_file, "0\n")?;
     }
+    let char_dir = if bus_is_readable(sys, major, minor) {
+        None
+    } else {
+        let node = sysfs_dir.join("char");
+        let device_drm = node.join("device/drm");
+        fs::create_dir_all(&device_drm)?;
+        ensure_file(&node.join("uevent"), &class_uevent(major, minor))?;
+        ensure_file(&node.join("dev"), &format!("{major}:{minor}\n"))?;
+        ensure_link("/sys/class/drm", &node.join("subsystem"))?;
+        ensure_file(&node.join("device/uevent"), fake_uevent())?;
+        ensure_link("/sys/bus/platform", &node.join("device/subsystem"))?;
+        ensure_link(&class_path, &device_drm.join(RENDER_NODE_NAME))?;
+        Some(node)
+    };
 
     Ok(FakeDrmBinds {
         dri_dir,
         uevent_file,
         drm_dir,
         class_dir,
-        canonical_device_dir: canonical_device_dir(Path::new("/sys"), major, minor),
+        char_dir,
+        canonical_device_dir: canonical_device_dir(sys, major, minor),
         major,
         minor,
     })
@@ -241,6 +284,7 @@ mod tests {
             uevent_file: PathBuf::from("/h/sysfs/uevent"),
             drm_dir: PathBuf::from("/h/sysfs/drm"),
             class_dir: PathBuf::from("/h/sysfs/class-drm"),
+            char_dir: None,
             canonical_device_dir: None,
             major: 456,
             minor: 0,
@@ -248,12 +292,12 @@ mod tests {
         let pairs = binds.pairs();
         assert_eq!(pairs.len(), 4);
         assert_eq!(pairs[0].1, PathBuf::from("/dev/dri"));
+        assert_eq!(pairs[1].1, PathBuf::from("/sys/class/drm"));
         assert_eq!(
-            pairs[1].1,
+            pairs[2].1,
             PathBuf::from("/sys/dev/char/456:0/device/uevent")
         );
-        assert_eq!(pairs[2].1, PathBuf::from("/sys/dev/char/456:0/device/drm"));
-        assert_eq!(pairs[3].1, PathBuf::from("/sys/class/drm"));
+        assert_eq!(pairs[3].1, PathBuf::from("/sys/dev/char/456:0/device/drm"));
     }
 
     #[test]
@@ -263,6 +307,7 @@ mod tests {
             uevent_file: PathBuf::from("/h/sysfs/uevent"),
             drm_dir: PathBuf::from("/h/sysfs/drm"),
             class_dir: PathBuf::from("/h/sysfs/class-drm"),
+            char_dir: None,
             canonical_device_dir: Some(PathBuf::from("/sys/devices/platform/soc/gpu")),
             major: 456,
             minor: 0,
@@ -310,6 +355,40 @@ mod tests {
         assert_eq!(canonical_device_dir(sys, 456, 1), None);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_hidden_gpu_directory_is_replaced_whole() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let (base, sys) = (temp.path().join("fake"), temp.path().join("sys"));
+        let device = sys.join("dev/char/456:0/device");
+        std::fs::create_dir_all(&device).unwrap();
+
+        let hidden = build_fake_drm_tree(&base, &sys, 456 << 8).unwrap();
+        let node = hidden.char_dir.clone().unwrap();
+        assert!(hidden
+            .pairs()
+            .contains(&(node.clone(), PathBuf::from("/sys/dev/char/456:0"))));
+        // What libdrm and sd-device read there.
+        assert_eq!(
+            std::fs::read_link(node.join("device/subsystem")).unwrap(),
+            PathBuf::from("/sys/bus/platform")
+        );
+        assert_eq!(
+            std::fs::read_to_string(node.join("device/uevent")).unwrap(),
+            fake_uevent()
+        );
+        assert!(node.join("device/drm").is_dir());
+        assert_eq!(
+            std::fs::read_to_string(node.join("uevent")).unwrap(),
+            class_uevent(456, 0)
+        );
+
+        symlink("../../../../bus/platform", device.join("subsystem")).unwrap();
+        let readable = build_fake_drm_tree(&base, &sys, 456 << 8).unwrap();
+        assert_eq!(readable.char_dir, None);
+    }
+
     #[test]
     fn class_uevent_names_the_render_node_for_udev() {
         let text = class_uevent(456, 0);
@@ -323,8 +402,9 @@ mod tests {
     fn tree_is_built_idempotently_with_a_kgsl_symlink() {
         let temp = tempfile::tempdir().unwrap();
         let rdev = 456u64 << 8;
-        let first = build_fake_drm_tree(temp.path(), rdev).unwrap();
-        let second = build_fake_drm_tree(temp.path(), rdev).unwrap();
+        let sys = temp.path().join("sys");
+        let first = build_fake_drm_tree(temp.path(), &sys, rdev).unwrap();
+        let second = build_fake_drm_tree(temp.path(), &sys, rdev).unwrap();
         assert_eq!(first, second);
         assert_eq!((first.major, first.minor), (456, 0));
 
@@ -365,13 +445,14 @@ mod tests {
     #[test]
     fn a_wrong_symlink_or_stale_uevent_is_repaired() {
         let temp = tempfile::tempdir().unwrap();
-        let first = build_fake_drm_tree(temp.path(), 456u64 << 8).unwrap();
+        let first =
+            build_fake_drm_tree(temp.path(), &temp.path().join("sys"), 456u64 << 8).unwrap();
         let node = first.dri_dir.join(RENDER_NODE_NAME);
         std::fs::remove_file(&node).unwrap();
         std::os::unix::fs::symlink("/dev/null", &node).unwrap();
         std::fs::write(&first.uevent_file, "stale\n").unwrap();
 
-        build_fake_drm_tree(temp.path(), 456u64 << 8).unwrap();
+        build_fake_drm_tree(temp.path(), &temp.path().join("sys"), 456u64 << 8).unwrap();
         assert_eq!(
             std::fs::read_link(&node).unwrap(),
             PathBuf::from(KGSL_DEVICE)

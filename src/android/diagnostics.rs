@@ -591,6 +591,14 @@ fn device_report() -> String {
             / (1024 * 1024)
     }));
     report.push_str(&format!("kgsl={}\n", kgsl_device_info()));
+    if let Ok(node) = fs::metadata(crate::core::drm_nodes::KGSL_DEVICE) {
+        use std::os::unix::fs::MetadataExt;
+        let (major, minor) = crate::core::drm_nodes::dev_major_minor(node.rdev());
+        report.push_str(&format!(
+            "gpu_sysfs_readable={}\n",
+            crate::core::drm_nodes::bus_is_readable(Path::new("/sys"), major, minor)
+        ));
+    }
     let renderer_mode = fs::read_to_string(crate::android::anland::mode_flag_path())
         .map_or_else(|_| "unset".to_owned(), |mode| mode.trim().to_owned());
     report.push_str(&format!("renderer_mode={renderer_mode}\n"));
