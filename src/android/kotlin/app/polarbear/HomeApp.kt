@@ -107,6 +107,7 @@ internal object HomeApp {
 
     /** Portal is in front again, maybe from Android's page for this. */
     fun refresh(context: Context) {
+        if (restarting) return
         if (choosing) {
             choosing = false
             return
@@ -151,10 +152,12 @@ internal object HomeApp {
     /** Has the Home screen open a new desktop in place of this one, or null when Portal is not the Home app. */
     fun restart(context: Context): Intent? {
         if (leaving || !isHome(context)) return null
-        // Named by package only: Android makes no Home task for an app that names the activity.
-        return Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setPackage(context.packageName).addFlags(
+        // Android makes no Home task for an app that names the activity.
+        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(
             Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP,
         )
+        // Before Android 11 the Home button would not find a task that was started with a package.
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) home.setPackage(context.packageName) else home
     }
 
     /**
@@ -266,6 +269,8 @@ internal object HomeApp {
 
     /** The desktop has a task of its own on this screen, as any app's. */
     private fun standsApart(): Boolean {
+        // Android 8 never puts it in the Home task.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
         val portal = PortalActivity.current ?: return false
         return portal.isTaskRoot && portal.currentDisplay()?.displayId == Display.DEFAULT_DISPLAY
     }
@@ -274,7 +279,7 @@ internal object HomeApp {
     fun bringBack(context: Context) {
         try {
             context.startActivity(
-                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setPackage(context.packageName)
+                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setComponent(component(context))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
         } catch (error: RuntimeException) {
@@ -311,9 +316,10 @@ internal object HomeApp {
      * task, [HomeActivity] goes, and Android returns to its own launcher.
      */
     fun restartDesktop(activity: Activity) {
-        if (restarting) return
+        val why = needsRestart
+        if (why == null || restarting) return
         restarting = true
-        leaving = needsRestart != Restart.APART
+        leaving = why != Restart.APART
         if (leaving) HomeWallpaper.leave()
         Workspaces.restart(activity) {
             restarting = false
