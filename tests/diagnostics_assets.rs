@@ -438,7 +438,7 @@ fn logout_ends_the_session_and_is_not_a_kwin_crash() {
         .rev()
         .nth(1)
         .unwrap()
-        .contains(r#"if { [ "$XDG_CURRENT_DESKTOP" = Hyprland ] || [ "$XDG_CURRENT_DESKTOP" = PortalConsole ]; } && [ "$status" -eq 0 ]; then"#));
+        .contains(r#"if { [ "$XDG_CURRENT_DESKTOP" = Hyprland ] || [ "$XDG_CURRENT_DESKTOP" = GNOME ] || [ "$XDG_CURRENT_DESKTOP" = PortalConsole ]; } && [ "$status" -eq 0 ]; then"#));
     assert!(!after.contains("> \"$logout_marker\""));
     let skip = KWIN_WRAPPER.find("plasma-logout").unwrap();
     assert!(skip < KWIN_WRAPPER.find("> \"$crash_file\"").unwrap());

@@ -196,6 +196,11 @@ elif [ "$arch_shell_choice" = console ]; then
     unset XDG_MENU_PREFIX KDE_FULL_SESSION KDE_SESSION_VERSION KDE_USE_SYSTEMD PLASMA_USE_SYSTEMD
     export XDG_SESSION_DESKTOP=PortalConsole XDG_CURRENT_DESKTOP=PortalConsole DESKTOP_SESSION=console
     printf 'stage=backend session=arch-console launcher=%s\n' "$launcher" >> "$session_log"
+elif [ "$arch_shell_choice" = gnome ] && session_check /usr/local/lib/portal/portal-gnome-session; then
+    launcher=/usr/local/lib/portal/portal-gnome-session
+    unset WAYLAND_DISPLAY XDG_MENU_PREFIX KDE_FULL_SESSION KDE_SESSION_VERSION KDE_USE_SYSTEMD PLASMA_USE_SYSTEMD
+    export XDG_SESSION_DESKTOP=gnome XDG_CURRENT_DESKTOP=GNOME DESKTOP_SESSION=gnome
+    printf 'stage=backend compositor=gnome-shell session=gnome launcher=%s\n' "$launcher" >> "$session_log"
 elif [ -x /usr/local/lib/portal/portal-hyprland-session ] \
     && case "$arch_shell_choice" in vanilla|caelestia-hypr|dms|illogical-impulse|ambxst|noctalia-hypr) true ;; *) false ;; esac; then
     if session_check /usr/local/lib/portal/portal-hyprland-session; then
@@ -220,7 +225,7 @@ fi
     if grep -qsE '^ID="?(arch|archarm|omarchy)"?$' /usr/lib/os-release /etc/os-release; then
         pacman -Q kwin plasma-workspace plasma-desktop qt6-base mesa xorg-xwayland hyprland aquamarine hyprutils omarchy omarchy-settings quickshell
     else
-        dpkg-query -W -f '${Package} ${Version}\n' kwin-wayland plasma-workspace plasma-desktop qt6-wayland
+        dpkg-query -W -f '${Package} ${Version}\n' kwin-wayland plasma-workspace plasma-desktop qt6-wayland gnome-shell libmutter-16-0
     fi 2>/dev/null | while read -r package version; do
         printf 'package %s=%q\n' "$package" "${version:-unavailable}"
     done >> "$session_log"
@@ -525,7 +530,7 @@ runtime=$(( $(date +%s) - started ))
 printf 'stage=exit status=%s runtime=%s timestamp=%s\n' "$status" "$runtime" "$(date +%s)" >> "$session_log"
 trim_log "$session_log"
 
-if { [ "$XDG_CURRENT_DESKTOP" = Hyprland ] || [ "$XDG_CURRENT_DESKTOP" = PortalConsole ]; } && [ "$status" -eq 0 ]; then
+if { [ "$XDG_CURRENT_DESKTOP" = Hyprland ] || [ "$XDG_CURRENT_DESKTOP" = GNOME ] || [ "$XDG_CURRENT_DESKTOP" = PortalConsole ]; } && [ "$status" -eq 0 ]; then
     printf '%s\n' "$attempt_id" > "$logout_marker"
 fi
 

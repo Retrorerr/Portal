@@ -954,6 +954,8 @@ pub(super) fn sync_arch_shell_setup_scripts(assets: &GuestAssets<'_>) {
         sync_omarchy_session_files(assets);
     } else if distro == crate::core::distro::GuestDistro::ArchArm {
         sync_arch_hyprland_session_files(assets);
+    } else {
+        sync_gnome_session_files(assets);
     }
     let base = assets.join("usr/local/lib/portal");
     for (name, script) in [
@@ -991,6 +993,19 @@ pub(super) fn sync_arch_shell_setup_scripts(assets: &GuestAssets<'_>) {
     ] {
         assets.script(base.join(name), script);
     }
+}
+
+/// Debian's GNOME session on Portal's Mutter.
+fn sync_gnome_session_files(assets: &GuestAssets<'_>) {
+    let base = assets.join("usr/local/lib/portal");
+    assets.script(
+        base.join("portal-gnome-session"),
+        include_str!("../../../assets/portal-gnome-session.sh"),
+    );
+    assets.script(
+        base.join("portal-environment.sh"),
+        include_str!("../../../assets/portal-environment.sh"),
+    );
 }
 
 /// The private Aquamarine backend is shared by Arch and Omarchy. Its display

@@ -41,6 +41,12 @@ request_logout() (
         hyprctl dispatch 'hl.dsp.exit()' | grep -qx ok || exit 2
         exit 0
     fi
+    if [ "$XDG_CURRENT_DESKTOP" = GNOME ]; then
+        # Mode 1: no dialog, but an app with unsaved work can still object.
+        call --dest=org.gnome.SessionManager /org/gnome/SessionManager \
+            org.gnome.SessionManager.Logout uint32:1 >/dev/null || exit 2
+        exit 0
+    fi
     owns org.kde.ksmserver || exit 2
     rm -f "$XDG_RUNTIME_DIR/portal-logout-cancel"
     call --dest=org.kde.Shutdown /Shutdown org.kde.Shutdown.logout >/dev/null || exit 2
